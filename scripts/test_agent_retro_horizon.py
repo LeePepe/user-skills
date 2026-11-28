@@ -33,6 +33,28 @@ class AgentRetroV2Tests(unittest.TestCase):
         self.assertEqual(AR._selected({"observations": observations}, include_pre_fix=False), [])
         self.assertTrue(AR._selected({"observations": observations}, include_pre_fix=True))
 
+    def test_diagnose_filters_pre_fix_by_default(self):
+        baseline_scan = {
+            "observations": [
+                {"metric": "I5_cross_agent_wild_glue", "upstream_skill": "team-lead", "skill": "team-lead", "fix_bucket": "pre_fix", "post_fix_count": 0},
+                {"metric": "HZN3_rework_detour_and_premature_full_verify", "upstream_skill": "team-lead", "skill": "team-lead", "fix_bucket": "post_fix", "post_fix_count": 2},
+            ],
+            "soft_session_quality_advisories": {"by_skill": [], "items": []},
+        }
+        globals_dict = AR.command_diagnose.__globals__
+        original_scan = globals_dict["_scan"]
+        try:
+            globals_dict["_scan"] = lambda _args: baseline_scan
+            filtered = AR.command_diagnose(SimpleNamespace(skill="team-lead", include_pre_fix=False))
+            self.assertEqual(filtered["status"], "actionable")
+            self.assertEqual(len(filtered["observations"]), 1)
+            self.assertEqual(len(filtered["watermarked_resolved"]), 1)
+            with_pre = AR.command_diagnose(SimpleNamespace(skill="team-lead", include_pre_fix=True))
+            self.assertEqual(len(with_pre["observations"]), 2)
+            self.assertEqual(with_pre["watermarked_resolved"], [])
+        finally:
+            globals_dict["_scan"] = original_scan
+
     def test_cross_skill_contract_check_has_zero_token_shape(self):
         result = AR._cross_skill_contract_check()
         self.assertIn("checked", result)
@@ -188,6 +210,55 @@ class AgentRetroV2Tests(unittest.TestCase):
         rows = AR._horizon_profile(self._long(edits), [], min_turns=40)
         self.assertIn("HZN3_rework_detour_and_premature_full_verify", {row["metric"] for row in rows})
         rows = AR._horizon_profile(self._long(edits[:2]), [], min_turns=40)
+        self.assertNotIn("HZN3_rework_detour_and_premature_full_verify", {row["metric"] for row in rows})
+
+    def test_hzn3_split_events_and_premature_full_verify_mid_flight(self):
+        events = [{"type": "tool.execution_complete", "data": {"sessionId": "long", "toolName": "edit", "arguments": {"path": "src/a.py"}}} for _ in range(2)]
+        events += [{
+            "type": "tool.execution_start",
+            "timestamp": "2026-11-25T00:02:00+00:00",
+            "data": {"sessionId": "long", "toolCallId": "verify-1", "toolName": "bash", "arguments": {"command": "./scripts/verify"}},
+        }, {
+            "type": "tool.execution_complete",
+            "timestamp": "2026-11-25T00:02:21+00:00",
+            "data": {"sessionId": "long", "toolCallId": "verify-1", "toolName": "bash", "result": {"content": "ok"}},
+        }]
+        events += [{"type": "tool.execution_complete", "data": {"sessionId": "long", "toolName": "edit", "arguments": {"path": "src/a.py"}}} for _ in range(2)]
+        merged = AR._merge_tool_events(self._long(events))
+        verify_event = next(event for event in merged if AR._tool_call_id(event) == "verify-1")
+        self.assertGreaterEqual(int(AR._field(verify_event, "durationMs") or 0), 21000)
+        rows = AR._horizon_profile(merged, [], min_turns=40)
+        hzn3 = next(row for row in rows if row["metric"] == "HZN3_rework_detour_and_premature_full_verify")
+        self.assertIn("premature_full_verify=1", hzn3["evidence"][0])
+
+    def test_hzn3_apply_patch_rework_attributes_upstream_skill(self):
+        patch = "*** Begin Patch\n*** Update File: skills/team-lead/scripts/herdr-dispatch.sh\n+echo hzn3\n*** End Patch\n"
+        events = [{"type": "tool.execution_complete", "data": {"sessionId": "long", "toolName": "apply_patch", "arguments": {"patch": patch}}} for _ in range(4)]
+        rows = AR._horizon_profile(self._long(events), [], min_turns=40)
+        hzn3 = next(row for row in rows if row["metric"] == "HZN3_rework_detour_and_premature_full_verify")
+        self.assertEqual(hzn3["upstream_skill"], "team-lead")
+
+    def test_hzn3_handoff_artifacts_do_not_count_as_code_churn(self):
+        paths = [
+            "handoff/agent-retro-team-lead/ledger.md",
+            "handoff/agent-retro-team-lead/briefs/team-lead.md",
+            "handoff/agent-retro-team-lead/receipts/m1-r10.md",
+            "handoff/agent-retro-team-lead/queue.json",
+            "handoff/agent-retro-team-lead/spec.md",
+            "handoff/agent-retro-team-lead/design.md",
+        ]
+        events = [{"type": "tool.execution_complete", "data": {"sessionId": "long", "toolName": "edit", "arguments": {"path": path}}} for path in paths]
+        rows = AR._horizon_profile(self._long(events), [], min_turns=40)
+        self.assertNotIn("HZN3_rework_detour_and_premature_full_verify", {row["metric"] for row in rows})
+
+    def test_hzn3_targeted_first_iteration_is_exempt(self):
+        events: list[dict[str, object]] = []
+        for _ in range(5):
+            events.append({"type": "tool.execution_complete", "data": {"sessionId": "long", "toolName": "edit",
+                "arguments": {"path": "skills/agent-retro/scripts/agent_retro_core/horizon.py"}}})
+            events.append({"type": "tool.execution_complete", "data": {"sessionId": "long", "toolName": "bash",
+                "arguments": {"command": "python3 -m unittest scripts/test_agent_retro_horizon.py"}, "durationMs": 3000}})
+        rows = AR._horizon_profile(self._long(events), [], min_turns=40)
         self.assertNotIn("HZN3_rework_detour_and_premature_full_verify", {row["metric"] for row in rows})
 
     def test_hzn4_positive_and_counter(self):

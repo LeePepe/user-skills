@@ -161,6 +161,83 @@ def _is_hzn5_mechanical_turn(event: dict[str, Any], associated: list[dict[str, A
     return bool(legacy_low and re.search(r"\b(?:read|status|list|poll|check)\b", content, re.I)), len(reasoning), tokens
 
 
+_HZN3_MUTATION_TOOLS = {"edit", "create", "apply_patch", "write", "patch"}
+_HZN3_PATCH_PATH_RE = re.compile(r"^\*\*\*\s*(?:Update|Add|Delete)\s+File:\s*([^\n]+)", re.M)
+
+
+def _hzn3_extract_paths(event: dict[str, Any]) -> list[str]:
+    args = _arguments(event)
+    candidates = [
+        args.get("path"),
+        args.get("file"),
+        _field(event, "path", "file"),
+    ]
+    paths = [str(value).strip() for value in candidates if str(value or "").strip()]
+    if paths:
+        return paths
+    blobs = [
+        _command(event),
+        _text(args.get("patch")),
+        _text(args.get("diff")),
+        _text(args.get("input")),
+        _text(_field(event, "patch", "diff", "input")),
+    ]
+    extracted = [match.strip() for blob in blobs for match in _HZN3_PATCH_PATH_RE.findall(blob or "") if match.strip()]
+    unique: list[str] = []
+    seen: set[str] = set()
+    for path in extracted:
+        if path not in seen:
+            seen.add(path)
+            unique.append(path)
+    return unique
+
+
+def _hzn3_is_handoff_artifact(path: str) -> bool:
+    normalized = str(path or "").strip().replace("\\", "/").lower()
+    return bool(
+        re.search(r"(?:^|/)handoff/", normalized)
+        or re.search(r"(?:^|/)(?:ledger|spec|design)\.md$", normalized)
+        or re.search(r"(?:^|/)briefs/[^/]+\.md$", normalized)
+        or re.search(r"(?:^|/)receipts/[^/]+\.md$", normalized)
+        or re.search(r"(?:^|/)queue\.json$", normalized)
+    )
+
+
+def _hzn3_is_targeted_verify(command: str) -> bool:
+    return bool(
+        re.search(r"\bunittest\b.*(?:\bdiscover\b.*-p\s+|scripts/test_|[A-Za-z0-9_.-]*test_)", command, re.I)
+        or re.search(r"\bpytest\b\s+\S+", command, re.I)
+        or re.search(r"\bswift\s+test\b.*--filter\b", command, re.I)
+        or re.search(r"skill_contract\.py\s+(?:audit|eval)\b.*(?:--skill|--skills|--drawer)\b", command, re.I)
+    )
+
+
+def _hzn3_is_full_verify(command: str) -> bool:
+    if re.search(r"(?:^|\s|\./)scripts/verify(?:\s|$)", command, re.I):
+        return True
+    if re.search(r"\bxcodebuild\b", command, re.I):
+        return True
+    if re.search(r"skill_contract\.py\s+(?:audit|eval)\b", command, re.I):
+        if re.search(r"--all\b", command, re.I):
+            return True
+        if not re.search(r"--(?:skill|skills|drawer)\b", command, re.I):
+            return True
+    return False
+
+
+def _hzn3_upstream_skill(seq: list[dict[str, Any]], top_path: str) -> str:
+    match = re.search(r"(?:^|/)skills/([a-z0-9][a-z0-9_-]*)/", top_path.replace("\\", "/"), re.I)
+    if match:
+        candidate = match.group(1).lower()
+        if is_valid_skill_slug(candidate, require_repo_dir=True):
+            return candidate
+    for event in seq:
+        candidate = _event_skill(event)
+        if candidate and is_valid_skill_slug(candidate, require_repo_dir=True):
+            return candidate
+    return "team-lead"
+
+
 def _horizon_profile(events: list[dict[str, Any]], handoffs: list[dict[str, Any]], *, min_turns: int = 40,
                      min_duration_min: float = 15.0,
                      eligible_sessions: set[str] | None = None) -> list[dict[str, Any]]:
@@ -203,7 +280,7 @@ def _horizon_profile(events: list[dict[str, Any]], handoffs: list[dict[str, Any]
             carry_byte_turns += size * remaining
         if heavy_hits:
             rows.append(_observation("HZN1_context_carry_tax", "horizon", heavy_hits,
-                                     [f"{sid}: carry_byte_turns={carry_byte_turns}; heavy_outputs={heavy_hits}; offload to Explorer or --summary"], skill="agent-retro"))
+                                     [f"{sid}: carry_byte_turns={carry_byte_turns}; heavy_outputs={heavy_hits}; offload to Explorer or --summary"], skill="agent-retro", session_ids=[sid]))
         # HZN2 wakeup lag and explicit queue/ledger parallelism evidence.
         lags = []
         for index, event in enumerate(seq):
@@ -224,23 +301,68 @@ def _horizon_profile(events: list[dict[str, Any]], handoffs: list[dict[str, Any]
                 event_blobs = [(event, _event_blob(event)) for event in seq]
         if lags or serial >= 2:
             rows.append(_observation("HZN2_wakeup_lag_and_missed_parallelism", "horizon", len(lags) + serial,
-                                     [f"{sid}: wakeup_lag_sec={max(lags, default=0)}, missed_parallel_tasks={serial}"], skill="m2-dispatcher"))
+                                     [f"{sid}: wakeup_lag_sec={max(lags, default=0)}, missed_parallel_tasks={serial}"], skill="m2-dispatcher", session_ids=[sid]))
         # HZN3: edit churn and expensive verification before the end.
-        paths = Counter(str(_arguments(e).get("path") or _field(e, "path") or "") for e in tools if _tool_name(e) in {"edit", "create", "apply_patch", "write", "patch"})
-        churn = max(paths.values(), default=0)
-        heavy = 0
-        for event in tools:
-            command = _command(event).lower()
-            raw_duration = _field(event, "durationMs", "duration_ms", "elapsedMs")
-            try:
-                seconds = float(raw_duration or 0) / 1000
-            except (TypeError, ValueError):
-                seconds = 0
-            if seconds >= 15 and ("scripts/verify" in command or "xcodebuild" in command):
-                heavy += 1
-        if churn >= 4 or heavy >= 3:
-            rows.append(_observation("HZN3_rework_detour_and_premature_full_verify", "horizon", churn + heavy,
-                                     [f"{sid}: edit_churn={churn}, premature_full_verify={heavy}"], skill="agent-retro"))
+        path_counts: Counter[str] = Counter()
+        mutation_indexes: list[int] = []
+        targeted_indexes: list[int] = []
+        full_verify_events: list[dict[str, Any]] = []
+        heavy_full_count = 0
+        for index, event in enumerate(tools):
+            name = _tool_name(event)
+            if name in _HZN3_MUTATION_TOOLS:
+                extracted_paths = [path for path in _hzn3_extract_paths(event) if path]
+                code_paths = [path for path in extracted_paths if not _hzn3_is_handoff_artifact(path)]
+                if code_paths:
+                    mutation_indexes.append(index)
+                    for path in code_paths:
+                        path_counts[path] += 1
+            command = _command(event)
+            if _hzn3_is_targeted_verify(command):
+                targeted_indexes.append(index)
+            if _hzn3_is_full_verify(command):
+                raw_duration = _field(event, "durationMs", "duration_ms", "elapsedMs")
+                try:
+                    seconds = float(raw_duration or 0) / 1000
+                except (TypeError, ValueError):
+                    seconds = 0.0
+                heavy = seconds >= 15
+                if heavy:
+                    heavy_full_count += 1
+                full_verify_events.append({"index": index, "heavy": heavy})
+        churn = max(path_counts.values(), default=0)
+        targeted_verifies = len(targeted_indexes)
+        first_targeted_index = min(targeted_indexes) if targeted_indexes else None
+        full_verify_total = len(full_verify_events)
+        premature_full_verify = 0
+        for item in full_verify_events:
+            index = int(item["index"])
+            next_targeted = min((value for value in targeted_indexes if value > index), default=None)
+            before_any_targeted = first_targeted_index is None or index < first_targeted_index
+            edits_following = any(mut > index and (next_targeted is None or mut < next_targeted) for mut in mutation_indexes)
+            heavy = bool(item["heavy"])
+            heavy_bad = heavy and (heavy_full_count >= 3 or (before_any_targeted and edits_following))
+            mid_flight = edits_following or full_verify_total >= 3
+            if heavy_bad or mid_flight:
+                premature_full_verify += 1
+        progressive_targeted = (
+            premature_full_verify == 0
+            and targeted_verifies >= 1
+            and churn > 0
+            and churn < 8
+        )
+        actionable = (
+            premature_full_verify >= 2
+            or (churn >= 4 and targeted_verifies == 0)
+            or (churn >= 8 and targeted_verifies == 0)
+            or heavy_full_count >= 3
+        )
+        if actionable and not progressive_targeted:
+            top_path = max(path_counts.items(), key=lambda item: item[1])[0] if path_counts else ""
+            upstream_skill = _hzn3_upstream_skill(seq, top_path)
+            rows.append(_observation("HZN3_rework_detour_and_premature_full_verify", "horizon", churn + premature_full_verify,
+                                     [f"{sid}: edit_churn={churn}, targeted_verifies={targeted_verifies}, premature_full_verify={premature_full_verify}, heavy_full_verify={heavy_full_count}"],
+                                     skill=upstream_skill, session_ids=[sid]))
         # HZN4 compares late failures and empty turns with no tool calls to early turns.
         early = [e for e in seq if _turn_number(e, 0) <= 25]
         late = [e for e in seq if _turn_number(e, 0) > 40]
@@ -260,7 +382,7 @@ def _horizon_profile(events: list[dict[str, Any]], handoffs: list[dict[str, Any]
         if late and late_rate >= max(0.01, early_rate * 2):
             inflection = min((_turn_number(e, 0) for e in late), default=41)
             rows.append(_observation("HZN4_context_fatigue_inflection", "horizon", 1,
-                                     [f"{sid}: early_rate={early_rate:.2f}, late_rate={late_rate:.2f}, inflection_turn={inflection}"], skill="team-lead"))
+                                     [f"{sid}: early_rate={early_rate:.2f}, late_rate={late_rate:.2f}, inflection_turn={inflection}"], skill="team-lead", session_ids=[sid]))
         # HZN5 only counts shallow steering turns doing repetitive mechanical work.
         span = best = 0
         shallow_evidence: list[str] = []
@@ -278,5 +400,5 @@ def _horizon_profile(events: list[dict[str, Any]], handoffs: list[dict[str, Any]
                 span = 0
         if best >= 5:
             rows.append(_observation("HZN5_steering_overkill_mechanical_span", "horizon", best,
-                                     [f"{sid}: steering mechanical span={best}; " + "; ".join(shallow_evidence[:2]) + "; route mechanical or crystallize L0"], skill="team-lead"))
+                                     [f"{sid}: steering mechanical span={best}; " + "; ".join(shallow_evidence[:2]) + "; route mechanical or crystallize L0"], skill="team-lead", session_ids=[sid]))
     return rows

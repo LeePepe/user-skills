@@ -104,7 +104,8 @@ def _brief_text(skill: str, item: dict[str, Any], root: Path) -> tuple[str, str,
             f"## Owned Paths\n- {owned}\n\n## Interfaces\n- Consumes: events.jsonl, handoff receipts, optional aidata (read-only).\n"
             "- Produces: one physical lock, positive replay, counter-case replay, and R10 receipt.\n\n"
             f"## Acceptance\n- Preserve progressive disclosure exemption when applicable.\n- Attribute the first upstream skill, not downstream symptoms.\n- Run targeted tests and a strict skill-contract audit.\n\n## M1 dispatch guardrails\n- Do not pre-read full target scripts before dispatching Writer.\n- Require an explicit coding or cross-vendor model; never inherit `group/steering`.\n- Expand absolute owned paths before Writer source inspection.\n\nEvidence: {json.dumps(item, ensure_ascii=False)}\n")
-    brief = (f"# Writer brief — agent-retro remediation for {skill}\n\n## Owned Paths\n- {owned}\n- {root}/receipts/* (R10 only)\n\n## Required behavior\nImplement the smallest physical lock for `{item['metric']}`. Do not change unrelated skills, CI policy, or public secrets. Add positive and counter-case fixtures.\n\n## M1 dispatch guardrails\n- Do not pre-read full target scripts in M1 before dispatching Writer; the Writer owns source inspection.\n- Dispatch Writer with an explicit coding or cross-vendor model; never inherit `group/steering`.\n- Expand and pass absolute owned paths before source inspection.\n\n## Verification\nRun the targeted unit test, `skill_contract.py audit --skill {skill} --strict`, and record exact exit codes in R10.\n")
+    skill_tests = f"test_{skill.replace('-', '_')}*.py"
+    brief = (f"# Writer brief — agent-retro remediation for {skill}\n\n## Owned Paths\n- {owned}\n- {root}/receipts/* (R10 only)\n\n## Required behavior\nImplement the smallest physical lock for `{item['metric']}`. Do not change unrelated skills, CI policy, or public secrets. Add positive and counter-case fixtures.\n\n## M1 dispatch guardrails\n- Do not pre-read full target scripts in M1 before dispatching Writer; the Writer owns source inspection.\n- Dispatch Writer with an explicit coding or cross-vendor model; never inherit `group/steering`.\n- Expand and pass absolute owned paths before source inspection.\n\n## Verification\n- Run targeted-first checks: `python3 -m unittest discover -s scripts -p \"{skill_tests}\"`.\n- Run strict skill checks: `python3 skills/skill-contract/scripts/skill_contract.py audit --skill {skill} --strict` and `python3 skills/skill-contract/scripts/skill_contract.py eval --skill {skill} --strict`.\n- Only after targeted checks pass, run any final full-suite gate such as `./scripts/verify`; never run `--all` or `./scripts/verify` mid-flight.\n- Record exact exit codes in R10.\n")
     ledger = (f"# Goal: agent-retro-{skill}\n\nstatus: ready\n\n## Owned Paths\n- {owned}\n\n## Interfaces\n- Consumes: events.jsonl, handoff receipts, optional aidata.\n- Produces: physical lock, positive/counter replay, R10 receipt.\n\n## Acceptance\n- Exact targeted test and strict audit exit 0.\n- No live issue publication or schedule mutation during validation.\n")
     return spec, brief, ledger
 
@@ -490,6 +491,15 @@ def command_emit_relay(args: argparse.Namespace) -> dict[str, Any]:
 def command_diagnose(args: argparse.Namespace) -> dict[str, Any]:
     scan = _scan(args)
     matches = [x for x in scan["observations"] if x.get("upstream_skill") == args.skill or x.get("skill") == args.skill]
+    include_pre_fix = bool(getattr(args, "include_pre_fix", False))
+    actionable = []
+    watermarked_resolved = []
+    for item in matches:
+        pre_fix_only = item.get("fix_bucket") == "pre_fix" and int(item.get("post_fix_count", 0) or 0) == 0
+        if pre_fix_only and not include_pre_fix:
+            watermarked_resolved.append(item)
+            continue
+        actionable.append(item)
     quality = _soft_session_quality_advisories([], [], args.skill) if not scan.get("soft_session_quality_advisories") else {
         **scan["soft_session_quality_advisories"],
         "by_skill": [row for row in scan["soft_session_quality_advisories"].get("by_skill", []) if row.get("skill") == args.skill],
@@ -498,10 +508,11 @@ def command_diagnose(args: argparse.Namespace) -> dict[str, Any]:
     quality["false_positive_churn_count"] = sum(int(row.get("count", 0) or 0) for row in quality["items"] if row.get("kind") == "session_false_positive_churn")
     quality["fake_or_unprobed_test_count"] = sum(int(row.get("count", 0) or 0) for row in quality["items"] if row.get("kind") == "session_fake_or_unprobed_test")
     quality["total_count"] = quality["false_positive_churn_count"] + quality["fake_or_unprobed_test_count"]
-    return {"schema": "agent-retro-diagnose/v1", "ok": True, "skill": args.skill, "observations": matches,
-            "soft_session_quality_advisories": quality, "first_fault": matches[0] if matches else None,
-            "status": "actionable" if matches else "HEALTHY_NO_ISSUES",
-            "positive_counter_replay": {"required": bool(matches), "positive": True, "counter": True}}
+    status = "actionable" if actionable else ("watermarked_resolved" if watermarked_resolved else "HEALTHY_NO_ISSUES")
+    return {"schema": "agent-retro-diagnose/v1", "ok": True, "skill": args.skill, "observations": actionable,
+            "watermarked_resolved": watermarked_resolved, "soft_session_quality_advisories": quality,
+            "first_fault": actionable[0] if actionable else None, "status": status,
+            "positive_counter_replay": {"required": bool(actionable), "positive": True, "counter": True}}
 
 
 def command_emit(args: argparse.Namespace) -> dict[str, Any]:

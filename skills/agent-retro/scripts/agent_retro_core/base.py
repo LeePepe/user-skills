@@ -331,9 +331,18 @@ def _merge_tool_events(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 combined = dict(event)
                 combined_data = dict(start_data)
                 combined_data.update(complete_data)
+                start_timestamp = start.get("timestamp") or _field(start, "timestamp", "startedAt")
+                complete_timestamp = event.get("timestamp") or _field(event, "timestamp", "completedAt")
                 for key in ("toolName", "tool_name", "arguments", "args", "toolArguments"):
                     if key not in combined_data and key in start_data:
                         combined_data[key] = start_data[key]
+                if start_timestamp and "start_timestamp" not in combined_data:
+                    combined_data["start_timestamp"] = start_timestamp
+                if not any(key in combined_data for key in ("durationMs", "duration_ms", "elapsedMs")):
+                    start_dt = _parse_time(start_timestamp)
+                    end_dt = _parse_time(complete_timestamp)
+                    if start_dt and end_dt:
+                        combined_data["durationMs"] = max(0, int((end_dt - start_dt).total_seconds() * 1000))
                 combined["data"] = combined_data
                 combined["_retro_session"] = event.get("_retro_session", start.get("_retro_session"))
                 output[start_index] = combined

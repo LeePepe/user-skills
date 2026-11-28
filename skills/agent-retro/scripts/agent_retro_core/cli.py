@@ -117,6 +117,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("skill_pos", nargs="?")
     p.add_argument("--skill")
     p.add_argument("--goal-id")
+    p.add_argument("--include-pre-fix", action="store_true")
 
     p = sub.add_parser("emit-briefs", help="write non-clobbering specs and briefs")
     _common(p)
