@@ -318,16 +318,11 @@ def anti_clone_css_and_layout_errors(root):
     if len(signatures) < minimum:
         errors.append(f'layout diversity requires {minimum} spatial signatures, found {len(signatures)}')
     return list(dict.fromkeys(errors))
-
-
 def layout_diversity_errors(root):
     return [error for error in anti_clone_css_and_layout_errors(root) if 'layout diversity' in error or 'spatial signatures' in error]
-
-
 def rendered_gallery_errors(root):
     root = root.resolve()
     errors, visited = [], set()
-
     def css_rules(text, label):
         text = re.sub(r'/\*.*?\*/', '', text, flags=re.S)
         variables = dict(re.findall(r'(--[\w-]+)\s*:\s*([^;{}]+)', text))
@@ -346,7 +341,6 @@ def rendered_gallery_errors(root):
             if 'repeating-linear-gradient' in body.casefold() and re.search(r'url\([\s\"\x27]*#apple-liquid-glass', body, re.I):
                 errors.append(f'{label}: forbidden refracted striped overlay')
         return text
-
     def stylesheet(href, base):
         url = urlsplit(href)
         if href in {'/assets/colors.css', '/assets/strata-theme.css', '/assets/blog.css'}:
@@ -368,7 +362,6 @@ def rendered_gallery_errors(root):
                 stylesheet(match.group(1) or match.group(2), path.parent)
         except (OSError, UnicodeError) as error:
             errors.append(f'missing/invalid local stylesheet {href}: {error}')
-
     for path in sorted(root.glob('*.html')):
         if path.is_symlink():
             errors.append(f'unsafe rendered HTML: {path.name}')
@@ -412,8 +405,6 @@ def rendered_gallery_errors(root):
         except (OSError, UnicodeError, ValueError, TypeError):
             pass
     return errors
-
-
 def portal_errors(goal_root):
     """Fail closed on chooser controls and true hidden-card filtering."""
     index = Path(goal_root) / 'index.html'
@@ -512,7 +503,6 @@ def portal_errors(goal_root):
     for category, summaries in summaries_by_category.items():
         if len(summaries) != len(set(summaries)):
             errors.append(f'index.html: duplicate candidate variant-summary in category {category}')
-
     groups = re.findall(r'data-group-filter="([^"]+)"[^>]*aria-pressed="([^"]+)"', html)
     categories = re.findall(r'class="variant-card[^\"]*"[^>]*data-group="([^"]+)"', html)
     unique_categories = list(dict.fromkeys(categories))
@@ -536,8 +526,6 @@ def portal_errors(goal_root):
         except (OSError, UnicodeError, ValueError, TypeError, KeyError):
             errors.append('index.html: invalid portal canonical evidence')
     return errors
-
-
 def _prompt_paragraphs(text):
     bodies = set()
     for block in re.split(r'\n\s*\n', text):
@@ -546,12 +534,8 @@ def _prompt_paragraphs(text):
         if len(body) >= 20:
             bodies.add(body)
     return bodies
-
-
 def _overlap_ratio(left, right):
     return len(left & right) / min(len(left), len(right)) if left and right else 0.0
-
-
 if CATALOG_PATH.with_name('gallery_prompts.py').is_file():
     _prompts_spec = importlib.util.spec_from_file_location('evidence_prompts', CATALOG_PATH.with_name('gallery_prompts.py'))
     _PROMPTS = importlib.util.module_from_spec(_prompts_spec)
@@ -1264,7 +1248,26 @@ def build_parser():
     parser.add_argument('--collision-threshold', type=float, default=2.0)
     parser.add_argument('--max-dead-space', type=float, default=0.40)
     parser.add_argument('--json', action='store_true', help='Emit JSON output (default)')
+    parser.add_argument('--full', '--verbose', action='store_true', help='Emit the uncompacted payload')
     return parser
+
+
+def _json_size(payload): return len(json.dumps(payload, ensure_ascii=False).encode('utf-8'))
+
+
+def _bounded_output(result, max_bytes=16000):
+    if _json_size(result) <= max_bytes: return result
+    for field in ('details', 'results', 'findings', 'metrics'):
+        items = result.get(field)
+        if not isinstance(items, list): continue
+        total = len(items); base = dict(result, truncated=True); base.update({f'total_{field}_count': total, f'omitted_{field}_count': total})
+        low, high = 0, total
+        while low < high:
+            count = (low + high + 1) // 2; candidate = {**base, field: items[:count], f'omitted_{field}_count': total - count}
+            low, high = (count, high) if _json_size(candidate) <= max_bytes else (low, count - 1)
+        output = {**base, field: items[:low], f'omitted_{field}_count': total - low}
+        if _json_size(output) <= max_bytes: return output
+    return result
 
 
 def self_check():
@@ -1311,7 +1314,8 @@ def main(argv=None):
     if not result['ok']:
         result['guidance'] = CLI_GUIDANCE
         sys.stderr.write('\n'.join(CLI_GUIDANCE) + '\n')
-    print(json.dumps(result, ensure_ascii=False))
+    output = result if args.full else _bounded_output(result)
+    print(json.dumps(output, ensure_ascii=False))
     return 0 if result['ok'] else 1
 
 

@@ -18,6 +18,7 @@ from unittest import mock
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 VERIFY = REPO_ROOT / "skills/my-designer/scripts/verify_design_cases.py"
+EVIDENCE = REPO_ROOT / "skills/my-designer/scripts/design_evidence.py"
 DESIGN_STUDIO_VERIFY = REPO_ROOT / "skills/design-studio/scripts/verify_design_cases.py"
 CORE = VERIFY.parent / "design_cases_core"
 
@@ -46,6 +47,15 @@ def _json_result(result: subprocess.CompletedProcess[str]) -> dict:
 def _png(path: Path) -> None:
     width, height = 100, 100
     raw = b"".join(b"\x00" + (b"\x00\x00\x00\xff" if row < 80 else b"\xff\xff\xff\xff") * width for row in range(height))
+    def chunk(kind: bytes, payload: bytes) -> bytes:
+        import binascii
+        return struct.pack(">I", len(payload)) + kind + payload + struct.pack(">I", binascii.crc32(kind + payload) & 0xffffffff)
+    path.write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 6, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
+
+
+def _vision_png(path: Path) -> None:
+    width, height = 390, 844
+    raw = b"".join(b"\x00" + b"\xdc\xdc\xdc\xff" * width for _ in range(height))
     def chunk(kind: bytes, payload: bytes) -> bytes:
         import binascii
         return struct.pack(">I", len(payload)) + kind + payload + struct.pack(">I", binascii.crc32(kind + payload) & 0xffffffff)
@@ -160,6 +170,67 @@ class MyDesignerRetroTests(unittest.TestCase):
         full = _run("route", "--platform", "mobile", "--dimensions", "hierarchy,density,motion", "--persona", "default", "--full")
         self.assertEqual(full.returncode, 0, full.stderr)
         self.assertGreater(len(full.stdout.encode("utf-8")), 16000)
+
+    def test_vision_and_geometry_default_caps_with_full_counter_cases(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            image_dir = root / "screens"
+            image_dir.mkdir()
+            source = root / "source.png"
+            _vision_png(source)
+            for index in range(180):
+                (image_dir / f"screen-{index:03}.png").hardlink_to(source)
+            response = root / "response.json"
+            response.write_text(json.dumps({"pass": True, "defects": []}), encoding="utf-8")
+            receipt = root / "report.json"
+            capped = _run("vision-audit", "--dir", str(image_dir), "--platform", "ios", "--out", str(receipt), "--mock-response", str(response))
+            self.assertEqual(capped.returncode, 0, capped.stderr)
+            capped_payload = _json_result(capped)
+            self.assertLessEqual(len(capped.stdout.encode("utf-8")), 16000)
+            self.assertEqual(capped_payload["checked_count"], 180)
+            self.assertTrue(capped_payload["truncated"])
+            self.assertLess(capped_payload["omitted_results_count"], 180)
+            self.assertEqual(len(json.loads(receipt.read_text(encoding="utf-8"))["results"]), 180)
+
+            expanded = _run("vision-audit", "--dir", str(image_dir), "--platform", "ios", "--mock-response", str(response), "--full")
+            self.assertEqual(expanded.returncode, 0, expanded.stderr)
+            expanded_payload = _json_result(expanded)
+            self.assertGreater(len(expanded.stdout.encode("utf-8")), 16000)
+            self.assertEqual(len(expanded_payload["results"]), 180)
+            self.assertNotIn("truncated", expanded_payload)
+
+            overlapping = root / "overlapping.json"
+            overlapping.write_text(json.dumps({
+                "nodes": [{"id": f"node-{index}", "role": "text", "text": f"Node {index}",
+                           "frame": {"x": 0, "y": 0, "width": 20, "height": 20}}
+                          for index in range(401)]
+            }), encoding="utf-8")
+            geometry = _run_with(EVIDENCE, "--audit-geometry", str(overlapping))
+            self.assertEqual(geometry.returncode, 1)
+            geometry_payload = json.loads(geometry.stdout)
+            self.assertLessEqual(len(geometry.stdout.encode("utf-8")), 16000)
+            self.assertFalse(geometry_payload["ok"])
+            self.assertIn("GEOM_SIBLING_OVERLAP", geometry_payload["errors"])
+            self.assertTrue(geometry_payload["truncated"])
+            self.assertLess(geometry_payload["omitted_details_count"], geometry_payload["total_details_count"])
+            self.assertLessEqual(len([line for line in geometry.stderr.splitlines() if line.strip()]), 3)
+
+            expanded_geometry = _run_with(EVIDENCE, "--audit-geometry", str(overlapping), "--full")
+            self.assertEqual(expanded_geometry.returncode, 1)
+            expanded_geometry_payload = json.loads(expanded_geometry.stdout)
+            self.assertGreater(len(expanded_geometry.stdout.encode("utf-8")), 16000)
+            self.assertEqual(len(expanded_geometry_payload["details"]), 401 * 400 // 2)
+            self.assertNotIn("truncated", expanded_geometry_payload)
+
+            clean = root / "clean.json"
+            clean.write_text(json.dumps({
+                "nodes": [{"id": f"clean-{index}", "role": "text", "text": "Clean",
+                           "frame": {"x": index * 30, "y": 0, "width": 20, "height": 20}}
+                          for index in range(4)]
+            }), encoding="utf-8")
+            clean_result = _run_with(EVIDENCE, "--audit-geometry", str(clean))
+            self.assertEqual(clean_result.returncode, 0, clean_result.stderr)
+            self.assertTrue(json.loads(clean_result.stdout)["ok"])
 
     def test_flag_form_positional_lists_and_mixed_options(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
