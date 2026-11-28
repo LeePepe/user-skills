@@ -298,6 +298,16 @@ else:
             self.assertEqual(payload["agent"], expected_truncated)
             self.assertEqual(payload["original_name"], overlong_name)
             self.assertTrue(payload["name_truncated"])
+            summary_res = subprocess.run(
+                [
+                    str(HERDR_DISPATCH), "--new-workspace", "--workspace-label", "skill-retro-my-designer",
+                    "--role", "tl", "--agent-name", overlong_name, "--kind", "copilot", "--worktree", str(tmp_path),
+                    "--prompt-text", "hello world", "--add-dir", str(tmp_path), "--summary",
+                ], env=env, capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(summary_res.returncode, 0, summary_res.stderr)
+            self.assertTrue(json.loads(summary_res.stdout)["summary"])
+            self.assertLessEqual(len(summary_res.stdout.encode()), 20_000)
 
             # Positive 2: `--role reviewer` alias maps to `code_reviewer` (`group/reviewing`)
             if capture.exists():
@@ -835,6 +845,83 @@ sys.exit(1)
             self.assertEqual(missing_pr.returncode, 2)
             self.assertIn("skills/team-lead/references/playbook.md", missing_pr.stderr)
             self.assertLessEqual(len(missing_pr.stderr.strip().splitlines()), 3)
+
+    def test_wave2_ci_summary_cache_and_drawer_replay(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            bin_dir = root / "bin"
+            bin_dir.mkdir()
+            calls = root / "gh-calls"
+            fake_gh = bin_dir / "gh"
+            fake_gh.write_text(
+                """#!/usr/bin/env python3
+import json, os
+with open(os.environ['GH_CALLS'], 'a', encoding='utf-8') as fh:
+    fh.write('1\\n')
+print(json.dumps({'number': 7, 'state': 'OPEN', 'mergeStateStatus': 'CLEAN', 'statusCheckRollup': [{'name': 'verify', 'conclusion': 'SUCCESS'}], 'url': 'https://github.com/acme/demo/pull/7'}))
+""",
+                encoding="utf-8",
+            )
+            fake_gh.chmod(0o755)
+            env = {
+                **os.environ,
+                "PATH": f"{bin_dir}:{os.environ['PATH']}",
+                "GH_CALLS": str(calls),
+                "CI_MONITOR_CACHE_PATH": str(root / "checks-cache.json"),
+                "CI_MONITOR_CACHE_TTL": "15",
+            }
+            first = subprocess.run(
+                [sys.executable, str(CI_MONITOR), "checks", "7", "--repo", "acme/demo", "--summary"],
+                cwd=root, env=env, capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(first.returncode, 0, first.stderr)
+            self.assertTrue(json.loads(first.stdout)["summary"])
+            self.assertLessEqual(len(first.stdout.encode()), 20_000)
+            second = subprocess.run(
+                [sys.executable, str(CI_MONITOR), "checks", "7", "--repo", "acme/demo"],
+                cwd=root, env=env, capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(second.returncode, 0, second.stderr)
+            self.assertTrue(json.loads(second.stdout)["cache"]["hit"])
+            bypass = subprocess.run(
+                [sys.executable, str(CI_MONITOR), "checks", "7", "--repo", "acme/demo", "--no-cache"],
+                cwd=root, env=env, capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(bypass.returncode, 0, bypass.stderr)
+            self.assertFalse(json.loads(bypass.stdout)["cache"]["hit"])
+            self.assertEqual(len(calls.read_text(encoding="utf-8").splitlines()), 2)
+
+            for command, reference in (("worktree-list", "bots-and-agents.md"), ("diff-stat", "playbook.md")):
+                invalid = subprocess.run(
+                    [sys.executable, str(FEEDBACK_GUARD), command, "--worktree", str(root / "missing")],
+                    cwd=REPO_ROOT, capture_output=True, text=True, check=False,
+                )
+                self.assertEqual(invalid.returncode, 2)
+                self.assertIn(f"skills/team-lead/references/{reference}", invalid.stderr)
+            timestamp = subprocess.run(
+                [sys.executable, str(FEEDBACK_GUARD), "timestamp"],
+                cwd=REPO_ROOT, capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(timestamp.returncode, 0, timestamp.stderr)
+            timestamp_payload = json.loads(timestamp.stdout)
+            self.assertRegex(timestamp_payload["local_iso8601"], r"[+-]\d{2}:\d{2}$")
+            self.assertIn("utc_epoch", timestamp_payload)
+
+    def test_wave2_contract_anchors_and_executable_eval_replay(self) -> None:
+        skill_text = (REPO_ROOT / "skills/team-lead/SKILL.md").read_text(encoding="utf-8")
+        self.assertTrue(all(anchor in skill_text for anchor in ("spec.md", "design.md", "briefs/")))
+        plugin = json.loads((REPO_ROOT / "skills/team-lead/.claude-plugin/plugin.json").read_text(encoding="utf-8"))
+        self.assertEqual(plugin["version"], "1.1.6")
+        cases = json.loads((REPO_ROOT / "skills/team-lead/references/eval-cases.json").read_text(encoding="utf-8"))["active_cases"]
+        ev003 = next(case for case in cases if case["id"] == "EV-003")
+        self.assertIn("cmd", ev003)
+        self.assertIn("negative_cmd", ev003)
+        self.assertNotIn("file", ev003)
+        self.assertNotIn("must_contain", ev003)
+        positive = subprocess.run(ev003["cmd"], cwd=REPO_ROOT, shell=True, capture_output=True, text=True, check=False)
+        negative = subprocess.run(ev003["negative_cmd"], cwd=REPO_ROOT, shell=True, capture_output=True, text=True, check=False)
+        self.assertEqual(positive.returncode, 0, positive.stderr)
+        self.assertEqual(negative.returncode, 1)
 
     def test_linear_sync_positive_and_counter_case_replay(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
