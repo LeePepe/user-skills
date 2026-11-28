@@ -1,7 +1,7 @@
 {
   "schema": "skill-eval-cases/v1",
   "version": 1,
-  "updated": "2026-11-21",
+  "updated": "2026-11-29",
   "active_cases": [
     {
       "id": "EV-RK-001",
@@ -205,6 +205,7 @@
       "file": "scripts/test_repo_kit_gate_auditor.py",
       "must_contain": [
         "test_scope_conditioned_rg001_exempts_upstream_but_catches_owned_engineering",
+        "test_personal_namespace_fork_requires_upstream_evidence_and_unmodified_history",
         "exempt_third_party_upstream",
         "self.assertIn(\"RG-001\", owned_report[\"triggered_rules\"])"
       ],

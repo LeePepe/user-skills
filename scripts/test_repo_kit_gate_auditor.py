@@ -47,6 +47,30 @@ def _write_exec(path: Path, content: str) -> None:
     path.chmod(0o755)
 
 
+def _init_real_git_repo(repo_dir: Path, origin: str) -> Path:
+    repo_dir.mkdir(parents=True, exist_ok=True)
+    subprocess.run(["git", "init", "-q", str(repo_dir)], check=True, capture_output=True, text=True)
+    subprocess.run(["git", "-C", str(repo_dir), "config", "user.name", "testowner"], check=True)
+    subprocess.run(
+        ["git", "-C", str(repo_dir), "config", "user.email", "testowner@users.noreply.github.com"],
+        check=True,
+    )
+    subprocess.run(["git", "-C", str(repo_dir), "remote", "add", "origin", origin], check=True)
+    return repo_dir
+
+
+def _commit_as(repo_dir: Path, *, name: str, email: str) -> None:
+    (repo_dir / "seed.txt").write_text(f"{name}\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(repo_dir), "add", "seed.txt"], check=True)
+    env = os.environ | {
+        "GIT_AUTHOR_NAME": name,
+        "GIT_AUTHOR_EMAIL": email,
+        "GIT_COMMITTER_NAME": name,
+        "GIT_COMMITTER_EMAIL": email,
+    }
+    subprocess.run(["git", "-C", str(repo_dir), "commit", "-q", "-m", "seed"], check=True, env=env)
+
+
 class RepoKitGateAuditorTests(unittest.TestCase):
     def test_detects_all_six_rg_rules_and_computes_speedup_angles(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -437,6 +461,58 @@ class RepoKitGateAuditorTests(unittest.TestCase):
             (owned / ".github" / "workflows" / "ci.yml").write_text("name: CI\n", encoding="utf-8")
             (owned / "AGENTS.md").write_text("# Engineering repo\n", encoding="utf-8")
             owned_report = AUDITOR.inspect_single_repo(owned)
+            self.assertIn("RG-001", owned_report["triggered_rules"])
+
+    def test_personal_namespace_fork_requires_upstream_evidence_and_unmodified_history(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+
+            fork = _init_real_git_repo(root / "cool-agent", "https://github.com/testowner/cool-agent.git")
+            (fork / ".github" / "workflows").mkdir(parents=True)
+            (fork / ".github" / "workflows" / "ci.yml").write_text("name: CI\n", encoding="utf-8")
+            (fork / "src").mkdir()
+            (fork / "README.md").write_text(
+                "Upstream: https://github.com/UpstreamOrg/cool-agent\n", encoding="utf-8"
+            )
+            _commit_as(fork, name="upstream-dev", email="dev@upstream.org")
+            fork_report = AUDITOR.inspect_single_repo(fork, dev_root=root)
+            self.assertEqual(fork_report["scope_classification"], "exempt_third_party_upstream")
+            self.assertNotIn("RG-001", fork_report["triggered_rules"])
+
+            owner_commit = _init_real_git_repo(
+                root / "owner-commit", "https://github.com/testowner/owner-commit.git"
+            )
+            (owner_commit / ".github" / "workflows").mkdir(parents=True)
+            (owner_commit / ".github" / "workflows" / "ci.yml").write_text("name: CI\n", encoding="utf-8")
+            (owner_commit / "src").mkdir()
+            (owner_commit / "README.md").write_text(
+                "Upstream: https://github.com/UpstreamOrg/owner-commit\n", encoding="utf-8"
+            )
+            _commit_as(owner_commit, name="testowner", email="testowner@users.noreply.github.com")
+            owner_report = AUDITOR.inspect_single_repo(owner_commit, dev_root=root)
+            self.assertEqual(owner_report["scope_classification"], "active_engineering")
+            self.assertIn("RG-001", owner_report["triggered_rules"])
+
+            contract_fork = _init_real_git_repo(
+                root / "contract-fork", "https://github.com/testowner/contract-fork.git"
+            )
+            (contract_fork / ".github" / "workflows").mkdir(parents=True)
+            (contract_fork / ".github" / "workflows" / "ci.yml").write_text("name: CI\n", encoding="utf-8")
+            (contract_fork / ".github" / "repo-contract.json").write_text("{}\n", encoding="utf-8")
+            (contract_fork / "src").mkdir()
+            (contract_fork / "README.md").write_text(
+                "Upstream: https://github.com/UpstreamOrg/contract-fork\n", encoding="utf-8"
+            )
+            contract_report = AUDITOR.inspect_single_repo(contract_fork, dev_root=root)
+            self.assertEqual(contract_report["scope_classification"], "active_engineering")
+            self.assertIn("RG-001", contract_report["triggered_rules"])
+
+            owned = _init_real_git_repo(root / "owned-app", "https://github.com/testowner/owned-app.git")
+            (owned / ".github" / "workflows").mkdir(parents=True)
+            (owned / ".github" / "workflows" / "ci.yml").write_text("name: CI\n", encoding="utf-8")
+            (owned / "AGENTS.md").write_text("# Engineering repo\n", encoding="utf-8")
+            owned_report = AUDITOR.inspect_single_repo(owned, dev_root=root)
+            self.assertEqual(owned_report["scope_classification"], "active_engineering")
             self.assertIn("RG-001", owned_report["triggered_rules"])
 
     def test_pr_facts_positive_and_invalid_counter_case(self) -> None:
