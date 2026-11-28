@@ -424,7 +424,7 @@
       ],
       "forbidden_regex": "\\.\\s*designTheme\\s*\\(|\\.\\s*environment\\s*\\(\\s*\\\\\\.\\s*theme\\s*,\\s*Theme\\s*\\([^)]*\\bisDark\\s*:",
       "bad_snippet": "ContentView().designTheme(theme).environment(\\.theme, Theme(isDark: true))",
-      "good_snippet": "ContentView()",
+      "good_snippet": "#Preview(\"ContentView\") {\n    ContentView()\n}",
       "cmd": "python3 -c \"import json, subprocess, sys, tempfile; from pathlib import Path; d=Path(tempfile.mkdtemp()); v=d/'Good.swift'; v.write_text('struct GoodView: View { var body: some View { Text(\\\"OK\\\") } }\\nstruct TokenTest { func check() { _ = Text(\\\"x\\\").designTheme(t) /* design-contract-allow */ } }\\n'); s=d/'design.md'; s.write_text('Desktop NavigationSplitView; mobile NavigationStack.\\nStates: empty, loading, error.\\nDeprecated Test Clauses: N/A.\\nAppearance tracks native OS appearance automatically; forbid custom in-app light/dark theme switchers.\\n'); r1=subprocess.run([sys.executable,'skills/my-designer/scripts/verify_design_cases.py','audit-code','--platform','mobile',str(v)],capture_output=True,text=True); r2=subprocess.run([sys.executable,'skills/my-designer/scripts/verify_design_cases.py','audit-spec','--strict-spec-gaps',str(s)],capture_output=True,text=True); assert r1.returncode==0 and json.loads(r1.stdout)['ok'], r1.stdout; assert r2.returncode==0 and json.loads(r2.stdout)['ok'], r2.stdout; print(r1.stdout)\"",
       "expect_exit": 0,
       "expect_json_subset": {

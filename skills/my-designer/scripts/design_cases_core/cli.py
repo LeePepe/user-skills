@@ -109,6 +109,17 @@ def command_jev_gate(args):
     return 0 if ok else 1
 
 
+def _compact_case_metadata(cases: Any) -> list[dict[str, Any]]:
+    if not isinstance(cases, list):
+        return []
+    fields = ('id', 'title', 'platforms', 'dimensions', 'containers', 'tags', 'registered_at')
+    return [
+        {key: case[key] for key in fields if key in case}
+        for case in cases
+        if isinstance(case, dict)
+    ]
+
+
 def command_inspect_json(args):
     path = Path(args.inspect_path).expanduser()
     try:
@@ -131,10 +142,18 @@ def command_inspect_json(args):
             summary.update({'findings': data.get('findings', []), 'rendered_evidence': data.get('rendered_evidence', [])})
         elif data.get('schema') == 'skill-eval-cases/v1' or 'active_cases' in data:
             kind = data.get('schema') or 'defect-cases/index'
-            summary['active_cases'] = data.get('active_cases', [])
+            summary['active_cases'] = (
+                data.get('active_cases', []) if getattr(args, 'full', False)
+                else _compact_case_metadata(data.get('active_cases', []))
+            )
+            summary['active_case_count'] = len(data.get('active_cases', [])) if isinstance(data.get('active_cases'), list) else 0
     else:
         summary = {'type': type(data).__name__, 'count': len(data) if isinstance(data, list) else 1}
-    print(json.dumps({'ok': True, 'mode': 'soft_advisory', 'artifact_kind': kind, 'summary': summary}, ensure_ascii=False))
+    result = {'ok': True, 'mode': 'soft_advisory', 'artifact_kind': kind, 'summary': summary}
+    if getattr(args, 'full', False):
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+    else:
+        print(shared.compact_json_dumps(result, max_bytes=16000))
     return 0
 
 
@@ -166,6 +185,8 @@ def build_parser(*, flag_targets: bool = False) -> argparse.ArgumentParser:
     parser.add_argument("--flow-map", dest="top_flow_map", action="store_true")
     parser.add_argument("--collision-threshold", type=float, default=2.0)
     parser.add_argument("--platform", "--surface", dest="top_platform", choices=["desktop", "macos", "mobile", "ios", "web"], default=None)
+    parser.add_argument("--full", "--verbose", dest="top_full", action="store_true", help="Emit the uncompacted payload")
+    parser.add_argument("--summary", dest="top_summary", action="store_true", help="Emit the bounded default payload")
     if flag_targets:
         parser.add_argument("top_positional_paths", nargs="*", metavar="PATH")
         parser.set_defaults(command=None)
@@ -176,6 +197,8 @@ def build_parser(*, flag_targets: bool = False) -> argparse.ArgumentParser:
     inspect = sub.add_parser("inspect-json", parents=[common], help="Read-only JSON fact collector; never certifies evidence")
     inspect.add_argument("inspect_path", nargs="*", metavar="JSON_PATH")
     inspect.add_argument("--path", "--dir", dest="inspect_path_flag", nargs="+", action="extend", default=None, metavar="JSON_PATH")
+    inspect.add_argument("--full", "--verbose", dest="full", action="store_true", help="Emit the uncompacted payload")
+    inspect.add_argument("--summary", action="store_true", help="Emit the bounded default payload")
 
     route = sub.add_parser("route", parents=[common])
     route.add_argument("--platform", choices=["desktop", "macos", "mobile", "ios", "web"], default=None)
@@ -185,6 +208,8 @@ def build_parser(*, flag_targets: bool = False) -> argparse.ArgumentParser:
     route.add_argument("--archetype", default=None, help="Alias for --persona / style archetype hint")
     route.add_argument("--surface", default=None, help="Platform alias; with --platform, may be a UI surface hint")
     route.add_argument("--path", default=None, help="Optional target source path hint")
+    route.add_argument("--full", "--verbose", dest="full", action="store_true", help="Emit the uncompacted payload")
+    route.add_argument("--summary", action="store_true", help="Emit the bounded default payload")
 
     audit = sub.add_parser(
         "audit-code",
@@ -308,6 +333,8 @@ def main(argv: list[str] | None = None) -> int:
         if len(targets) > 1:
             parser.error("inspect-json accepts exactly one JSON_PATH")
         args.inspect_path = targets[0]
+        if not hasattr(args, "full"):
+            args.full = bool(getattr(args, "top_full", False))
         return command_inspect_json(args)
     if args.command == "flow-map" or args.top_flow_map:
         return route.command_flow_map(args)
@@ -316,6 +343,7 @@ def main(argv: list[str] | None = None) -> int:
             args.dimensions = getattr(args, "top_dimensions", "")
             args.container = getattr(args, "top_container", None)
             args.persona = getattr(args, "top_persona", None)
+            args.full = bool(getattr(args, "top_full", False))
         return route.command_route(args)
 
     if args.command in {"audit-code", "audit-swift", "check-code", "audit"}:

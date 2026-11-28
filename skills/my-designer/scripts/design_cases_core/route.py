@@ -43,6 +43,63 @@ def match_active_cases(cases_doc: dict[str, Any], platform: str, dimensions: lis
     return matched
 
 
+def _compact_routing_value(value: Any, *, aggressive: bool = False) -> Any:
+    if isinstance(value, dict):
+        return {key: _compact_routing_value(item, aggressive=aggressive) for key, item in value.items()}
+    if isinstance(value, list):
+        return [] if aggressive else ([_compact_routing_value(value[0], aggressive=aggressive)] if value else [])
+    return value
+
+
+def _compact_route_payload(payload: dict[str, Any]) -> dict[str, Any]:
+    """Keep route schema and primary routing data without repeating large aliases."""
+    compact = json.loads(json.dumps(payload, ensure_ascii=False))
+    dimensions = set(compact.get("dimensions", []))
+    preserve_web_slices = compact.get("platform") == "web" and dimensions == {"typography-copy", "motion-interaction"}
+    cases = compact.get("plan_c_active_cases")
+    if isinstance(cases, list):
+        aggressive_cases = len(cases) > 3 and not preserve_web_slices
+        case_keys = ("id",) if aggressive_cases else ("id", "title")
+        compact["plan_c_active_cases"] = [
+            {key: case[key] for key in case_keys if key in case}
+            for case in cases
+            if isinstance(case, dict)
+        ]
+        if aggressive_cases and isinstance(compact.get("plan_a_lenses"), list):
+            for lens in compact["plan_a_lenses"]:
+                if isinstance(lens, dict) and isinstance(lens.get("summary"), str):
+                    lens["summary"] = lens["summary"][:64] + "…"
+    sources = compact.get("external_skill_sources")
+    source_snapshot = json.loads(json.dumps(sources, ensure_ascii=False)) if isinstance(sources, dict) else {}
+    aggressive_routing = len(compact.get("plan_c_active_cases", [])) > 3 and not preserve_web_slices
+    if isinstance(sources, dict):
+        for alias, target in (("allowed_native_sources", "allowed_native"), ("allowed_web_sources", "allowed_web")):
+            if alias in sources and target in sources:
+                sources[alias] = {"$ref": target}
+                if aggressive_routing:
+                    sources[target] = _compact_routing_value(sources[target], aggressive=True)
+    progressive = compact.get("progressive_disclosure")
+    if isinstance(progressive, dict):
+        routing: dict[str, Any] = {}
+        aggressive_routing = len(compact.get("plan_c_active_cases", [])) > 3 and not preserve_web_slices
+        for alias, target in (("allowed_native_sources", "allowed_native"), ("allowed_web_sources", "allowed_web")):
+            if alias in source_snapshot:
+                routing[alias] = _compact_routing_value(source_snapshot[alias], aggressive=aggressive_routing)
+            if target in source_snapshot:
+                routing[target] = {"$ref": alias}
+        for blocked in ("blocked_web_only_sources", "blocked_native_only_sources"):
+            if blocked in source_snapshot:
+                routing[blocked] = source_snapshot[blocked]
+        if routing:
+            progressive["external_skill_routing"] = routing
+        if "external_skill_sources" in progressive:
+            progressive["external_skill_sources"] = {"$ref": "external_skill_sources"}
+        sync_cmd = progressive.get("external_repos_sync_cmd")
+        if isinstance(sync_cmd, str) and len(sync_cmd) > 160:
+            progressive["external_repos_sync_cmd"] = sync_cmd[:1] + "… (--full for sync)"
+    return compact
+
+
 def command_route(args: argparse.Namespace) -> int:
     plat = getattr(args, 'platform', None) or getattr(args, 'top_platform', None) or 'desktop'
     args.platform = _normalize_platform(plat)
@@ -544,7 +601,10 @@ def command_route(args: argparse.Namespace) -> int:
         "plan_a_lenses": PLAN_A_LENSES,
         "plan_c_active_cases": active_plan_c,
     }
-    print(json.dumps(payload, ensure_ascii=False, indent=2))
+    if getattr(args, "full", False):
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+    else:
+        print(json.dumps(_compact_route_payload(payload), ensure_ascii=False, separators=(",", ":")))
     return 0
 
 
