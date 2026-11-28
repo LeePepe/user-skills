@@ -238,6 +238,55 @@ class AgentRetroV2Tests(unittest.TestCase):
         hzn3 = next(row for row in rows if row["metric"] == "HZN3_rework_detour_and_premature_full_verify")
         self.assertEqual(hzn3["upstream_skill"], "team-lead")
 
+    def test_hzn3_targeted_and_midflight_full_verify_cases(self):
+        def profile(events):
+            rows = AR._horizon_profile(self._long(events), [], min_turns=40)
+            return next(row for row in rows if row["metric"] == "HZN3_rework_detour_and_premature_full_verify")
+
+        case_a = [
+            {"type": "tool.execution_complete", "data": {"sessionId": "long", "toolName": "edit",
+             "arguments": {"path": "src/a.py"}}},
+            {"type": "tool.execution_complete", "data": {"sessionId": "long", "toolName": "bash",
+             "arguments": {"command": "python3 -m unittest scripts/test_agent_retro_horizon.py"}}},
+        ]
+        case_a.extend({"type": "tool.execution_complete", "data": {"sessionId": "long", "toolName": "edit",
+            "arguments": {"path": "src/a.py"}}} for _ in range(8))
+        self.assertIn("edit_churn=9", profile(case_a)["evidence"][0])
+
+        case_b = [
+            {"type": "tool.execution_complete", "data": {"sessionId": "long", "toolName": "edit",
+             "arguments": {"path": "src/a.py"}}} for _ in range(2)
+        ]
+        case_b.append({"type": "tool.execution_complete", "data": {"sessionId": "long", "toolName": "bash",
+            "arguments": {"command": "python3 -m unittest scripts/test_agent_retro_horizon.py"}}})
+        case_b.append({"type": "tool.execution_complete", "data": {"sessionId": "long", "toolName": "bash",
+            "arguments": {"command": "./scripts/verify"}, "durationMs": 1000}})
+        case_b.extend({"type": "tool.execution_complete", "data": {"sessionId": "long", "toolName": "edit",
+            "arguments": {"path": "src/b.py"}}} for _ in range(2))
+        self.assertIn("premature_full_verify=1", profile(case_b)["evidence"][0])
+
+        case_c = [
+            {"type": "tool.execution_complete", "data": {"sessionId": "long", "toolName": "edit",
+             "arguments": {"path": "src/a.py"}}} for _ in range(2)
+        ]
+        case_c.append({"type": "tool.execution_complete", "data": {"sessionId": "long", "toolName": "bash",
+            "arguments": {"command": "./scripts/verify"}, "durationMs": 1000}})
+        case_c.extend({"type": "tool.execution_complete", "data": {"sessionId": "long", "toolName": "edit",
+            "arguments": {"path": "src/b.py"}}} for _ in range(2))
+        self.assertIn("premature_full_verify=1", profile(case_c)["evidence"][0])
+
+        chained = [
+            {"type": "tool.execution_complete", "data": {"sessionId": "long", "toolName": "edit",
+             "arguments": {"path": "src/a.py"}}} for _ in range(2)
+        ]
+        chained.append({"type": "tool.execution_complete", "data": {"sessionId": "long", "toolName": "bash",
+            "arguments": {"command": "python3 -m unittest scripts/test_agent_retro_horizon.py && ./scripts/verify"}, "durationMs": 1000}})
+        chained.extend({"type": "tool.execution_complete", "data": {"sessionId": "long", "toolName": "edit",
+            "arguments": {"path": "src/b.py"}}} for _ in range(2))
+        chained_hzn3 = profile(chained)
+        self.assertIn("targeted_verifies=0", chained_hzn3["evidence"][0])
+        self.assertIn("premature_full_verify=1", chained_hzn3["evidence"][0])
+
     def test_hzn3_handoff_artifacts_do_not_count_as_code_churn(self):
         paths = [
             "handoff/agent-retro-team-lead/ledger.md",
@@ -258,6 +307,8 @@ class AgentRetroV2Tests(unittest.TestCase):
                 "arguments": {"path": "skills/agent-retro/scripts/agent_retro_core/horizon.py"}}})
             events.append({"type": "tool.execution_complete", "data": {"sessionId": "long", "toolName": "bash",
                 "arguments": {"command": "python3 -m unittest scripts/test_agent_retro_horizon.py"}, "durationMs": 3000}})
+        events.append({"type": "tool.execution_complete", "data": {"sessionId": "long", "toolName": "bash",
+            "arguments": {"command": "./scripts/verify"}, "durationMs": 20000}})
         rows = AR._horizon_profile(self._long(events), [], min_turns=40)
         self.assertNotIn("HZN3_rework_detour_and_premature_full_verify", {row["metric"] for row in rows})
 

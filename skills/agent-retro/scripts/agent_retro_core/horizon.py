@@ -308,6 +308,8 @@ def _horizon_profile(events: list[dict[str, Any]], handoffs: list[dict[str, Any]
         targeted_indexes: list[int] = []
         full_verify_events: list[dict[str, Any]] = []
         heavy_full_count = 0
+        unverified_streak: Counter[str] = Counter()
+        max_unverified_churn = 0
         for index, event in enumerate(tools):
             name = _tool_name(event)
             if name in _HZN3_MUTATION_TOOLS:
@@ -317,9 +319,9 @@ def _horizon_profile(events: list[dict[str, Any]], handoffs: list[dict[str, Any]
                     mutation_indexes.append(index)
                     for path in code_paths:
                         path_counts[path] += 1
+                        unverified_streak[path] += 1
+                        max_unverified_churn = max(max_unverified_churn, unverified_streak[path])
             command = _command(event)
-            if _hzn3_is_targeted_verify(command):
-                targeted_indexes.append(index)
             if _hzn3_is_full_verify(command):
                 raw_duration = _field(event, "durationMs", "duration_ms", "elapsedMs")
                 try:
@@ -330,6 +332,9 @@ def _horizon_profile(events: list[dict[str, Any]], handoffs: list[dict[str, Any]
                 if heavy:
                     heavy_full_count += 1
                 full_verify_events.append({"index": index, "heavy": heavy})
+            elif _hzn3_is_targeted_verify(command):
+                targeted_indexes.append(index)
+                unverified_streak.clear()
         churn = max(path_counts.values(), default=0)
         targeted_verifies = len(targeted_indexes)
         first_targeted_index = min(targeted_indexes) if targeted_indexes else None
@@ -337,12 +342,11 @@ def _horizon_profile(events: list[dict[str, Any]], handoffs: list[dict[str, Any]
         premature_full_verify = 0
         for item in full_verify_events:
             index = int(item["index"])
-            next_targeted = min((value for value in targeted_indexes if value > index), default=None)
             before_any_targeted = first_targeted_index is None or index < first_targeted_index
-            edits_following = any(mut > index and (next_targeted is None or mut < next_targeted) for mut in mutation_indexes)
+            any_edits_after = any(mut > index for mut in mutation_indexes)
             heavy = bool(item["heavy"])
-            heavy_bad = heavy and (heavy_full_count >= 3 or (before_any_targeted and edits_following))
-            mid_flight = edits_following or full_verify_total >= 3
+            heavy_bad = heavy and (heavy_full_count >= 3 or any_edits_after)
+            mid_flight = any_edits_after or full_verify_total >= 3 or (before_any_targeted and full_verify_total >= 2)
             if heavy_bad or mid_flight:
                 premature_full_verify += 1
         progressive_targeted = (
@@ -350,11 +354,13 @@ def _horizon_profile(events: list[dict[str, Any]], handoffs: list[dict[str, Any]
             and targeted_verifies >= 1
             and churn > 0
             and churn < 8
+            and max_unverified_churn < 4
         )
         actionable = (
-            premature_full_verify >= 2
+            premature_full_verify >= 1
             or (churn >= 4 and targeted_verifies == 0)
-            or (churn >= 8 and targeted_verifies == 0)
+            or max_unverified_churn >= 4
+            or churn >= 8
             or heavy_full_count >= 3
         )
         if actionable and not progressive_targeted:
