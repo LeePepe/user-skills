@@ -41,7 +41,6 @@ if str(_SCRIPT_DIR) not in sys.path:
 from pr_facts import REFERENCE_DOC as PR_FACTS_REFERENCE, build_pr_facts_report
 from gate_scope import is_self_provider_verify as _is_self_provider_verify
 from gate_scope import repo_scope as _repo_scope
-
 DEFAULT_DEV_ROOT = Path.home() / "Development"
 REFERENCE_DOC = "skills/repo-kit/references/repo-bound-skills-and-gates.md"
 CACHE_DIR = Path(tempfile.gettempdir()) / "repo-kit-gate-audit-cache"
@@ -534,6 +533,7 @@ def inspect_single_repo(
         repo_dir,
         has_ci_yml=has_ci_yml,
         tracked_prepush_candidates=tracked_prepush_candidates,
+        dev_root=dev_root,
     )
 
     findings: list[dict[str, Any]] = []

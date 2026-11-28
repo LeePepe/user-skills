@@ -2,6 +2,8 @@
 
 > 本文件是 `repo-kit` 的按需 L1 参考：提供 `repo_gate_auditor.py` 六类跨仓门禁漂移与四维提速对照表、`tech-context.md` 与 Repo-Bound Skills 边界模板、UI 层 `design_contract.py` 门禁挂载、Ring 6 `release_sync.py` 发布读回，以及 self-hosted runner 注册 SOP。
 
+`RG-001` 只作用于 `active_engineering` 仓库；第三方上游克隆/未修改 fork 使用 `exempt_third_party_upstream`，无合同仓库使用 `exempt_non_contract`。
+
 ## 1. `repo_gate_auditor.py` 六类跨仓门禁漂移与四维提速
 
 ```bash
