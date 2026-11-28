@@ -11,6 +11,67 @@ _SHELL_META_RE = re.compile(r'(\|\||&&|[|;<>`]|[$]\()')
 _DESTRUCTIVE_REPRO_RE = re.compile(
     r'(?:^|[\s;|&])(?:rm\s+-rf\b|git\s+reset\s+--hard\b|git\s+clean\s+-fd|git\s+push\b|mkfs\b|dd\s+if=)'
 )
+_VALID_JSON_ESCAPE_CHARS = frozenset({'"', '\\', '/', 'b', 'f', 'n', 'r', 't', 'u'})
+
+
+def _repair_invalid_json_escapes(raw_text: str) -> str:
+    """Repair shell-escaped invalid JSON escape sequences inside JSON strings."""
+    if '\\' not in raw_text:
+        return raw_text
+    buf: list[str] = []
+    in_string = False
+    repaired = False
+    i = 0
+    while i < len(raw_text):
+        ch = raw_text[i]
+        if not in_string:
+            buf.append(ch)
+            if ch == '"':
+                in_string = True
+            i += 1
+            continue
+        if ch == '\\':
+            if i + 1 >= len(raw_text):
+                buf.append('\\\\')
+                repaired = True
+                i += 1
+                continue
+            nxt = raw_text[i + 1]
+            if nxt in _VALID_JSON_ESCAPE_CHARS:
+                buf.append('\\')
+                buf.append(nxt)
+                i += 2
+                if nxt == 'u':
+                    hex_slice = raw_text[i : i + 4]
+                    if len(hex_slice) == 4 and all((c in '0123456789abcdefABCDEF' for c in hex_slice)):
+                        buf.append(hex_slice)
+                        i += 4
+                continue
+            buf.append('\\\\')
+            buf.append(nxt)
+            repaired = True
+            i += 2
+            continue
+        buf.append(ch)
+        if ch == '"':
+            in_string = False
+        i += 1
+    return ''.join(buf) if repaired else raw_text
+
+
+def _loads_findings_json_text(raw_text: str) -> Any:
+    try:
+        return json.loads(raw_text)
+    except json.JSONDecodeError as exc:
+        if 'Invalid \\escape' not in exc.msg:
+            raise ValueError(f'invalid JSON in --findings-json: {exc.msg}') from exc
+        repaired = _repair_invalid_json_escapes(raw_text)
+        if repaired == raw_text:
+            raise ValueError(f'invalid JSON in --findings-json: {exc.msg}') from exc
+        try:
+            return json.loads(repaired)
+        except json.JSONDecodeError as repaired_exc:
+            raise ValueError(f'invalid JSON in --findings-json: {repaired_exc.msg}') from repaired_exc
 
 
 def _load_findings_payload(findings_input: Any) -> list[dict[str, Any]]:
@@ -20,6 +81,16 @@ def _load_findings_payload(findings_input: Any) -> list[dict[str, Any]]:
             raise ValueError('empty --findings-json input')
         if raw_arg == '-':
             raw_text = sys.stdin.read()
+        elif raw_arg.startswith('@'):
+            file_part = raw_arg[1:].strip()
+            if not file_part:
+                raise ValueError('findings @file path is empty')
+            candidate = Path(file_part).expanduser()
+            if not candidate.exists():
+                raise ValueError(f'findings file not found: {candidate}')
+            if not candidate.is_file():
+                raise ValueError(f'findings path is not a regular file: {candidate}')
+            raw_text = candidate.read_text(encoding='utf-8')
         else:
             candidate = Path(raw_arg).expanduser()
             if not raw_arg.startswith(('{', '[')) and candidate.exists():
@@ -30,10 +101,7 @@ def _load_findings_payload(findings_input: Any) -> list[dict[str, Any]]:
                 raise ValueError(f'findings file not found: {candidate}')
             else:
                 raw_text = raw_arg
-        try:
-            parsed = json.loads(raw_text)
-        except json.JSONDecodeError as exc:
-            raise ValueError(f'invalid JSON in --findings-json: {exc.msg}') from exc
+        parsed = _loads_findings_json_text(raw_text)
     else:
         parsed = findings_input
 

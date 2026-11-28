@@ -3,11 +3,165 @@ from .common import *
 
 """Cli implementation for the skill-retro engine."""
 
+_CLI_MAX_OUTPUT_BYTES = 16_000
+_COMPACT_SENTINEL = "__COMPACT_OUTPUT__"
+_COMPACT_PROFILES: tuple[dict[str, int], ...] = (
+    {"max_depth": 6, "list_default": 10, "list_priority": 14, "dict_default": 8, "string_max": 1400},
+    {"max_depth": 5, "list_default": 7, "list_priority": 10, "dict_default": 6, "string_max": 1000},
+    {"max_depth": 4, "list_default": 5, "list_priority": 7, "dict_default": 5, "string_max": 700},
+    {"max_depth": 3, "list_default": 3, "list_priority": 5, "dict_default": 4, "string_max": 420},
+    {"max_depth": 2, "list_default": 2, "list_priority": 3, "dict_default": 3, "string_max": 240},
+)
+_PRIORITY_LIST_KEYWORDS = (
+    "picked",
+    "selected",
+    "actionable",
+    "proposal",
+    "count",
+    "summary",
+    "skill",
+    "relay",
+    "brief",
+    "receipt",
+    "finding",
+    "roadblock",
+    "latency",
+    "trigger",
+)
+_FULL_LIST_KEYS = frozenset(
+    {
+        "aspects",
+        "picked_aspects",
+        "role_slots_reused",
+        "selected_skills",
+        "m1_outcomes_allowed",
+        "owned_paths",
+    }
+)
+_FALLBACK_PRIORITY_KEYS = frozenset(
+    {
+        "ok",
+        "schema",
+        "status",
+        "status_message",
+        "counts",
+        "picked_skill",
+        "picked_mode",
+        "picked_aspects",
+        "selected_skills",
+        "skill_filter",
+        "entry_mode",
+        "summary",
+        "m1_tls_to_spawn",
+        "writers_spawned",
+        "cross_skill_relays",
+    }
+)
+
+
 class _SelfDisclosingArgumentParser(SelfDisclosingArgumentParser):
 
     def error(self, message: str) -> None:
         sys.stderr.write(f'[skill-retro] CLI error: {message}\n  Fix: run `python3 skills/skill-retro/scripts/skill_retro.py {{probe,triage,diagnose,verify-findings,emit-briefs,emit-relay,record-m1-receipt,rollup,roi}} --help`\n  Reference: skills/skill-retro/references/progressive-evolution-playbook.md\n')
         raise SystemExit(2)
+
+
+def _is_priority_key(path: tuple[str, ...]) -> bool:
+    if not path:
+        return False
+    key = str(path[-1]).strip().lower()
+    return any((needle in key for needle in _PRIORITY_LIST_KEYWORDS))
+
+
+def _truncate_utf8_string(value: str, max_chars: int) -> str:
+    if max_chars <= 0 or len(value) <= max_chars:
+        return value
+    if max_chars <= 1:
+        return value[:max_chars]
+    return value[: max_chars - 1] + "…"
+
+
+def _compact_value(value: Any, *, depth: int, path: tuple[str, ...], profile: Mapping[str, int]) -> Any:
+    if isinstance(value, Mapping):
+        return {
+            str(key): _compact_value(child, depth=depth + 1, path=(*path, str(key)), profile=profile)
+            for key, child in dict(value).items()
+        }
+    if isinstance(value, list):
+        key = str(path[-1]).strip().lower() if path else ""
+        if key in _FULL_LIST_KEYS:
+            limit = max(int(profile["list_priority"]), 12)
+        else:
+            limit = int(profile["list_priority"] if _is_priority_key(path) else profile["list_default"])
+        if depth >= int(profile["max_depth"]) and key not in _FULL_LIST_KEYS:
+            limit = min(limit, 2)
+        compact_list = [
+            _compact_value(item, depth=depth + 1, path=path, profile=profile)
+            for item in value[:limit]
+        ]
+        if len(value) > limit:
+            compact_list.append({"_truncated_items": len(value) - limit})
+        return compact_list
+    if isinstance(value, str):
+        return _truncate_utf8_string(value, int(profile["string_max"]))
+    return value
+
+
+def _fallback_compact_payload(payload: Any) -> Any:
+    if not isinstance(payload, Mapping):
+        return {"summary": True, "truncated": True, "value_type": type(payload).__name__}
+    out: dict[str, Any] = {}
+    for key, value in payload.items():
+        skey = str(key)
+        if isinstance(value, (str, bytes)):
+            out[skey] = _truncate_utf8_string(str(value), 120)
+        elif isinstance(value, (int, float, bool)) or value is None:
+            out[skey] = value
+        elif skey in _FALLBACK_PRIORITY_KEYS:
+            out[skey] = _compact_value(value, depth=1, path=(skey,), profile=_COMPACT_PROFILES[-1])
+        else:
+            out[skey] = {"_truncated": True, "_type": type(value).__name__}
+    out["summary"] = True
+    out["truncated"] = True
+    return out
+
+
+def _render_json_payload(payload: Any, *, summary: bool, force_full: bool, max_bytes: int=_CLI_MAX_OUTPUT_BYTES) -> str:
+    pretty = json.dumps(payload, ensure_ascii=False, indent=2)
+    if force_full:
+        return pretty
+    if not summary and len(pretty.encode("utf-8")) <= max_bytes:
+        return pretty
+    for profile in _COMPACT_PROFILES:
+        compact_payload = _compact_value(payload, depth=0, path=(), profile=profile)
+        compact_text = json.dumps(compact_payload, ensure_ascii=False, separators=(",", ":"))
+        if len(compact_text.encode("utf-8")) <= max_bytes:
+            return compact_text
+    fallback = _fallback_compact_payload(payload)
+    fallback_text = json.dumps(fallback, ensure_ascii=False, separators=(",", ":"))
+    if len(fallback_text.encode("utf-8")) <= max_bytes:
+        return fallback_text
+    # Keep top-level keys, but force tiny placeholder values if needed.
+    if isinstance(fallback, dict):
+        tiny = {
+            str(key): (
+                fallback[key]
+                if isinstance(fallback.get(key), (int, float, bool)) or fallback.get(key) is None
+                else {"_truncated": True}
+            )
+            for key in fallback
+        }
+        tiny["summary"] = True
+        tiny["truncated"] = True
+        tiny_text = json.dumps(tiny, ensure_ascii=False, separators=(",", ":"))
+        if len(tiny_text.encode("utf-8")) <= max_bytes:
+            return tiny_text
+    return json.dumps({"summary": True, "truncated": True, "schema": str(getattr(payload, "get", lambda *_: "unknown")("schema") if isinstance(payload, Mapping) else "unknown")}, ensure_ascii=False, separators=(",", ":"))
+
+
+def _emit_json(payload: Any, *, summary: bool=False, force_full: bool=False) -> None:
+    print(_render_json_payload(payload, summary=summary, force_full=force_full))
+
 
 def _add_common_source_args(p: argparse.ArgumentParser) -> None:
     p.add_argument('--skill', '--target-skill', dest='skill', default=None, help='Target skill name (or single-skill direct mode).')
@@ -25,8 +179,10 @@ def _add_common_source_args(p: argparse.ArgumentParser) -> None:
     p.add_argument('--days', type=int, default=30)
     p.add_argument('--limit-sessions', type=int, default=DEFAULT_MAX_COPILOT_SESSIONS_SCAN, help='Bound recent Copilot session scanning (default 60).')
     p.add_argument('--deep-all', action='store_true', default=False, help='Opt into an unbounded historical session scan.')
-    p.add_argument('--summary', action='store_true', default=False, help='Bound output arrays for compact ACI consumption.')
+    p.add_argument('--summary', '--compact', action='store_true', default=False, help='Bound output arrays for compact ACI consumption.')
+    p.add_argument('--full', '--no-truncate', '--verbose', dest='full_output', action='store_true', default=False, help='Disable bounded output and print full payload.')
     p.add_argument('--json', action='store_true', default=True)
+
 
 def main(argv: list[str] | None=None) -> int:
     args_list = list(sys.argv[1:] if argv is None else argv)
@@ -47,31 +203,37 @@ def main(argv: list[str] | None=None) -> int:
         raise SystemExit(2)
     if cmd == 'verify-findings':
         p = _SelfDisclosingArgumentParser(prog='skill_retro.py verify-findings')
-        p.add_argument('--findings-json', '--input', '--file', dest='findings_json', required=True, help='Inline JSON string, "-" for stdin, or path to JSON file of blind-review findings.')
-        p.add_argument('--cwd', '--worktree', '--repo', dest='cwd', type=Path, default=None, help='Working directory for executing repro_cmd (default: cwd).')
+        g = p.add_mutually_exclusive_group(required=True)
+        g.add_argument('--findings-json', '--input', dest='findings_json', help='Inline JSON string, "-" for stdin, @file, or existing JSON file path of blind-review findings.')
+        g.add_argument('--findings-file', type=Path, default=None, help='Path to findings JSON file.')
+        p.add_argument('--cwd', '--worktree', '--repo', '--dir', '--root', '--target-dir', '--handoff-dir', '--handoff-root', dest='cwd', type=Path, default=None, help='Working directory for executing repro_cmd (default: cwd).')
         p.add_argument('--timeout', dest='timeout_sec', type=float, default=VERIFY_FINDINGS_MAX_TIMEOUT_SEC, help='Per-finding repro timeout in seconds (clamped <= 10s).')
         p.add_argument('--strict', action='store_true', default=False, help='Exit 1 if any Class A auto-fix or Class C owner-tradeoff finding is confirmed.')
-        p.add_argument('--summary', action='store_true', default=False, help='Bound output arrays for compact ACI consumption.')
+        p.add_argument('--summary', '--compact', action='store_true', default=False, help='Bound output arrays for compact ACI consumption.')
+        p.add_argument('--full', '--no-truncate', '--verbose', dest='full_output', action='store_true', default=False, help='Disable bounded output and print full payload.')
         p.add_argument('--json', action='store_true', default=True)
         ns = p.parse_args(rest)
+        findings_input: Any = ns.findings_json if ns.findings_json is not None else str(ns.findings_file)
         try:
-            out = verify_blind_review_findings(ns.findings_json, cwd=ns.cwd, timeout_sec=ns.timeout_sec, summary=ns.summary)
+            out = verify_blind_review_findings(findings_input, cwd=ns.cwd, timeout_sec=ns.timeout_sec, summary=ns.summary)
         except (OSError, ValueError) as exc:
             sys.stderr.write(f'[skill-retro] verify-findings error: {exc}\n  Fix: pass valid JSON array or {{"findings": [...]}} with id, title, category (contract_breach|architecture_smell|tradeoff), and repro_cmd.\n  Reference: skills/skill-retro/references/progressive-evolution-playbook.md\n')
             raise SystemExit(2) from exc
-        print(json.dumps(out, ensure_ascii=False, indent=2))
+        _emit_json(out, summary=ns.summary, force_full=ns.full_output)
         return 1 if ns.strict and (out['confirmed_auto_fix'] or out['owner_tradeoffs']) else 0
     if cmd == 'uptake-check':
         p = _SelfDisclosingArgumentParser(prog='skill_retro.py uptake-check')
         p.add_argument('--skill', '--skills', '--target-skill', dest='skill', default=None, help='Comma-separated expected skill(s) to evaluate.')
         p.add_argument('--triggered-skills', default=None, help='Comma-separated triggered skills observed in trace (defaults to expected skills).')
-        p.add_argument('--target-dir', '--worktree', dest='target_dir', type=Path, default=None, help='Target workspace/directory to inspect.')
+        p.add_argument('--target-dir', '--worktree', '--dir', '--cwd', '--repo', '--root', '--handoff-dir', '--handoff-root', '--emit-briefs', dest='target_dir', type=Path, default=None, help='Target workspace/directory to inspect.')
         p.add_argument('--scenario', default='skills_available_unmentioned', choices=sorted(VALID_SKILL_SCENARIOS), help='3-condition scenario: skills_unavailable | skills_available_unmentioned | skills_available_mentioned.')
         p.add_argument('--uptake-map', dest='uptake_map_path', type=Path, default=None, help='Custom uptake_map.json path.')
         p.add_argument('--baseline-pct', type=float, default=None, help='Baseline (skills_unavailable) evaluator score percentage.')
         p.add_argument('--skill-pct', type=float, default=None, help='Skill-enabled evaluator score percentage.')
         p.add_argument('--build-success', action='store_true', default=None)
         p.add_argument('--strict', action='store_true', default=False, help='Exit 1 if any hard uptake check fails.')
+        p.add_argument('--summary', '--compact', action='store_true', default=False, help='Bound output arrays for compact ACI consumption.')
+        p.add_argument('--full', '--no-truncate', '--verbose', dest='full_output', action='store_true', default=False, help='Disable bounded output and print full payload.')
         p.add_argument('--json', action='store_true', default=True)
         ns = p.parse_args(rest)
         out = evaluate_skill_uptake(skills=ns.skill, triggered_skills=ns.triggered_skills, target_dir=ns.target_dir, scenario=ns.scenario, uptake_map_path=ns.uptake_map_path, baseline_evaluator_pct=ns.baseline_pct, skill_evaluator_pct=ns.skill_pct, build_success=ns.build_success)
@@ -79,7 +241,7 @@ def main(argv: list[str] | None=None) -> int:
             drawers = sorted({str(c.get('remediation_drawer')) for c in out.get('static_checks') or [] if c.get('status') == UPTAKE_STATUS_FAILED and c.get('remediation_drawer')})
             if drawers:
                 sys.stderr.write(f"[skill-retro] Hard uptake check failure(s) detected. Read {', '.join(drawers[:3])} for remediation rules.\n")
-        print(json.dumps(out, ensure_ascii=False, indent=2))
+        _emit_json(out, summary=ns.summary, force_full=ns.full_output)
         return 1 if ns.strict and (not out['ok']) else 0
     if cmd == 'probe':
         p = _SelfDisclosingArgumentParser(prog='skill_retro.py probe')
@@ -89,7 +251,7 @@ def main(argv: list[str] | None=None) -> int:
         p.add_argument('--deep', dest='fast', action='store_false', help='Force full session/DB scan during probe.')
         ns = p.parse_args(rest)
         out = probe_skills(skill=ns.skill, aspect=ns.aspect, fast=ns.fast, summary=ns.summary, warehouse_db=ns.warehouse_db, copilot_db=ns.copilot_db, copilot_sessions_dir=ns.copilot_sessions_dir, usage_jsonl=ns.usage_jsonl, trace_export_path=ns.trace_export, handoff_root=ns.handoff_root, skills_root=ns.skills_root, dev_root=ns.dev_root, telemetry_shards_dir=ns.telemetry_shards_dir, days=ns.days)
-        print(json.dumps(out, ensure_ascii=False, indent=2))
+        _emit_json(out, summary=ns.summary, force_full=ns.full_output)
         return 0
     if cmd == 'triage':
         p = _SelfDisclosingArgumentParser(prog='skill_retro.py triage')
@@ -107,7 +269,7 @@ def main(argv: list[str] | None=None) -> int:
         ns = p.parse_args(rest)
         relays_list = [{'from_skill': ns.skill or '', 'to_skill': ns.relay_to, 'requirement': ns.relay_requirement}] if ns.relay_to else None
         out = triage_skills(skill=ns.skill, aspect=ns.aspect, pick_one=ns.pick_one, pick_top=ns.pick_top, use_jev=ns.use_jev, mock_jev_json=ns.mock_jev_json, emit_briefs_dir=ns.emit_briefs, coupled_with=ns.coupled_with, relays=relays_list, summary=ns.summary, warehouse_db=ns.warehouse_db, copilot_db=ns.copilot_db, copilot_sessions_dir=ns.copilot_sessions_dir, usage_jsonl=ns.usage_jsonl, trace_export_path=ns.trace_export, handoff_root=ns.handoff_root, skills_root=ns.skills_root, dev_root=ns.dev_root, telemetry_shards_dir=ns.telemetry_shards_dir, days=ns.days)
-        print(json.dumps(out, ensure_ascii=False, indent=2))
+        _emit_json(out, summary=ns.summary, force_full=ns.full_output)
         return 0
     if cmd == 'emit-relay':
         p = _SelfDisclosingArgumentParser(prog='skill_retro.py emit-relay')
@@ -116,7 +278,9 @@ def main(argv: list[str] | None=None) -> int:
         p.add_argument('--requirement', required=True, help='Concrete contract/CLI change required in Guest skill.')
         p.add_argument('--evidence-summary', default='', help='Optional observed failure/telemetry summary.')
         p.add_argument('--wave', type=int, default=2, help='Target wave number (default 2).')
-        p.add_argument('--emit-briefs', '--handoff-dir', dest='emit_briefs', type=Path, required=True)
+        p.add_argument('--emit-briefs', '--handoff-dir', '--handoff-root', '--dir', '--root', '--target-dir', '--cwd', '--repo', dest='emit_briefs', type=Path, required=True)
+        p.add_argument('--summary', '--compact', action='store_true', default=False, help='Bound output arrays for compact ACI consumption.')
+        p.add_argument('--full', '--no-truncate', '--verbose', dest='full_output', action='store_true', default=False, help='Disable bounded output and print full payload.')
         p.add_argument('--json', action='store_true', default=True)
         ns = p.parse_args(rest)
         try:
@@ -124,14 +288,16 @@ def main(argv: list[str] | None=None) -> int:
         except ValueError as exc:
             sys.stderr.write(f'[skill-retro] Relay error: {exc}\n  Fix: pass distinct `--from <host>` and `--to <guest>` skill names.\n  Reference: skills/skill-retro/references/progressive-evolution-playbook.md\n')
             raise SystemExit(2) from exc
-        print(json.dumps(out, ensure_ascii=False, indent=2))
+        _emit_json(out, summary=ns.summary, force_full=ns.full_output)
         return 0
     if cmd == 'record-m1-receipt':
         p = _SelfDisclosingArgumentParser(prog='skill_retro.py record-m1-receipt')
         p.add_argument('--skill', '--target-skill', dest='skill', required=True, help='Skill investigated by this independent M1 TL.')
         p.add_argument('--status', required=True, choices=('FIXED_AND_MERGED', 'HEALTHY_NO_ISSUES', 'CROSS_SKILL_RELAY'), help='Final M1 TL deep-reasoning outcome.')
-        p.add_argument('--handoff-root', '--emit-briefs', '--handoff-dir', dest='handoff_root', type=Path, default=DEFAULT_HANDOFF_ROOT)
-        p.add_argument('--summary', default='', help='Concise M1 TL finding / fix summary.')
+        p.add_argument('--handoff-root', '--emit-briefs', '--handoff-dir', '--dir', '--root', '--target-dir', '--cwd', '--repo', dest='handoff_root', type=Path, default=DEFAULT_HANDOFF_ROOT)
+        p.add_argument('--summary', dest='summary_arg', nargs='?', const=_COMPACT_SENTINEL, default=None, help='Concise M1 TL finding / fix summary. Use `--summary` (no value) for compact output alias.')
+        p.add_argument('--compact', dest='compact_output', action='store_true', default=False, help='Bound output arrays for compact ACI consumption.')
+        p.add_argument('--full', '--no-truncate', '--verbose', dest='full_output', action='store_true', default=False, help='Disable bounded output and print full payload.')
         p.add_argument('--pr-url', default=None)
         p.add_argument('--pr-number', type=int, default=None)
         p.add_argument('--commit-sha', default=None)
@@ -143,25 +309,33 @@ def main(argv: list[str] | None=None) -> int:
         p.add_argument('--aspects', '--aspect', dest='aspects', default=None)
         p.add_argument('--json', action='store_true', default=True)
         ns = p.parse_args(rest)
-        out = record_m1_retro_receipt(skill=ns.skill, status=ns.status, handoff_root=ns.handoff_root, summary=ns.summary, pr_url=ns.pr_url, pr_number=ns.pr_number, commit_sha=ns.commit_sha, writers_spawned=ns.writers_spawned, reviewers_spawned=ns.reviewers_spawned, relay_to=ns.relay_to, relay_requirement=ns.relay_requirement, mode=ns.mode, aspects=ns.aspects)
-        print(json.dumps(out, ensure_ascii=False, indent=2))
+        compact_output = bool(ns.compact_output)
+        receipt_summary = ''
+        if ns.summary_arg == _COMPACT_SENTINEL:
+            compact_output = True
+        elif ns.summary_arg is not None:
+            receipt_summary = ns.summary_arg
+        out = record_m1_retro_receipt(skill=ns.skill, status=ns.status, handoff_root=ns.handoff_root, summary=receipt_summary, pr_url=ns.pr_url, pr_number=ns.pr_number, commit_sha=ns.commit_sha, writers_spawned=ns.writers_spawned, reviewers_spawned=ns.reviewers_spawned, relay_to=ns.relay_to, relay_requirement=ns.relay_requirement, mode=ns.mode, aspects=ns.aspects)
+        _emit_json(out, summary=compact_output, force_full=ns.full_output)
         return 0
     if cmd == 'rollup':
         p = _SelfDisclosingArgumentParser(prog='skill_retro.py rollup')
-        p.add_argument('--handoff-root', '--emit-briefs', '--handoff-dir', dest='handoff_root', type=Path, default=DEFAULT_HANDOFF_ROOT)
+        p.add_argument('--handoff-root', '--emit-briefs', '--handoff-dir', '--dir', '--root', '--target-dir', '--cwd', '--repo', dest='handoff_root', type=Path, default=DEFAULT_HANDOFF_ROOT)
         p.add_argument('--skills', '--skill', dest='skills', default=None, help='Optional comma-separated skill list to roll up.')
         p.add_argument('--date', dest='target_date', default=None, help='Target date YYYY-MM-DD (default CST today).')
         p.add_argument('--repo-root', type=Path, default=None, help='Optional git repository root to verify claimed commit SHAs.')
         p.add_argument('--verify-grounding', action='store_true', default=False, help='Verify claimed FIXED_AND_MERGED SHAs against git history.')
         p.add_argument('--output', type=Path, default=None, help='Optional output JSON path.')
         p.add_argument('--markdown-output', type=Path, default=None, help='Optional markdown summary output path.')
+        p.add_argument('--summary', '--compact', action='store_true', default=False, help='Bound output arrays for compact ACI consumption.')
+        p.add_argument('--full', '--no-truncate', '--verbose', dest='full_output', action='store_true', default=False, help='Disable bounded output and print full payload.')
         p.add_argument('--json', action='store_true', default=True)
         ns = p.parse_args(rest)
         out = rollup_m1_retro_receipts(handoff_root=ns.handoff_root, skills=ns.skills, target_date=ns.target_date, output_path=ns.output, repo_root=ns.repo_root, verify_grounding=ns.verify_grounding)
         if ns.markdown_output is not None:
             ns.markdown_output.parent.mkdir(parents=True, exist_ok=True)
             ns.markdown_output.write_text(str(out.get('markdown_summary') or ''), encoding='utf-8')
-        print(json.dumps(out, ensure_ascii=False, indent=2))
+        _emit_json(out, summary=ns.summary, force_full=ns.full_output)
         return 0
     if cmd in {'roi', 'skill-roi'}:
         p = _SelfDisclosingArgumentParser(prog=f'skill_retro.py {cmd}')
@@ -177,11 +351,14 @@ def main(argv: list[str] | None=None) -> int:
         if ns.auto_propose:
             queued = _queue_recommendations(report.get('low_roi_proposals', []), ns.proposals_path)
             report.update(auto_proposed=queued, proposals_written=len(queued), proposals_skipped=len(report.get('low_roi_proposals', [])) - len(queued))
-        print(json.dumps(report, ensure_ascii=False, indent=2))
+        _emit_json(report, summary=ns.summary, force_full=ns.full_output)
         return 0
     p = _SelfDisclosingArgumentParser(prog=f'skill_retro.py {cmd}')
     _add_common_source_args(p)
-    p.add_argument('--emit-briefs', '--handoff-dir', dest='emit_briefs', type=Path, default=None)
+    emit_aliases = ['--emit-briefs', '--handoff-dir']
+    if cmd == 'emit-briefs':
+        emit_aliases.extend(['--dir', '--root', '--target-dir', '--cwd', '--repo'])
+    p.add_argument(*emit_aliases, dest='emit_briefs', type=Path, default=None)
     p.add_argument('--mode', choices=('full', 'partial', 'auto'), default='full')
     p.add_argument('--aspects', '--aspect', dest='aspects', default=None, help='Comma-separated aspects (l0,l1,l2,l3,creative,eval).')
     p.add_argument('--pick-one', action='store_true', default=False, help='Auto-pick top 1 actionable skill via Stage 1+2 if --skill is omitted.')
@@ -229,7 +406,7 @@ def main(argv: list[str] | None=None) -> int:
             base_report['emitted_briefs'] = {'briefs_dir': str(ns.emit_briefs / 'briefs' if ns.emit_briefs.name != 'briefs' else ns.emit_briefs), 'handoff_root': str(ns.emit_briefs.parent if ns.emit_briefs.name == 'briefs' else ns.emit_briefs), 'status': 'ACTIONABLE' if combined_briefs else 'HEALTHY_NO_ISSUES', 'status_message': f'Emitted {len(combined_briefs)} per-skill M1 Goal spec(s) & brief(s)' if combined_briefs else 'healthy / 0 issues found (no changes needed)', 'm1_tls_to_spawn': len(combined_briefs), 'writers_spawned': len(combined_briefs), 'mode': eff_mode, 'role_slots_reused': ['M1-TL', 'writer', 'reviewer'] if combined_briefs else [], 'new_agent_roles_created': 0, 'count': len(combined_briefs), 'briefs': combined_briefs, 'm1_goal_specs': combined_specs, 'm2_dispatch_plan': m2_plan, 'cross_skill_relays': combined_relays, 'wave_plan': {'wave_1_disjoint_hosts': wave1_hosts, 'wave_2_cross_skill_relays': wave2_relays}}
             base_report['m2_dispatch_plan'] = m2_plan
             base_report['stage2_triage'] = {'picked_skill': triage_meta.get('picked_skill'), 'picked_mode': triage_meta.get('picked_mode'), 'picked_aspects': triage_meta.get('picked_aspects'), 'selected_skills': triage_meta.get('selected_skills'), 'excluded_by_active_lease': triage_meta.get('excluded_by_active_lease'), 'm2_dispatch_plan': m2_plan}
-            print(json.dumps(base_report, ensure_ascii=False, indent=2))
+            _emit_json(base_report, summary=ns.summary, force_full=ns.full_output)
             return 0
         target_skill = triage_meta.get('picked_skill')
         if ns.mode == 'auto' and triage_meta.get('picked_mode') in {'partial', 'full'}:
@@ -240,5 +417,5 @@ def main(argv: list[str] | None=None) -> int:
     report = compute_skill_retro(warehouse_db=ns.warehouse_db, copilot_db=ns.copilot_db, copilot_sessions_dir=ns.copilot_sessions_dir, usage_jsonl=ns.usage_jsonl, trace_export_path=ns.trace_export, handoff_root=ns.handoff_root, skills_root=ns.skills_root, dev_root=ns.dev_root, telemetry_shards_dir=ns.telemetry_shards_dir, skill=target_skill, emit_briefs_dir=ns.emit_briefs, mode=eff_mode, aspects=eff_aspects, coupled_with=ns.coupled_with, relays=relays_list, days=ns.days, limit_sessions=None if ns.deep_all else ns.limit_sessions, auto_propose=ns.auto_propose, proposals_path=ns.proposals_path, icloud_sync_dir=ns.icloud_sync_dir, icloud_roi_path=ns.icloud_roi_path, local_roi_path=ns.local_roi_path, mirror_roi_snapshot=False if ns.no_roi_mirror else None, isolated_fixtures=bool(ns.isolated_fixtures))
     if triage_meta is not None:
         report['stage2_triage'] = {'picked_skill': triage_meta.get('picked_skill'), 'picked_mode': triage_meta.get('picked_mode'), 'picked_aspects': triage_meta.get('picked_aspects'), 'selected_skills': triage_meta.get('selected_skills'), 'excluded_by_active_lease': triage_meta.get('excluded_by_active_lease')}
-    print(json.dumps(report, ensure_ascii=False, indent=2))
+    _emit_json(report, summary=ns.summary, force_full=ns.full_output)
     return 0
