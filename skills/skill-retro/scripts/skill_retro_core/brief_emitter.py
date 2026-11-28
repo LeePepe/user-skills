@@ -4,6 +4,69 @@ from skill_runtime.cli_contract import append_herdr_origin_tag
 
 """Brief Emitter implementation for the skill-retro engine."""
 
+_EMITTED_BRIEF_MAX_BYTES = 16_000
+
+
+def _utf8_size(text: str) -> int:
+    return len(text.encode('utf-8'))
+
+
+def _build_compact_writer_brief(*, skill: str, mode: str, aspects_csv: str, owned_paths: Sequence[str], emit_dir: Path, evidence_samples: Sequence[str]) -> str:
+    lines: list[str] = [
+        f'# Writer Brief: `{skill}` — Compact Bounded Output (`mode={mode}`, `aspects={aspects_csv}`)',
+        '',
+        '- **Role Slot**: `writer`',
+        f'- **Target Skill**: `{skill}`',
+        f'- **Check Mode & Aspects**: `mode={mode}` · `aspects={aspects_csv}`',
+        '- **Owned Paths**:',
+    ]
+    for path in owned_paths:
+        lines.append(f'  - `{path}`')
+    lines.extend(
+        [
+            '',
+            '## Mandatory Execution Guardrails (Scope Triage + Self-Disclosing Errors + Dual-Case Replay)',
+            '1. **Scope Triage**: fix objective contract/runtime bugs globally; keep scenario-specific behavior behind explicit conditional branches.',
+            f'2. **Self-Disclosing Errors**: failing paths must print `<=3` remediation lines and a `skills/{skill}/references/*.md` pointer.',
+            '3. **Positive + Counter-Case Replay**: prove both the original failure is fixed and neighboring baseline behavior is preserved.',
+            '',
+            '## Verification Commands',
+            '```bash',
+            f'python3 skills/skill-contract/scripts/skill_contract.py audit --skill {skill} --strict',
+            f'python3 skills/skill-contract/scripts/skill_contract.py eval --skill {skill} --strict',
+            './scripts/verify',
+            '```',
+            '',
+            '## Self-Contained Evidence (redacted; do not inspect skill-retro implementation)',
+            '',
+            '### Top 10 redacted failing command samples',
+        ]
+    )
+    for sample in list(evidence_samples)[:10]:
+        lines.append(f'- {sample}')
+    lines.extend(
+        [
+            '',
+            '## Execution Guardrail',
+            '',
+            '- M1 TL MUST NOT read `skills/skill-retro/scripts/**` to reverse-engineer scoring.',
+            '- M1 TL MUST NOT inline pre-read full target script bodies before dispatching Writer.',
+            '- Dispatch Writer via `herdr-dispatch.sh --role writer` (never inherit `group/steering`; pass an explicit coding model).',
+            f'- If a Guest Skill contract change is required, run `python3 skills/skill-retro/scripts/skill_retro.py emit-relay --from {skill} --to <guest> --requirement "..." --emit-briefs {emit_dir}` for Wave 2.',
+        ]
+    )
+    return '\n'.join(lines).rstrip() + '\n'
+
+
+def _enforce_emitted_brief_budget(*, text: str, max_bytes: int, fallback_text: str) -> str:
+    if _utf8_size(text) <= max_bytes:
+        return text
+    if _utf8_size(fallback_text) <= max_bytes:
+        return fallback_text
+    # Fallback should already be small, but trim defensively if multibyte content pushes over budget.
+    raw = fallback_text.encode('utf-8')
+    return raw[:max_bytes].decode('utf-8', errors='ignore').rstrip() + '\n'
+
 def _multi_angle_speed_diagnosis(script_rel: str, calls: Sequence[ScriptCallEvent]) -> dict[str, Any]:
     """Attribute script latency across external_wait, serial_queuing, nested_reruns, heavy_full_scan."""
     measured_durs = [float(c.duration_ms) for c in calls if c.measured and c.duration_ms is not None]
@@ -367,6 +430,18 @@ def emit_skill_retro_briefs(report: Mapping[str, Any], emit_dir: Path, *, skill_
         w_lines.extend(['## Mandatory Execution Guardrails (Scope Triage + Self-Disclosing Errors + Dual-Case Replay)', '', f"1. **Scope Triage (Active Flywheel: `{flywheel_guard.get('active_mode', 'fast_flywheel_scope_triaged')}`)**:", '   - **Objective Bug / `exit=2` CLI Friction**: Fix global parser compatibility aliases & positional defaults.', '   - **Scenario-Specific Requirement**: Encode as a **scenario-conditioned branch** — NEVER mutate global defaults across unrelated scenarios!', f'   - **Observation Pool Hold (`{len(sk_held)}` held items)**: Do NOT over-fit ambiguous single-session anecdotes into L0.', '2. **Self-Disclosing Error Guidance**:', f'   - Silent when passing; when failing (`exit=1` or `exit=2`), print `<=3` concrete remediation lines plus the exact `skills/{sk}/references/<drawer>.md` path.', '   - Wild manual patterns (`Layer 3`) crystallize ONLY as data-collection helpers (`soft_advisory_exit_0`), never subjective aesthetic hard-locks.', '3. **Positive + Counter-Case Replay Verification**:', '   - Add a **Positive Replay Case** proving the historical failing command / defect is now caught or accepted.', '   - Add a **Counter-Case Replay** proving standard/neighboring scenarios and existing baseline behavior are NOT broken or over-constrained.', '', '## Verification Commands', '', '```bash', f'python3 skills/skill-contract/scripts/skill_contract.py audit --skill {sk} --strict', f'python3 skills/skill-contract/scripts/skill_contract.py eval --skill {sk} --strict', './scripts/verify', '```'])
         w_lines.extend(['', '## Self-Contained Evidence (redacted; do not inspect skill-retro implementation)', '', '### Top 10 redacted failing command samples', *[f'- {sample}' for sample in evidence_samples], '', '### Exact SKILL.md <-> argparse drift items', *[f'- {_redact_user_text(str(item))}' for item in exact_drift_items or ['none observed in the bounded window']], '', '### Exact `skills/<sk>/scripts/*.py` paths', *[f'- `{path}`' for path in exact_script_paths or [f'skills/{sk}/scripts/<no-script-discovered>']], '', '## Execution Guardrail', '', '- M1 TL MUST NOT read `skills/skill-retro/scripts/**` to reverse-engineer scoring.', '- M1 TL MUST NOT inline pre-read full target script bodies before dispatching Writer.', '- Dispatch Writer via `herdr-dispatch.sh --role writer` (never inherit `group/steering`; pass an explicit coding model).', '- Use fully expanded absolute paths in handoffs; never use volatile `/tmp` relative paths.'])
         writer_md = '\n'.join(w_lines).rstrip() + '\n'
+        writer_md = _enforce_emitted_brief_budget(
+            text=writer_md,
+            max_bytes=_EMITTED_BRIEF_MAX_BYTES,
+            fallback_text=_build_compact_writer_brief(
+                skill=sk,
+                mode=norm_mode,
+                aspects_csv=aspects_csv,
+                owned_paths=owned_paths,
+                emit_dir=emit_dir,
+                evidence_samples=evidence_samples,
+            ),
+        )
         writer_path.write_text(writer_md, encoding='utf-8')
         if goal_briefs_dir.resolve() != briefs_dir.resolve():
             (goal_briefs_dir / m1_path.name).write_text(m1_md, encoding='utf-8')
