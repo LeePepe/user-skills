@@ -291,6 +291,53 @@ def _write_receipt(path: str | None, payload: dict[str, Any]) -> None:
     target.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
 
+def _json_size(payload: dict[str, Any]) -> int:
+    return len(json.dumps(payload, ensure_ascii=False, indent=2).encode("utf-8"))
+
+
+def _is_blocking_result(result: Any) -> bool:
+    if not isinstance(result, dict):
+        return True
+    if result.get("valid") is not True or result.get("pass") is False:
+        return True
+    return any(
+        isinstance(defect, dict) and defect.get("severity") in {"P0", "P1"}
+        for defect in result.get("defects", [])
+    )
+
+
+def _bounded_stdout_receipt(receipt: dict[str, Any], max_bytes: int = 16000) -> dict[str, Any]:
+    """Keep the default terminal receipt bounded without changing the saved report."""
+    if _json_size(receipt) <= max_bytes:
+        return receipt
+    results = receipt.get("results")
+    if not isinstance(results, list):
+        return receipt
+    total = len(results)
+    bounded = dict(receipt)
+    bounded["truncated"] = True
+    bounded["total_results_count"] = total
+    bounded["omitted_results_count"] = total
+    selected: list[int] = []
+
+    def fits(indices: list[int]) -> bool:
+        candidate = dict(bounded)
+        candidate["results"] = [results[index] for index in sorted(indices)]
+        candidate["omitted_results_count"] = total - len(indices)
+        return _json_size(candidate) <= max_bytes
+
+    # Blocking evidence is more useful than a long list of passing screenshots.
+    for index in [i for i, item in enumerate(results) if _is_blocking_result(item)]:
+        if fits(selected + [index]):
+            selected.append(index)
+    for index in [i for i in range(total) if i not in selected]:
+        if fits(selected + [index]):
+            selected.append(index)
+    bounded["results"] = [results[index] for index in sorted(selected)]
+    bounded["omitted_results_count"] = total - len(selected)
+    return bounded
+
+
 def run_vision_audit(
     *,
     directories: Iterable[str] = (),
@@ -394,5 +441,7 @@ def command_vision_audit(args: Any) -> int:
         receipt.setdefault("errors", []).append(f"cannot write receipt: {error}")
         receipt["pass"] = False
         receipt["blocking_defect_count"] = max(1, receipt.get("blocking_defect_count", 0))
-    print(json.dumps(receipt, ensure_ascii=False, indent=2))
+    full = bool(getattr(args, "full", False) or getattr(args, "verbose", False) or getattr(args, "top_full", False))
+    output = receipt if full else _bounded_stdout_receipt(receipt)
+    print(json.dumps(output, ensure_ascii=False, indent=2))
     return 0 if receipt["pass"] is True else 1

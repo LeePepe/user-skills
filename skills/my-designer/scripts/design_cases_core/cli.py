@@ -249,6 +249,7 @@ def build_parser(*, flag_targets: bool = False) -> argparse.ArgumentParser:
     vision.add_argument("--out", default=None, metavar="REPORT_JSON")
     vision.add_argument("--mock-response", default=None, metavar="JSON_FILE")
     vision.add_argument("--provider", choices=["auto", "openai", "magpie"], default="auto")
+    vision.add_argument("--full", "--verbose", dest="full", action="store_true", help="Emit the uncompacted payload")
 
     geom = sub.add_parser("audit-geometry", parents=[common], help="Audit subtree leaf AABB collisions (>2pt^2 -> GEOM_TEXT_COLLISION) and layout bounds")
     geom.add_argument("positional_paths", nargs="*", default=[], metavar="GEOMETRY_JSON")
