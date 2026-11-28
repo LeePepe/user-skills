@@ -127,6 +127,40 @@ class MyDesignerRetroTests(unittest.TestCase):
                 self.assertIn(str(missing), errors)
                 self.assertIn(str(empty), errors)
 
+    def test_i3_output_cap_and_ev020_adversarial_twin(self) -> None:
+        route = _run("route", "--platform", "mobile", "--dimensions", "hierarchy,density,motion", "--persona", "default")
+        self.assertEqual(route.returncode, 0, route.stderr)
+        self.assertLessEqual(len(route.stdout.encode("utf-8")), 16000)
+        route_payload = _json_result(route)
+        self.assertTrue(route_payload["ok"])
+        self.assertEqual(
+            set(route_payload),
+            {"ok", "platform", "dimensions", "container", "persona", "baseline_mode", "three_tier_spectrum",
+             "external_skill_sources", "progressive_disclosure", "plan_a_lenses", "plan_c_active_cases"},
+        )
+
+        inspected = _run("inspect-json", "skills/my-designer/references/eval-cases.json")
+        self.assertEqual(inspected.returncode, 0, inspected.stderr)
+        self.assertLessEqual(len(inspected.stdout.encode("utf-8")), 16000)
+        inspected_payload = _json_result(inspected)
+        self.assertEqual(set(inspected_payload), {"ok", "mode", "artifact_kind", "summary"})
+        self.assertEqual(inspected_payload["summary"]["active_case_count"], 15)
+
+        cases = json.loads((REPO_ROOT / "skills/my-designer/references/eval-cases.json").read_text(encoding="utf-8"))
+        ev020 = next(case for case in cases["active_cases"] if case["id"] == "EV-020")
+        good = _run("audit-code", "--platform", "mobile", "--snippet", ev020["good_snippet"])
+        self.assertEqual(good.returncode, 0, good.stderr)
+        self.assertIn("#Preview", ev020["good_snippet"])
+        self.assertIn("ContentView", ev020["good_snippet"])
+        self.assertIn("contentview", ev020["good_snippet"].lower())
+        bad = _run("audit-code", "--platform", "mobile", "--snippet", ev020["bad_snippet"])
+        self.assertNotEqual(bad.returncode, 0)
+        self.assertRegex(bad.stdout, r"DC-020|UI_CUSTOM_THEME_PLUMBING")
+
+        full = _run("route", "--platform", "mobile", "--dimensions", "hierarchy,density,motion", "--persona", "default", "--full")
+        self.assertEqual(full.returncode, 0, full.stderr)
+        self.assertGreater(len(full.stdout.encode("utf-8")), 16000)
+
     def test_flag_form_positional_lists_and_mixed_options(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
