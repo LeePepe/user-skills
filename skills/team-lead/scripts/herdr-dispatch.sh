@@ -2,7 +2,7 @@
 set -euo pipefail
 die_usage() {
   local msg="$1"
-  printf 'Error: %s\n  Fix: run `skills/team-lead/scripts/herdr-dispatch.sh --help` for required flags and role mappings.\n  Reference: skills/team-lead/references/bots-and-agents.md\n' "$msg" >&2
+  printf 'Error: %s\n  Fix: run `skills/team-lead/scripts/herdr-dispatch.sh --help` for required flags and role mappings.\n  Reference: skills/team-lead/references/bots-and-agents.md | skills/team-lead/references/playbook-retro-loop.md | skills/team-lead/references/runtime-profiles.yaml | skills/team-lead/references/workflow-refine-roadmap.md\n' "$msg" >&2
   exit 2
 }
 usage() {
@@ -11,7 +11,7 @@ Usage:
   herdr-dispatch.sh --name <agent-name> --kind <kind> --cwd <worktree-or-dir> --prompt <text> \
     [--pane <source-pane-id>] [--direction right|down] [--new-workspace] [--workspace-label <label>] \
     [--role <role>] [--exclude-vendor <vendor>] [--gateway-mode auto|magpie|direct] \
-    [--wait] [--timeout <ms>] [-- <agent-args>...]
+    [--wait] [--timeout <ms>] [--summary] [-- <agent-args>...]
 EOF
 }
 NAME=""
@@ -26,7 +26,7 @@ NEW_WORKSPACE_ID=""
 TARGET_WORKSPACE_ID=""
 TAB_LABEL=""
 NEW_TAB_ID=""
-WAIT_FLAG=0
+WAIT_FLAG=0; SUMMARY_FLAG=0
 TIMEOUT_MS=""
 ROLE=""
 EXCLUDE_VENDOR=""
@@ -123,6 +123,7 @@ while [[ $# -gt 0 ]]; do
       WAIT_FLAG=1
       shift
       ;;
+    --summary) SUMMARY_FLAG=1; shift ;;
     --timeout)
       [[ $# -ge 2 ]] || die_usage "--timeout requires a value"
       TIMEOUT_MS="$2"
@@ -356,7 +357,6 @@ if override:
 if os.environ.get("MOCK_HERDR_LOG"):
     print("ok\tdirect")
     sys.exit(0)
-
 # If reusing an existing live Goal TL workspace, skip preflight probe.
 if new_ws == "1":
     try:
@@ -382,13 +382,11 @@ if new_ws == "1":
                 sys.exit(0)
     except Exception:
         pass
-
 home = pathlib.Path.home()
 magpie_dir = home / ".config" / "magpie"
 logins_path = magpie_dir / "logins.json"
 quotas_path = magpie_dir / "quotas.json"
 providers_path = magpie_dir / "providers.json"
-
 try:
     logins = json.loads(logins_path.read_text(encoding="utf-8")) if logins_path.is_file() else []
 except Exception:
@@ -1006,7 +1004,7 @@ else:
     WATCHDOG_GOAL="${WORKSPACE_LABEL:-${ORIGINAL_NAME%-goal-tl-r*}}"
     [[ -n "$WATCHDOG_GOAL" ]] || WATCHDOG_GOAL="<goal>"
     WATCHDOG_CMD="python3 ~/Development/user-skills/skills/team-lead/scripts/goal-supervisor.py watch --handoff-dir ~/Development/handoff/${WATCHDOG_GOAL} --interval 15 --max-wait 600 --json"
-    python3 - "$NEW_PANE_ID" "$NAME" "$ROLE_ROUTE" "$LOGICAL_GROUP" "$RESOLVED_MODEL" "$GATEWAY_ONLINE" "$NEW_WORKSPACE_ID" "$EXISTING_STATUS" "$WATCHDOG_CMD" "$WATCHDOG_GOAL" "$KIND" "$ORIGINAL_NAME" "$ORIGIN_ROLE" "$ORIGIN_SENDER" "$PARENT_PANE" <<'PY'
+    python3 - "$NEW_PANE_ID" "$NAME" "$ROLE_ROUTE" "$LOGICAL_GROUP" "$RESOLVED_MODEL" "$GATEWAY_ONLINE" "$NEW_WORKSPACE_ID" "$EXISTING_STATUS" "$WATCHDOG_CMD" "$WATCHDOG_GOAL" "$KIND" "$ORIGINAL_NAME" "$ORIGIN_ROLE" "$ORIGIN_SENDER" "$PARENT_PANE" "$SUMMARY_FLAG" <<'PY'
 import json, sys
 payload = {
     "ok": True,
@@ -1037,7 +1035,8 @@ if sys.argv[3] == "1":
         "resolved_model": sys.argv[5],
         "gateway_mode": gw_mode,
     })
-print(json.dumps(payload))
+if sys.argv[16] == "1": payload = {key: payload[key] for key in ("ok", "pane_id", "workspace_id", "agent", "reused_existing", "agent_status", "name_truncated") if key in payload} | {"summary": True}
+print(json.dumps(payload, separators=(",", ":")))
 PY
     exit 0
   fi
@@ -1234,7 +1233,7 @@ if [[ "$ROLE" == "team_lead" || "$NEW_WORKSPACE" -eq 1 ]]; then
   WATCHDOG_CMD="python3 ~/Development/user-skills/skills/team-lead/scripts/goal-supervisor.py watch --handoff-dir ~/Development/handoff/${WATCHDOG_GOAL} --interval 15 --max-wait 600 --json"
 fi
 
-python3 - "$NEW_PANE_ID" "$NAME" "$ROLE_ROUTE" "$LOGICAL_GROUP" "$RESOLVED_MODEL" "$GATEWAY_ONLINE" "${HERDR_INCLUDE_ROUTE_META:-0}" "$NEW_WORKSPACE_ID" "$NEW_TAB_ID" "$KIND" "$SKIPPED_CLAUDE" "$SKIPPED_CLAUDE_REASON" "$WATCHDOG_CMD" "$WATCHDOG_GOAL" "$ORIGINAL_NAME" "$ORIGIN_ROLE" "$ORIGIN_SENDER" "$PARENT_PANE" <<'PY'
+python3 - "$NEW_PANE_ID" "$NAME" "$ROLE_ROUTE" "$LOGICAL_GROUP" "$RESOLVED_MODEL" "$GATEWAY_ONLINE" "${HERDR_INCLUDE_ROUTE_META:-0}" "$NEW_WORKSPACE_ID" "$NEW_TAB_ID" "$KIND" "$SKIPPED_CLAUDE" "$SKIPPED_CLAUDE_REASON" "$WATCHDOG_CMD" "$WATCHDOG_GOAL" "$ORIGINAL_NAME" "$ORIGIN_ROLE" "$ORIGIN_SENDER" "$PARENT_PANE" "$SUMMARY_FLAG" <<'PY'
 import json, sys
 payload = {"ok": True, "pane_id": sys.argv[1], "agent": sys.argv[2], "spawn_origin": "agent_dispatch", "agent_role": sys.argv[16], "parent_pane": sys.argv[18]}
 if sys.argv[15] != sys.argv[2]:
@@ -1265,5 +1264,6 @@ if sys.argv[11] == "1":
     payload["resolved_kind"] = sys.argv[10]
     payload["skipped_claude"] = True
     payload["skipped_claude_reason"] = sys.argv[12]
-print(json.dumps(payload))
+if sys.argv[19] == "1": payload = {key: payload[key] for key in ("ok", "pane_id", "workspace_id", "tab_id", "agent", "name_truncated") if key in payload} | {"summary": True}
+print(json.dumps(payload, separators=(",", ":")))
 PY

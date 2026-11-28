@@ -18,7 +18,7 @@ if str(_SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPT_DIR))
 from skill_runtime.cli_contract import SelfDisclosingArgumentParser  # noqa: E402
 from ui_closeout_guard import PLAYBOOK_GUIDANCE, evaluate_pre_review_ui_gate  # noqa: E402
-
+from fact_collectors import add_cli_parsers, run_cli_command  # noqa: E402
 
 FEEDBACK_SCHEMA_VERSION = 1
 FEEDBACK_VALIDATION_VERIFIED = "verified"
@@ -1193,7 +1193,7 @@ def _feedback_cli_error(message: str, reference: str) -> int:
     sys.stderr.write(
         f"[feedback_guard] CLI error: {message}\n"
         "  Fix: check the command arguments and rerun the subcommand with --help.\n"
-        f"  Reference: {reference}\n"
+        f"  Reference: {reference} | skills/team-lead/references/playbook-retro-loop.md | skills/team-lead/references/runtime-profiles.yaml | skills/team-lead/references/workflow-refine-roadmap.md\n"
     )
     return 2
 
@@ -1295,7 +1295,6 @@ def _list_receipts(target: Path) -> tuple[dict[str, Any] | None, int]:
         "reference": "skills/team-lead/references/ledger.md",
     }, 0
 
-
 class _SelfDisclosingFeedbackGuardParser(SelfDisclosingArgumentParser):
     def error(self, message: str) -> None:
         reference = getattr(self, "feedback_reference", "skills/team-lead/references/eval-cases.json | skills/team-lead/references/playbook.md")
@@ -1303,13 +1302,13 @@ class _SelfDisclosingFeedbackGuardParser(SelfDisclosingArgumentParser):
             reference = "skills/team-lead/references/ledger.md"
         elif "diff-check" in self.prog or "whitespace-check" in self.prog or "diff-check" in sys.argv or "whitespace-check" in sys.argv:
             reference = "skills/team-lead/references/playbook.md"
+        elif any(command in sys.argv for command in ("worktree-list", "worktrees")): reference = "skills/team-lead/references/bots-and-agents.md"
         sys.stderr.write(
             f"[feedback_guard] CLI error: {message}\n"
             "  Fix: check the command arguments and rerun the subcommand with --help.\n"
             f"  Reference: {reference}\n"
         )
         raise SystemExit(2)
-
 
 def _build_cli_parser() -> argparse.ArgumentParser:
     parser = _SelfDisclosingFeedbackGuardParser(
@@ -1349,6 +1348,7 @@ def _build_cli_parser() -> argparse.ArgumentParser:
     p_receipts.add_argument("target", nargs="?", type=Path, default=None)
     p_receipts.add_argument("--handoff-dir", "--handoff", "--dir", "--root", dest="handoff_dir", type=Path, default=None)
     p_receipts.add_argument("--json", action="store_true", default=True)
+    add_cli_parsers(sub)
     return parser
 
 
@@ -1381,6 +1381,13 @@ def main(argv: Sequence[str] | None = None) -> int:
             return code
         print(json.dumps(payload, ensure_ascii=False, indent=2))
         return 0
+    fact_result = run_cli_command(args)
+    if fact_result is not None:
+        payload, code = fact_result
+        if payload is None:
+            return code
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+        return code
     return 2
 
 

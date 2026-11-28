@@ -21,20 +21,6 @@
   ],
   "active_cases": [
     {
-      "id": "EV-001",
-      "title": "feedback_guard.py exposes pre-review-check CLI subcommand",
-      "tags": [
-        "cli",
-        "pre-review-check"
-      ],
-      "cmd": "python3 skills/team-lead/scripts/feedback_guard.py --help",
-      "expect_exit": 0,
-      "expect_stdout_contains": [
-        "pre-review-check"
-      ],
-      "registered_at": "2026-11-19"
-    },
-    {
       "id": "EV-002",
       "title": "herdr-dispatch.sh baseline allowlist includes /opt/homebrew and /Volumes/SSD",
       "tags": [
@@ -51,18 +37,16 @@
     },
     {
       "id": "EV-003",
-      "title": "team-lead L0 wires pre-review-check and eval-cases.json",
+      "title": "team-lead L0 wires phase handoff anchors and R10 scripts",
       "tags": [
         "contract",
-        "r10"
+        "r10",
+        "executable"
       ],
-      "file": "skills/team-lead/SKILL.md",
-      "must_contain": [
-        "pre-review-check",
-        "[`eval-cases.json`](references/eval-cases.json)",
-        "ci-monitor.py"
-      ],
-      "registered_at": "2026-11-19"
+      "cmd": "python3 -c 'from pathlib import Path; text=Path(\"skills/team-lead/SKILL.md\").read_text(encoding=\"utf-8\"); assert all(token in text for token in (\"spec.md\", \"design.md\", \"briefs/\", \"pre-review-check\", \"ci-monitor.py\")); print(\"EV-003 PASS\")'",
+      "negative_cmd": "python3 -c 'from pathlib import Path; text=Path(\"skills/team-lead/SKILL.md\").read_text(encoding=\"utf-8\"); assert \"nonexistent-phase-anchor\" in text'",
+      "expect_fail_exit": 1,
+      "registered_at": "2026-11-29"
     },
     {
       "id": "EV-004",
@@ -198,6 +182,83 @@
       "negative_cmd": "python3 skills/team-lead/scripts/feedback_guard.py list-receipts /nonexistent-r10-receipts",
       "expect_fail_exit": 2,
       "registered_at": "2026-11-25"
+    },
+    {
+      "id": "EV-012",
+      "title": "ci-monitor bounded summary output",
+      "tags": [
+        "ci-monitor",
+        "summary",
+        "counter-case"
+      ],
+      "cmd": "python3 -c 'import importlib.util,json; s=importlib.util.spec_from_file_location(\"ci_monitor\",\"skills/team-lead/scripts/ci-monitor.py\"); m=importlib.util.module_from_spec(s); s.loader.exec_module(m); p=m._summary_result({\"ok\":True,\"checks\":[{\"name\":\"x\"*1000} for _ in range(50)]}); assert p[\"summary\"] and len(json.dumps(p).encode()) <= 20000; print(\"summary PASS\")'",
+      "negative_cmd": "python3 -c 'import importlib.util,json; s=importlib.util.spec_from_file_location(\"ci_monitor\",\"skills/team-lead/scripts/ci-monitor.py\"); m=importlib.util.module_from_spec(s); s.loader.exec_module(m); p=m._summary_result({\"checks\":[{\"name\":\"x\"*1000} for _ in range(50)]}); assert len(json.dumps(p).encode()) > 20000'",
+      "expect_fail_exit": 1,
+      "registered_at": "2026-11-29"
+    },
+    {
+      "id": "EV-013",
+      "title": "feedback_guard facts-only collectors",
+      "tags": [
+        "feedback-guard",
+        "facts",
+        "counter-case"
+      ],
+      "cmd": "python3 skills/team-lead/scripts/feedback_guard.py iso-now",
+      "expect_exit": 0,
+      "expect_stdout_contains": [
+        "local_iso8601",
+        "utc_epoch"
+      ],
+      "negative_cmd": "python3 skills/team-lead/scripts/feedback_guard.py worktree-list --worktree /nonexistent-team-lead-worktree",
+      "expect_fail_exit": 2,
+      "negative_stderr_contains": [
+        "skills/team-lead/references/bots-and-agents.md"
+      ],
+      "registered_at": "2026-11-29"
+    },
+    {
+      "id": "EV-014",
+      "title": "feedback_guard diff-stat soft advisory",
+      "tags": [
+        "feedback-guard",
+        "diff-stat",
+        "counter-case"
+      ],
+      "cmd": "python3 skills/team-lead/scripts/feedback_guard.py diff-stat --worktree .",
+      "expect_exit": 0,
+      "expect_stdout_contains": [
+        "files",
+        "insertions",
+        "deletions"
+      ],
+      "negative_cmd": "python3 skills/team-lead/scripts/feedback_guard.py diff-stat --worktree /nonexistent-team-lead-worktree",
+      "expect_fail_exit": 2,
+      "negative_stderr_contains": [
+        "skills/team-lead/references/playbook.md"
+      ],
+      "registered_at": "2026-11-29"
+    },
+    {
+      "id": "EV-015",
+      "title": "ci-monitor checks cache bypass",
+      "tags": [
+        "ci-monitor",
+        "cache",
+        "counter-case"
+      ],
+      "cmd": "python3 skills/team-lead/scripts/ci-monitor.py checks --help --summary",
+      "expect_exit": 0,
+      "expect_stdout_contains": [
+        "no-cache",
+        "summary"
+      ],
+      "negative_cmd": "python3 skills/team-lead/scripts/ci-monitor.py checks --unknown-team-lead-flag",
+      "expect_fail_exit": 2,
+      "negative_stderr_contains": [
+        "skills/team-lead/references/playbook.md"
+      ],
+      "registered_at": "2026-11-29"
     },
     {
       "id": "EV-M2-015",

@@ -34,6 +34,8 @@ SUBCOMMAND_ALIASES: dict[str, str] = {
     "pr-checks": "checks",
     "inspect-pr": "checks",
 }
+CHECKS_CACHE_TTL_SECONDS = 15.0
+SUMMARY_MAX_BYTES = 20_000
 
 
 class _SelfDisclosingCIMonitorParser(SelfDisclosingArgumentParser):
@@ -41,7 +43,7 @@ class _SelfDisclosingCIMonitorParser(SelfDisclosingArgumentParser):
         sys.stderr.write(
             f"[ci-monitor] CLI error: {message}\n"
             "  Fix: run `python3 skills/team-lead/scripts/ci-monitor.py {pr,workflow,checks} --help`\n"
-            "  Reference: skills/team-lead/references/playbook.md | skills/team-lead/references/eval-cases.json\n"
+            "  Reference: skills/team-lead/references/playbook.md | skills/team-lead/references/eval-cases.json | skills/team-lead/references/playbook-retro-loop.md | skills/team-lead/references/runtime-profiles.yaml | skills/team-lead/references/workflow-refine-roadmap.md\n"
         )
         raise SystemExit(2)
 
@@ -50,7 +52,7 @@ def _fail_self_disclosing(message: str) -> int:
     sys.stderr.write(
         f"[ci-monitor] error: {message}\n"
         "  Fix: supply `--pr <num|url> --repo <owner/repo>` or run inside a git worktree with a GitHub `origin`\n"
-        "  Reference: skills/team-lead/references/playbook.md | skills/team-lead/references/eval-cases.json\n"
+        "  Reference: skills/team-lead/references/playbook.md | skills/team-lead/references/eval-cases.json | skills/team-lead/references/playbook-retro-loop.md | skills/team-lead/references/runtime-profiles.yaml | skills/team-lead/references/workflow-refine-roadmap.md\n"
     )
     print(json.dumps({"status": "ERROR", "error": message}))
     return 2
@@ -72,6 +74,52 @@ def _atomic_write(path: str, content: str) -> None:
         handle.write(content)
         temporary = handle.name
     os.replace(temporary, target)
+
+
+def _checks_cache_path() -> Path:
+    configured = os.environ.get("CI_MONITOR_CACHE_PATH", "").strip()
+    return Path(configured).expanduser() if configured else Path(tempfile.gettempdir()) / "team-lead-ci-monitor-checks.json"
+
+
+def _checks_cache_ttl() -> float:
+    raw = os.environ.get("CI_MONITOR_CACHE_TTL", str(CHECKS_CACHE_TTL_SECONDS))
+    try:
+        return max(0.0, float(raw))
+    except ValueError:
+        return CHECKS_CACHE_TTL_SECONDS
+
+
+def _read_checks_cache(key: str, *, now: float | None = None) -> tuple[dict[str, Any] | None, float | None]:
+    path = _checks_cache_path()
+    ttl = _checks_cache_ttl()
+    if ttl <= 0 or not path.is_file():
+        return None, None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        entry = data.get(key) if isinstance(data, dict) else None
+        fetched_at = float(entry.get("fetched_at", 0)) if isinstance(entry, dict) else 0.0
+        age = (time.time() if now is None else now) - fetched_at
+        payload = entry.get("payload") if isinstance(entry, dict) else None
+        if age < 0 or age > ttl or not isinstance(payload, dict):
+            return None, None
+        return dict(payload), age
+    except (OSError, ValueError, TypeError, json.JSONDecodeError):
+        return None, None
+
+
+def _write_checks_cache(key: str, payload: dict[str, Any], *, now: float | None = None) -> None:
+    path = _checks_cache_path()
+    try:
+        data = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+        if not isinstance(data, dict):
+            data = {}
+    except (OSError, ValueError, TypeError, json.JSONDecodeError):
+        data = {}
+    data[key] = {"fetched_at": time.time() if now is None else now, "payload": payload}
+    try:
+        _atomic_write(str(path), json.dumps(data, ensure_ascii=False, sort_keys=True))
+    except OSError:
+        pass
 
 
 def _job_id(job: dict[str, Any]) -> str:
@@ -417,6 +465,13 @@ def inspect_pr_checks(
     run: Callable[[Sequence[str]], str] = run_command,
 ) -> tuple[dict[str, Any], int]:
     _resolve_pr_and_repo(args, run=run, require_pr=True)
+    cache_key = f"{args.repo}#{args.pr}"
+    use_cache = not getattr(args, "no_cache", False) and _checks_cache_ttl() > 0
+    if use_cache:
+        cached, age = _read_checks_cache(cache_key)
+        if cached is not None:
+            cached["cache"] = {"hit": True, "age_seconds": round(float(age or 0), 3)}
+            return cached, 0
     view = _json_command(
         run,
         [
@@ -444,7 +499,10 @@ def inspect_pr_checks(
         "merge_state_status": view.get("mergeStateStatus"),
         "url": view.get("url"),
         "checks": checks,
+        "cache": {"hit": False, "ttl_seconds": _checks_cache_ttl()},
     }
+    if use_cache:
+        _write_checks_cache(cache_key, payload)
     return payload, 0
 
 
@@ -555,6 +613,33 @@ def _maybe_gc(args: argparse.Namespace, view: dict[str, Any]) -> dict[str, Any] 
         return {"ok": False, "error": str(error)}
 
 
+def _summary_result(result: dict[str, Any]) -> dict[str, Any]:
+    """Return bounded, facts-only output suitable for logs and agent handoffs."""
+    summary: dict[str, Any] = {key: value for key, value in result.items() if key != "checks"}
+    checks = result.get("checks")
+    if isinstance(checks, list):
+        compact: list[dict[str, Any]] = []
+        for check in checks:
+            if not isinstance(check, dict):
+                continue
+            compact.append({
+                "name": check.get("name") or check.get("context") or "unnamed",
+                "state": check.get("state"),
+                "conclusion": check.get("conclusion"),
+                "required": bool(check.get("isRequired")),
+            })
+        summary["check_count"] = len(checks)
+        summary["checks"] = compact
+    summary["summary"] = True
+    encoded = json.dumps(summary, ensure_ascii=False, separators=(",", ":"))
+    while len(encoded.encode("utf-8")) > SUMMARY_MAX_BYTES and isinstance(summary.get("checks"), list) and summary["checks"]:
+        summary["checks"].pop()
+        encoded = json.dumps(summary, ensure_ascii=False, separators=(",", ":"))
+    if len(encoded.encode("utf-8")) > SUMMARY_MAX_BYTES:
+        return {"summary": True, "status": result.get("status"), "ok": result.get("ok"), "truncated": True}
+    return summary
+
+
 def _normalize_argv(argv: Sequence[str] | None) -> list[str]:
     tokens = list(sys.argv[1:] if argv is None else argv)
     if not tokens:
@@ -617,6 +702,7 @@ def _normalize_argv(argv: Sequence[str] | None) -> list[str]:
 
 def _add_common_compat_args(sub: argparse.ArgumentParser, *, default_timeout: float | None = None) -> None:
     sub.add_argument("--json", action="store_true", default=True)
+    sub.add_argument("--summary", action="store_true", default=argparse.SUPPRESS, help="Emit bounded compact facts")
     sub.add_argument("--handoff-dir", "--handoff", "--dir", "--root", dest="handoff_dir", default=None)
     sub.add_argument("--goal", "--goal-id", dest="goal", default=None)
     sub.add_argument("--task", "--task-id", dest="task", default=None)
@@ -628,6 +714,7 @@ def _add_common_compat_args(sub: argparse.ArgumentParser, *, default_timeout: fl
 def _parser() -> argparse.ArgumentParser:
     parser = _SelfDisclosingCIMonitorParser(prog="ci-monitor.py", description=__doc__)
     parser.add_argument("--json", action="store_true", default=True)
+    parser.add_argument("--summary", action="store_true", default=False, help="Emit bounded compact facts")
     subparsers = parser.add_subparsers(dest="command", required=True)
 
     workflow = subparsers.add_parser("workflow", help="monitor a GitHub Actions workflow")
@@ -671,6 +758,7 @@ def _parser() -> argparse.ArgumentParser:
     checks.add_argument("--pr", dest="pr", default=None)
     checks.add_argument("--repo", default="")
     checks.add_argument("--worktree", "--cwd", default=None)
+    checks.add_argument("--no-cache", action="store_true", help="Bypass the short-TTL checks cache")
     _add_common_compat_args(checks, default_timeout=60)
     return parser
 
@@ -709,7 +797,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
         print(json.dumps({"status": "ERROR", "error": str(error)}))
         return 2
-    print(json.dumps(result, sort_keys=True))
+    output = _summary_result(result) if getattr(args, "summary", False) else result
+    print(json.dumps(output, sort_keys=True, ensure_ascii=False, separators=(",", ":") if getattr(args, "summary", False) else None))
     return code
 
 
