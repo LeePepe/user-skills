@@ -9,21 +9,24 @@ from .events_and_reconcile import handle_learning_event, reconcile_learning_stat
 from .rag_search import search_knowledge_vault
 
 REFERENCE = "skills/knowledge-digest/references/templates.md"
+EVAL_REFERENCE = "skills/knowledge-digest/references/eval-cases.json"
 
 
 class _DigestVaultArgumentParser(SelfDisclosingArgumentParser):
     def error(self, message: str) -> None:
         sys.stderr.write(f"{self.prog}: {redact_text(message)}\n")
-        sys.stderr.write("Try `python3 skills/knowledge-digest/scripts/digest_vault.py --help`.\n")
+        sys.stderr.write(f"Eval cases: {EVAL_REFERENCE}\n")
         sys.stderr.write(f"Reference: {REFERENCE}\n")
         raise SystemExit(2)
 
 
 def _build_parser() -> argparse.ArgumentParser:
     parser = _DigestVaultArgumentParser(description="Knowledge Digest vault & blog flywheel CLI")
-    sub = parser.add_subparsers(dest="command", required=True)
+    parser.add_argument("--summary", "--compact", dest="summary", action="store_true", default=False)
+    sub = parser.add_subparsers(dest="command", required=True, parser_class=_DigestVaultArgumentParser)
 
     p_arch = sub.add_parser("archive", help="Archive a markdown card into knowledge-vault and update index.md")
+    p_arch.add_argument("--summary", "--compact", dest="summary", action="store_true", default=argparse.SUPPRESS)
     p_arch.add_argument("--slug", required=True)
     p_arch.add_argument("--category", required=True)
     p_arch.add_argument("--title", required=True)
@@ -33,6 +36,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p_arch.add_argument("--updated", default=None)
 
     p_disc = sub.add_parser("discover-topics", help="Scan git tech stack, collected-tools, and vault gaps with R09")
+    p_disc.add_argument("--summary", "--compact", dest="summary", action="store_true", default=argparse.SUPPRESS)
     p_disc.add_argument("--top", type=int, default=None)
     p_disc.add_argument("--track", choices=VALID_TRACKS, default=None, help="Restrict candidate discovery to one learning track")
     p_disc.add_argument("--propose-aidash", action="store_true")
@@ -51,6 +55,7 @@ def _build_parser() -> argparse.ArgumentParser:
 
     for cmd_name in ("handle-learning-event", "handle-decision", "explore-topic"):
         p_evt = sub.add_parser(cmd_name, help="Handle Owner learning topic decision or post-approval exploration gate")
+        p_evt.add_argument("--summary", "--compact", dest="summary", action="store_true", default=argparse.SUPPRESS)
         p_evt.add_argument("--action", required=True)
         p_evt.add_argument("--topic-key", default=None)
         p_evt.add_argument("--ref", default=None)
@@ -63,18 +68,21 @@ def _build_parser() -> argparse.ArgumentParser:
         p_evt.add_argument("--vault-dir", "--vault", dest="vault_dir", type=Path, default=DEFAULT_VAULT_DIR)
 
     p_pub = sub.add_parser("publish-blog", help="Render a knowledge-vault card into leepepe.github.io (DC-006..008)")
+    p_pub.add_argument("--summary", "--compact", dest="summary", action="store_true", default=argparse.SUPPRESS)
     p_pub.add_argument("--slug", required=True)
     p_pub.add_argument("--blog-repo", type=Path, default=DEFAULT_BLOG_REPO)
     p_pub.add_argument("--vault-dir", "--vault", dest="vault_dir", type=Path, default=DEFAULT_VAULT_DIR)
     p_pub.add_argument("--mode", choices=("observe", "auto"), default="observe")
 
     p_pre = sub.add_parser("precheck-card", help="Validate required card sections, frontmatter, index, and isolation redlines")
+    p_pre.add_argument("--summary", "--compact", dest="summary", action="store_true", default=argparse.SUPPRESS)
     p_pre.add_argument("--file", required=True, type=Path)
     p_pre.add_argument("--folder", choices=("concepts", "craft", "thoughts", "raw"), default=None)
     p_pre.add_argument("--vault-dir", "--vault", dest="vault_dir", type=Path, default=None)
     p_pre.add_argument("--require-index", action="store_true")
 
     p_rec = sub.add_parser("reconcile-state", help="Detect or repair learned topic-ledger drift against learning-topics-state/proposals")
+    p_rec.add_argument("--summary", "--compact", dest="summary", action="store_true", default=argparse.SUPPRESS)
     p_rec.add_argument("--vault-dir", "--vault", dest="vault_dir", type=Path, default=DEFAULT_VAULT_DIR)
     p_rec.add_argument("--proposals-path", type=Path, default=DEFAULT_PROPOSALS_PATH)
     p_rec.add_argument("--state-path", type=Path, default=None)
@@ -82,6 +90,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p_rec.add_argument("--apply", action="store_true", help="Write reconciled learned revisions to state and proposals.jsonl")
 
     p_search = sub.add_parser("search", help="Hybrid RAG semantic search over knowledge-vault cards")
+    p_search.add_argument("--summary", "--compact", dest="summary", action="store_true", default=argparse.SUPPRESS)
     p_search.add_argument("--query", required=True, help="Search question or keywords")
     p_search.add_argument("--top-k", dest="top_k", type=int, default=5, help="Maximum hits to return")
     p_search.add_argument("--use-jev", dest="use_jev", action="store_true", help="Enable optional Jev Layer-1 reranking")
@@ -90,6 +99,23 @@ def _build_parser() -> argparse.ArgumentParser:
     p_search.add_argument("--json", action="store_true", help="Emit bounded JSON output (<=12KB)")
 
     return parser
+
+
+def _emit_failure_guidance() -> None:
+    sys.stderr.write("Validation failed; inspect the JSON error/status and retry.\n")
+    sys.stderr.write(f"Eval cases: {EVAL_REFERENCE}\n")
+    sys.stderr.write(f"Reference: {REFERENCE}\n")
+
+
+def _print_result(result: dict[str, Any], *, summary: bool = False) -> int:
+    if summary:
+        print(compact_json_dumps(result, max_bytes=ACI_MAX_BYTES, preserve_keys=("ok", "status", "error", "date", "selected", "items")))
+    else:
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+    ok = bool(result.get("ok", True))
+    if not ok:
+        _emit_failure_guidance()
+    return 0 if ok else 1
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -104,8 +130,7 @@ def main(argv: list[str] | None = None) -> int:
             folder=args.folder,
             updated_date=args.updated,
         )
-        print(json.dumps(res, ensure_ascii=False, indent=2))
-        return 0
+        return _print_result(res, summary=args.summary)
     if args.command == "discover-topics":
         mat: bool | None = None
         if getattr(args, "no_materialize", False):
@@ -130,8 +155,7 @@ def main(argv: list[str] | None = None) -> int:
             materialize_before_approval=args.materialize_before_approval,
             include_unreconciled_repos=args.include_unreconciled_repos,
         )
-        print(json.dumps(res, ensure_ascii=False, indent=2))
-        return 0 if res.get("ok", True) else 1
+        return _print_result(res, summary=args.summary)
     if args.command in {"handle-learning-event", "handle-decision", "explore-topic"}:
         res = handle_learning_event(
             action=args.action,
@@ -145,8 +169,7 @@ def main(argv: list[str] | None = None) -> int:
             state_path=args.state_path,
             vault_dir=args.vault_dir,
         )
-        print(json.dumps(res, ensure_ascii=False, indent=2))
-        return 0 if res.get("ok", True) else 1
+        return _print_result(res, summary=args.summary)
     if args.command == "publish-blog":
         res = publish_blog(
             slug=args.slug,
@@ -154,8 +177,7 @@ def main(argv: list[str] | None = None) -> int:
             vault_dir=args.vault_dir,
             mode=args.mode,
         )
-        print(json.dumps(res, ensure_ascii=False, indent=2))
-        return 0
+        return _print_result(res, summary=args.summary)
     if args.command == "precheck-card":
         res = precheck_card(
             file_path=args.file,
@@ -163,8 +185,7 @@ def main(argv: list[str] | None = None) -> int:
             vault_dir=args.vault_dir,
             require_index=args.require_index,
         )
-        print(json.dumps(res, ensure_ascii=False, indent=2))
-        return 0 if res.get("ok") else 1
+        return _print_result(res, summary=args.summary)
     if args.command == "reconcile-state":
         res = reconcile_learning_state(
             vault_dir=args.vault_dir,
@@ -173,8 +194,7 @@ def main(argv: list[str] | None = None) -> int:
             topic_ledger_path=args.topic_ledger_path,
             apply=args.apply,
         )
-        print(json.dumps(res, ensure_ascii=False, indent=2))
-        return 0 if res.get("ok") else 1
+        return _print_result(res, summary=args.summary)
     if args.command == "search":
         try:
             res = search_knowledge_vault(
@@ -192,10 +212,13 @@ def main(argv: list[str] | None = None) -> int:
                 "corpus_scope": "knowledge-vault",
             }
             print(compact_json_dumps(err, max_bytes=ACI_MAX_BYTES, preserve_keys=("ok", "status", "error", "corpus_scope")))
+            _emit_failure_guidance()
             return 1
         out = json.dumps(res, ensure_ascii=False, indent=None if args.json else 2)
         if len(out.encode("utf-8")) > ACI_MAX_BYTES:
             out = compact_json_dumps(res, max_bytes=ACI_MAX_BYTES, preserve_keys=("ok", "corpus_scope", "query", "hit_count", "hits"))
         print(out)
+        if not res.get("ok"):
+            _emit_failure_guidance()
         return 0 if res.get("ok") else 1
     return 1

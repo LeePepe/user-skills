@@ -18,6 +18,10 @@ from urllib.parse import urlsplit, urlunsplit
 from urllib.request import Request, urlopen
 
 SCRIPT_DIR = Path(__file__).resolve().parent
+if str(SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPT_DIR))
+from skill_runtime.cli_contract import SelfDisclosingArgumentParser, compact_json_dumps, redact_text  # noqa: E402
+
 SKILL_DIR = SCRIPT_DIR.parent
 REPO_ROOT = SKILL_DIR.parents[1]
 ISSUE_BRIEF_PATH = REPO_ROOT / "skills" / "issue-brief" / "scripts" / "verify_issue_format.py"
@@ -29,6 +33,8 @@ DEFAULT_VAULT_DIR = Path.home() / "Development" / "Personal" / "knowledge-vault"
 DEFAULT_COLLECTED_TOOLS_DIR = Path.home() / "Development" / "Personal" / "collected-tools"
 DEFAULT_RADAR_PATH = Path.home() / "Development" / "AIDash" / "aidata" / "L1_collect" / "raw" / "github_repo"
 _DIGEST_VAULT_MODULE: Any | None = None
+REFERENCE = "skills/knowledge-digest/references/templates.md"
+EVAL_REFERENCE = "skills/knowledge-digest/references/eval-cases.json"
 WORKFLOW_TERMS = re.compile(
     r"(?:swarm|harness|gate|context[-_ ]engineering|multi[-_ ]agent|agent[-_ ]skill|skill[-_ ]contract|orchestration|workflow|autopilot|deterministic|eval|stop[-_ ]hook)",
     re.IGNORECASE,
@@ -552,11 +558,21 @@ def loop_check(**kwargs: Any) -> dict[str, Any]:
     }
 
 
+class _ResearchLoopArgumentParser(SelfDisclosingArgumentParser):
+    def error(self, message: str) -> None:
+        sys.stderr.write(f"{self.prog}: {redact_text(message)}\n")
+        sys.stderr.write(f"Eval cases: {EVAL_REFERENCE}\n")
+        sys.stderr.write(f"Reference: {REFERENCE}\n")
+        raise SystemExit(2)
+
+
 def _parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description="Workflow Skill/Agent architecture daily research loop")
-    sub = parser.add_subparsers(dest="command", required=True)
+    parser = _ResearchLoopArgumentParser(description="Workflow Skill/Agent architecture daily research loop")
+    parser.add_argument("--summary", "--compact", dest="summary", action="store_true", default=False)
+    sub = parser.add_subparsers(dest="command", required=True, parser_class=_ResearchLoopArgumentParser)
     for name in ("discover", "rerank-r09", "digest-dual-zone", "loop-check"):
         p = sub.add_parser(name)
+        p.add_argument("--summary", "--compact", dest="summary", action="store_true", default=argparse.SUPPRESS)
         p.add_argument("--vault-dir", type=Path, default=DEFAULT_VAULT_DIR)
         p.add_argument("--topic-ledger-path", type=Path, default=None)
         p.add_argument("--collected-tools-dir", type=Path, default=DEFAULT_COLLECTED_TOOLS_DIR)
@@ -567,6 +583,17 @@ def _parser() -> argparse.ArgumentParser:
         p.add_argument("--fetch-public", action="store_true")
         p.add_argument("--input-json", type=Path, default=None)
     return parser
+
+
+def _emit_result(result: dict[str, Any], *, summary: bool = False) -> None:
+    if summary:
+        print(compact_json_dumps(
+            result,
+            max_bytes=20_000,
+            preserve_keys=("ok", "status", "date", "delta_count", "selected", "items", "markdown"),
+        ))
+    else:
+        print(json.dumps(result, ensure_ascii=False, indent=2))
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -581,7 +608,7 @@ def main(argv: list[str] | None = None) -> int:
         result = {"ok": True, "markdown": digest_dual_zone(args.day or datetime.now(CST).date().isoformat(), list((data or {}).get("ranked", data if isinstance(data, list) else [])), top=args.top)}
     else:
         result = loop_check(vault_dir=args.vault_dir, topic_ledger_path=args.topic_ledger_path, collected_tools_dir=args.collected_tools_dir, radar_path=args.radar_path, fetch_public=args.fetch_public, mock_jev_json=args.mock_jev_json, day=args.day, top=args.top)
-    print(json.dumps(result, ensure_ascii=False, indent=2))
+    _emit_result(result, summary=args.summary)
     return 0 if result.get("ok", False) else 1
 
 
