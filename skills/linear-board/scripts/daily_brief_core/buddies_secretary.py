@@ -11,6 +11,7 @@ import re
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Iterable
+from urllib.parse import urlsplit
 
 CST = timezone(timedelta(hours=8))
 REFERENCE_RE = re.compile(r"(?<![A-Za-z0-9_])(?:TIA-\d+|(?:[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)?#\d+)(?![A-Za-z0-9_])")
@@ -63,7 +64,10 @@ def _repo(value: Any) -> str:
 
 
 def _issue_url(item: dict[str, Any], identifier: str) -> str:
-    return _safe_url(item.get("url")) or (f"https://linear.app/tianpeili/issue/{identifier}" if re.fullmatch(r"TIA-\d+", identifier) else "")
+    url = _safe_url(item.get("url"))
+    if str(item.get("identifier") or "") == identifier and urlsplit(url).hostname == "linear.app":
+        return url
+    return f"https://linear.app/tianpeili/issue/{identifier}" if re.fullmatch(r"TIA-\d+", identifier) else ""
 
 
 def _reference_links(item: dict[str, Any], issue_urls: dict[str, str] | None = None) -> list[str]:
@@ -109,6 +113,12 @@ def _commit_link(item: dict[str, Any]) -> str:
 
 def _refs(item: dict[str, Any], issue_urls: dict[str, str]) -> list[str]:
     refs = _reference_links(item, issue_urls)
+    if item.get("number") and item.get("repo"):
+        repo = str(item["repo"])
+        repo = repo if repo.count("/") == 1 else f"LeePepe/{_repo(repo)}"
+        link = _link(f"#{item['number']}", f"https://github.com/{repo}/pull/{item['number']}")
+        if link not in refs:
+            refs.append(link)
     commit = _commit_link(item)
     if commit and not refs:
         refs.append(commit)
@@ -138,30 +148,41 @@ _DOMAIN_MAP = _load_map()
 
 
 def _space(item: dict[str, Any]) -> str:
-    values = " ".join(str(item.get(key) or "") for key in ("repo", "project", "goal", "title", "subject", "note", "path")).casefold()
+    values = " ".join(str(item.get(key) or "") for key in ("repo", "project", "goal", "goal_id", "title", "subject", "note", "path", "ref", "pr", "url")).casefold()
     repo = _repo(item.get("repo")).casefold()
     if WORK_RE.search(values):
         return ""
+    if not repo:
+        match = re.search(r"(?:https://github\.com/|\b)([\w.-]+/[\w.-]+)(?:/pull/\d+|#\d+)", values)
+        if match:
+            repo = _repo(match.group(1)).casefold()
+    slug = str(item.get("goal") or item.get("goal_id") or "").casefold()
+    workflow = slug.startswith(("us-", "wf")) or repo == "user-skills"
+    for prefix, canonical in (("vs-", "VitalStride"), ("cycling-", "CyclingApp"), ("vp-", "VoxPocket")):
+        if slug.startswith(prefix) and not repo:
+            return canonical
     best: tuple[int, str] = (0, "")
     for topic in _DOMAIN_MAP:
+        if workflow and topic.get("group") != "user-skills":
+            continue
         space = str(topic.get("space") or "").strip()
         if not space:
             continue
         score = 0
         target_repo = str(topic.get("target_repo") or "").casefold()
-        if target_repo and (repo == target_repo or target_repo in values):
+        if target_repo and (repo == target_repo or re.search(r"(?<![\w])" + re.escape(target_repo) + r"(?![\w])", values)):
             score += 100
-        for token in [*topic.get("keywords", []), *topic.get("aliases", []), *topic.get("space_aliases", [])]:
+        for token in [topic.get("topic_id"), space, *topic.get("keywords", []), *topic.get("aliases", []), *topic.get("space_aliases", [])]:
             token = str(token).casefold().strip()
-            if token and token in values:
+            if token and re.search(r"(?<![\w])" + re.escape(token) + r"(?![\w])", values):
                 score += 4 if " " in token else 8
         if score > best[0]:
             best = (score, space)
     if best[1]:
         return best[1]
-    if repo == "user-skills" or "user-skills" in values:
+    if workflow or "user-skills" in values:
         return "skills-workflow"
-    return _repo(item.get("repo")) or _short(item.get("project") or item.get("goal") or "Personal", 32)
+    return _summary(_repo(item.get("repo")) or item.get("project") or item.get("goal") or "Personal", 32)
 
 
 def _is_linear_done(item: dict[str, Any], target: date) -> bool:
@@ -213,7 +234,7 @@ def _highlights(target: date, linear: list[dict[str, Any]], commits: list[dict[s
     return chosen
 
 
-def _buddy_rows(target: date, linear: list[dict[str, Any]], commits: list[dict[str, Any]], events: list[dict[str, Any]], prs: list[dict[str, Any]], ledger_active: list[dict[str, Any]], issue_urls: dict[str, str], dev_root: Path | None, use_host_sources: bool) -> list[dict[str, Any]]:
+def _buddy_rows(target: date, linear: list[dict[str, Any]], commits: list[dict[str, Any]], events: list[dict[str, Any]], prs: list[dict[str, Any]], ledger_active: list[dict[str, Any]], issue_urls: dict[str, str], aidash_jobs_root: Path | None) -> list[dict[str, Any]]:
     yesterday = target - timedelta(days=1)
     grouped: dict[str, dict[str, Any]] = {}
     source_rows: list[dict[str, Any]] = []
@@ -222,27 +243,32 @@ def _buddy_rows(target: date, linear: list[dict[str, Any]], commits: list[dict[s
     source_rows.extend(item for item in prs if not item.get("merged_at") or _on_date(item.get("merged_at"), yesterday))
     source_rows.extend(item for item in events if not item.get("timestamp") or _on_date(item.get("timestamp"), yesterday))
     source_rows.extend(ledger_active)
-    if use_host_sources and dev_root:
-        for path in (dev_root / "work-status.json", dev_root / "Personal" / "work-status.json"):
-            try:
-                status = json.loads(path.read_text(encoding="utf-8"))
-            except (OSError, ValueError):
-                continue
-            for goal in status.get("goals", []) if isinstance(status, dict) else []:
-                if isinstance(goal, dict) and (_on_date(goal.get("latest_activity_at"), yesterday) or _on_date(goal.get("latest_activity_at"), target)):
-                    source_rows.append(goal)
-            break
+    canonical_spaces = {str(topic.get("space")) for topic in _DOMAIN_MAP}
+    for hub in linear:
+        if hub.get("identifier") == "TIA-463":
+            for line in str(hub.get("description") or "").splitlines():
+                if _space({"note": line}) in canonical_spaces:
+                    source_rows.append({**hub, "title": line, "note": line})
+    if aidash_jobs_root:
+        status = _read_json(aidash_jobs_root / "aidata-digest" / "work-status.json")
+        for goal in status.get("goals", []) if isinstance(status, dict) else []:
+            if isinstance(goal, dict) and not goal.get("is_unassigned_bucket") and (_on_date(goal.get("latest_activity_at"), yesterday) or _on_date(goal.get("latest_activity_at"), target)):
+                source_rows.append(goal)
     for item in source_rows:
         space = _space(item)
         if not space:
             continue
-        row = grouped.setdefault(space, {"space": space, "refs": [], "summaries": []})
+        row = grouped.setdefault(space, {"space": space, "refs": [], "summaries": [], "slugs": []})
         row["refs"].extend(_refs(item, issue_urls))
-        row["summaries"].append(item.get("title") or item.get("subject") or item.get("note") or item.get("goal") or "完成交付")
+        slug = str(item.get("goal") or item.get("goal_id") or "")
+        text = item.get("note") or item.get("subject") or item.get("title") or slug or "完成交付"
+        destination = "slugs" if str(text) == slug else "summaries"
+        row[destination].append(_summary(text, 90))
     result = []
     for space in sorted(grouped, key=str.casefold):
         row = grouped[space]
-        result.append({"space": space, "refs": list(dict.fromkeys(row["refs"]))[:4], "summary": _summary("；".join(map(str, row["summaries"])), 45)})
+        summaries = list(dict.fromkeys(row["summaries"] or row["slugs"]))
+        result.append({"space": space, "refs": list(dict.fromkeys(row["refs"]))[:4], "summary": _summary("；".join(summaries), 45)})
     return result
 
 
@@ -255,20 +281,30 @@ def _read_json(path: Path | None) -> Any:
         return None
 
 
-def _status_label(entry: dict[str, Any]) -> str:
-    status = str(entry.get("status") or entry.get("lastResult") or entry.get("result") or "").casefold()
-    if status in {"failed", "failure", "error", "❌ 失败"} or entry.get("ok") is False:
+def _status_label(entry: dict[str, Any], job_id: str = "") -> str:
+    statuses = {str(entry.get(key) or "").casefold() for key in ("status", "lastResult", "result", "coverage", "coverage_status")}
+    if statuses & {"failed", "failure", "error", "❌ 失败"} or entry.get("ok") is False or entry.get("lastExitCode", 0) not in (None, 0):
         return "❌ 失败"
-    if entry.get("actionable") or status in {"degraded", "fallback", "warning", "warn"}:
+    drift = entry.get("drift") or entry.get("degraded") or entry.get("has_drift")
+    if job_id in {"local-herdr-worktree-gc", "autopilot-health-watchdog", "spec-code-drift-patrol"}:
+        drift = drift or (entry.get("actionable") and entry.get("items")) or re.search(r"(?:发现 [1-9]\d* 项.*漂移|生命体征未通过|源采集降级)", str(entry.get("summary") or ""))
+    if drift or statuses & {"degraded", "fallback", "warning", "warn", "⚠️ 降级"}:
         return "⚠️ 降级"
     return "✅ 成功"
 
 
 def _job_summary(entry: dict[str, Any]) -> str:
-    duration = entry.get("duration") or entry.get("duration_ms") or entry.get("elapsed")
-    summary = entry.get("summary") or entry.get("lastSummary") or entry.get("detail") or entry.get("message") or entry.get("lastResult") or "完成"
-    prefix = f"{duration} · " if duration else ""
-    return _short(prefix + _plain(summary), 50)
+    duration = f"{entry['durationSec']}s" if entry.get("durationSec") is not None else entry.get("duration") or entry.get("duration_ms") or entry.get("elapsed")
+    summary = entry.get("summary") or entry.get("overviewMd") or entry.get("lastSummary") or entry.get("detail") or entry.get("message") or entry.get("title") or entry.get("lastResult") or "完成"
+    prefix = f"{duration} · " if duration is not None else ""
+    return _summary(prefix + _plain(summary), 50)
+
+
+def _state_on_date(state: dict[str, Any], target: date) -> bool:
+    source = state.get("sourceAsOf")
+    if source:
+        return _on_date(source, target)
+    return any(_on_date(state.get(key), target) for key in ("lastRunAt", "updatedAt"))
 
 
 def _jobs(target: date, linear: list[dict[str, Any]], patrol_digest: dict[str, Any] | None, digest_buffer_path: Path | None, aidash_jobs_root: Path | None, use_host_sources: bool) -> list[dict[str, Any]]:
@@ -282,36 +318,39 @@ def _jobs(target: date, linear: list[dict[str, Any]], patrol_digest: dict[str, A
         selected = (buffer.get("entries") or {}).get(target.isoformat(), {})
         if isinstance(selected, dict):
             entries.update({str(key): value for key, value in selected.items() if isinstance(value, dict)})
-    if use_host_sources and digest_buffer_path is None:
-        default_buffer = Path.home() / ".local" / "share" / "multica-loops" / "daily-digest-buffer.json"
-        payload = _read_json(default_buffer)
-        selected = (payload or {}).get("entries", {}).get(target.isoformat(), {}) if isinstance(payload, dict) else {}
-        if isinstance(selected, dict):
-            entries.update({str(key): value for key, value in selected.items() if isinstance(value, dict)})
+    series = []
     if aidash_jobs_root:
         for job_id in AIDASH_JOB_IDS:
             state = _read_json(aidash_jobs_root / job_id / "state.json")
             if not isinstance(state, dict):
                 continue
-            stamp = state.get("sourceAsOf") or state.get("lastRunAt") or state.get("updatedAt")
-            if _on_date(stamp, target):
+            if _state_on_date(state, target):
                 entries[job_id] = state
+        work_status = _read_json(aidash_jobs_root / "aidata-digest" / "work-status.json")
+        series = work_status.get("time_series", []) if isinstance(work_status, dict) else []
     for issue in linear:
         title = str(issue.get("title") or "")
         if f"[Agent Retro {target.isoformat()}]" in title or f"[Skill Retro] {target.isoformat()}" in title:
             entries.setdefault("agent-retro-diagnostic" if "Agent Retro" in title else "skills-roi-diagnostic", issue)
     watchdog = entries.get("autopilot-health-watchdog")
     if isinstance(watchdog, dict):
-        historical = {"status": watchdog.get("status") or watchdog.get("lastResult") or "success", "summary": watchdog.get("summary") or watchdog.get("detail") or "历史日期由健康巡检回读"}
-        for job_id in ("aidata-digest", "daily-learning", "skills-roi-diagnostic", "agent-retro-diagnostic"):
-            entries.setdefault(job_id, dict(historical))
+        for job_id, aliases in (("aidata-digest", ("aidata",)), ("daily-learning", ("daily-learn", "daily-learning")), ("skills-roi-diagnostic", ("skill-retro",)), ("agent-retro-diagnostic", ("agent-retro",))):
+            alerts = [item for item in watchdog.get("items", []) if isinstance(item, dict) and any(alias in str(item.get("what") or "") for alias in aliases)]
+            historical = {"status": "degraded" if alerts else "success", "summary": "；".join(str(item.get("why") or item.get("what")) for item in alerts) if alerts else "历史日期由健康巡检回读"}
+            if alerts or job_id != "aidata-digest" or not series:
+                entries.setdefault(job_id, historical)
+    for day in (target, target - timedelta(days=1)):
+        sample = next((row for row in series if isinstance(row, dict) and row.get("day") == day.isoformat()), None)
+        if sample:
+            entries.setdefault("aidata-digest", {"summary": f"历史数仓 {day.isoformat()}：完成 {sample.get('goals_completed', 0)} Goals"})
+            break
     if not entries:
         return []
     rows = []
     for job_id in JOB_IDS + AIDASH_JOB_IDS:
         entry = entries.get(job_id)
         if isinstance(entry, dict):
-            rows.append({"job": job_id, "status": _status_label(entry), "summary": _job_summary(entry)})
+            rows.append({"job": job_id, "status": _status_label(entry, job_id), "summary": _job_summary(entry)})
     return rows
 
 
@@ -356,7 +395,7 @@ def _learning(target: date, dev_root: Path | None, aidash_jobs_root: Path | None
         rows.append({"title": _summary(str(issue.get("title") or "Daily Learn").replace(f"[Daily Learn {target.isoformat()}]", "").strip(), 55), "url": _issue_url(issue, identifier), "tldr": _summary(description.splitlines()[0] if description else "Linear 学习事项", 55), "category": _link(identifier, _issue_url(issue, identifier)) if identifier else "Linear", "refs": []})
     if use_host_sources and aidash_jobs_root:
         state = _read_json(aidash_jobs_root / "daily-learning" / "state.json")
-        if isinstance(state, dict) and _on_date(state.get("sourceAsOf") or state.get("lastRunAt") or state.get("updatedAt"), target):
+        if isinstance(state, dict) and _state_on_date(state, target):
             for item in state.get("items", []) if isinstance(state.get("items"), list) else []:
                 if isinstance(item, dict):
                     rows.append({"title": _summary(item.get("title") or "Daily Learning", 55), "url": _safe_url(item.get("url")) or "https://leepepe.github.io/learn/", "tldr": _summary(item.get("tldr") or item.get("summary") or "学习输出已生成", 55), "category": "Daily Learning", "refs": []})
@@ -374,13 +413,20 @@ def collect_and_render_buddies_secretary(target: date, linear: Iterable[dict[str
         identifier = str(item.get("identifier") or "")
         if re.fullmatch(r"TIA-\d+", identifier) and _issue_url(item, identifier):
             issue_urls.setdefault(identifier, _issue_url(item, identifier))
+    host_defaults = use_host_sources is True or bool(dev_root and dev_root.expanduser() == Path.home() / "Development")
     if use_host_sources is None:
-        use_host_sources = bool(aidash_jobs_root or digest_buffer_path or patrol_digest or (dev_root and dev_root.expanduser() == Path.home() / "Development"))
+        use_host_sources = bool(aidash_jobs_root or host_defaults)
+    if use_host_sources and aidash_jobs_root is None:
+        aidash_jobs_root = Path.home() / "Library" / "Application Support" / "AIDash" / "jobs"
+    if use_host_sources and host_defaults and digest_buffer_path is None and patrol_digest is None:
+        digest_buffer_path = Path.home() / ".local" / "share" / "multica-loops" / "daily-digest-buffer.json"
     yesterday = target - timedelta(days=1)
     highlights = _highlights(yesterday, linear_rows, commit_rows, event_rows, pr_rows, issue_urls)
-    buddies = _buddy_rows(target, linear_rows, commit_rows, event_rows, pr_rows, active_rows, issue_urls, dev_root, bool(use_host_sources))
-    jobs = _jobs(target, linear_rows, patrol_digest, digest_buffer_path, aidash_jobs_root, bool(use_host_sources))
+    buddies = _buddy_rows(target, linear_rows, commit_rows, event_rows, pr_rows, active_rows, issue_urls, aidash_jobs_root)
     learning = _learning(target, dev_root, aidash_jobs_root, linear_rows, issue_urls, bool(use_host_sources))
+    jobs = _jobs(target, linear_rows, patrol_digest, digest_buffer_path, aidash_jobs_root, bool(use_host_sources))
+    if learning and not any(row["job"] == "daily-learning" for row in jobs):
+        jobs.append({"job": "daily-learning", "status": "✅ 成功", "summary": f"历史学习输出回读：{len(learning)} 项"})
     lines = [f"## 🗂️ 每日秘书汇总（Cindy's Buddies Daily · {target:%m-%d}）", "", f"**🌟 昨日/今晨亮点（Top 3–5 · {yesterday:%m-%d}）**", ""]
     if highlights:
         for item in highlights:
@@ -403,7 +449,7 @@ def collect_and_render_buddies_secretary(target: date, linear: Iterable[dict[str
     lines += ["", f"**📚 今日学习链接（{target:%m-%d}）**", ""]
     if learning:
         for row in learning:
-            category = row["category"] if (str(row["category"]).startswith("[") and "](" in str(row["category"])) else _plain(row["category"])
+            category = row["category"] if (str(row["category"]).startswith("[") and "](" in str(row["category"])) else _summary(row["category"], 55)
             lines.append(f"- **{_link(row['title'], row['url']) or _plain(row['title'])}**（{category}）：{_plain(row['tldr'])}")
     else:
         lines.append("_无_")

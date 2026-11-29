@@ -8,7 +8,7 @@ import subprocess
 import tempfile
 import time
 import unittest
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 from unittest import mock
 
@@ -26,6 +26,7 @@ TODAY = date(2026, 11, 15)
 YESTERDAY = date(2026, 11, 14)
 MARKER = "<!-- GTT-LINEAR-DEDUP:daily-brief-2026-11-15 -->"
 TITLE = "[Daily Brief 2026-11-15] 昨日汇总 (11-14) 与今日 Todo (11-15)"
+secretary = __import__(daily_brief.collect_and_render_buddies_secretary.__module__, fromlist=["*"])
 
 
 def issue(identifier, title="Personal goal", state="Todo", state_type="unstarted", **kwargs):
@@ -969,6 +970,330 @@ class DailyBriefTests(unittest.TestCase):
         self.assertIn("4-Layer Skill Retro Digest (`retro_story_engine.py skill-retro`)", lower_zone)
         self.assertIn("`slow_flywheel_ready=True`", lower_zone)
         self.assertEqual(daily_brief.validate_markdown(plan_a), [])
+
+
+class BuddiesSecretaryTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.dev_root = self.root / "Development"
+        self.jobs_root = self.root / "Library/Application Support/AIDash/jobs"
+        self.target = date(2026, 11, 29)
+        home_patch = mock.patch.object(Path, "home", return_value=self.root)
+        home_patch.start()
+        self.addCleanup(home_patch.stop)
+        original_read = secretary._read_json
+
+        def guarded_read(path):
+            if path is not None:
+                self.assertTrue(path.is_relative_to(self.root), f"Non-hermetic read: {path}")
+            return original_read(path)
+
+        read_patch = mock.patch.object(secretary, "_read_json", side_effect=guarded_read)
+        self.read_json = read_patch.start()
+        self.addCleanup(read_patch.stop)
+
+    def write_json(self, path, value):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(value), encoding="utf-8")
+        return path
+
+    def card(self, name, updated, folder="concepts", category="AIDash"):
+        path = self.dev_root / "Personal/knowledge-vault" / folder / f"{name}.md"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(f"---\ntitle: '{name}'\nupdated: {updated}\nsource_repo: '{category}'\n---\n"
+                        f"## ⚡ 一句话本质（TL;DR）\n> {name} takeaway TIA-800 #999\n", encoding="utf-8")
+        return path
+
+    def collect(self, **kwargs):
+        kwargs.setdefault("dev_root", self.root / "fixture-dev")
+        return secretary.collect_and_render_buddies_secretary(self.target, **kwargs)
+
+    def assert_valid_section(self, section):
+        markdown, _ = daily_brief.render_brief(self.target, [], [], [], [], buddies_section=section)
+        self.assertEqual(daily_brief.validate_markdown(markdown), [])
+        self.assertEqual(sum(line.startswith("### ") for line in markdown.splitlines()), 4)
+        self.assertFalse(any(line.startswith("| **") for line in section.splitlines()))
+        unlinked = re.sub(r"\[[^\]]+\]\([^)]*\)", "", section)
+        self.assertIsNone(re.search(r"\bTIA-\d+\b|(?<!\w)#\d+\b", unlinked))
+
+    def test_issue_url_requires_exact_issue_and_linear_host(self):
+        canonical = "https://linear.app/tianpeili/issue/TIA-1129/custom-slug"
+        fallback = "https://linear.app/tianpeili/issue/TIA-1129"
+        cases = [
+            ({"identifier": "TIA-1129", "url": canonical}, canonical),
+            ({"identifier": "TIA-1127", "url": canonical}, fallback),
+            ({"url": canonical}, fallback),
+            ({"identifier": "TIA-1129", "url": "https://github.com/LeePepe/AIDash/pull/351"}, fallback),
+            ({"identifier": "TIA-1129", "url": "https://evil.example/linear.app/issue/TIA-1129"}, fallback),
+            ({"identifier": "TIA-1129", "url": "https://linear.app.evil.example/issue/TIA-1129"}, fallback),
+            ({"identifier": "TIA-1129", "url": "javascript:alert(1)"}, fallback),
+        ]
+        for item, expected in cases:
+            with self.subTest(item=item):
+                self.assertEqual(secretary._issue_url(item, "TIA-1129"), expected)
+        section, payload = self.collect(prs=[{"repo": "LeePepe/AIDash", "number": 351,
+            "title": "TIA-1129 TIA-1127 Fix pipeline", "merged_at": "2026-11-28T05:00:00+08:00",
+            "url": "https://github.com/LeePepe/AIDash/pull/351"}])
+        self.assertIn(f"[TIA-1129]({fallback})", section)
+        self.assertIn("[TIA-1127](https://linear.app/tianpeili/issue/TIA-1127)", section)
+        self.assertIn("[#351](https://github.com/LeePepe/AIDash/pull/351)", section)
+        self.assertEqual(payload["highlights"][0]["summary"], "Fix pipeline")
+        self.assert_valid_section(section)
+
+    def test_yesterday_windows_for_all_four_completion_sources_and_buddies(self):
+        for target in (date(2026, 11, 29), date(2026, 11, 28)):
+            with self.subTest(target=target):
+                self.target = target
+                rows = {"linear": [], "prs": [], "commits": [], "events": []}
+                for offset, label in ((-2, "Old"), (-1, "Yesterday"), (0, "Today")):
+                    day = target + timedelta(days=offset)
+                    stamp = f"{day.isoformat()}T00:00:00+08:00"
+                    rows["linear"].append(issue(f"TIA-{offset + 10}", f"{label} issue", "Done", "completed", completedAt=stamp))
+                    rows["prs"].append({"repo": "LeePepe/AIDash", "number": offset + 20, "title": f"{label} PR", "merged_at": stamp})
+                    rows["commits"].append({"repo": "VitalStride", "sha": f"abc{offset + 3}", "subject": f"{label} commit", "timestamp": stamp})
+                    rows["events"].append({"goal": "cycling-ui-demo", "note": f"{label} event", "EVT": "GOAL_DONE", "timestamp": stamp})
+                rows["linear"].append(issue("TIA-99", "Canceled issue", "Canceled", "canceled", completedAt=f"{target - timedelta(days=1)}T05:00:00+08:00"))
+                rows["events"].append({"goal": "wf03", "note": "Not completed", "EVT": "TASK_STARTED", "timestamp": f"{target - timedelta(days=1)}T05:00:00+08:00"})
+                section, payload = self.collect(**rows)
+                self.assertEqual({row["source"] for row in payload["highlights"]}, {"pr", "linear", "commit", "event"})
+                self.assertEqual(len(payload["highlights"]), 4)
+                self.assertEqual(payload["highlights"][0]["source"], "pr")
+                self.assertEqual(payload["yesterday"], (target - timedelta(days=1)).isoformat())
+                self.assertNotIn("Today", section)
+                self.assertNotIn("Old", section)
+                self.assertNotIn("Canceled", section)
+                self.assert_valid_section(section)
+
+    def test_utc_boundaries_top_five_ranking_and_deduplication(self):
+        prs = [{"repo": "LeePepe/AIDash", "number": number, "title": f"Delivery {number}",
+                "merged_at": "2026-11-27T16:00:00Z", "changed_files": number} for number in range(1, 8)]
+        prs += [dict(prs[-1]), {"repo": "LeePepe/AIDash", "number": 99, "title": "Today boundary", "merged_at": "2026-11-28T16:00:00Z"}]
+        section, payload = self.collect(prs=prs, commits=[{"repo": "AIDash", "subject": "Low impact", "sha": "abc", "timestamp": "2026-11-28T15:59:59Z"}])
+        self.assertEqual(len(payload["highlights"]), 5)
+        self.assertEqual(payload["highlights"][0]["summary"], "Delivery 7")
+        self.assertEqual(len({row["summary"] for row in payload["highlights"]}), 5)
+        self.assertNotIn("Today boundary", section)
+        self.assertTrue(all(row["source"] == "pr" for row in payload["highlights"]))
+        self.assert_valid_section(section)
+
+    def test_canonical_spaces_from_slugs_references_and_map_specializations(self):
+        cases = [("us-5-ui-bug-eval-gates", "skills-workflow"), ("us-rag-knowledge-and-tools", "skills-workflow"),
+                 ("us-my-designer-gates", "skills-design"), ("us-agent-retro-locks", "skills-retro-story"),
+                 ("vs-row-harmony-1031", "VitalStride"), ("vs-tf-ssd-paths", "VitalStride"),
+                 ("cycling-ui-demo", "CyclingApp"), ("wf03-prmon", "skills-workflow"), ("wf-bridge", "skills-workflow"),
+                 ("wfbridge", "skills-workflow")]
+        for slug, expected in cases:
+            with self.subTest(slug=slug):
+                self.assertEqual(secretary._space({"goal": slug}), expected)
+        for field in ("ref", "pr", "url"):
+            for reference in ("https://github.com/LeePepe/VitalStride/pull/12", "LeePepe/VitalStride#12"):
+                with self.subTest(field=field, reference=reference):
+                    self.assertEqual(secretary._space({"goal": "generic-delivery", field: reference}), "VitalStride")
+        self.assertEqual(secretary._space({"repo": "user-skills", "title": "knowledge-digest implementation"}), "skills-research-knowledge")
+        self.assertEqual(secretary._space({"repo": "Personal", "title": "Daily Learn"}), "学习与写博客")
+
+    def test_buddy_aggregation_deduplicates_and_prefers_informative_notes(self):
+        active = [{"goal": slug, "title": slug} for slug in ("cycling-ui-demo", "cycling-new-demo", "us-5-ui-bug-eval-gates", "wf03-prmon")]
+        active += [{"goal": "cycling-ui-demo", "title": "cycling-ui-demo", "note": "交付骑行预览 TIA-44", "repo": "CyclingApp"},
+                   {"goal": "cycling-new-demo", "title": "cycling-new-demo", "note": "交付骑行预览 TIA-45", "repo": "CyclingApp"}]
+        for excluded in ("sapphire-notification", "flightbook", "webiq-search", "work-recruitment"):
+            active.append({"goal": excluded, "title": "Work business"})
+        section, payload = self.collect(ledger_active=active)
+        buddies = {row["space"]: row for row in payload["buddies"]}
+        self.assertEqual(set(buddies), {"CyclingApp", "skills-workflow"})
+        self.assertEqual(buddies["CyclingApp"]["summary"], "交付骑行预览")
+        self.assertEqual(len(buddies["CyclingApp"]["refs"]), 2)
+        self.assertEqual(section.count("| `CyclingApp` |"), 1)
+        self.assertNotIn("cycling-ui-demo", section)
+        self.assert_valid_section(section)
+
+    def test_default_host_jobs_root_reads_state_and_aidata_work_status(self):
+        self.write_json(self.jobs_root / "aidata-digest/state.json", {"status": "idle", "lastResult": "success", "sourceAsOf": "2026-11-29",
+            "durationSec": 274, "overviewMd": "**数仓完成** TIA-71 #351"})
+        self.write_json(self.jobs_root / "aidata-digest/work-status.json", {"goals": [
+            {"goal_id": "vs-work-status", "title": "昨日步态产出", "latest_activity_at": "2026-11-28T12:00:00+08:00"},
+            {"goal_id": "us-active", "title": "今晨编排进行中", "latest_activity_at": "2026-11-28T21:00:00Z"},
+            {"goal_id": "cycling-old", "title": "过期 Goal", "latest_activity_at": "2026-11-27T12:00:00+08:00"},
+            {"goal_id": "unassigned", "repo": "workdir", "is_unassigned_bucket": True, "latest_activity_at": "2026-11-29"}]})
+        self.write_json(self.dev_root / "work-status.json", {"goals": [{"repo": "Financial", "title": "Wrong root", "latest_activity_at": "2026-11-29"}]})
+        for options in ({"dev_root": self.dev_root}, {"use_host_sources": True}):
+            with self.subTest(options=options):
+                section, payload = self.collect(**options)
+                self.assertTrue(payload["use_host_sources"])
+                jobs = {row["job"]: row for row in payload["jobs"]}
+                self.assertEqual(jobs["aidata-digest"]["summary"], "274s · 数仓完成")
+                self.assertEqual(jobs["aidata-digest"]["status"], "✅ 成功")
+                self.assertEqual({row["space"] for row in payload["buddies"]}, {"VitalStride", "skills-workflow"})
+                self.assertNotIn("Wrong root", section)
+                self.assertNotIn("过期 Goal", section)
+                self.assert_valid_section(section)
+
+    def test_fixture_sources_never_fall_through_to_default_host_paths(self):
+        self.write_json(self.jobs_root / "aidata-digest/state.json", {"sourceAsOf": "2026-11-29", "overviewMd": "Host sentinel"})
+        default_buffer = self.root / ".local/share/multica-loops/daily-digest-buffer.json"
+        self.write_json(default_buffer, {"entries": {"2026-11-29": {"spec-code-drift-patrol": {"summary": "Host sentinel"}}}})
+        explicit_buffer = self.write_json(self.root / "fixture-buffer.json", {"entries": {"2026-11-29": {"spec-code-drift-patrol": {"summary": "Fixture digest"}}}})
+        for options in ({}, {"digest_buffer_path": explicit_buffer}, {"patrol_digest": {"skills-roi-diagnostic": {"summary": "Fixture patrol"}}},
+                        {"aidash_jobs_root": self.root / "fixture-jobs"}, {"dev_root": self.dev_root, "use_host_sources": False}):
+            with self.subTest(options=options):
+                self.read_json.reset_mock()
+                section, _ = self.collect(**options)
+                self.assertNotIn("Host sentinel", section)
+                for call in self.read_json.call_args_list:
+                    if call.args[0]:
+                        self.assertFalse(call.args[0].is_relative_to(self.jobs_root))
+                        self.assertNotEqual(call.args[0], default_buffer)
+                self.assert_valid_section(section)
+
+    def test_jobs_exact_target_date_all_loops_and_healthy_actionable_outputs(self):
+        for target in (date(2026, 11, 29), date(2026, 11, 28)):
+            with self.subTest(target=target):
+                self.target = target
+                entries = {job: {"actionable": True, "coverage": "healthy", "summary": "完成 TIA-90 #12", "durationSec": 0} for job in secretary.JOB_IDS}
+                entries["local-herdr-worktree-gc"]["items"] = [{"what": "Dirty worktree drift"}]
+                entries["autopilot-health-watchdog"]["items"] = [{"what": "aidata repair", "why": "源采集降级"}]
+                entries["spec-code-drift-patrol"]["status"] = "warning"
+                buffer_path = self.write_json(self.root / "digest.json", {"entries": {
+                    target.isoformat(): entries, (target - timedelta(days=1)).isoformat(): {"skills-roi-diagnostic": {"status": "failed", "summary": "Wrong day"}}}})
+                section, payload = self.collect(digest_buffer_path=buffer_path)
+                jobs = {row["job"]: row for row in payload["jobs"]}
+                self.assertTrue(set(secretary.JOB_IDS).issubset(jobs))
+                for job in ("skills-roi-diagnostic", "agent-retro-diagnostic", "backlog-grooming-and-push", "design-taste-evolution"):
+                    self.assertEqual(jobs[job]["status"], "✅ 成功")
+                    self.assertEqual(jobs[job]["summary"], "0s · 完成")
+                for job in ("spec-code-drift-patrol", "local-herdr-worktree-gc", "autopilot-health-watchdog"):
+                    self.assertEqual(jobs[job]["status"], "⚠️ 降级")
+                self.assertEqual(jobs["aidata-digest"]["status"], "⚠️ 降级")
+                self.assertEqual(jobs["daily-learning"]["status"], "✅ 成功")
+                self.assertNotIn("Wrong day", section)
+                self.assertIn(f"{target:%m-%d} 00:00–06:00 CST", section)
+                self.assert_valid_section(section)
+
+    def test_job_status_failure_degradation_and_summary_sanitization(self):
+        for entry, expected in (({"status": "idle", "lastResult": "failure"}, "❌ 失败"), ({"ok": False}, "❌ 失败"),
+                                ({"lastExitCode": 1}, "❌ 失败"), ({"status": "warning"}, "⚠️ 降级"),
+                                ({"coverage": "degraded"}, "⚠️ 降级"), ({"drift": True}, "⚠️ 降级"),
+                                ({"actionable": True, "coverage": "healthy", "severity": "high"}, "✅ 成功"),
+                                ({"status": "idle", "lastResult": "success"}, "✅ 成功")):
+            with self.subTest(entry=entry):
+                self.assertEqual(secretary._status_label(entry), expected)
+        summary = secretary._job_summary({"durationSec": 12.5, "overviewMd": "**完成** [TIA-12](https://linear.app/tianpeili/issue/TIA-12) PR#22 Other/Repo#33 " + "详细结果" * 30})
+        self.assertTrue(summary.startswith("12.5s · 完成"))
+        self.assertLessEqual(len(summary), 50)
+        self.assertNotRegex(summary, r"TIA-\d+|#\d+")
+
+    def test_aidash_state_dates_and_retro_issue_title_sanitization(self):
+        states = {"aidata-digest": {"sourceAsOf": "2026-11-29", "durationSec": 10, "overviewMd": "Today's aidata"},
+                  "daily-learning": {"lastRunAt": "2026-11-28T16:05:00Z", "summary": "Today's learning"},
+                  "linear-bot-bridge": {"lastRunAt": "2026-11-28T15:59:59Z", "updatedAt": "2026-11-28T16:06:00Z", "summary": "Today's bridge"},
+                  "teams-digest": {"sourceAsOf": "2026-11-30", "lastRunAt": "2026-11-29T02:00:00+08:00", "summary": "Wrong source day"}}
+        for job, state in states.items():
+            self.write_json(self.jobs_root / job / "state.json", state)
+        linear = [issue("TIA-30", "[Agent Retro 2026-11-29] Audit TIA-92 #90"),
+                  issue("TIA-31", "[Skill Retro] 2026-11-29 Skill TIA-93 #91"),
+                  issue("TIA-32", "[Agent Retro 2026-11-28] Wrong date")]
+        section, payload = self.collect(aidash_jobs_root=self.jobs_root, linear=linear)
+        jobs = {row["job"]: row for row in payload["jobs"]}
+        self.assertEqual(set(jobs), {"aidata-digest", "daily-learning", "linear-bot-bridge", "agent-retro-diagnostic", "skills-roi-diagnostic"})
+        self.assertIn("Audit", jobs["agent-retro-diagnostic"]["summary"])
+        self.assertNotIn("Wrong", section)
+        self.assert_valid_section(section)
+
+    def test_historical_job_fallback_ignores_newer_states_and_uses_dated_evidence(self):
+        self.target = date(2026, 11, 28)
+        for job in secretary.AIDASH_JOB_IDS:
+            self.write_json(self.jobs_root / job / "state.json", {"sourceAsOf": "2026-11-29", "summary": "Newer state"})
+        self.write_json(self.jobs_root / "aidata-digest/work-status.json", {"time_series": [
+            {"day": "2026-11-27", "goals_completed": 3}, {"day": "2026-11-28", "goals_completed": 7}, {"day": "2026-11-29", "goals_completed": 99}]})
+        self.card("Historical learning", "2026-11-28")
+        self.card("Newer learning", "2026-11-29")
+        section, payload = self.collect(dev_root=self.dev_root, aidash_jobs_root=self.jobs_root)
+        jobs = {row["job"]: row for row in payload["jobs"]}
+        self.assertEqual(set(jobs), {"aidata-digest", "daily-learning"})
+        self.assertIn("2026-11-28：完成 7 Goals", jobs["aidata-digest"]["summary"])
+        self.assertIn("历史学习输出回读", jobs["daily-learning"]["summary"])
+        self.assertNotIn("Newer", section)
+        self.assert_valid_section(section)
+        self.write_json(self.jobs_root / "aidata-digest/work-status.json", {"time_series": [{"day": "2026-11-27", "goals_completed": 3}]})
+        _, payload = self.collect(aidash_jobs_root=self.jobs_root)
+        self.assertIn("2026-11-27：完成 3 Goals", payload["jobs"][0]["summary"])
+        _, payload = self.collect(aidash_jobs_root=self.jobs_root, patrol_digest={"autopilot-health-watchdog": {
+            "items": [{"what": "aidata repair", "why": "源采集降级"}], "actionable": True}})
+        self.assertEqual(next(row for row in payload["jobs"] if row["job"] == "aidata-digest")["status"], "⚠️ 降级")
+
+    def test_learning_target_date_concepts_craft_linear_and_job_items(self):
+        for target in (date(2026, 11, 29), date(2026, 11, 28)):
+            with self.subTest(target=target):
+                self.target = target
+                self.card("Concept", target.isoformat(), category="AIDash TIA-80 #44")
+                self.card("Craft", target.isoformat(), folder="craft")
+                self.card("Yesterday card", (target - timedelta(days=1)).isoformat())
+                self.card("Future card", (target + timedelta(days=1)).isoformat())
+                self.write_json(self.jobs_root / "daily-learning/state.json", {"sourceAsOf": target.isoformat(), "items": [
+                    {"title": "Published lesson TIA-80", "url": "https://leepepe.github.io/learn/published", "tldr": "Job takeaway #44"}]})
+                linear = [issue("TIA-100", f"[Daily Learn {target.isoformat()}] Learn topic", description="Linear takeaway TIA-101 #99"),
+                          issue("TIA-102", f"[Daily Learn {target - timedelta(days=1)}] Yesterday issue")]
+                section, payload = self.collect(dev_root=self.dev_root, aidash_jobs_root=self.jobs_root, linear=linear)
+                self.assertEqual({row["title"] for row in payload["learning"]}, {"Concept", "Craft", "Learn topic", "Published lesson"})
+                self.assertIn("[Concept](https://leepepe.github.io/learn/Concept)", section)
+                self.assertIn("Concept takeaway", section)
+                self.assertIn("[TIA-100](https://linear.app/test/TIA-100)", section)
+                self.assertIn("[Published lesson](https://leepepe.github.io/learn/published)", section)
+                self.assertNotIn("Yesterday", section)
+                self.assertNotIn("Future", section)
+                self.assertTrue(all(len(row["tldr"]) <= 55 for row in payload["learning"]))
+                self.assert_valid_section(section)
+
+    def test_tia_463_current_device_shards_join_canonical_buddies(self):
+        hub = issue("TIA-463", "[M2-Sync]", description="| Space | State |\n| VitalStride | active |\n| skills-workflow | in progress |")
+        section, payload = self.collect(linear=[hub])
+        self.assertEqual({row["space"] for row in payload["buddies"]}, {"VitalStride", "skills-workflow"})
+        self.assertIn("[TIA-463](https://linear.app/test/TIA-463)", section)
+        self.assert_valid_section(section)
+
+    def test_empty_or_malformed_fixture_sources_keep_all_four_subsections(self):
+        self.write_json(self.jobs_root / "aidata-digest/state.json", [])
+        malformed = self.root / "malformed.json"
+        malformed.write_text("not json", encoding="utf-8")
+        section, payload = self.collect(aidash_jobs_root=self.jobs_root, digest_buffer_path=malformed, linear=[None], commits=[None], events=[None], prs=[None])
+        self.assertEqual([payload[key] for key in ("highlights", "buddies", "jobs", "learning")], [[], [], [], []])
+        self.assertEqual(section.count("_无_"), 4)
+        self.assert_valid_section(section)
+
+    def test_generate_nonempty_secretary_payload_and_markdown_remain_read_only(self):
+        self.card("Integrated lesson", "2026-11-29")
+        self.write_json(self.jobs_root / "aidata-digest/state.json", {"sourceAsOf": "2026-11-29", "durationSec": 9, "overviewMd": "Integrated job TIA-40 #40"})
+        client = FakeClient([issue("TIA-40", "AIDash completed", "Done", "completed", completedAt="2026-11-28T12:00:00+08:00")])
+        with mock.patch.object(daily_brief, "collect_git", return_value=([], [])), \
+             mock.patch.object(daily_brief, "collect_prs", return_value=([], [])), \
+             mock.patch.object(daily_brief, "collect_handoff", return_value=([], [], [])):
+            result = daily_brief.generate(self.target, dev_root=self.dev_root, handoff_root=self.root / "handoff",
+                client=client, dry_run=True, propose_linear=True, aidash_jobs_root=self.jobs_root, jev_runner=mock.Mock(return_value=None))
+        self.assertTrue(result["ok"])
+        self.assertEqual(client.mutations, [])
+        self.assertEqual(daily_brief.validate_markdown(result["markdown"]), [])
+        payload = result["buddies_daily"]
+        self.assertTrue(all(payload[key] for key in ("highlights", "buddies", "jobs", "learning")))
+        self.assertIn("9s · Integrated job", result["markdown"])
+
+    def test_validate_markdown_rejects_missing_reordered_and_unclickable_secretary_content(self):
+        section, _ = self.collect(ledger_active=[{"goal": "vs-active", "note": "正在验证"}])
+        markdown, _ = daily_brief.render_brief(self.target, [], [], [], [], buddies_section=section)
+        heading = section.splitlines()[0]
+        subsections = [line for line in section.splitlines() if line.startswith("**")]
+        cases = [(markdown.replace(heading, ""), "missing Cindy's Buddies secretary heading"),
+                 (markdown.replace(heading, "").replace("## 📊 昨日完成", heading + "\n## 📊 昨日完成", 1), "secretary section must follow completed section")]
+        cases.extend((markdown.replace(subheading, ""), "secretary subsection missing") for subheading in subsections)
+        cases.append((markdown.replace(subsections[0], "SWAP").replace(subsections[1], subsections[0]).replace("SWAP", subsections[1]), "secretary subsections must remain in fixed order"))
+        cases.extend((markdown + suffix, reason) for suffix, reason in (
+            ("\n- TIA-123 #99", "all displayed TIA/# references must be clickable"),
+            ("\n- `[TIA-123](https://linear.app/tianpeili/issue/TIA-123)`", "code spans"),
+            ("\n```\n[#99](https://github.com/LeePepe/AIDash/pull/99)\n```", "fenced code")))
+        for candidate, expected in cases:
+            with self.subTest(expected=expected):
+                self.assertTrue(any(expected in error for error in daily_brief.validate_markdown(candidate)))
 
 
 if __name__ == "__main__":
