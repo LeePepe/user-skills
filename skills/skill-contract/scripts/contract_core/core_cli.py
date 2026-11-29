@@ -72,7 +72,8 @@ def parser() -> argparse.ArgumentParser:
     vers_parser.add_argument("--skill", action="append", default=None); vers_parser.add_argument("--skills", action="append", default=None); vers_parser.add_argument("--all", action="store_true", default=False); _add_repo_aliases(vers_parser); vers_parser.add_argument("--no-cache", action="store_true"); _add_output_flags(vers_parser)
 
     hygiene = sub.add_parser("hygiene-facts", aliases=["facts", "inspect-json"])
-    _add_repo_aliases(hygiene, include_path=False); hygiene.add_argument("--path", dest="path_alias", default=None); hygiene.add_argument("--json-file", "--inspect-json", "--file", dest="json_file", default=None); hygiene.add_argument("target_arg", nargs="?"); hygiene.add_argument("--check-diff", action=argparse.BooleanOptionalAction, default=True); hygiene.add_argument("--strict", action="store_true"); _add_output_flags(hygiene)
+    hygiene_group = hygiene.add_mutually_exclusive_group(required=False); hygiene_group.add_argument("--all", action="store_true"); hygiene_group.add_argument("--skill", action="append", default=None)
+    hygiene.add_argument("--skills", action="append", default=None); _add_repo_aliases(hygiene, include_path=False); hygiene.add_argument("--path", dest="path_alias", default=None); hygiene.add_argument("--json-file", "--inspect-json", "--file", dest="json_file", default=None); hygiene.add_argument("--key-path", "--query-key", dest="key_path", default=None); hygiene.add_argument("--include-worktrees", "--worktrees", dest="include_worktrees", action="store_true"); hygiene.add_argument("target_arg", nargs="?"); hygiene.add_argument("--check-diff", action=argparse.BooleanOptionalAction, default=True); hygiene.add_argument("--strict", action="store_true"); hygiene.add_argument("--no-cache", action="store_true"); _add_output_flags(hygiene)
     return root_parser
 
 
@@ -123,6 +124,12 @@ def _normalize_args(args: argparse.Namespace) -> argparse.Namespace:
             cand = Path(raw_val).expanduser()
             if cand.is_dir() and not getattr(args, "repo", None):
                 args.repo = _normalize_repo_path(cand)
+            elif attr == "target_arg" and any(
+                package.name == raw_val for package in _discover_packages(repo=getattr(args, "repo", None))
+            ):
+                current = getattr(args, "skill", None) or []
+                if raw_val not in current:
+                    args.skill = [*current, raw_val]
             elif not getattr(args, "json_file", None):
                 args.json_file = raw_val
         if hasattr(args, "repo"):

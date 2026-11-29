@@ -29,6 +29,8 @@ When sinking a lesson (`sink-rule` / "落实到skill"), enforce strict role and 
 
 Audit/eval JSON includes `guidance_drawer`, `reference`, and `hint`; stderr points to this drawer. Parser failures use at most three lines and end with `Reference:`. `hygiene-facts` is `soft_advisory_exit_0` unless `--strict`; repeated audit/version reads use a 60-second watermark cache.
 
+`hygiene-facts --skill <name>` and `--skills <csv>` scope advisories and legacy facts; `inspect-json --json-file <file> --key-path <dot/or/slash/path>` queries bounded nested data. `--worktrees` reports read-only Git worktree facts and never turns a hygiene advisory into a hard failure.
+
 ## Repo-bound skills
 
 Business repositories may colocate skills under `<repo>/skills/*` or `<repo>/.agents/skills/*`. `audit --repo <path> --strict` and `eval --repo <path> --strict` discover them; `repo_bound=True` waives private identifiers while budgets, drawers, and sharing remain enforced.

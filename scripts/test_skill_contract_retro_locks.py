@@ -95,6 +95,41 @@ class SkillContractRetroLocksTests(unittest.TestCase):
         finally:
             holder.cleanup()
 
+    def test_hygiene_facts_skill_scope_and_json_query_replays(self) -> None:
+        scoped = run_cli("hygiene-facts", "--skill", "skill-contract", "--json", "--no-cache")
+        self.assertEqual(scoped.returncode, 0, scoped.stderr)
+        scoped_facts = json.loads(scoped.stdout)
+        self.assertTrue(all(item["skill"] == "skill-contract" for item in scoped_facts["advisories"]))
+        self.assertEqual(set(scoped_facts["advisory_counts"]), {item["code"] for item in scoped_facts["advisories"]})
+
+        unscoped = run_cli("hygiene-facts", "--all", "--json", "--no-cache")
+        self.assertEqual(unscoped.returncode, 0, unscoped.stderr)
+        unscoped_advisories = json.loads(unscoped.stdout)["advisories"]
+        unscoped_count = unscoped_advisories if isinstance(unscoped_advisories, int) else len(unscoped_advisories)
+        self.assertGreaterEqual(unscoped_count, len(scoped_facts["advisories"]))
+
+        unknown = run_cli("hygiene-facts", "--skill", "nonexistent-skill-xyz", "--json")
+        self.assertEqual(unknown.returncode, 2)
+        self.assertLessEqual(len(unknown.stderr.splitlines()), 3)
+        self.assertTrue(unknown.stderr.rstrip().endswith("Reference: skills/skill-contract/references/valves-and-metabolism.md"))
+
+        with tempfile.TemporaryDirectory(prefix="skill-contract-json-query-") as directory:
+            json_file = Path(directory) / "facts.json"
+            json_file.write_text(json.dumps({"nested": {"items": [1, 2, 3]}}), encoding="utf-8")
+            queried = run_cli(
+                "inspect-json",
+                "--json-file",
+                str(json_file),
+                "--key-path",
+                "nested/items",
+                "--worktrees",
+                "--no-check-diff",
+            )
+            self.assertEqual(queried.returncode, 0, queried.stderr)
+            facts = json.loads(queried.stdout)
+            self.assertEqual(facts["json_summary"]["query"]["value"], [1, 2, 3])
+            self.assertIn("worktrees_count", facts)
+
     def test_watermark_versions_invalidate_after_manifest_edit(self) -> None:
         holder, workspace = self.make_workspace()
         try:
