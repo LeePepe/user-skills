@@ -1,0 +1,193 @@
+{
+  "schema": "skill-eval-cases/v2",
+  "skill": "apple-qa-explorer",
+  "updated": "2026-11-29",
+  "trigger_evals": [
+    {
+      "query": "drive macOS app via AXUIElement and runtime introspection hooks to hunt cross-surface StatusBar token bugs and bridge screenshots into my-designer",
+      "should_trigger": true,
+      "near_miss_skill": ""
+    },
+    {
+      "query": "inspect iOS simulator and macOS MenuBar StatusBar state anomalies QA-001 QA-002 QA-003 without stealing mouse cursor",
+      "should_trigger": true,
+      "near_miss_skill": ""
+    },
+    {
+      "query": "design SwiftData VersionedSchema migration and CloudKit sync protocol seams",
+      "should_trigger": false,
+      "near_miss_skill": "ios-architecture-testing"
+    },
+    {
+      "query": "audit App Store PrivacyInfo.xcprivacy Required Reason APIs and pure-SwiftPM notarization",
+      "should_trigger": false,
+      "near_miss_skill": "ios-debugging-performance"
+    }
+  ],
+  "active_cases": [
+    {
+      "id": "EV-001",
+      "title": "List all 5 deterministic QA rules (QA-001..QA-005) and reference drawer",
+      "tags": [
+        "rules",
+        "contract"
+      ],
+      "cmd": "python3 skills/apple-qa-explorer/scripts/apple_qa_explorer.py list-rules",
+      "expect_exit": 0,
+      "expect_json_subset": {
+        "ok": true,
+        "skill": "apple-qa-explorer",
+        "rule_count": 5
+      },
+      "expect_stdout_contains": [
+        "QA-001",
+        "QA-002",
+        "QA-003",
+        "QA-004",
+        "QA-005",
+        "CROSS_SURFACE_DATA_DRIFT",
+        "UI_DESIGNER_BRIDGE_DEFECT"
+      ],
+      "registered_at": "2026-11-29"
+    },
+    {
+      "id": "EV-002",
+      "title": "Pass clean cross-surface runtime snapshot with consistent tokens, badges, and Goal partitions",
+      "tags": [
+        "inspect-app",
+        "clean-state"
+      ],
+      "cmd": [
+        "python3",
+        "skills/apple-qa-explorer/scripts/apple_qa_explorer.py",
+        "inspect-app",
+        "--app",
+        "AIDash",
+        "--spec-json",
+        "{\"overall\":{\"selectedSection\":\"overview\",\"todayGrandTotalTokens\":15000,\"periodGrandTotalTokens\":95000,\"sidebarBadges\":{\"goalWorkStream\":2},\"cliEntries\":[{\"id\":\"claude\",\"displayName\":\"Claude Code\",\"inputTokens\":10000,\"outputTokens\":5000,\"cachedTokens\":0,\"totalTokens\":15000,\"isAvailable\":true}]},\"goalWorkbench\":{\"pulseGoalsCount\":5,\"totalGoalsInArray\":5,\"focusAnomalyCount\":2,\"steadyDeliveredCount\":3,\"unassignedSessionsCount\":0,\"selectedFilter\":\"activeAndBlocked\",\"visibleGoalsCount\":2,\"filterCounts\":{\"all\":5,\"activeAndBlocked\":2,\"needsOptimization\":1,\"delivered\":3},\"focusAnomalyGoals\":[{\"id\":\"g1\",\"status\":\"in_progress\"},{\"id\":\"g2\",\"status\":\"blocked\"}]},\"statusBar\":{\"stateKind\":\"populated\",\"buttonTitle\":\"15.0K · 18%\",\"toolTip\":\"AIDash Live: 15,000 tokens today\",\"isPanelOpen\":true,\"panelFrame\":{\"x\":980,\"y\":32,\"width\":360,\"height\":460},\"screenVisibleFrame\":{\"x\":0,\"y\":0,\"width\":1512,\"height\":982},\"statusBarTodayTotalTokens\":15000,\"statusBarPeriodTotalTokens\":95000,\"summaryMenuTitles\":[\"Claude Code: 15,000 tokens\"],\"cliEntries\":[{\"id\":\"claude\",\"totalTokens\":15000}]}}",
+        "--strict"
+      ],
+      "expect_exit": 0,
+      "expect_json_subset": {
+        "ok": true,
+        "functional_bug_count": 0,
+        "ui_defect_count": 0,
+        "total_findings": 0
+      },
+      "registered_at": "2026-11-29"
+    },
+    {
+      "id": "EV-003",
+      "title": "Catch QA-001 and QA-002 when StatusBar drops outputTokens, drifts from Overall, or shows Status unavailable",
+      "tags": [
+        "QA-001",
+        "QA-002",
+        "statusbar"
+      ],
+      "negative_cmd": [
+        "python3",
+        "skills/apple-qa-explorer/scripts/apple_qa_explorer.py",
+        "inspect-app",
+        "--app",
+        "AIDash",
+        "--spec-json",
+        "{\"overall\":{\"todayGrandTotalTokens\":15000,\"periodGrandTotalTokens\":95000,\"sidebarBadges\":{\"goalWorkStream\":9},\"cliEntries\":[{\"id\":\"claude\",\"displayName\":\"Claude Code\",\"inputTokens\":10000,\"outputTokens\":5000,\"totalTokens\":15000,\"isAvailable\":true}]},\"goalWorkbench\":{\"pulseGoalsCount\":5,\"totalGoalsInArray\":5,\"focusAnomalyCount\":2,\"steadyDeliveredCount\":3,\"filterCounts\":{\"all\":5,\"activeAndBlocked\":2,\"needsOptimization\":0,\"delivered\":3}},\"statusBar\":{\"stateKind\":\"populated\",\"buttonTitle\":\"\",\"toolTip\":\"Status unavailable\",\"isPanelOpen\":true,\"panelFrame\":{\"x\":100,\"y\":40,\"width\":4,\"height\":0},\"statusBarTodayTotalTokens\":10000,\"statusBarPeriodTotalTokens\":80000,\"summaryMenuTitles\":[\"Claude Code: 10,000 tokens\",\"Copilot: Status unavailable\"],\"cliEntries\":[{\"id\":\"claude\",\"totalTokens\":10000}]}}",
+        "--strict"
+      ],
+      "expect_fail_exit": 2,
+      "negative_stdout_contains": [
+        "QA-001",
+        "CROSS_SURFACE_DATA_DRIFT",
+        "QA-002",
+        "STATUSBAR_STATE_OR_TITLE_ANOMALY",
+        "outputTokens"
+      ],
+      "registered_at": "2026-11-29"
+    },
+    {
+      "id": "EV-004",
+      "title": "Catch QA-003 Goal Workbench invariant mismatch and QA-004 NaN / %lld format leaks + dead interaction",
+      "tags": [
+        "QA-003",
+        "QA-004",
+        "goal-workbench"
+      ],
+      "negative_cmd": [
+        "python3",
+        "skills/apple-qa-explorer/scripts/apple_qa_explorer.py",
+        "inspect-app",
+        "--app",
+        "AIDash",
+        "--spec-json",
+        "{\"overall\":{\"todayGrandTotalTokens\":500,\"sidebarBadges\":{\"goalWorkStream\":1}},\"goalWorkbench\":{\"pulseGoalsCount\":9,\"totalGoalsInArray\":4,\"focusAnomalyCount\":1,\"steadyDeliveredCount\":1,\"selectedFilter\":\"delivered\",\"visibleGoalsCount\":4,\"filterCounts\":{\"all\":3,\"activeAndBlocked\":1,\"needsOptimization\":0,\"delivered\":2},\"focusAnomalyGoals\":[{\"id\":\"g-done\",\"status\":\"completed\"}]},\"statusBar\":{\"stateKind\":\"populated\",\"buttonTitle\":\"%lld tok · NaN%\",\"statusBarTodayTotalTokens\":500,\"summaryMenuTitles\":[\"menubar.token.raw_key\"]},\"interactionLog\":[{\"action\":\"select_goal_filter\",\"target\":\"delivered\",\"before\":\"all\",\"after\":\"all\",\"changed\":false}]}",
+        "--strict"
+      ],
+      "expect_fail_exit": 2,
+      "negative_stdout_contains": [
+        "QA-003",
+        "GOAL_STREAM_INVARIANT_MISMATCH",
+        "QA-004",
+        "DEAD_INTERACTION_OR_FORMAT_LEAK",
+        "%lld"
+      ],
+      "registered_at": "2026-11-29"
+    },
+    {
+      "id": "EV-005",
+      "title": "Bridge high-dead-space screenshot into my-designer verify_design_cases.py and flag QA-005 [UI_DEFECT]",
+      "tags": [
+        "QA-005",
+        "my-designer",
+        "ui-bridge"
+      ],
+      "negative_cmd": [
+        "python3",
+        "skills/apple-qa-explorer/scripts/apple_qa_explorer.py",
+        "inspect-app",
+        "--app",
+        "AIDash",
+        "--spec-json",
+        "{\"overall\":{\"todayGrandTotalTokens\":1000},\"statusBar\":{\"stateKind\":\"populated\",\"buttonTitle\":\"1.0K\",\"statusBarTodayTotalTokens\":1000}}",
+        "--with-designer",
+        "--synthetic-dead-space-png",
+        "--strict"
+      ],
+      "expect_fail_exit": 2,
+      "negative_stdout_contains": [
+        "QA-005",
+        "UI_DESIGNER_BRIDGE_DEFECT",
+        "[UI_DEFECT]",
+        "whitespace_ratio"
+      ],
+      "registered_at": "2026-11-29"
+    },
+    {
+      "id": "EV-006",
+      "title": "Validate non-intrusive background action payload parsing via act --dry-run",
+      "tags": [
+        "act",
+        "notification"
+      ],
+      "cmd": [
+        "python3",
+        "skills/apple-qa-explorer/scripts/apple_qa_explorer.py",
+        "act",
+        "--app",
+        "AIDash",
+        "--action",
+        "select_section:goalWorkStream",
+        "--dry-run",
+        "--json"
+      ],
+      "expect_exit": 0,
+      "expect_json_subset": {
+        "ok": true,
+        "dry_run": true,
+        "app": "AIDash",
+        "cmd": "select_section",
+        "params.section": "goalWorkStream"
+      },
+      "registered_at": "2026-11-29"
+    }
+  ]
+}
