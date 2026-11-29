@@ -45,6 +45,12 @@
         "vault"
       ],
       "file": "skills/knowledge-digest/SKILL.md",
+      "cmd": "python3 skills/knowledge-digest/scripts/digest_vault.py --help",
+      "expect_exit": 0,
+      "expect_stdout_contains": [
+        "precheck-card",
+        "reconcile-state"
+      ],
       "must_contain": [
         "precheck-card",
         "reconcile-state",
@@ -182,6 +188,57 @@
         "invalid_top_k"
       ],
       "registered_at": "2026-11-28"
+    },
+    {
+      "id": "EV-011",
+      "title": "precheck-card failures disclose the relevant knowledge-digest drawers",
+      "tags": [
+        "counter-case",
+        "negative",
+        "precheck-card"
+      ],
+      "negative_cmd": "python3 skills/knowledge-digest/scripts/digest_vault.py precheck-card --file /tmp/nonexistent-tia2-card.md",
+      "expect_fail_exit": 1,
+      "negative_stdout_contains": [
+        "missing_card_file"
+      ],
+      "negative_stderr_contains": [
+        "skills/knowledge-digest/references/templates.md",
+        "skills/knowledge-digest/references/eval-cases.json"
+      ],
+      "registered_at": "2026-11-30"
+    },
+    {
+      "id": "EV-012",
+      "title": "research-loop parser failures disclose the relevant knowledge-digest drawers",
+      "tags": [
+        "counter-case",
+        "negative",
+        "cli"
+      ],
+      "negative_cmd": "python3 skills/knowledge-digest/scripts/skill_agent_research_loop.py loop-check --unexpected-flag",
+      "expect_fail_exit": 2,
+      "negative_stderr_contains": [
+        "skills/knowledge-digest/references/templates.md",
+        "skills/knowledge-digest/references/eval-cases.json"
+      ],
+      "registered_at": "2026-11-30"
+    },
+    {
+      "id": "EV-013",
+      "title": "research-loop help remains a clean healthy CLI pass",
+      "tags": [
+        "positive",
+        "cli",
+        "research-loop"
+      ],
+      "cmd": "python3 skills/knowledge-digest/scripts/skill_agent_research_loop.py --help",
+      "expect_exit": 0,
+      "expect_stdout_contains": [
+        "discover",
+        "loop-check"
+      ],
+      "registered_at": "2026-11-30"
     }
   ]
 }
