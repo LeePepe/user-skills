@@ -22,8 +22,8 @@ if str(SCRIPT_DIR) not in sys.path:
 from feedback_guard import _receipt_summary  # noqa: E402
 from jev_client import jev_decide  # noqa: E402
 from skill_runtime.cli_contract import SelfDisclosingArgumentParser  # noqa: E402
-
-
+from goal_supervisor_cache import read_or_compute  # noqa: E402
+from summary_runtime import emit_json  # noqa: E402
 ROLE_TTL_SECONDS = {
     "explorer": 600,
     "pr_monitor": 600,
@@ -53,8 +53,6 @@ VISIBLE_ACTIVITY_RE = re.compile(
     r"|\b(?:esc|ctrl\+c)(?:\s*/\s*(?:esc|ctrl\+c))?\s+(?:to\s+)?interrupt\b)",
     re.IGNORECASE,
 )
-
-
 def parse_time(value: str) -> dt.datetime:
     value = value.strip().replace("Z", "+00:00")
     if re.search(r"[+-]\d{4}$", value):
@@ -63,15 +61,13 @@ def parse_time(value: str) -> dt.datetime:
     if parsed.tzinfo is None:
         parsed = parsed.replace(tzinfo=dt.timezone.utc)
     return parsed.astimezone(dt.timezone.utc)
-
-
-def json_output(value: Any, as_json: bool) -> None:
-    if as_json:
+def json_output(value: Any, as_json: bool, summary: bool = False) -> None:
+    if as_json and summary:
+        emit_json(value, True, scalar_keys=("command", "mode", "goal_id", "healthy", "needs_a_person_count", "status", "ok", "reason", "goal_done", "event_count", "events"), list_keys=("goals", "anomalies", "needs_a_person", "active_agents", "unresolved_events"))
+    elif as_json:
         print(json.dumps(value, sort_keys=True))
     else:
         print(json.dumps(value, indent=2, sort_keys=True))
-
-
 def agent_items(payload: Any) -> list[dict[str, Any]]:
     if isinstance(payload, dict):
         value = payload.get("result", payload)
@@ -714,7 +710,7 @@ def _resolve_handoff_dir(args: argparse.Namespace) -> Path:
     sys.stderr.write(
         "[goal-supervisor] CLI error: one of `--handoff-dir <dir>` or `--goal <goal-id>` is required\n"
         "  Fix: pass `--handoff-dir ~/Development/handoff/<goal>` or `--goal <goal-id>`\n"
-        "  Reference: skills/team-lead/references/ledger.md\n"
+        "  Reference: skills/team-lead/references/ledger.md | skills/team-lead/references/playbook-herdr-sop.md\n"
     )
     raise SystemExit(2)
 
@@ -1499,11 +1495,14 @@ class _SelfDisclosingSupervisorParser(SelfDisclosingArgumentParser):
             "  Reference: skills/team-lead/references/ledger.md\n"
         )
         raise SystemExit(2)
-
-
 def main(argv: list[str] | None = None) -> None:
     parser = _SelfDisclosingSupervisorParser(prog="goal-supervisor.py")
+    parser.add_argument("--summary", "--compact", dest="summary", action="store_true", default=False, help="Emit bounded compact facts"); parser.add_argument("--no-cache", action="store_true", default=False, help="Bypass the short TTL read-through cache")
     subparsers = parser.add_subparsers(dest="command", required=True)
+
+    def add_common_flags(subparser: argparse.ArgumentParser) -> None:
+        subparser.add_argument("--summary", "--compact", dest="summary", action="store_true", default=argparse.SUPPRESS, help="Emit bounded compact facts"); subparser.add_argument("--no-cache", action="store_true", default=argparse.SUPPRESS, help="Bypass the short TTL read-through cache")
+
     scan_parser = subparsers.add_parser("scan")
     scan_parser.add_argument("--handoff-root", "--root", default="~/Development/handoff")
     scan_parser.add_argument("--handoff-dir", "--handoff", "--dir", dest="handoff_dir", default=None)
@@ -1569,25 +1568,27 @@ def main(argv: list[str] | None = None) -> None:
     observe_parser.add_argument("--herdr-json")
     observe_parser.add_argument("--now")
     observe_parser.add_argument("--json", action="store_true")
+    for _p in (scan_parser, bridge_parser, pins_parser, policy_parser, telemetry_parser, watch_parser, status_parser, observe_parser): add_common_flags(_p)
     args = parser.parse_args(argv)
+    args.json = bool(getattr(args, "json", False) or getattr(args, "summary", False))
     if args.command == "scan":
-        result = scan(args)
+        result = scan(args) if args.write_alerts else read_or_compute("scan", args, lambda: scan(args), _resolve_root_and_goal_filter)
     elif args.command == "notify-bridge":
         result = notify_bridge(args)
     elif args.command == "check-pins":
         result = check_pins(args)
     elif args.command == "check-operator-policy":
         result = check_operator_policy(args)
-        json_output(result, args.json)
+        json_output(result, args.json, args.summary)
         if not result.get("compatible", False):
             raise SystemExit(1)
         return
     elif args.command == "watch":
         result = watch(args)
     elif args.command == "status":
-        result = status(args)
+        result = read_or_compute("status", args, lambda: status(args), _resolve_root_and_goal_filter)
         if args.json:
-            json_output(result, True)
+            json_output(result, True, args.summary)
         else:
             print_status_human(result)
         if args.check and result["needs_a_person_count"] > 0:
@@ -1597,8 +1598,7 @@ def main(argv: list[str] | None = None) -> None:
         result = observe(args)
     else:
         result = telemetry(args)
-    json_output(result, args.json)
+    json_output(result, args.json, args.summary)
 
 
-if __name__ == "__main__":
-    main()
+if __name__ == "__main__": main()

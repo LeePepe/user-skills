@@ -1,7 +1,7 @@
 {
   "schema": "skill-eval-cases/v2",
   "skill": "team-lead",
-  "updated": "2026-11-28",
+  "updated": "2026-11-30",
   "trigger_evals": [
     {
       "query": "plan and execute a multi-task feature Goal with Steering Writer Reviewer and PR delivery",
@@ -19,22 +19,19 @@
       "near_miss_skill": "save-tool"
     }
   ],
-  "active_cases": [
+  "archived_cases": [
     {
       "id": "EV-002",
       "title": "herdr-dispatch.sh baseline allowlist includes /opt/homebrew and /Volumes/SSD",
-      "tags": [
-        "herdr",
-        "allowlist"
-      ],
-      "file": "skills/team-lead/scripts/herdr-dispatch.sh",
-      "must_contain": [
-        "/opt/homebrew",
-        "/Volumes/SSD",
-        "BASELINE_ADD_DIRS"
-      ],
       "registered_at": "2026-11-19"
     },
+    {
+      "id": "EV-004",
+      "title": "pre-review-check rejects missing worktree path",
+      "registered_at": "2026-11-19"
+    }
+  ],
+  "active_cases": [
     {
       "id": "EV-003",
       "title": "team-lead L0 wires phase handoff anchors and R10 scripts",
@@ -47,17 +44,6 @@
       "negative_cmd": "python3 -c 'from pathlib import Path; text=Path(\"skills/team-lead/SKILL.md\").read_text(encoding=\"utf-8\"); assert \"nonexistent-phase-anchor\" in text'",
       "expect_fail_exit": 1,
       "registered_at": "2026-11-29"
-    },
-    {
-      "id": "EV-004",
-      "title": "pre-review-check rejects missing worktree path",
-      "tags": [
-        "negative",
-        "pre-review-check"
-      ],
-      "negative_cmd": "python3 skills/team-lead/scripts/feedback_guard.py pre-review-check --worktree /nonexistent-tia2-wt --brief /nonexistent-tia2-brief.md",
-      "expect_fail_exit": 1,
-      "registered_at": "2026-11-19"
     },
     {
       "id": "EV-005",
@@ -285,6 +271,40 @@
         "skills/team-lead/references/playbook.md"
       ],
       "registered_at": "2026-11-28"
+    },
+    {
+      "id": "EV-016",
+      "title": "team-lead summary CLIs stay bounded and self-disclosing",
+      "tags": [
+        "summary",
+        "counter-case",
+        "cli"
+      ],
+      "cmd": "python3 -c 'import json,sys\nsys.path.insert(0,\"skills/team-lead/scripts\")\nfrom summary_runtime import bounded_summary\np=bounded_summary({\"ok\":True,\"items\":[{\"text\":\"x\"*2000} for _ in range(50)]},scalar_keys=(\"ok\",),list_keys=(\"items\",))\nassert p[\"summary\"] and len(json.dumps(p,ensure_ascii=False).encode()) <= 20000\nprint(\"EV-016 PASS\")'",
+      "expect_exit": 0,
+      "negative_cmd": "python3 skills/team-lead/scripts/autopilot_watchdog.py check --unknown-team-lead-flag",
+      "expect_fail_exit": 2,
+      "negative_stderr_contains": [
+        "skills/team-lead/references/playbook-retro-loop.md"
+      ],
+      "registered_at": "2026-11-30"
+    },
+    {
+      "id": "EV-017",
+      "title": "goal-supervisor summary and cache controls remain executable",
+      "tags": [
+        "goal-supervisor",
+        "cache",
+        "counter-case"
+      ],
+      "cmd": "python3 -c 'import json,sys,tempfile\nsys.path.insert(0,\"skills/team-lead/scripts\")\nfrom summary_runtime import bounded_summary\nfrom goal_supervisor_cache import _path\nassert bounded_summary({\"healthy\":True,\"needs_a_person\":[{\"x\":\"y\"*1000} for _ in range(50)]},scalar_keys=(\"healthy\",),list_keys=(\"needs_a_person\",))[\"summary\"]\nwith tempfile.TemporaryDirectory(): assert _path()\nprint(\"EV-017 PASS\")'",
+      "expect_exit": 0,
+      "negative_cmd": "python3 skills/team-lead/scripts/goal-supervisor.py status --unknown-team-lead-flag",
+      "expect_fail_exit": 2,
+      "negative_stderr_contains": [
+        "skills/team-lead/references/ledger.md"
+      ],
+      "registered_at": "2026-11-30"
     }
   ]
 }

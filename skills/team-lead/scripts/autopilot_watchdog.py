@@ -53,6 +53,11 @@ import sys
 import time
 from typing import Any, Callable, Mapping, Sequence
 
+SCRIPT_DIR = Path(__file__).resolve().parent
+if str(SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPT_DIR))
+from summary_runtime import emit_json, make_parser  # noqa: E402
+
 SCRIPT_PATH = Path(__file__).resolve()
 TEAM_LEAD_SCRIPTS_DIR = SCRIPT_PATH.parent
 SKILLS_ROOT = SCRIPT_PATH.parents[2]
@@ -1709,10 +1714,7 @@ def run_loop_check(
 
 
 def _build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(
-        prog="autopilot_watchdog.py",
-        description="Daily Autopilot Health Watchdog for skill-retro (4e06bf2a), agent-retro, daily-learn (8b4d6d04), and aidata (27cd6086)",
-    )
+    parser = make_parser(prog="autopilot_watchdog.py", description="Daily Autopilot Health Watchdog for skill-retro (4e06bf2a), agent-retro, daily-learn (8b4d6d04), and aidata (27cd6086)", prefix="autopilot_watchdog", fix="rerun the subcommand with --help and verify target/date values.", reference="skills/team-lead/references/playbook-retro-loop.md | skills/team-lead/references/playbook.md")
     sub = parser.add_subparsers(dest="subcommand", required=False)
 
     def _add_common_flags(p: argparse.ArgumentParser) -> None:
@@ -1732,6 +1734,7 @@ def _build_parser() -> argparse.ArgumentParser:
         p.add_argument("--server-url", default=DEFAULT_SERVER_URL)
         p.add_argument("--workspace-id", default=DEFAULT_WORKSPACE_ID)
         p.add_argument("--json", action="store_true", default=True)
+        p.add_argument("--summary", "--compact", dest="summary", action="store_true", default=argparse.SUPPRESS, help="Emit bounded compact facts")
 
     p_check = sub.add_parser("check", help="Check vital metrics and escalate/rerun on failure")
     _add_common_flags(p_check)
@@ -1746,8 +1749,13 @@ def _build_parser() -> argparse.ArgumentParser:
 def main(argv: Sequence[str] | None = None) -> int:
     parser = _build_parser()
     ns = parser.parse_args(sys.argv[1:] if argv is None else argv)
+    ns.summary = bool(getattr(ns, "summary", False))
+    ns.json = True
     subcmd = ns.subcommand or "check"
-    target = datetime.now(CST).date() if ns.date == "today" else date.fromisoformat(ns.date)
+    try:
+        target = datetime.now(CST).date() if ns.date == "today" else date.fromisoformat(ns.date)
+    except ValueError as exc:
+        parser.error(f"invalid --date: {exc}")
     selected_targets = tuple(ns.targets) if ns.targets else ALLOWED_TARGETS
 
     if subcmd == "loop-check":
@@ -1758,7 +1766,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             server_url=ns.server_url,
             workspace_id=ns.workspace_id,
         )
-        print(json.dumps(payload, ensure_ascii=False, indent=2))
+        emit_json(payload, ns.summary, scalar_keys=("status", "ok", "date", "loop_id", "delta_count", "actionable", "severity", "cursor", "title"), list_keys=("failures", "items", "targets", "initial_failures", "remaining_failures"))
         return 0 if payload.get("ok") else 1
 
     report = run_watchdog(
@@ -1772,7 +1780,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         workspace_id=ns.workspace_id,
         collect_snapshot_path=ns.collect_snapshot,
     )
-    print(json.dumps(report, ensure_ascii=False, indent=2))
+    emit_json(report, ns.summary, scalar_keys=("status", "ok", "date", "loop_id", "delta_count", "actionable", "severity", "cursor", "title"), list_keys=("failures", "items", "targets", "initial_failures", "remaining_failures"))
     return 0 if report.get("ok") else 1
 
 

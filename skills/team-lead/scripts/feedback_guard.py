@@ -1193,7 +1193,7 @@ def _feedback_cli_error(message: str, reference: str) -> int:
     sys.stderr.write(
         f"[feedback_guard] CLI error: {message}\n"
         "  Fix: check the command arguments and rerun the subcommand with --help.\n"
-        f"  Reference: {reference} | skills/team-lead/references/playbook-retro-loop.md | skills/team-lead/references/runtime-profiles.yaml | skills/team-lead/references/workflow-refine-roadmap.md\n"
+        f"  Reference: {reference} | skills/team-lead/references/playbook-narrative-extract.md | skills/team-lead/references/playbook-retro-loop.md | skills/team-lead/references/runtime-profiles.yaml | skills/team-lead/references/workflow-refine-roadmap.md\n"
     )
     return 2
 
@@ -1299,10 +1299,10 @@ class _SelfDisclosingFeedbackGuardParser(SelfDisclosingArgumentParser):
     def error(self, message: str) -> None:
         reference = getattr(self, "feedback_reference", "skills/team-lead/references/eval-cases.json | skills/team-lead/references/playbook.md")
         if "list-receipts" in self.prog or "inspect-receipts" in self.prog or "list-receipts" in sys.argv or "inspect-receipts" in sys.argv:
-            reference = "skills/team-lead/references/ledger.md"
+            reference = "skills/team-lead/references/ledger.md | skills/team-lead/references/playbook-narrative-extract.md"
         elif "diff-check" in self.prog or "whitespace-check" in self.prog or "diff-check" in sys.argv or "whitespace-check" in sys.argv:
-            reference = "skills/team-lead/references/playbook.md"
-        elif any(command in sys.argv for command in ("worktree-list", "worktrees")): reference = "skills/team-lead/references/bots-and-agents.md"
+            reference = "skills/team-lead/references/playbook.md | skills/team-lead/references/playbook-narrative-extract.md"
+        elif any(command in sys.argv for command in ("worktree-list", "worktrees")): reference = "skills/team-lead/references/bots-and-agents.md | skills/team-lead/references/playbook-narrative-extract.md"
         sys.stderr.write(
             f"[feedback_guard] CLI error: {message}\n"
             "  Fix: check the command arguments and rerun the subcommand with --help.\n"
