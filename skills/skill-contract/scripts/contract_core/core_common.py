@@ -226,6 +226,8 @@ def _emit_json(payload: Mapping[str, Any], args: argparse.Namespace | None = Non
             "diff_issues": payload.get("diff_issues"),
             "json_summary": payload.get("json_summary"),
             "legacy_monoliths": payload.get("legacy_monoliths"),
+            "worktrees_count": payload.get("worktrees_count"),
+            "worktrees": payload.get("worktrees"),
             "reference": payload.get("reference"),
             "count": payload.get("count"),
             "skills": payload.get("skills"),

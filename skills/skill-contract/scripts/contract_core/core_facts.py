@@ -26,7 +26,32 @@ def _diff_facts(repo_root: Path) -> list[str]:
     return issues
 
 
-def _json_inspection(value: Any, source: str) -> dict[str, Any]:
+def _json_key_query(value: Any, key_path: str | None) -> dict[str, Any] | None:
+    if not key_path:
+        return None
+    current: Any = value
+    for token in re.split(r"[./]", key_path.strip("/.")):
+        if not token:
+            continue
+        if isinstance(current, dict) and token in current:
+            current = current[token]
+        elif isinstance(current, list) and token.isdigit() and int(token) < len(current):
+            current = current[int(token)]
+        else:
+            return {"path": key_path, "found": False}
+    encoded = json.dumps(current, ensure_ascii=False, indent=2)
+    if len(encoded.encode("utf-8")) > 4096:
+        return {
+            "path": key_path,
+            "found": True,
+            "value_type": type(current).__name__,
+            "value_count": len(current) if isinstance(current, (dict, list)) else None,
+            "preview": encoded[:4093] + "...",
+        }
+    return {"path": key_path, "found": True, "value": current}
+
+
+def _json_inspection(value: Any, source: str, key_path: str | None = None) -> dict[str, Any]:
     top = value.keys() if isinstance(value, dict) else range(len(value)) if isinstance(value, list) else []
     counts = {"dicts": 0, "lists": 0}
     def walk(item: Any) -> None:
@@ -42,13 +67,17 @@ def _json_inspection(value: Any, source: str) -> dict[str, Any]:
     preview = json.dumps(value, ensure_ascii=False, indent=2)
     if len(preview) > 4096:
         preview = preview[:4093] + "..."
-    return {
+    result = {
         "source": source,
         "top_level_type": type(value).__name__,
         "top_level_keys": [str(key) for key in top],
         "counts": counts,
         "preview": preview,
     }
+    query = _json_key_query(value, key_path)
+    if query is not None:
+        result["query"] = query
+    return result
 
 
 def _legacy_monolith_facts(repo_root: Path) -> list[dict[str, Any]]:
@@ -63,8 +92,49 @@ def _legacy_monolith_facts(repo_root: Path) -> list[dict[str, Any]]:
     return sorted(facts, key=lambda item: item["script"])
 
 
+def _worktree_facts(repo_root: Path) -> list[dict[str, str]]:
+    try:
+        proc = subprocess.run(
+            ["git", "worktree", "list", "--porcelain"],
+            cwd=repo_root,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=5,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return []
+    records: list[dict[str, str]] = []
+    current: dict[str, str] = {}
+    for line in proc.stdout.splitlines() + [""]:
+        if line.startswith("worktree "):
+            current = {"path": line.removeprefix("worktree ")}
+        elif line.startswith("HEAD ") and current:
+            current["head"] = line.removeprefix("HEAD ")
+        elif line.startswith("branch ") and current:
+            current["branch"] = line.removeprefix("branch ")
+        elif not line and current:
+            records.append(current)
+            current = {}
+    return records
+
+
+def _scoped_skill_names(args: argparse.Namespace, repo_root: Path) -> list[str]:
+    names = _merge_skill_names(getattr(args, "skills", None), getattr(args, "skill", None))
+    if not names and not getattr(args, "all", False):
+        return [package.name for package in _discover_packages(repo=repo_root)]
+    known = {package.name for package in _discover_packages(repo=repo_root)}
+    unknown = [name for name in names if name not in known]
+    if unknown:
+        sys.stderr.write(f"skill-contract: unknown skill: {', '.join(unknown)}\n")
+        sys.stderr.write(f"Reference: {VALVE_REFERENCE_BASE}\n")
+        raise SystemExit(2)
+    return names
+
+
 def hygiene_facts(args: argparse.Namespace) -> int:
     repo_root = Path(getattr(args, "repo", None) or ROOT).expanduser().resolve()
+    skill_names = _scoped_skill_names(args, repo_root)
     diff_issues = _diff_facts(repo_root) if getattr(args, "check_diff", True) else []
     json_summary: dict[str, Any] | None = None
     json_error: str | None = None
@@ -72,12 +142,24 @@ def hygiene_facts(args: argparse.Namespace) -> int:
     if json_file:
         try:
             raw = sys.stdin.read() if json_file == "-" else Path(json_file).expanduser().read_text(encoding="utf-8")
-            json_summary = _json_inspection(json.loads(raw), "stdin" if json_file == "-" else str(Path(json_file).expanduser().resolve()))
+            json_summary = _json_inspection(
+                json.loads(raw),
+                "stdin" if json_file == "-" else str(Path(json_file).expanduser().resolve()),
+                getattr(args, "key_path", None),
+            )
         except (OSError, UnicodeError, json.JSONDecodeError, TypeError) as exc:
             json_error = f"json-file: {exc}"
     problems = list(diff_issues)
     if json_error:
         problems.append(json_error)
+    advisories = _repo_advisories(repo_root)
+    legacy_monoliths = _legacy_monolith_facts(repo_root)
+    if skill_names:
+        advisories = [item for item in advisories if item.get("skill") in skill_names]
+        legacy_monoliths = [
+            item for item in legacy_monoliths
+            if any(item["script"].startswith(f"skills/{skill}/") for skill in skill_names)
+        ]
     payload = {
         "ok": not problems,
         "schema": "skill-hygiene-facts/v1",
@@ -85,8 +167,12 @@ def hygiene_facts(args: argparse.Namespace) -> int:
         "diff_clean": not diff_issues,
         "diff_issues": diff_issues,
         "json_summary": json_summary,
-        "legacy_monoliths": _legacy_monolith_facts(repo_root),
-        "advisories": _repo_advisories(repo_root),
+        "legacy_monoliths": legacy_monoliths,
+        "advisories": advisories,
+        "advisory_counts": {
+            code: sum(1 for item in advisories if item.get("code") == code)
+            for code in sorted({str(item.get("code")) for item in advisories if item.get("code")})
+        },
         "herdr_origin_contract": {
             "schema": "herdr-origin:v1",
             "kinds": ["agent_dispatch", "human_routed"],
@@ -94,6 +180,10 @@ def hygiene_facts(args: argparse.Namespace) -> int:
         },
         "reference": VALVE_REFERENCE_BASE,
     }
+    if getattr(args, "include_worktrees", False):
+        worktrees = _worktree_facts(repo_root)
+        payload["worktrees_count"] = len(worktrees)
+        payload["worktrees"] = worktrees
     _emit_json(payload, args)
     if problems and getattr(args, "strict", False):
         sys.stderr.write("skill-contract: hygiene facts found an issue; inspect the reported facts.\n")
