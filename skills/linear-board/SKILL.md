@@ -1,6 +1,6 @@
 ---
 name: linear-board
-description: 管理 Linear TIA Idea Inbox 与 Global Goal Status Board；运行每日 05:00 Daily Brief（昨日汇总、今日 Todo 四桶与 Jev 顺推）、@bot 双向桥接和 Project Root Tracker。
+description: 管理 Linear TIA Idea Inbox 与 Global Goal Status Board；运行每日 06:00 Daily Brief（昨日汇总、今日 Todo 四桶与 Jev 顺推）、@bot 双向桥接和 Project Root Tracker。
 ---
 # Linear Board
 
@@ -51,7 +51,7 @@ python3 scripts/linear-sync.py sync-ledger --handoff-dir <dir> --issue TIA-123
 
 ## Daily Brief
 
-`daily-brief.py` 在 CST 05:00 生成 Plan A（或 `--dual-zone` 极简双区 `issue-brief` 视图，`<=15` 行人看区 + `<details>` 折叠上下文 + `<!-- multica-cursor:daily-brief-YYYY-MM-DD -->` 水位线）。支持 `--propose-linear`、`--publish-multica` 或 `--target linear|multica|both` 双端去重发布并指派给 Owner（Multica `lee@multica.local`）。
+`daily-brief.py` 在 CST 06:00 生成 Plan A（或 `--dual-zone` 极简双区 `issue-brief` 视图，`<=15` 行人看区 + `<details>` 折叠上下文 + `<!-- multica-cursor:daily-brief-YYYY-MM-DD -->` 水位线）。支持 `--propose-linear`、`--publish-multica` 或 `--target linear|multica|both` 双端去重发布并指派给 Owner（Multica `lee@multica.local`）。
 
 ```bash
 python3 skills/linear-board/scripts/daily-brief.py --date today --dry-run

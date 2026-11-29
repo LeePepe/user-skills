@@ -889,7 +889,7 @@ class DailyBriefDualTargetTests(unittest.TestCase):
                 self.assertIn("check_ui.py", dz_md)
                 self.assertEqual(daily_brief.validate_markdown(brief_payload["plan_a_markdown"]), [])
 
-                # 4. Schedule ordering invariant: skills-roi-diagnostic cron runs BEFORE daily-brief (04:20 < 05:00),
+                # 4. Schedule ordering invariant: skills-roi-diagnostic cron runs BEFORE daily-brief (04:20 < 06:00),
                 # AND if a brief runs on the next day before today's patrol runs, yesterday's actionable buffer still surfaces.
                 roi_spec = loop_runner.resolve_loop_spec("skills-roi-diagnostic")
                 brief_spec = loop_runner.resolve_loop_spec("daily-brief")
