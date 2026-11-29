@@ -154,7 +154,7 @@ class DailyBriefTests(unittest.TestCase):
         self.assertEqual(lines[0], MARKER)
         self.assertEqual(lines[1], "## 🎯 今日 Todo（直接勾 `[x]` 或评论 `@bot 1, 2`）")
         self.assertLess(lines.index("---"), lines.index("## 📊 昨日完成 (11-14 · 4 项 · workflow-hub 四大方向)"))
-        self.assertEqual([line for line in lines if line.startswith("## ")], [lines[1], "## 📊 昨日完成 (11-14 · 4 项 · workflow-hub 四大方向)"])
+        self.assertEqual([line for line in lines if line.startswith("## ")], [lines[1], "## 📊 昨日完成 (11-14 · 4 项 · workflow-hub 四大方向)", "## 🗂️ 每日秘书汇总（Cindy's Buddies Daily · 11-15）"])
         todo_lines = [line for line in lines if line.startswith("- [ ]")]
         self.assertEqual(len(todo_lines), len(todos))
         for number, line in enumerate(todo_lines, 1):
@@ -183,7 +183,7 @@ class DailyBriefTests(unittest.TestCase):
         markdown, todos = daily_brief.render_brief(TODAY, [], [], [], [])
         self.assertFalse(todos)
         self.assertIn("## 📊 昨日完成 (11-14 · 0 项 · workflow-hub 四大方向)", markdown)
-        self.assertEqual(markdown.splitlines().count("_无_"), 4)
+        self.assertEqual(markdown.splitlines().count("_无_"), 7)
         self.assertNotIn("| 项目 |", markdown)
         self.assertNotIn("- [ ]", markdown)
         self.assertNotIn("| **", markdown)
@@ -304,7 +304,7 @@ class DailyBriefTests(unittest.TestCase):
         markdown, todos = daily_brief.render_brief(TODAY, data, commits, [], [], prs)
         self.assertEqual([row["number"] for row in todos], [1, 2, 3, 4, 5, 6])
         self.assertEqual([row["group"] for row in todos], ["needs", "active", "planned"] + ["recommended"] * 3)
-        buckets = [line for line in markdown.splitlines() if line.startswith("**")]
+        buckets = [line for line in markdown.splitlines() if line.startswith("**") and line.endswith("**") and line[2:-2] in daily_brief.TODO_BUCKETS.values()]
         self.assertEqual(buckets, [f"**{label}**" for label in daily_brief.TODO_BUCKETS.values()])
         self.assertEqual([daily_brief._plain(row["summary"]) for row in todos[3:]], ["拍板 VoxPocket 画廊并进实现", "验证 shared-ci 下游接入与门禁", "实测 user-skills 首轮端到端链路"])
         for row in todos[3:]: self.assertTrue(row["action"].startswith("源自昨日 ["))

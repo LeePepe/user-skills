@@ -87,7 +87,7 @@ class SharedHybridRagRuntimeTests(unittest.TestCase):
                 doc_id="handoff:us-linear-board-sync",
                 corpus_scope="handoff",
                 title="Linear Daily Brief Sync",
-                summary="每日 05:00 Daily Brief 四桶顺推与 TIA 看板幂等更新。",
+                summary="每日 06:00 Daily Brief 四桶顺推与 TIA 看板幂等更新。",
                 body="处理 linear-board 的双向评论同步与增量游标。",
                 tags=("linear-board", "daily-brief"),
                 paths=("skills/linear-board/scripts/linear_board.py",),

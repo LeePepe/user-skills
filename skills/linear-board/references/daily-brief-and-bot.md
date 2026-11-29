@@ -1,5 +1,7 @@
 # Daily Brief & @bot Bridge (L1)
 
+Daily Brief runs at 06:00 CST; its secretary section uses yesterday's full-day window and today's 00:00–06:00 CST job and learning window.
+
 ## Daily Brief contract
 
 `daily-brief.py` is offline-first and uses the canonical `team-lead` Linear client. `--dry-run` never refreshes credentials or mutates files, Linear, Herdr, or the router. `--verify-markdown PATH| -` is a deterministic sink and must run before credentials, network, collection, or Jev.

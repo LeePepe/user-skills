@@ -598,7 +598,7 @@ def render_email_action_issue_description(action: dict[str, Any], plan_file: Pat
         f"- **改动摘要**：{action['one_line_summary']}",
         f"- **目标仓 / 文件**：`{action['target_repo']}` · {files_display}",
         f"- **预落盘计划**：`{plan_file}`（`plan_id: {plan.get('plan_id')}` · `topic: {action['target_topic']}`，未自动 apply）",
-        "- [ ] **Approve & 自动执行**：勾选此项 `[x]`、在 05:00 Daily Brief 勾选对应编号，或直接评论 `Approve` / `执行`，即可由 `linear-bot-bridge` 调用 `m2-router.py --apply --approve` 在独立 worktree 自动改代码并提 PR。",
+        "- [ ] **Approve & 自动执行**：勾选此项 `[x]`、在 06:00 Daily Brief 勾选对应编号，或直接评论 `Approve` / `执行`，即可由 `linear-bot-bridge` 调用 `m2-router.py --apply --approve` 在独立 worktree 自动改代码并提 PR。",
         "",
         "---",
         "",

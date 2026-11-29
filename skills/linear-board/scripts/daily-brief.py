@@ -7,7 +7,10 @@ from functools import lru_cache
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable
-
+SCRIPT_DIR = Path(__file__).resolve().parent
+if str(SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPT_DIR))
+from daily_brief_core.buddies_secretary import collect_and_render_buddies_secretary
 CST = timezone(timedelta(hours=8))
 OWNER_ID = "0680d5e4-720a-4724-a1d4-b9660c0d1495"
 MULTICA_DEFAULT_SERVER_URL = "http://192.168.31.17:18080"
@@ -667,7 +670,10 @@ def _annotate_groomed_entry(entry: dict[str, Any], groomed: dict[str, Any], rank
     if not raw_summary.startswith("Top3 "):
         entry["summary"] = f"Top3 {raw_summary}".strip()
 
-def render_brief(target: date, linear: list[dict[str, Any]], commits: list[dict[str, str]], events: list[dict[str, str]], warnings: list[str], prs: list[dict[str, Any]] | None = None, ledger_active: list[dict[str, str]] | None = None, *, jev_runner: Callable[..., Any] | None = None, groomed_top3: list[dict[str, Any]] | None = None) -> tuple[str, list[dict[str, Any]]]:
+
+def render_brief(target: date, linear: list[dict[str, Any]], commits: list[dict[str, str]], events: list[dict[str, str]], warnings: list[str], prs: list[dict[str, Any]] | None = None, ledger_active: list[dict[str, str]] | None = None, *, jev_runner: Callable[..., Any] | None = None, groomed_top3: list[dict[str, Any]] | None = None, buddies_section: str | None = None, dev_root: Path | None = None, aidash_jobs_root: Path | None = None, digest_buffer_path: Path | None = None, patrol_digest: dict[str, dict[str, Any]] | None = None) -> tuple[str, list[dict[str, Any]]]:
+    if buddies_section is None:
+        buddies_section, _ = collect_and_render_buddies_secretary(target, linear, commits, events, prs or [], ledger_active or [], dev_root=dev_root, aidash_jobs_root=aidash_jobs_root, digest_buffer_path=digest_buffer_path, patrol_digest=patrol_digest)
     yesterday = target - timedelta(days=1)
     lines = [f"<!-- GTT-LINEAR-DEDUP:daily-brief-{target.isoformat()} -->", "## 🎯 今日 Todo（直接勾 `[x]` 或评论 `@bot 1, 2`）", ""]
     entries: dict[str, dict[str, Any]] = {}
@@ -802,8 +808,10 @@ def render_brief(target: date, linear: list[dict[str, Any]], commits: list[dict[
         if not rows: lines.append("_无_"); continue
         lines += ["| 项目 | 单据 / PR | 一句话结果 |", "|---|---|---|"]
         for project, ref, result in rows: lines.append(f"| **{project}** | {ref} | {result} |")
+    lines += ["", "---", "", *buddies_section.splitlines()]
     if warnings: lines += ["", "**Source warnings:**", *[f"- {_linked_text(warning, issue_urls)}" for warning in sorted(set(warnings))]]
     return "\n".join(lines).rstrip() + "\n", todos
+
 
 def _load_linear_module(*, dry_run: bool = False) -> Any:
     path = Path(__file__).resolve().parents[2] / "team-lead/scripts/linear-sync.py"; spec = importlib.util.spec_from_file_location("linear_sync", path)
@@ -953,7 +961,7 @@ def _load_daily_patrol_digest_entries(target: date) -> dict[str, dict[str, Any]]
             for lid, entry in today_map.items():
                 if isinstance(entry, dict):
                     merged[lid] = dict(entry)
-        # Fallback to yesterday's actionable entries if a loop ran after yesterday's 05:00 brief and hasn't run yet today
+        # Fallback to yesterday's actionable entries if a loop ran after yesterday's 06:00 brief and hasn't run yet today
         prev_map = entries.get((target - timedelta(days=1)).isoformat())
         if isinstance(prev_map, dict):
             for lid, entry in prev_map.items():
@@ -1155,8 +1163,7 @@ def publish_multica_brief(
         kwargs["runner"] = multica_runner
     return loop_mod.upsert_multica_dual_zone_issue(**kwargs)
 
-
-def generate(target: date, *, dev_root: Path, handoff_root: Path, client: Any = None, propose_linear: bool = False, publish_multica: bool = False, dry_run: bool = False, parent: str | None = DEFAULT_PARENT, dual_zone: bool = False, multica_server_url: str = MULTICA_DEFAULT_SERVER_URL, multica_workspace_id: str = MULTICA_DEFAULT_WORKSPACE_ID, multica_assignee_id: str = MULTICA_OWNER_ID, multica_status: str = "todo", multica_runner: Callable[..., subprocess.CompletedProcess[str]] | None = None, runner: Callable[..., Any] = subprocess.check_output, jev_runner: Callable[..., Any] | None = None, groomed_top3: list[dict[str, Any]] | None = None, groom_backlog_on_generate: bool = False, patrol_digest: dict[str, dict[str, Any]] | None = None) -> dict[str, Any]:
+def generate(target: date, *, dev_root: Path, handoff_root: Path, client: Any = None, propose_linear: bool = False, publish_multica: bool = False, dry_run: bool = False, parent: str | None = DEFAULT_PARENT, dual_zone: bool = False, multica_server_url: str = MULTICA_DEFAULT_SERVER_URL, multica_workspace_id: str = MULTICA_DEFAULT_WORKSPACE_ID, multica_assignee_id: str = MULTICA_OWNER_ID, multica_status: str = "todo", multica_runner: Callable[..., subprocess.CompletedProcess[str]] | None = None, runner: Callable[..., Any] = subprocess.check_output, jev_runner: Callable[..., Any] | None = None, groomed_top3: list[dict[str, Any]] | None = None, groom_backlog_on_generate: bool = False, patrol_digest: dict[str, dict[str, Any]] | None = None, aidash_jobs_root: Path | None = None, digest_buffer_path: Path | None = None) -> dict[str, Any]:
     yesterday = target - timedelta(days=1); scope_cache: dict[str, Any] = {}
     linear, w1 = collect_linear(client, target, scope_cache=scope_cache)
     commits, w2 = collect_git(dev_root, yesterday, runner=runner)
@@ -1189,7 +1196,8 @@ def generate(target: date, *, dev_root: Path, handoff_root: Path, client: Any = 
                     write_state=not dry_run,
                 )
                 resolved_groomed_top3 = list(groom_res.get("top3_push_candidates") or [])
-    plan_a_markdown, todos = render_brief(target, linear, commits, events, w1 + w2 + w3 + w4, prs, ledger_active, jev_runner=jev_runner, groomed_top3=resolved_groomed_top3)
+    buddies_section, buddies_daily = collect_and_render_buddies_secretary(target, linear, commits, events, prs, ledger_active, dev_root=dev_root, aidash_jobs_root=aidash_jobs_root, digest_buffer_path=digest_buffer_path, patrol_digest=patrol_digest)
+    plan_a_markdown, todos = render_brief(target, linear, commits, events, w1 + w2 + w3 + w4, prs, ledger_active, jev_runner=jev_runner, groomed_top3=resolved_groomed_top3, buddies_section=buddies_section)
     rollup_counts = {"linear": sum(_issue_is_completed(i, yesterday) for i in linear), "commits": len(commits), "prs": len(prs), "events": len(events)}
     use_dual_zone = bool(dual_zone or (publish_multica and not propose_linear))
     dual_zone_markdown = render_dual_zone_brief(target, plan_a_markdown, todos, rollup_counts=rollup_counts, patrol_digest=patrol_digest) if (use_dual_zone or publish_multica) else ""
@@ -1235,7 +1243,7 @@ def generate(target: date, *, dev_root: Path, handoff_root: Path, client: Any = 
             ok = False
             warning = "Multica publication failed; brief was not published to Multica"
             warnings.append(warning)
-    payload = {"ok": ok, "date": target.isoformat(), "yesterday": yesterday.isoformat(), "title": _brief_title(target), "dedup_key": f"daily-brief-{target.isoformat()}", "markdown": markdown, "rollup_counts": rollup_counts, "todo_items": todos, "linear_issue": issue, "warnings": sorted(set(warnings))}
+    payload = {"ok": ok, "date": target.isoformat(), "yesterday": yesterday.isoformat(), "title": _brief_title(target), "dedup_key": f"daily-brief-{target.isoformat()}", "markdown": markdown, "rollup_counts": rollup_counts, "todo_items": todos, "buddies_daily": buddies_daily, "linear_issue": issue, "warnings": sorted(set(warnings))}
     if publish_multica: payload["multica_issue"] = multica_result
     if use_dual_zone: payload["plan_a_markdown"] = plan_a_markdown
     elif dual_zone_markdown: payload["dual_zone_markdown"] = dual_zone_markdown
@@ -1256,7 +1264,6 @@ def validate_markdown(markdown: str) -> list[str]:
         errors.append("missing completed heading with date and total")
     elif lines.index(todo_heading) > lines.index(completed_match.group(0)):
         errors.append("Todo section must precede completed section")
-
     bucket_indexes = {label: index for index, label in enumerate(TODO_BUCKETS.values())}
     seen_buckets: list[int] = []
     todo_numbers: list[int] = []
@@ -1313,6 +1320,17 @@ def validate_markdown(markdown: str) -> list[str]:
         if heading_indexes != sorted(heading_indexes): errors.append("completed layers must remain in fixed order")
         if sum(1 for line in lines if line.startswith("| **")) != expected_total:
             errors.append("completed heading total does not match table rows")
+
+    secretary_match = next((match for line in lines if (match := re.fullmatch(r"## 🗂️ 每日秘书汇总（Cindy's Buddies Daily · (\d{2}-\d{2})）", line))), None)
+    if secretary_match is None: errors.append("missing Cindy's Buddies secretary heading")
+    elif completed_match and lines.index(secretary_match.group(0)) < lines.index(completed_match.group(0)): errors.append("secretary section must follow completed section")
+    else:
+        section_lines = lines[lines.index(secretary_match.group(0)) + 1:]
+        prefixes = ("**🌟 昨日/今晨亮点", "**🤖 各 Buddy 工作日报", "**⏱️ 本机定时任务体检", "**📚 今日学习链接")
+        positions = [next((index for index, line in enumerate(section_lines) if line.startswith(prefix)), None) for prefix in prefixes]
+        for prefix, position in zip(prefixes, positions):
+            if position is None: errors.append(f"secretary subsection missing: {prefix.lstrip('*')}")
+        if any(position is None for position in positions) is False and positions != sorted(positions): errors.append("secretary subsections must remain in fixed order")
     # Code spans and fenced blocks are literal text: link-looking references inside
     # them are not clickable. Inspect line-local spans to avoid crossing newlines.
     in_fence = False
@@ -1338,11 +1356,9 @@ def validate_markdown(markdown: str) -> list[str]:
     if REFERENCE_RE.search(links_removed): errors.append("all displayed TIA/# references must be clickable")
     return list(dict.fromkeys(errors))
 
-
 def _read_verification_input(path: str) -> str:
     if path == "-": return sys.stdin.read()
     return Path(path).read_text(encoding="utf-8")
-
 
 class _SelfDisclosingDailyBriefParser(argparse.ArgumentParser):
     def error(self, message: str) -> None:
@@ -1352,7 +1368,6 @@ class _SelfDisclosingDailyBriefParser(argparse.ArgumentParser):
             "  Reference: skills/linear-board/references/daily-brief-and-bot.md\n"
         )
         raise SystemExit(2)
-
 
 def main(argv: list[str] | None = None) -> int:
     parser = _SelfDisclosingDailyBriefParser()
