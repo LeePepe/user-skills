@@ -404,6 +404,11 @@ def command_audit_code(args: argparse.Namespace) -> int:
             for sf in scan_swift_defects(comment_free, str(path)):
                 if 'design-contract-allow' in (lines[sf['line'] - 1] if sf['line'] <= len(lines) else ''):
                     continue
+                same_location = lambda finding: finding.get('file') == sf.get('file') and finding.get('line') == sf.get('line')
+                if sf.get('case_id') == 'UI_SPEC_ID_DEBUG_LEAK':
+                    findings = [f for f in findings if not (same_location(f) and f.get('case_id') == 'DC-021')]
+                if any(same_location(f) and f.get('case_id') == sf.get('case_id') for f in findings):
+                    continue
                 drawer_keys.extend(_drawer_keys_for_case(sf['case_id']))
                 findings.append(sf)
     spec_errors: list[dict[str, Any]] = []

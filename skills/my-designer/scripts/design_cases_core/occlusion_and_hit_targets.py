@@ -15,17 +15,16 @@ SPEC_ID_PREFIX_RE = re.compile(
     r"\bPreset\s*[1-9]\b|\bDemo\s+[RH]\d\b)", re.IGNORECASE
 )
 USER_FACING_PROPERTY_RE = re.compile(
-    r"\b(?:title|displayName|label|subtitle|headerTitle|cardTitle|navigationTitle|badgeText|summaryTitle)\b"
+    r"\b(?:var|let)\s+(?:title|displayName|label|subtitle|headerTitle|cardTitle|navigationTitle|badgeText|summaryTitle)\b"
 )
+_STRING_LITERAL_RE = re.compile(r'"""(?:.|\n)*?"""|"(?:\\.|[^"\\])*"', re.DOTALL)
 _FRAME_RE = re.compile(r"\.frame\s*\(([^)]*)\)", re.DOTALL)
 _CONTENT_SHAPE_RE = re.compile(r"\.contentShape\s*\(\s*Rectangle\s*\(", re.DOTALL)
 _FAKE_CLIP_RE = re.compile(r"\bGeometryReader\b", re.DOTALL)
 _BOTTOM_DOCK_RE = re.compile(r"\b(?:bottomDock|floatingDock|bottomBar|tabBar|toolbar|dock)\b", re.IGNORECASE)
 
-
 def _line(text: str, offset: int) -> int:
     return text.count("\n", 0, max(0, offset)) + 1
-
 
 def _finding(case_id: str, title: str, path: str, line: int, match: str, fix_rule: str) -> dict[str, Any]:
     return {
@@ -38,7 +37,6 @@ def _finding(case_id: str, title: str, path: str, line: int, match: str, fix_rul
         "fix_rule": fix_rule,
     }
 
-
 def _balanced_end(text: str, opening: int, left: str = "{", right: str = "}") -> int:
     depth = 1
     for index in range(opening + 1, len(text)):
@@ -50,28 +48,74 @@ def _balanced_end(text: str, opening: int, left: str = "{", right: str = "}") ->
                 return index + 1
     return len(text)
 
+def _postfix_chain(source: str, start: int) -> str:
+    cursor = start
+    parts: list[str] = []
+    while True:
+        while cursor < len(source) and source[cursor].isspace():
+            cursor += 1
+        modifier = re.match(r"\.[A-Za-z_]\w*", source[cursor:])
+        if not modifier:
+            break
+        open_paren = cursor + modifier.end()
+        while open_paren < len(source) and source[open_paren].isspace():
+            open_paren += 1
+        if open_paren >= len(source) or source[open_paren] != "(":
+            break
+        end = _balanced_end(source, open_paren, "(", ")")
+        parts.append(source[cursor:end])
+        cursor = end
+    return "".join(parts)
 
 def _button_postfixes(source: str) -> Iterable[tuple[int, str]]:
     for button in re.finditer(r"\bButton\b", source):
         cursor = button.end()
-        if cursor < len(source) and source[cursor] == "(":
-            cursor = _balanced_end(source, cursor, "(", ")")
         while cursor < len(source) and source[cursor].isspace():
             cursor += 1
-        if cursor >= len(source) or source[cursor] != "{":
-            continue
-        action_end = _balanced_end(source, cursor)
-        chain_end = action_end
-        label = re.match(r"\s*label\s*:\s*\{", source[action_end:])
-        if label:
-            label_open = action_end + label.end() - 1
-            chain_end = _balanced_end(source, label_open)
-        suffix = source[chain_end:chain_end + 900]
-        stop = re.search(r"\n\s*(?:struct|enum|class|var\s+body|#Preview|Button)\b", suffix)
-        if stop:
-            suffix = suffix[:stop.start()]
+        if cursor < len(source) and source[cursor] == "(":
+            cursor = _balanced_end(source, cursor, "(", ")")
+            while cursor < len(source) and source[cursor].isspace():
+                cursor += 1
+            if cursor < len(source) and source[cursor] == "{":
+                cursor = _balanced_end(source, cursor)
+                label = re.match(r"\s*label\s*:\s*\{", source[cursor:])
+                if label:
+                    label_open = cursor + label.end() - 1
+                    cursor = _balanced_end(source, label_open)
+        else:
+            if cursor >= len(source) or source[cursor] != "{":
+                continue
+            cursor = _balanced_end(source, cursor)
+            label = re.match(r"\s*label\s*:\s*\{", source[cursor:])
+            if label:
+                label_open = cursor + label.end() - 1
+                cursor = _balanced_end(source, label_open)
+        suffix = _postfix_chain(source, cursor)
         yield button.start(), suffix
 
+def _mask_range(text: str, start: int, end: int) -> str:
+    chars = list(text)
+    for index in range(max(0, start), min(len(chars), end)):
+        if chars[index] != "\n":
+            chars[index] = " "
+    return "".join(chars)
+
+def _strip_preview_blocks(source: str) -> str:
+    masked = source
+    for preview in list(re.finditer(r"#Preview\b", source)):
+        opening = source.find("{", preview.end())
+        closing = source.find("\n", preview.end()) if opening < 0 else _balanced_end(source, opening)
+        masked = _mask_range(masked, preview.start(), closing)
+    return masked
+
+def _property_window(source: str, start: int, end: int) -> tuple[int, int]:
+    cursor = end
+    while cursor < len(source) and source[cursor] not in "={\n":
+        cursor += 1
+    if cursor < len(source) and source[cursor] == "{":
+        return start, _balanced_end(source, cursor)
+    line_end = source.find("\n", cursor)
+    return start, len(source) if line_end < 0 else line_end
 
 def _blind_frame(suffix: str) -> str | None:
     for match in _FRAME_RE.finditer(suffix):
@@ -83,25 +127,25 @@ def _blind_frame(suffix: str) -> str | None:
                 return match.group(0)
     return None
 
-
 def scan_swift_defects(source: str, path: str) -> list[dict[str, Any]]:
     """Find indirect spec IDs and structural fake-scroll/hit-target anti-patterns."""
     findings: list[dict[str, Any]] = []
     seen: set[tuple[str, int]] = set()
-    for prop in USER_FACING_PROPERTY_RE.finditer(source):
-        window = source[prop.start():prop.start() + 1400]
-        next_prop = re.search(r"\n\s*(?:var|let)\s+\w+", window[1:])
-        if next_prop:
-            window = window[:next_prop.start() + 1]
-        for match in SPEC_ID_PREFIX_RE.finditer(window):
-            line = _line(source, prop.start() + match.start())
-            key = ("UI_SPEC_ID_DEBUG_LEAK", line)
-            if key not in seen:
-                seen.add(key)
-                findings.append(_finding(
-                    "UI_SPEC_ID_DEBUG_LEAK", "Internal Spec ID or Debug Chrome Rendered on User-Facing UI Surface", path, line,
-                    match.group(0), "Strip internal A1/V01/Preset/Demo identifiers from user-facing title, label, and displayName strings.",
-                ))
+    scan_source = _strip_preview_blocks(source)
+    for prop in USER_FACING_PROPERTY_RE.finditer(scan_source):
+        start, end = _property_window(scan_source, prop.start(), prop.end())
+        window = scan_source[start:end]
+        for literal in _STRING_LITERAL_RE.finditer(window):
+            for match in SPEC_ID_PREFIX_RE.finditer(literal.group(0)):
+                absolute = start + literal.start() + match.start()
+                line = _line(source, absolute)
+                key = ("UI_SPEC_ID_DEBUG_LEAK", line)
+                if key not in seen:
+                    seen.add(key)
+                    findings.append(_finding(
+                        "UI_SPEC_ID_DEBUG_LEAK", "Internal Spec ID or Debug Chrome Rendered on User-Facing UI Surface", path, line,
+                        match.group(0), "Strip internal A1/V01/Preset/Demo identifiers from user-facing title, label, and displayName strings.",
+                    ))
 
     for match in _FAKE_CLIP_RE.finditer(source):
         window = source[match.start():match.start() + 1400]
@@ -146,7 +190,6 @@ def scan_swift_defects(source: str, path: str) -> list[dict[str, Any]]:
             ))
     return findings
 
-
 def _frame(value: Any) -> tuple[float, float, float, float] | None:
     if not isinstance(value, dict):
         return None
@@ -157,7 +200,6 @@ def _frame(value: Any) -> tuple[float, float, float, float] | None:
         )
     except (TypeError, ValueError):
         return None
-
 
 def _walk_nodes(value: Any, parent: dict[str, Any] | None = None) -> Iterable[tuple[dict[str, Any], dict[str, Any] | None]]:
     if isinstance(value, dict):
@@ -173,11 +215,21 @@ def _walk_nodes(value: Any, parent: dict[str, Any] | None = None) -> Iterable[tu
             yield from _walk_nodes(item, parent)
 
 
+def _is_ancestor(node: dict[str, Any], possible_ancestor: dict[str, Any], parents: dict[int, dict[str, Any] | None]) -> bool:
+    parent = parents.get(id(node))
+    while parent is not None:
+        if parent is possible_ancestor:
+            return True
+        parent = parents.get(id(parent))
+    return False
+
+
 def _geometry_occlusion(document: dict[str, Any]) -> list[str]:
     viewport = document.get("viewport") if isinstance(document.get("viewport"), dict) else {}
     width = float(document.get("viewportWidth", viewport.get("width", 0)) or 0)
     height = float(document.get("viewportHeight", viewport.get("height", 0)) or 0)
     nodes = list(_walk_nodes(document))
+    parents = {id(node): parent for node, parent in nodes}
     docks: list[tuple[dict[str, Any], tuple[float, float, float, float]]] = []
     for node, _ in nodes:
         box = _frame(node.get("frame"))
@@ -194,7 +246,7 @@ def _geometry_occlusion(document: dict[str, Any]) -> list[str]:
             if re.search(r"header|title|heading|text|button|card|badge|numeric", name, re.I):
                 errors.append("VISUAL_TOP_EDGE_OR_CONTENT_CLIPPING")
         for dock_node, dock_box in docks:
-            if node is dock_node:
+            if node is dock_node or _is_ancestor(node, dock_node, parents) or _is_ancestor(dock_node, node, parents):
                 continue
             x, y, w, h = box
             dx, dy, dw, dh = dock_box
@@ -221,12 +273,22 @@ def _pixel_occlusion(image: Path) -> list[str]:
         points = range(0, width, step)
         return sum(rgb(first, x) != rgb(second, x) for x in points) / max(1, len(range(0, width, step)))
 
+    def row_variance(row: bytes) -> float:
+        step = max(1, width // 160)
+        points = list(range(0, width, step))
+        colors = [rgb(row, x) for x in points]
+        return sum(color != colors[0] for color in colors[1:]) / max(1, len(colors) - 1)
+
     errors: list[str] = []
     start = int(height * 0.70)
     for y in range(start, max(start, height - 12)):
         transition = changed(rows[y - 1], rows[y])
         stable = max(changed(rows[index], rows[index + 1]) for index in range(y, min(height - 1, y + 10)))
-        if transition > 0.55 and stable < 0.12 and changed(rows[max(0, y - 10)], rows[y - 1]) > 0.08:
+        immediate_activity = changed(rows[max(0, y - 2)], rows[y - 1])
+        sliced_content = row_variance(rows[y - 1]) > 0.02 or (
+            row_variance(rows[max(0, y - 2)]) > 0.02 and immediate_activity > 0.25 and row_variance(rows[y - 1]) > 0.005
+        )
+        if transition > 0.55 and stable < 0.12 and immediate_activity > 0.05 and sliced_content:
             errors.append("VISUAL_BOTTOM_DOCK_OCCLUSION")
             break
     top_transition = changed(rows[0], rows[1])
@@ -242,7 +304,7 @@ def check_visual_occlusion(images: Iterable[Path], geometry_paths: Iterable[Path
     metrics: list[dict[str, Any]] = []
     for image in images:
         image_errors = _pixel_occlusion(Path(image))
-        errors.extend(f"{Path(image).name}: {error}" for error in image_errors)
+        errors.extend(image_errors)
         metrics.append({"file": str(image), "errors": image_errors, "ok": not image_errors})
     for raw_path in geometry_paths:
         path = Path(raw_path)
