@@ -5,7 +5,7 @@ from pathlib import Path; from typing import Any, Iterable; from urllib.parse im
 CST = timezone(timedelta(hours=8))
 REFERENCE_RE = re.compile(r"(?<![A-Za-z0-9_])(?:TIA-\d+|(?:[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)?#\d+)(?![A-Za-z0-9_])")
 PR_RE = re.compile(r"(?:https://github\.com/([^/\s()]+/[^/\s()]+)/pull/(\d+)|(?<![A-Za-z0-9_.-])(?:([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+))?#(\d+))")
-WORK_RE = re.compile(r"(?i)(?:sapphire[-_ ]|flightbook|webiq[-_ ]|work[-_ ]business|work-recruitment|bing-growth|devsync|intern\s*招聘|招聘|info-teams|info-email|my-pr-supervisor)")
+WORK_RE = re.compile(r"(?i)(?:sapphire[-_ ]|flightbook|webiq[-_ ]|china[-_ ]backport|work[-_ ]business|work-recruitment|bing-growth|devsync|intern\s*招聘|招聘|info-teams|info-email|my-pr-supervisor)")
 JOB_IDS = ("spec-code-drift-patrol", "local-herdr-worktree-gc", "skills-roi-diagnostic", "agent-retro-diagnostic", "backlog-grooming-and-push", "design-taste-evolution", "autopilot-health-watchdog")
 AIDASH_JOB_IDS = ("aidata-digest", "daily-learning", "linear-bot-bridge", "teams-digest")
 SUPERSEDED_RE = re.compile(r"(?i)\b(?:outcome\s*=\s*superseded|superseded_by\s*=|status\s*=\s*canceled|status\s*=\s*cancelled)\b")
@@ -104,10 +104,19 @@ def _summary(value: Any, limit: int) -> str:
     text = re.sub(r"\(\s*\)", "", text)
     text = re.sub(r"\s+", " ", text).strip(" -·:：,，")
     return _truncate_boundary(text or "完成交付", limit)
+def _close_unmatched_parens(text: str) -> str:
+    for open_ch, close_ch in (("(", ")"), ("（", "）")):
+        while text.count(open_ch) > text.count(close_ch):
+            idx = text.rfind(open_ch)
+            if idx < 0:
+                break
+            prefix = text[:idx].rstrip(" -·:：,，;")
+            text = prefix if prefix else text[:idx] + text[idx + 1:]
+    return text.rstrip(" -·:：,，;")
 def _truncate_boundary(text: str, limit: int = 80) -> str:
     text = re.sub(r"\s+", " ", str(text or "")).strip()
     if len(text) <= limit:
-        return text
+        return _close_unmatched_parens(text)
     cut = max(1, limit - 1)
     prefix = text[:cut].rstrip()
     if prefix and re.match(r"[A-Za-z0-9]$", prefix):
@@ -117,7 +126,8 @@ def _truncate_boundary(text: str, limit: int = 80) -> str:
         else:
             while prefix and re.match(r"[A-Za-z0-9]$", prefix):
                 prefix = prefix[:-1]
-    return (prefix or text[:cut]).rstrip(" ，。；：、,.!?！？/()[]{}") + "…"
+    trimmed = _close_unmatched_parens((prefix or text[:cut]).rstrip(" ，。；：、,.!?！？/()[]{}"))
+    return (trimmed or text[:cut]) + "…"
 def _goal_objectives(dev_root: Path | None) -> dict[str, dict[str, Any]]:
     result: dict[str, dict[str, Any]] = {"by_slug": {}, "by_tia": {}, "by_pr": {}}
     if not dev_root:
@@ -182,7 +192,9 @@ def _humanize_summary(text: str, goal_objective: str = "", limit: int = 80) -> s
     if is_slug and not re.search(r"[一-龥]", raw):
         return "完成交付"
     cleaned = re.sub(r"(?i)^(?:feat|fix|refactor|perf|chore|docs|test|ci|build)\s*(?:\([^)]+\))?!?:\s*", "", raw)
-    cleaned = re.sub(r"(?i)^(?:\[goal\]\s*[A-Za-z0-9_-]+:\s*|sha=[0-9a-f]+;?\s*|commit=[0-9a-f]+;?\s*|goal [A-Za-z0-9_-]+ complete;?\s*|all tasks done[^;]*;?\s*|all acceptance criteria verified[^;]*;?\s*|pr (?:squash-)?merged to main[^;]*;?\s*|pr merged[^;]*;?\s*|tl 已在 herdr[^;]*;?\s*|quiet-monitor:[^;]*;?\s*|r10 at receipts/[^;]*;?\s*|skill-retro-[\w-]+[；;]?\s*|3 regex boundary findings[^;]*;?\s*|apple-qa-explorer skill built[^;]*;?\s*)+", "", cleaned)
+    cleaned = re.sub(r"(?i)^(?:\[goal\]\s*[A-Za-z0-9_-]+[:：]?\s*|writer\s+r\d+\s+commit\s+[0-9a-f]+\s*|committed\s+[0-9a-f]+\s*(?:with\s*)?|recorded\s+fixed_and_merged[^;]*;?\s*|folded\s+into\s+pr\b[^;]*;?\s*|merged\s+pr\b[^;]*;?\s*|pr\s+merged\b[^;]*;?\s*|status=[A-Za-z0-9_]+;?\s*|sha=[0-9a-f]+;?\s*|commit=[0-9a-f]+;?\s*|head_sha=[0-9a-f]+;?\s*|merge_sha=[0-9a-f]+;?\s*|goal [A-Za-z0-9_-]+ complete[;:]?\s*|all tasks done[^;]*;?\s*|all acceptance criteria verified[^;]*;?\s*|pr (?:squash-)?merged to main[^;]*;?\s*|tl 已在 herdr[^;]*;?\s*|quiet-monitor:[^;]*;?\s*|r10 at receipts/[^;]*;?\s*|skill-retro-[\w-]+[；;]?\s*|3 regex boundary findings[^;]*;?\s*|apple-qa-explorer skill built[^;]*;?\s*)+", "", cleaned)
+    cleaned = re.sub(r"(?i)^merge\s+pull\s+request\b.*$", "", cleaned)
+    cleaned = re.sub(r"\s*\([0-9a-f]{7,40}\)\s*$", "", cleaned)
     cleaned = re.sub(r"\s*\(#\d+\)\s*$", "", cleaned)
     cleaned = re.sub(r"\(\s*\)", "", cleaned).strip(" -·:：,，;")
     if not cleaned:
@@ -197,10 +209,22 @@ def _humanize_summary(text: str, goal_objective: str = "", limit: int = 80) -> s
             (r"^enforce <=16kb cli/brief output caps & cli compatibility locks$", "收敛 CLI 与简报输出上限（<=16KB）并加固 CLI 兼容锁"),
             (r"^integrate cindy's buddies daily secretary summary at 06:00 cst$", "集成 06:00 CST Cindy's Buddies 每日秘书汇总"),
             (r"^6d progressive evolution.*", "升级 6 维渐进式自演进与抽屉路由缓存门禁"),
+            (r"^evolve team-lead.*", "演进 team-lead 波次调度与门禁协同"),
             (r"^scope (?:repo-kit )?rg-001.*exemptions$", "收敛 RG-001 个人命名空间 Fork 豁免边界"),
             (r"^calibrate hzn3 targeted-verify & first-fault attribution lock$", "校准 HZN3 靶向验证与首错归因物理锁"),
+            (r"^(?:fix\s+|calibrate\s+)?hzn3\s+targeted[- ]verify.*", "校准 HZN3 靶向验证与首错归因锁"),
             (r"^cap route/inspect-json output <=16kb.*", "限制 route/inspect-json 输出体积（<=16KB）并升级对抗评测"),
+            (r"^cap my-designer visible.*", "收敛 my-designer 可见抽屉与输出体积"),
+            (r"^skill-retro:\s*harden.*", "加固 skill-retro 自演进输出上限与兼容锁"),
             (r"^created private leepepe/cyclingapp remote.*", "创建私有远端仓库并推送主分支与 TestFlight 配置"),
+            (r"^primary cyclingapp.*", "完成骑行主页核心交互与组件构建"),
+            (r"^explicit 4[x×]6.*", "规范组件 4×6 网格布局与间距约束"),
+            (r"^persistent trailing.*", "补齐持久右侧操作栏与交互反馈"),
+            (r"^removed aiiconorbview.*", "移除冗余悬浮球组件并收敛导航视觉"),
+            (r"^implemented five tra.*", "实现 5 套训练卡片布局与状态切换"),
+            (r"^full-bleed today her.*", "完成今日骑行全出血头图与路线预览"),
+            (r"^score pill contrast.*", "修复评分胶囊对比度并支持全屏路线地图"),
+            (r"^full-screen route-ma.*", "修复全屏路线地图顶部安全区遮挡与底栏收起"),
             (r"^live work-status\.json refreshed.*", "刷新 work-status 实时数仓快照并重装本地 AIDash 应用"),
             (r"^stage 3 deep attribution.*my-designer.*", "完成 my-designer 三阶段深度归因与物理锁加固"),
             (r"^diagnose[\s\S]*hzn3.*", "诊断并修复 agent-retro HZN3 过早全量验证与返工绕路"),
@@ -210,6 +234,13 @@ def _humanize_summary(text: str, goal_objective: str = "", limit: int = 80) -> s
             (r"^/?applications?/aidash\.app rebuilt & reinstalled.*", "完成本地应用重编译安装与验收"),
             (r"^cap .*output <=16kb.*", "限制审计输出体积（<=16KB）并加固兼容锁"),
             (r"^rebuilt & reinstalled.*", "完成本地应用重编译安装与验收"),
+            (r"^post_fix_count=\d+.*$", "复盘验证零回退并通过门禁"),
+            (r"^resolve secretary r.*", "修复每日秘书引用与链接渲染"),
+            (r"^(?:新增\s+|add\s+)?buddies daily se.*", "新增每日秘书汇总模块"),
+            (r"^gate qa introspecti.*", "为 QA 自省监听器增加显式开关与鉴权"),
+            (r"^normalize cli tile.*", "规范化 CLI 磁贴状态展示"),
+            (r"^expose introspectio.*", "暴露 QA 自省状态接口与标识"),
+            (r"^satisfy qa introspe.*", "对齐 QA 自省门禁与契约校验"),
             (r"^preserve full clause subject.*", "保留完整子句主语以修复边界误判"),
         )
         mapped = next((replacement for pattern, replacement in phrase_rules if re.match(pattern, lowered)), "")
@@ -252,7 +283,7 @@ def _space(item: dict[str, Any]) -> str:
             repo = _repo(match.group(1)).casefold()
     slug = str(item.get("goal") or item.get("goal_id") or "").casefold()
     workflow = slug.startswith(("us-", "wf")) or repo == "user-skills"
-    for prefix, canonical in (("vs-", "VitalStride"), ("cycling-", "CyclingApp"), ("vp-", "VoxPocket")):
+    for prefix, canonical in (("vs-", "VitalStride"), ("cycling-", "CyclingApp"), ("vp-", "VoxPocket"), ("aidash-", "AIDash"), ("sds-", "shared-design-system"), ("strata-", "shared-design-system")):
         if slug.startswith(prefix) and not repo:
             return canonical
     best: tuple[int, str] = (0, "")
@@ -277,7 +308,23 @@ def _space(item: dict[str, Any]) -> str:
     if workflow or "user-skills" in values:
         return "skills-workflow"
     return _summary(_repo(item.get("repo")) or item.get("project") or item.get("goal") or "Personal", 32)
+def _consolidate_buddy_space(space: str) -> str:
+    norm = str(space or "").strip()
+    if norm.casefold().startswith("skills-") or norm.casefold() == "user-skills":
+        return "skills-workflow"
+    return norm
+
+
+def _is_brief_self_issue(item: dict[str, Any]) -> bool:
+    return bool(
+        re.match(r"\[Daily Brief\b", str(item.get("title") or ""), re.I)
+        or re.search(r"<!--\s*GTT-LINEAR-DEDUP:daily-brief-\d{4}-\d{2}-\d{2}\s*-->", str(item.get("description") or ""))
+    )
+
+
 def _is_linear_done(item: dict[str, Any], target: date) -> bool:
+    if _is_brief_self_issue(item):
+        return False
     state = item.get("state") or {}
     if str(state.get("type") or state.get("name") or "").casefold() in {"canceled", "cancelled"}:
         return False
@@ -292,11 +339,13 @@ def _dated_rows(target: date, linear: Iterable[dict[str, Any]], commits: Iterabl
             rows.append((20, "linear", item, str(item.get("title") or item.get("identifier") or "完成 Linear 事项")))
     for item in prs:
         if not item.get("merged_at") or _on_date(item.get("merged_at"), target):
-            bonus = min(9, int(item.get("changed_files") or 0) + int(item.get("additions") or 0) // 100)
+            bonus = min(15, int(item.get("changed_files") or 0) + int(item.get("additions") or 0) // 80)
             rows.append((30 + bonus, "pr", item, str(item.get("title") or "合并 PR")))
     for item in events:
         if not item.get("timestamp") or _on_date(item.get("timestamp"), target):
             if str(item.get("EVT") or "DONE").upper() in {"DONE", "PR_MERGED", "GOAL_DONE"}:
+                if re.search(r"(?i)\bstatus=HEALTHY_NO_ISSUES\b", str(item.get("note") or "")):
+                    continue
                 rows.append((20, "event", item, str(item.get("note") or item.get("title") or item.get("goal") or "完成交付")))
     for item in commits:
         if not item.get("timestamp") or _on_date(item.get("timestamp"), target):
@@ -307,28 +356,47 @@ def _highlights(target: date, linear: list[dict[str, Any]], commits: list[dict[s
     linear_titles = linear_titles or {}
     ranked = _dated_rows(target, linear, commits, events, prs)
     substantive_spaces = {
-        _space(item)
+        _consolidate_buddy_space(_space(item))
         for score, _, item, text in ranked
         if score >= 10 and not _is_superseded_or_noise(text) and _space(item)
     }
     ranked = [
         row for row in ranked
-        if not (_is_superseded_or_noise(row[3]) and _space(row[2]) in substantive_spaces)
+        if not (_is_superseded_or_noise(row[3]) and _consolidate_buddy_space(_space(row[2])) in substantive_spaces)
     ]
-    ranked.sort(key=lambda row: (-row[0], _space(row[2]), _summary(row[3], 90).casefold()))
+    ranked.sort(key=lambda row: (-row[0], _consolidate_buddy_space(_space(row[2])), _summary(row[3], 90).casefold()))
+    # On-demand high-threshold highlights (0-3 items, max 1 per consolidated direction):
+    # Only surface high-impact PR milestones (score >= 35, e.g. >=5 changed files or >=400 additions,
+    # or explicit PR without metric metadata in compact fixtures when total completions <= 2).
+    high_threshold_candidates = [
+        row for row in ranked
+        if row[0] >= 35
+        or (
+            row[1] == "pr"
+            and row[2].get("changed_files") is None
+            and row[2].get("additions") is None
+            and len(ranked) <= 3
+        )
+    ]
     chosen: list[dict[str, Any]] = []
-    seen: set[tuple[str, str]] = set()
-    for score, source, item, text in ranked:
-        identity = (_space(item), str(item.get("identifier") or item.get("number") or item.get("sha") or text).casefold())
-        if identity in seen:
+    seen_identities: set[tuple[str, str]] = set()
+    seen_spaces: set[str] = set()
+    for score, source, item, text in high_threshold_candidates:
+        consolidated_space = _consolidate_buddy_space(_space(item)) or "Personal"
+        identity = (consolidated_space, str(item.get("identifier") or item.get("number") or item.get("sha") or text).casefold())
+        if identity in seen_identities or consolidated_space.casefold() in seen_spaces:
             continue
-        seen.add(identity)
+        summary = _humanize_summary(text, _objective_for(item, goal_objectives, linear_titles))
+        if not summary or summary == "完成交付":
+            continue
+        seen_identities.add(identity)
+        seen_spaces.add(consolidated_space.casefold())
         refs = _refs(item, issue_urls)
         if source == "pr" and not refs and item.get("number") and item.get("repo"):
             repo = str(item["repo"])
             refs = [_link(f"#{item['number']}", f"https://github.com/{repo}/pull/{item['number']}")]
-        chosen.append({"space": _space(item) or "Personal", "summary": _humanize_summary(text, _objective_for(item, goal_objectives, linear_titles)), "refs": refs[:2], "source": source, "score": score})
-        if len(chosen) >= 5:
+        chosen.append({"space": consolidated_space, "summary": summary, "refs": refs[:2], "source": source, "score": score})
+        if len(chosen) >= 3:
             break
     return chosen
 def _hub_structured_rows(hub: dict[str, Any]) -> list[dict[str, Any]]:
@@ -354,50 +422,63 @@ def _hub_structured_rows(hub: dict[str, Any]) -> list[dict[str, Any]]:
             rows.append({**hub, **entry, "note": summary, "title": summary, "_hub_kind": key})
     return rows
 def _low_signal_summary(text: str) -> bool:
-    return bool(re.search(r"(?i)(?:tl 已在 herdr|live work-status\.json refreshed|rebuilt & reinstalled|skill-retro-[\w-]+|apple-qa-explorer skill built|3 regex boundary findings|merged pr|r10 at receipts/|quiet-monitor:|status=FIXED_AND_MERGED|^\s*\.\s*$)", text))
+    return bool(re.search(r"(?i)(?:tl 已在 herdr|live work-status\.json refreshed|rebuilt & reinstalled|刷新 work-status 实时数仓快照|完成本地应用重编译安装|skill-retro-[\w-]+|apple-qa-explorer skill built|3 regex boundary findings|merged pr|pr\s+#?\d*\s*merged|all tasks done|r10 at receipts/|quiet-monitor:|status=(?:FIXED_AND_MERGED|HEALTHY_NO_ISSUES|PR_MERGED)|writer\s+r\d+\s+commit|^\s*\.\s*$)", text))
 def _buddy_rows(target: date, linear: list[dict[str, Any]], commits: list[dict[str, Any]], events: list[dict[str, Any]], prs: list[dict[str, Any]], ledger_active: list[dict[str, Any]], issue_urls: dict[str, str], aidash_jobs_root: Path | None, goal_objectives: dict[str, dict[str, Any]] | None = None, linear_titles: dict[str, str] | None = None) -> list[dict[str, Any]]:
     goal_objectives = goal_objectives or {"by_slug": {}, "by_tia": {}, "by_pr": {}}
     linear_titles = linear_titles or {}
     yesterday = target - timedelta(days=1)
     grouped: dict[str, dict[str, Any]] = {}
     candidates: list[tuple[int, dict[str, Any]]] = []
-    def add(items: Iterable[dict[str, Any]], tier: int) -> None:
+    def add(items: Iterable[dict[str, Any]], tier: int, *, is_pr_source: bool = False, is_active_source: bool = False) -> None:
         for item in items:
             if not isinstance(item, dict):
                 continue
             text = str(item.get("note") or item.get("subject") or item.get("title") or item.get("summary") or item.get("goal") or item.get("goal_id") or "完成交付")
-            objective = _objective_for(item, goal_objectives, linear_titles)
-            item_tier = 1 if _is_superseded_or_noise(text) else 12 if _low_signal_summary(text) and objective else tier
-            candidates.append((item_tier, {**item, "_buddy_text": text}))
+            if _is_superseded_or_noise(text):
+                item_tier = 1
+            elif _low_signal_summary(text) and not is_pr_source:
+                item_tier = 12
+            else:
+                item_tier = tier
+            candidates.append((item_tier, {**item, "_buddy_text": text, "_is_active_source": is_active_source}))
     add((item for item in linear if _is_linear_done(item, yesterday)), 30)
-    add((item for item in prs if not item.get("merged_at") or _on_date(item.get("merged_at"), yesterday)), 40)
+    add((item for item in prs if not item.get("merged_at") or _on_date(item.get("merged_at"), yesterday)), 45, is_pr_source=True)
     for item in events:
         if item.get("timestamp") and not _on_date(item.get("timestamp"), yesterday):
             continue
         event_text = " ".join(str(item.get(key) or "") for key in ("EVT", "note", "title", "summary", "ref", "pr"))
+        if re.search(r"(?i)\bstatus=HEALTHY_NO_ISSUES\b", event_text):
+            continue
         event_kind = str(item.get("EVT") or "").upper()
-        tier = 40 if event_kind == "PR_MERGED" or re.search(r"(?<!\w)#\d+", event_text) else 30 if event_kind in {"DONE", "GOAL_DONE"} else 20
+        tier = 35 if event_kind == "PR_MERGED" or re.search(r"(?<!\w)#\d+", event_text) else 28 if event_kind in {"DONE", "GOAL_DONE"} else 20
         add([item], tier)
     add((item for item in commits if not item.get("timestamp") or _on_date(item.get("timestamp"), yesterday)), 15)
-    add(ledger_active, 20)
+    add(ledger_active, 18, is_active_source=True)
     for hub in linear:
         if hub.get("identifier") == "TIA-463":
-            add(_hub_structured_rows(hub), 20)
+            add(_hub_structured_rows(hub), 18)
     if aidash_jobs_root:
         status = _read_json(aidash_jobs_root / "aidata-digest" / "work-status.json")
         goals = status.get("goals", []) if isinstance(status, dict) else []
-        add((goal for goal in goals if isinstance(goal, dict) and not goal.get("is_unassigned_bucket") and (_on_date(goal.get("latest_activity_at"), yesterday) or _on_date(goal.get("latest_activity_at"), target))), 20)
+        add((goal for goal in goals if isinstance(goal, dict) and not goal.get("is_unassigned_bucket") and (_on_date(goal.get("latest_activity_at"), yesterday) or _on_date(goal.get("latest_activity_at"), target))), 18)
     for tier, item in candidates:
-        space = _space(item)
-        if not space:
+        raw_space = _space(item)
+        if not raw_space:
             continue
-        row = grouped.setdefault(space, {"space": space, "refs": [], "summaries": [], "slugs": set()})
+        space = _consolidate_buddy_space(raw_space)
+        row = grouped.setdefault(space, {"space": space, "refs": [], "summaries": [], "slugs": set(), "has_yesterday": False})
+        if not item.get("_is_active_source"):
+            row["has_yesterday"] = True
         text = str(item.get("_buddy_text") or "完成交付")
         slug = str(item.get("goal") or item.get("goal_id") or "")
         for ref in _refs(item, issue_urls):
-            row["refs"].append((tier, ref))
-        summary = _humanize_summary(text, _objective_for(item, goal_objectives, linear_titles))
-        row["summaries"].append((tier, summary))
+            # Prefer PR/TIA refs over bare commit SHAs when merging multiple sub-spaces
+            ref_tier = tier - 10 if re.match(r"^\[[0-9a-f]{7,40}\]\(", ref) else tier
+            row["refs"].append((ref_tier, ref))
+        objective = _objective_for(item, goal_objectives, linear_titles)
+        summary = _humanize_summary(text, objective)
+        summary_tier = 12 if _low_signal_summary(summary) else tier
+        row["summaries"].append((summary_tier, summary))
         if slug and text == slug:
             row["slugs"].add(summary)
     result = []
@@ -409,8 +490,8 @@ def _buddy_rows(target: date, linear: list[dict[str, Any]], commits: list[dict[s
         if substantive:
             summaries = [value for value in summaries if value[0] >= 15]
             refs = [value for value in refs if value[0] >= 15]
-        informative = [value for value in summaries if value[1] not in row["slugs"]]
-        summary_values = informative or summaries
+        informative = [value for value in summaries if value[1] not in row["slugs"] and value[1] != "完成交付"]
+        summary_values = informative or [value for value in summaries if value[1] not in row["slugs"]] or summaries
         selected: list[str] = []
         for _, value in summary_values:
             value = value.strip(" .。;；,，-")
@@ -422,7 +503,12 @@ def _buddy_rows(target: date, linear: list[dict[str, Any]], commits: list[dict[s
             selected.append(value)
             if len(selected) >= 2:
                 break
-        result.append({"space": space, "refs": list(dict.fromkeys(value for _, value in refs))[:4], "summary": _truncate_boundary("；".join(selected) or "完成交付", 80)})
+        final_refs = list(dict.fromkeys(value for _, value in refs))[:4]
+        final_summary = _truncate_boundary("；".join(selected) or "完成交付", 80)
+        # Drop empty-shell Buddy rows that carry neither refs nor concrete summary
+        if not final_refs and final_summary == "完成交付":
+            continue
+        result.append({"space": space, "refs": final_refs, "summary": final_summary})
     return result
 def _read_json(path: Path | None) -> Any:
     if not path:
@@ -595,11 +681,14 @@ def collect_and_render_buddies_secretary(target: date, linear: Iterable[dict[str
     jobs = _jobs(target, linear_rows, patrol_digest, digest_buffer_path, aidash_jobs_root, bool(use_host_sources))
     if learning and not any(row["job"] == "daily-learning" for row in jobs):
         jobs.append({"job": "daily-learning", "status": "✅ 成功", "summary": f"历史学习输出回读：{len(learning)} 项"})
-    lines = [f"## 🗂️ 每日秘书汇总（Cindy's Buddies Daily · {target:%m-%d}）", "", f"**🌟 昨日/今晨亮点（Top 3–5 · {yesterday:%m-%d}）**", ""]
+    has_any_routine_completion = bool(_dated_rows(yesterday, linear_rows, commit_rows, event_rows, pr_rows))
+    lines = [f"## 🗂️ 每日秘书汇总（Cindy's Buddies Daily · {target:%m-%d}）", "", f"**🌟 昨日/今晨亮点（按需精选 · {yesterday:%m-%d}）**", ""]
     if highlights:
         for item in highlights:
             refs = " / ".join(item["refs"]) or "—"
             lines.append(f"- **[{_plain(item['space'])}]** {_plain(item['summary'])}（{refs}）")
+    elif has_any_routine_completion:
+        lines.append("- _今日以常规迭代与巡检为主，无重大里程碑亮点_")
     else:
         lines.append("- _无_")
     lines += ["", f"**🤖 各 Buddy 工作日报（{yesterday:%m-%d}）**", ""]
@@ -653,20 +742,27 @@ def build_secretary_markdown(
     labels = {
         "needs": "🚨 待你拍板（Needs Decision）",
         "active": "🔨 在途跟进（In Progress）",
+        "planned": "📌 今日计划（Planned & Learn）",
         "recommended": "💡 昨日完结顺推（Recommended Next-Hop）",
     }
     lines = [f"# {title}"]
     if issue_url:
         lines.append(f"> 📋 **Linear 日报原单**：{_link(issue_identifier or 'Daily Brief', issue_url)}")
     lines += ["", "## 🎯 今日 Todo 摘要", ""]
+    seq = 0
     for group, heading in labels.items():
-        selected = [item for item in todos if isinstance(item, dict) and item.get("group") == group][:3]
+        group_items = [item for item in todos if isinstance(item, dict) and item.get("group") == group]
+        selected = group_items[:3]
         if not selected:
             continue
-        if lines and lines[-1].startswith("- **["):
+        if lines and lines[-1].startswith("- **"):
             lines.append("")
-        lines += [f"**{heading}**", ""]
+        overflow_note = f"（前 {len(selected)}/{len(group_items)} 项）" if len(group_items) > len(selected) else ""
+        lines += [f"**{heading}{overflow_note}**", ""]
         for item in selected:
+            seq += 1
+            orig_num = item.get("number", seq)
+            num_badge = f"[{seq}]" if orig_num == seq else f"[{seq} · 原单 #{orig_num}]"
             summary = _plain(item.get("summary") or item.get("text") or "待处理")
             refs = item.get("ref") or []
             if isinstance(refs, str):
@@ -678,7 +774,7 @@ def build_secretary_markdown(
                 direct_url = _safe_url(url_match.group(0) if url_match else "")
             if direct_url and not (re.search(r"\]\(" + re.escape(direct_url) + r"\)", ref_text) or (urlsplit(direct_url).hostname == "linear.app" and re.search(r"\[TIA-\d+\]\(", ref_text))):
                 ref_text = f"{ref_text} · {_link('打开', direct_url)}" if ref_text else _link("打开", direct_url)
-            lines.append(f"- **[{item.get('number', '?')}] {_short(summary, 55)}**" + (f" · {ref_text}" if ref_text else ""))
+            lines.append(f"- **{num_badge} {_short(summary, 55)}**" + (f" · {ref_text}" if ref_text else ""))
     if buddies_section:
         lines += ["", buddies_section.strip()]
     return "\n".join(lines).strip() + "\n"
