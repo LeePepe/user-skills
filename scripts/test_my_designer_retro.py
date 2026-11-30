@@ -160,9 +160,11 @@ class MyDesignerRetroTests(unittest.TestCase):
         ev020 = next(case for case in cases["active_cases"] if case["id"] == "EV-020")
         good = _run("audit-code", "--platform", "mobile", "--snippet", ev020["good_snippet"])
         self.assertEqual(good.returncode, 0, good.stderr)
-        self.assertIn("#Preview", ev020["good_snippet"])
         self.assertIn("ContentView", ev020["good_snippet"])
         self.assertIn("contentview", ev020["good_snippet"].lower())
+        self.assertGreater(len(ev020["good_snippet"]), 60)
+        self.assertNotIn(".designTheme(", ev020["good_snippet"])
+        self.assertNotIn("Theme(isDark:", ev020["good_snippet"])
         bad = _run("audit-code", "--platform", "mobile", "--snippet", ev020["bad_snippet"])
         self.assertNotEqual(bad.returncode, 0)
         self.assertRegex(bad.stdout, r"DC-020|UI_CUSTOM_THEME_PLUMBING")
@@ -231,6 +233,62 @@ class MyDesignerRetroTests(unittest.TestCase):
             clean_result = _run_with(EVIDENCE, "--audit-geometry", str(clean))
             self.assertEqual(clean_result.returncode, 0, clean_result.stderr)
             self.assertTrue(json.loads(clean_result.stdout)["ok"])
+
+    def test_hygiene_and_preview_occlusion_replay(self) -> None:
+        hygiene = subprocess.run(
+            [sys.executable, "skills/skill-contract/scripts/skill_contract.py", "hygiene-facts",
+             "--skill", "my-designer", "--json"],
+            cwd=REPO_ROOT, capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(hygiene.returncode, 0, hygiene.stderr)
+        hygiene_payload = json.loads(hygiene.stdout)
+        advisories = hygiene_payload.get("advisories", hygiene_payload.get("findings", []))
+        self.assertEqual(sum("ast-namespace-pollution" in str(item) for item in advisories), 0)
+        self.assertEqual(sum("vacuous-good-snippet" in str(item) for item in advisories), 0)
+
+        preview = _run(
+            "audit-code", "--platform", "mobile", "--snippet",
+            'struct ContentView: View { var body: some View { Text("Ready") } }\n'
+            '#Preview { GeometryReader { proxy in Text("Preview").frame(width: 40, height: 40).clipped() } }',
+        )
+        self.assertEqual(preview.returncode, 0, preview.stderr)
+        self.assertEqual(_json_result(preview)["findings"], [])
+
+    def test_inspect_worktrees_and_summary_counter_cases(self) -> None:
+        for args in (("inspect-worktrees", "--summary"), ("--inspect-worktrees", "--summary")):
+            inspected = _run(*args)
+            self.assertEqual(inspected.returncode, 0, inspected.stderr)
+            payload = _json_result(inspected)
+            self.assertTrue(payload["ok"])
+            self.assertEqual(payload["gate_tier"], "soft_advisory_exit_0")
+            self.assertGreaterEqual(payload["worktree_count"], 1)
+            self.assertTrue(payload["worktrees"][0]["path"])
+            self.assertIn("skills/my-designer/references/routing-index.md", payload["reference_drawer"])
+
+        invalid = _run("inspect-worktrees", str(REPO_ROOT / "missing-worktree"))
+        self.assertEqual(invalid.returncode, 1)
+        invalid_payload = _json_result(invalid)
+        self.assertIn("skills/my-designer/references/routing-index.md", invalid_payload["reference_drawer"])
+        self.assertLessEqual(len([line for line in invalid.stderr.splitlines() if line.strip()]), 3)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            image = Path(tmp) / "tail.png"
+            _png(image)
+            compact = _run("check-whitespace-ratio", "--persona", "compact", str(image))
+            default = _run("check-whitespace-ratio", str(image))
+            self.assertEqual(compact.returncode, 0, compact.stderr)
+            self.assertEqual(default.returncode, 0, default.stderr)
+            self.assertEqual(_json_result(compact)["max_dead_space_ratio"], 0.25)
+            self.assertEqual(_json_result(default)["max_dead_space_ratio"], 0.40)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            summary_image = Path(tmp) / "summary.png"
+            _png(summary_image)
+            for args in (("--summary", "flow-map"), ("check-whitespace-ratio", "--summary", str(summary_image))):
+                result = _run(*args)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertLessEqual(len(result.stdout.encode("utf-8")), 20000)
+                self.assertTrue(_json_result(result)["ok"])
 
     def test_flag_form_positional_lists_and_mixed_options(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

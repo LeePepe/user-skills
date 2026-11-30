@@ -8,6 +8,7 @@ from . import semiotics_gates as _semiotics_gates
 from . import shared as _shared
 from . import occlusion_and_hit_targets as _occlusion_and_hit_targets
 from . import vision_audit as _vision_audit
+from . import worktrees as _worktrees
 from .audit import (
     audit_subtractive_spec_text,
     command_audit_code,
@@ -40,6 +41,7 @@ from .route import (
     command_route,
     match_active_cases,
 )
+from .worktrees import command_inspect_worktrees
 from .semiotics_gates import (
     INSTRUCTIONAL_MICRO_COPY_TEXT_RE,
     PHYSICAL_TELEMETRY_TOKEN_RE,
@@ -120,8 +122,9 @@ route = _route
 semiotics_gates = _semiotics_gates
 shared = _shared
 vision_audit = _vision_audit
+worktrees = _worktrees
 
-_MODULES = [_shared, _semiotics_gates, _audit, _route, _vision_audit, _occlusion_and_hit_targets, _cli]
+_MODULES = [_shared, _semiotics_gates, _audit, _route, _vision_audit, _occlusion_and_hit_targets, _worktrees, _cli]
 _ORIGINAL_SYMBOLS = {
     name: value
     for name, value in globals().items()
