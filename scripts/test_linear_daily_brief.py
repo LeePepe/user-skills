@@ -746,7 +746,7 @@ class DailyBriefTests(unittest.TestCase):
             cindy_root = root / "CindyGlobal"
             cindy_root.mkdir()
             db_path = cindy_root / "cindy-test.db"
-            with sqlite3.connect(db_path) as conn:
+            with contextlib.closing(sqlite3.connect(db_path)) as conn, conn:
                 conn.executescript(
                     """
                     CREATE TABLE sessions (id TEXT PRIMARY KEY, title TEXT NOT NULL, model TEXT NOT NULL,
@@ -780,7 +780,7 @@ class DailyBriefTests(unittest.TestCase):
             self.assertEqual(first["bot_id"], "bot_1796018800000_buddiesdaily")
             self.assertEqual(first["canonical_session_id"], "68f5d5e2-0600-4b8d-9b88-202611300600")
             self.assertEqual(runner.call_count, 0)
-            with sqlite3.connect(db_path) as conn:
+            with contextlib.closing(sqlite3.connect(db_path)) as conn:
                 rows = conn.execute("SELECT role, content, rewind_at FROM messages ORDER BY role").fetchall()
                 self.assertEqual(rows[0][0], "assistant")
                 self.assertEqual(rows[0][1], markdown + "\n更新")
@@ -1087,10 +1087,11 @@ class BuddiesSecretaryTests(unittest.TestCase):
         path.write_text(json.dumps(value), encoding="utf-8")
         return path
 
-    def card(self, name, updated, folder="concepts", category="AIDash"):
+    def card(self, name, updated, folder="concepts", category="AIDash", blog_published=None, source_url=""):
         path = self.dev_root / "Personal/knowledge-vault" / folder / f"{name}.md"
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(f"---\ntitle: '{name}'\nupdated: {updated}\nsource_repo: '{category}'\n---\n"
+        extra = (f"blog_published: {blog_published}\n" if blog_published is not None else "") + (f"source_url: '{source_url}'\n" if source_url else "")
+        path.write_text(f"---\ntitle: '{name}'\nupdated: {updated}\nsource_repo: '{category}'\n{extra}---\n"
                         f"## ⚡ 一句话本质（TL;DR）\n> {name} takeaway TIA-800 #999\n", encoding="utf-8")
         return path
 
@@ -1322,28 +1323,99 @@ class BuddiesSecretaryTests(unittest.TestCase):
             "items": [{"what": "aidata repair", "why": "源采集降级"}], "actionable": True}})
         self.assertEqual(next(row for row in payload["jobs"] if row["job"] == "aidata-digest")["status"], "⚠️ 降级")
 
-    def test_learning_target_date_concepts_craft_linear_and_job_items(self):
-        for target in (date(2026, 11, 29), date(2026, 11, 28)):
-            with self.subTest(target=target):
-                self.target = target
-                self.card("Concept", target.isoformat(), category="AIDash TIA-80 #44")
-                self.card("Craft", target.isoformat(), folder="craft")
-                self.card("Yesterday card", (target - timedelta(days=1)).isoformat())
-                self.card("Future card", (target + timedelta(days=1)).isoformat())
-                self.write_json(self.jobs_root / "daily-learning/state.json", {"sourceAsOf": target.isoformat(), "items": [
-                    {"title": "Published lesson TIA-80", "url": "https://leepepe.github.io/learn/published", "tldr": "Job takeaway #44"}]})
-                linear = [issue("TIA-100", f"[Daily Learn {target.isoformat()}] Learn topic", description="Linear takeaway TIA-101 #99"),
-                          issue("TIA-102", f"[Daily Learn {target - timedelta(days=1)}] Yesterday issue")]
-                section, payload = self.collect(dev_root=self.dev_root, aidash_jobs_root=self.jobs_root, linear=linear)
-                self.assertEqual({row["title"] for row in payload["learning"]}, {"Concept", "Craft", "Learn topic", "Published lesson"})
-                self.assertIn("[Concept](https://leepepe.github.io/learn/Concept)", section)
-                self.assertIn("Concept takeaway", section)
-                self.assertIn("[TIA-100](https://linear.app/test/TIA-100)", section)
-                self.assertIn("[Published lesson](https://leepepe.github.io/learn/published)", section)
-                self.assertNotIn("Yesterday", section)
-                self.assertNotIn("Future", section)
-                self.assertTrue(all(len(row["tldr"]) <= 55 for row in payload["learning"]))
-                self.assert_valid_section(section)
+    def test_learning_links_require_verified_blog_publication(self):
+        target = self.target
+        self.card("PublishedConcept", target.isoformat(), blog_published="true")
+        blog_index = self.dev_root / "leepepe.github.io/learn/PublishedConcept/index.html"
+        blog_index.parent.mkdir(parents=True, exist_ok=True); blog_index.write_text("ok", encoding="utf-8")
+        self.card("Pending Craft", target.isoformat(), folder="craft", source_url="https://github.com/LeePepe/user-skills")
+        self.card("Unverified", target.isoformat(), source_url="https://github.com/LeePepe/AIDash")
+        self.write_json(self.jobs_root / "daily-learning/state.json", {"sourceAsOf": target.isoformat(), "items": [
+            {"title": "Unverified lesson", "url": "https://leepepe.github.io/learn/unverified", "source_uri": "https://example.com/source", "tldr": "Job takeaway"}]})
+        linear = [issue("TIA-100", f"[Daily Learn {target.isoformat()}] Learn topic", description="Linear takeaway")]
+        section, payload = self.collect(dev_root=self.dev_root, aidash_jobs_root=self.jobs_root, linear=linear)
+        rows = {row["title"]: row for row in payload["learning"]}
+        self.assertEqual(rows["PublishedConcept"]["url"], "https://leepepe.github.io/learn/PublishedConcept")
+        self.assertEqual(rows["PublishedConcept"]["category"], "已发博客")
+        for name in ("Pending Craft", "Unverified"):
+            self.assertNotIn(f"https://leepepe.github.io/learn/{name}", section)
+        self.assertIn("[原文](https://github.com/LeePepe/user-skills)", section)
+        self.assertIn("待发博客 · [原文](https://github.com/LeePepe/user-skills) / [TIA-100](https://linear.app/test/TIA-100)", section)
+        self.assertIn("[Unverified lesson](https://example.com/source)", section)
+        self.assertNotIn("https://leepepe.github.io/learn/unverified", section)
+        self.assertIn("[PublishedConcept](https://leepepe.github.io/learn/PublishedConcept)", section)
+        self.assert_valid_section(section)
+
+    def test_secretary_markdown_links_tia_issue_and_direct_todo_url(self):
+        markdown = secretary.build_secretary_markdown(
+            "[Daily Brief 2026-11-29]", [
+                {"group": "active", "number": 1, "summary": "选择方案", "ref": ["TIA-42 / [#343](https://github.com/x/y/pull/343)"]},
+                {"group": "needs", "number": 2, "summary": "查看邮件", "ref": [], "url": "https://outlook.office.com/mail/id"},
+            ], "秘书汇总", linear_issue={"identifier": "TIA-1143"},
+            issue_urls={"TIA-1143": "https://linear.app/tianpeili/issue/TIA-1143/brief", "TIA-42": "https://linear.app/tianpeili/issue/TIA-42"})
+        self.assertIn("> 📋 **Linear 日报原单**：[TIA-1143](https://linear.app/tianpeili/issue/TIA-1143/brief)", markdown)
+        self.assertIn("[TIA-42](https://linear.app/tianpeili/issue/TIA-42)", markdown)
+        self.assertIn("[#343](https://github.com/x/y/pull/343)", markdown)
+        self.assertIn("[打开](https://outlook.office.com/mail/id)", markdown)
+        self.assertNotIn("Linear issue:", markdown)
+
+    def test_secretary_preserves_comparisons_paths_and_bucket_spacing(self):
+        self.assertEqual(secretary._plain("enforce <=16KB and >=44pt"), "enforce <=16KB and >=44pt")
+        self.assertEqual(secretary._humanize_summary("fix: install-fix-build.sh"), "install-fix-build.sh")
+        markdown = secretary.build_secretary_markdown("Brief", [
+            {"group": "needs", "number": 1, "summary": "先看", "ref": []},
+            {"group": "active", "number": 2, "summary": "再做", "ref": [], "action": "打开 file:///tmp/handoff.md"},
+        ], "秘书")
+        self.assertIn("\n\n**🔨 在途跟进（In Progress）**", markdown)
+        self.assertIn("[打开](file:///tmp/handoff.md)", markdown)
+        self.assertNotIn("()", markdown)
+
+    def test_goal_objective_aliases_and_linear_chinese_title_enrich_pr(self):
+        ledger = self.dev_root / "handoff/us-goal/ledger.md"
+        ledger.parent.mkdir(parents=True, exist_ok=True)
+        ledger.write_text("- 目标: 中文目标摘要 / 验收: tests\n- Linear: TIA-1137\n- PR: https://github.com/LeePepe/AIDash/pull/353\n", encoding="utf-8")
+        other = self.dev_root / "handoff/other-repo-goal/ledger.md"
+        other.parent.mkdir(parents=True, exist_ok=True)
+        other.write_text("- 目标: 不应跨仓误匹配的旧目标\n- Repo: LeePepe/OtherRepo\n- PR: #281\n", encoding="utf-8")
+        objective = secretary._goal_objectives(self.dev_root)
+        self.assertEqual(objective["by_tia"]["TIA-1137"]["objective"], "中文目标摘要")
+        self.assertEqual(objective["by_pr"]["aidash#353"]["objective"], "中文目标摘要")
+        section, payload = self.collect(dev_root=self.dev_root, prs=[
+            {"repo": "LeePepe/AIDash", "number": 353, "title": "fix: preserve full clause subject", "merged_at": "2026-11-28T05:00:00+08:00"},
+            {"repo": "LeePepe/user-skills", "number": 281, "title": "fix(repo-kit): scope RG-001 personal-namespace fork exemptions", "merged_at": "2026-11-28T06:00:00+08:00"}],
+            linear=[issue("TIA-1137", "[Goal] us-goal: AIDash 中文接入层")])
+        self.assertIn("中文目标摘要", section)
+        self.assertNotIn("不应跨仓误匹配的旧目标", section)
+        self.assertIn("收敛 RG-001 个人命名空间 Fork 豁免边界", section)
+        self.assertTrue(payload["highlights"])
+
+    def test_goal_objective_and_humanized_summary_replace_machine_noise(self):
+        ledger = self.dev_root / "handoff/us-goal/ledger.md"
+        ledger.parent.mkdir(parents=True, exist_ok=True)
+        ledger.write_text("- 目标: 让日报摘要可读并确保学习链接不再 404 / 验收: tests\n", encoding="utf-8")
+        section, payload = self.collect(dev_root=self.dev_root, prs=[{"goal": "us-goal", "repo": "LeePepe/user-skills", "number": 9,
+            "title": "feat(board): add clickable links and prevent 404 learning pages", "merged_at": "2026-11-28T05:00:00+08:00"}],
+            events=[{"goal": "us-goal", "note": "All tasks done (1/1); PR merged to main", "EVT": "GOAL_DONE", "timestamp": "2026-11-28T06:00:00+08:00"}])
+        self.assertIn("让日报摘要可读并确保学习链接不再 404", section)
+        self.assertTrue(any("让日报摘要可读并确保学习链接不再 404" in row["summary"] for row in payload["highlights"]))
+        self.assertTrue(all(len(row["summary"]) <= 80 for row in payload["highlights"]))
+        self.assertNotRegex(section, r"feat\(|All tasks done|PR merged to main")
+
+    def test_generate_rebuilds_secretary_with_matching_linear_brief_issue(self):
+        brief = issue("TIA-1143", daily_brief._brief_title(self.target), description="GTT-LINEAR-DEDUP:daily-brief-2026-11-29")
+        client = FakeClient([brief])
+        with mock.patch.object(daily_brief, "collect_git", return_value=([], [])), \
+             mock.patch.object(daily_brief, "collect_prs", return_value=([], [])), \
+             mock.patch.object(daily_brief, "collect_handoff", return_value=([], [], [])):
+            result = daily_brief.generate(self.target, dev_root=self.dev_root, handoff_root=self.root / "handoff", client=client, dry_run=True, propose_linear=True)
+        self.assertIn("[TIA-1143](https://linear.app/test/TIA-1143)", result["secretary_markdown"])
+        self.assertEqual(result["secretary_markdown"], result["buddies_daily"]["secretary_markdown"])
+
+    def test_custom_jobs_root_never_defaults_to_live_cindy_database(self):
+        with mock.patch.object(secretary, "_deliver_to_cindy_buddy_db", side_effect=AssertionError("must not touch Cindy")) as deliver:
+            result = secretary.publish_buddy_brief(self.target, title=TITLE, markdown="summary", jobs_root=self.root / "jobs")
+        self.assertFalse(result["cindy_delivered"])
+        deliver.assert_not_called()
 
     def test_tia_463_reads_only_structured_non_work_entries(self):
         description = '<!-- M2-SYNC-STATE-START -->{"in_flight":[{"scope":"personal","summary":"VitalStride active"},{"scope":"work","summary":"Intern 招聘"}],"recent_completed":[{"scope":"personal","summary":"skills-workflow delivered"}]}<!-- M2-SYNC-STATE-END -->'
