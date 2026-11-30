@@ -1,70 +1,41 @@
-# Apple QA Explorer Rules, Introspection Schema & `my-designer` Bridge
+# Apple QA Explorer runtime contract
 
-Reference drawer for [`SKILL.md`](../SKILL.md). Defines the runtime introspection contract, non-intrusive macOS/iOS driving protocol, deterministic `QA-001..QA-005` checks, and `my-designer` visual bridge.
+`qa-runtime-state.json` is a replayable snapshot. `inspect-app --spec-json` accepts the same object inline. All findings include rule, kind, surface, detail, remediation, and evidence.
 
----
+## Runtime sections
 
-## 1. Runtime Introspection State Schema (`qa-runtime-state.json`)
+- `overall`: selected section, token totals, `cliEntries`, sidebar badges, and optional CPU.
+- `goalWorkbench`: goal totals, partition/filter counts, selected filter, and focus goals.
+- `statusBar`: title/tooltip, state, token totals, CLI summaries, panel/screen frames.
+- `perfMetrics`/`scrollTrace`: frame and hitch metrics, action latency records, redraw counters.
+- `navigationState`/`loadingState`/`selectionState`: state-machine values and detail pane context.
+- `interactionLog`: action records with before/after state, latency, scroll offsets, and deltas.
+- `axSnapshot`/`focusState`: interactive AX frames and focus reachability.
 
-When `--app <AppName>` runs without `--state-file` or `--spec-json`, `apple_qa_explorer.py` resolves `~/Library/Application Support/<AppName>/qa-runtime-state.json` (for `AIDash`: `~/Library/Application Support/AIDash/qa-runtime-state.json`) and supplements it with live macOS `System Events` AX window/menubar metadata when available.
+## QA-001..QA-005
 
-### Canonical Top-Level Sections
-- **`overall`** (Main Workspace):
-  - `selectedSection`, `selectedDateString`, `todayGrandTotalTokens`, `periodGrandTotalTokens`, `todayTotalCostUSD`, `periodTotalCostUSD`
-  - `pendingActionCount`, `completedActionCount`, `windowFrame` (`{x, y, width, height}`)
-  - `sidebarBadges`: map of section ID -> badge integer (e.g., `{"goalWorkStream": 3}`)
-  - `cliEntries`: list of `{id, displayName, totalTokens, inputTokens, outputTokens, cachedTokens, periodTotalTokens, usedFraction, health, isAvailable}`
-- **`goalWorkbench`** (Goal Work Stream):
-  - `coverageStatus`, `sampleSize`, `selectedFilter`, `selectedCohortID`, `windowCST`
-  - `pulseGoalsCount`, `pulseSessionsCount`, `totalGoalsInArray`, `focusAnomalyCount`, `steadyDeliveredCount`
-  - `repoGroupsCount`, `skillCohortsCount`, `unassignedSessionsCount`
-  - `firstPassRatePct`, `medianGoalDurationSec`, `spinReworkPct`
-  - `filterCounts`: `{all, activeAndBlocked, needsOptimization, delivered}`
-  - `focusAnomalyGoals` (optional): list of `{id, status, state}` for focus-bucket staleness verification
-- **`statusBar`** (MenuBar `NSStatusItem` + `NSPanel`):
-  - `buttonTitle`, `toolTip`, `isPanelOpen` / `isPopoverOpen`, `badgeMetricPreference`, `stateKind` (`populated` | `loading` | `empty` | `error`)
-  - `cpuUsagePct`, `memoryUsedBytes`, `memoryTotalBytes`, `memoryPressure`, `storageAvailableBytes`
-  - `statusBarTodayTotalTokens` (or `todayTotalTokens`), `statusBarPeriodTotalTokens` (or `periodTotalTokens`)
-  - `summaryMenuTitles`: array of rendered `NSMenuItem` summary strings
-  - `cliEntries` / `cliEntriesCount`, `panelFrame` (`{x, y, width, height}`), `screenVisibleFrame` (`{x, y, width, height}`)
-- **`interactionLog`** (optional action-delta trace from `act` / `explore`):
-  - List of `{action, target, before, after, changed}` entries verifying state transitions.
+| Rule | Deterministic invariant |
+|---|---|
+| QA-001 | StatusBar and Overall token totals agree; CLI totals include `inputTokens + outputTokens + cachedTokens`; CPU/CLI counts and Goal badges do not drift. |
+| QA-002 | A populated StatusBar has a usable title and tooltip/menu; live CLIs are not labelled unavailable; an open panel is larger than 10pt and inside the visible screen. |
+| QA-003 | Pulse, all-filter, partition, filter-visible, and Goal terminal-state invariants conserve the Goal array. |
+| QA-004 | No rendered string contains `NaN`, `inf`, `null`, `undefined`, raw printf placeholders, raw localization keys, or a zero-delta non-idempotent interaction. |
+| QA-005 | `--with-designer` forwards PNGs/geometry to `my-designer` and maps whitespace, geometry, and vision failures to `[UI_DEFECT]`. |
 
----
+## QA-006 performance thresholds
 
-## 2. Non-Intrusive Driving Protocol (`snapshot` / `act` / `explore`)
+`hitchCount > 0`, `hitchRateMsPerSec > 5.0`, `droppedFramePct > 5.0`, or `p95FrameTimeMs > 16.67` at 60Hz (`> 8.33` at 120Hz) is a finding. Resolve `targetFps` independently for each source/trace sample, falling back to `perfMetrics.targetFps` then 60. Any action `latencyMs`/`durationMs > 250ms` or `mainThreadBlockedMs > 100ms` is a finding. `viewBodyEvaluationsPerAction > 40` and `redundantStateMutations > 0` identify redraw storms.
 
-1. **App Introspection Notification Channel (Zero Cursor Hijack)**:
-   - Posts `DistributedNotificationCenter` notification `"com.leepepe.<App>.qa.command"` (default `"com.leepepe.AIDash.qa.command"` for `AIDash`, plus `"com.leepepe.AIDash.qa.inspect"` compatibility) via headless `swift -e` without activating foreground mouse focus.
-   - Supported commands: `snapshot`, `open_statusbar`, `close_statusbar`, `select_section` (`section` payload), `select_goal_filter` (`filter` payload), `expand_goal` (`goal_id` payload), and `render_live_surfaces`.
-2. **macOS AXUIElement & Window Capture**:
-   - Reads process windows, `AXRole` / `AXSubrole`, titles, positions, and sizes via `osascript` (`Application("System Events")`) without moving the cursor.
-   - Captures window-scoped Retina screenshots via `screencapture -x -o -l <CGWindowID>` when live window IDs are present.
-3. **iOS Simulator & Xcode MCP Bridge**:
-   - Captures booted Simulator screenshots via `xcrun simctl io <udid|booted> screenshot <out.png>` and checks Xcode MCP availability via `xcrun mcpbridge --help` / `MCP_XCODE_PID`.
+Live `--measure-perf` records `ok`, action, and `dispatchLatencyMs`. A runtime file creation, mtime change, or snapshot timestamp update within a bounded 300ms post-dispatch poll yields `latencySource: state_ack` and end-to-end `latencyMs`; this acknowledges state, not actual paint or causality. Successful unacknowledged dispatches expose `latencySource: notification_roundtrip` with transport-only `latencyMs`, excluded from QA-006 UI-latency checks. Failures expose no latency sample and never enter `perfMetrics.actionLatencies`/`interactionLog`. Only compared runtime snapshots produce `changed`; unknown changes set `allowNoOp: true`. Reports include `measured_perf`, `measured_action_latencies`, and `audited_state` for exact offline `--spec-json` replay. `inspect-app` needs `--trigger-actions` to sample; offline/dry-run inputs sample nothing.
 
----
+## QA-007 behavior thresholds
 
-## 3. Deterministic Rule Catalog (`QA-001` – `QA-005`)
+A loading/skeleton state older than 5 seconds or still visible after local/global data arrives is invalid on each surface; findings retain that surface. Evaluate empty/content/error/blank-viewport tuples within a single surface, never combine unrelated counts and flags. Selected section/tab/route and detail section/selection ID must agree; explicit empty navigation or cleared selection invalidates stale detail, and the top route must match detail unless an explicit matching selection overrides it.
 
-### `QA-001` — `CROSS_SURFACE_DATA_DRIFT` (`[FUNC_BUG]`)
-- **Token Totals Parity**: Flags mismatch between `statusBar.statusBarTodayTotalTokens` and `overall.todayGrandTotalTokens`, or between `statusBar.statusBarPeriodTotalTokens` and `overall.periodGrandTotalTokens`.
-- **Output-Token Drop Guard**: Recomputes per-CLI token sums (`inputTokens + outputTokens + cachedTokens`) when components are present and flags StatusBar summaries or CLI tiles that silently drop `outputTokens`.
-- **Cross-Surface Metric & Badge Drift**: Flags CPU/CLI count divergence between `statusBar` and `overall`, and flags `overall.sidebarBadges["goalWorkStream"]` when it matches neither `goalWorkbench.filterCounts["activeAndBlocked"]` nor `goalWorkbench.focusAnomalyCount` (nor `activeAndBlocked + needsOptimization` when documented).
+## QA-008 interaction thresholds
 
-### `QA-002` — `STATUSBAR_STATE_OR_TITLE_ANOMALY` (`[FUNC_BUG]`)
-- **Empty / Garbled Button Title**: Flags `stateKind == "populated"` (or live non-zero tokens/CPU) when `statusBar.buttonTitle` is empty, whitespace-only, or contains replacement characters (`\ufffd`).
-- **False Unavailable Tooltip / Summary**: Flags `toolTip` or `summaryMenuTitles` containing `"Status unavailable"` or `"unavailable"` for a CLI while `overall.cliEntries` reports available live data (`isAvailable == true` or `totalTokens > 0`).
-- **Popover Bounds Anomaly**: When `isPanelOpen` is true and `panelFrame` is present, flags width or height `<= 10pt` or coordinates extending outside `screenVisibleFrame`.
+`open_statusbar`/`close_statusbar` and `expand_goal`/`collapse_goal` pair by target (`goal_id`, `target`, params, or inline `:id`) and restore that target's pre-open state, leaving unrelated expanded rows intact. Goal filter `A -> B -> A` restores counts; command names normalize to lowercase while IDs/filter values retain case. In-place disclosure/selection must not reset an anchor to zero with `abs(before-after) > 120pt`; independently changed route, section, tab, or filter exempts an intentional reset. A scrollable container (`contentHeight > viewportHeight`) must produce non-zero `scrollDelta`. Interactive AX controls require 24pt targets on macOS and 44pt on iOS; expected focus must have a focused element.
 
-### `QA-003` — `GOAL_STREAM_INVARIANT_MISMATCH` (`[FUNC_BUG]`)
-- **Pulse & Partition Conservation**: Flags `pulseGoalsCount != totalGoalsInArray`, `filterCounts["all"] != totalGoalsInArray`, or `focusAnomalyCount + steadyDeliveredCount > totalGoalsInArray` (and exact partition mismatch when `focusAnomalyCount + steadyDeliveredCount != totalGoalsInArray` on partitioned goal arrays).
-- **Stale Terminal Goals in Focus Bucket**: Flags any item in `focusAnomalyGoals` whose `status`/`state` is terminal (`done`, `completed`, `delivered`, `merged`, `closed`, `archived`).
-- **Filter Selection Desync**: Flags when `selectedFilter` has count `0` while matching goals exist or when switching filters leaves `selectedFilter` / rendered list invariant stale.
+## Safety and evidence
 
-### `QA-004` — `DEAD_INTERACTION_OR_FORMAT_LEAK` (`[FUNC_BUG]`)
-- **Format & NaN Leak**: Scans all string leaves across `overall`, `goalWorkbench`, `statusBar`, and `axSnapshot` for standalone `NaN`, `inf` / `-inf` / `Infinity`, `null`, `undefined`, uninterpolated format specifiers (`%lld`, `%ld`, `%d`, `%@`, `%f`, `%.1f`), or leaked raw localization keys (`menubar.*`, `dashboard.*`).
-- **No-Op Interaction**: Flags `interactionLog` entries with `changed == false` (unless explicitly marked idempotent) where `before == after` after clicking/toggling a control.
-
-### `QA-005` — `UI_DESIGNER_BRIDGE_DEFECT` (`[UI_DEFECT]`)
-- Invokes `skills/my-designer/scripts/verify_design_cases.py check-whitespace-ratio --persona compact <pngs>` (plus `audit-geometry` when `--geometry-json` is supplied, and `vision-audit --mock-response` when supplied) and surfaces every failure as a structured `[UI_DEFECT]` finding in the unified report.
+Use background DistributedNotificationCenter and AX actions; do not move the hardware cursor. Keep the state source and screenshot paths in the JSON report. Run the active corpus through `skill_contract.py eval --skill apple-qa-explorer --strict --no-cache`.
