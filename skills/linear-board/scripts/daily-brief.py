@@ -10,7 +10,7 @@ from typing import Any, Callable
 SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
-from daily_brief_core.buddies_secretary import collect_and_render_buddies_secretary, publish_buddy_brief
+from daily_brief_core.buddies_secretary import build_secretary_markdown, collect_and_render_buddies_secretary, publish_buddy_brief
 CST = timezone(timedelta(hours=8))
 OWNER_ID = "0680d5e4-720a-4724-a1d4-b9660c0d1495"
 MULTICA_DEFAULT_SERVER_URL = "http://192.168.31.17:18080"
@@ -1228,14 +1228,16 @@ def generate(target: date, *, dev_root: Path, handoff_root: Path, client: Any = 
             ok = False
             warning = "Multica publication failed; brief was not published to Multica"
             warnings.append(warning)
+    secretary_markdown = build_secretary_markdown(_brief_title(target), todos, buddies_section, linear_issue=issue)
+    buddies_daily["secretary_markdown"] = secretary_markdown
     buddy_result = None
     if publish_buddy:
         try:
-            buddy_result = publish_buddy_brief(target, title=_brief_title(target), markdown=plan_a_markdown, linear_issue=issue, space_label=buddy_space, agent_name=buddy_agent, dry_run=dry_run, force=force_buddy, runner=buddy_runner)
+            buddy_result = publish_buddy_brief(target, title=_brief_title(target), markdown=secretary_markdown, linear_issue=issue, space_label=buddy_space, agent_name=buddy_agent, dry_run=dry_run, force=force_buddy, runner=buddy_runner)
             if not dry_run and (not isinstance(buddy_result, dict) or not buddy_result.get("ok")): raise ValueError("Buddy publication not confirmed")
         except Exception:
-            ok = False; warnings.append("Buddy publication failed; brief was not delivered to buddies-daily")
-    payload = {"ok": ok, "date": target.isoformat(), "yesterday": yesterday.isoformat(), "title": _brief_title(target), "dedup_key": f"daily-brief-{target.isoformat()}", "markdown": markdown, "rollup_counts": rollup_counts, "todo_items": todos, "buddies_daily": buddies_daily, "linear_issue": issue, "warnings": sorted(set(warnings))}
+            ok = False; warnings.append("Buddy snapshot publication failed; local snapshot was not written")
+    payload = {"ok": ok, "date": target.isoformat(), "yesterday": yesterday.isoformat(), "title": _brief_title(target), "dedup_key": f"daily-brief-{target.isoformat()}", "markdown": markdown, "secretary_markdown": secretary_markdown, "rollup_counts": rollup_counts, "todo_items": todos, "buddies_daily": buddies_daily, "linear_issue": issue, "warnings": sorted(set(warnings))}
     if publish_multica: payload["multica_issue"] = multica_result
     if publish_buddy: payload["buddy_delivery"] = buddy_result
     if use_dual_zone: payload["plan_a_markdown"] = plan_a_markdown

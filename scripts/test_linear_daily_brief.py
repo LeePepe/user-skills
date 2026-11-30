@@ -717,43 +717,27 @@ class DailyBriefTests(unittest.TestCase):
                 with self.subTest(client=client), mock.patch.object(daily_brief, "_proposal_lock", return_value=contextlib.nullcontext()), mock.patch.object(daily_brief, "propose", side_effect=proposal if isinstance(proposal, Exception) else None, return_value=proposal):
                     result = daily_brief.generate(TODAY, dev_root=root, handoff_root=root, client=client, propose_linear=True)
                 self.assertFalse(result["ok"]); self.assertIn("publication failed", str(result["warnings"]))
-                self.assertIn("Publication warning", result["markdown"]); self.assertNotIn("secret", json.dumps(result))
+                self.assertIn("Publication warning", result["markdown"]); self.assertNotIn("secret-token", json.dumps(result))
 
-    def test_publish_buddy_brief_creates_reuses_and_deduplicates(self):
-        class BuddyRunner:
-            def __init__(self):
-                self.calls = []
-                self.first = True
-
-            def __call__(self, command, **kwargs):
-                self.calls.append(command)
-                if command[:3] == ["herdr", "agent", "get"]:
-                    if self.first:
-                        self.first = False
-                        return subprocess.CompletedProcess(command, 1, "", "missing")
-                    return subprocess.CompletedProcess(command, 0, '{"agent_status":"idle","pane_id":"p1","workspace_id":"w1"}', "")
-                return subprocess.CompletedProcess(command, 0, '{"pane_id":"p2","workspace_id":"w2"}', "")
-
+    def test_publish_buddy_brief_writes_native_snapshot_without_herdr(self):
         with tempfile.TemporaryDirectory() as tmp:
             jobs = Path(tmp) / "jobs"
-            runner = BuddyRunner()
+            runner = mock.Mock(side_effect=AssertionError("native delivery must not call Herdr"))
             markdown = "## 🎯 今日 Todo\n- [ ] **[1] 选择方案** · `echo ok` · [TIA-1](https://linear.app/tianpeili/issue/TIA-1)\n\n---\n\n## 🗂️ 每日秘书汇总（Cindy's Buddies Daily · 11-30）\n秘书摘要"
             first = secretary.publish_buddy_brief(TODAY, title=TITLE, markdown=markdown, linear_issue={"url": "https://linear.app/tianpeili/issue/TIA-1"}, jobs_root=jobs, runner=runner)
             self.assertTrue(first["ok"]); self.assertTrue(first["created"])
-            self.assertEqual(runner.calls[1][0].endswith("herdr-dispatch.sh"), True)
-            self.assertIn("buddies-daily", runner.calls[1]); self.assertIn("https://linear.app/tianpeili/issue/TIA-1", " ".join(runner.calls[1]))
+            self.assertEqual(first["route"], "cindy_native_schedule")
+            self.assertTrue(first["herdr_spawn_disabled"])
             self.assertEqual((jobs / "daily-brief/latest-buddy-brief.md").read_text(), markdown)
             state = json.loads((jobs / "daily-brief/state.json").read_text())
             self.assertEqual(state["lastDeliveredDate"], TODAY.isoformat())
-            next_day = TODAY + timedelta(days=1)
-            reused = secretary.publish_buddy_brief(next_day, title=TITLE, markdown=markdown, jobs_root=jobs, runner=runner)
-            self.assertTrue(reused["ok"]); self.assertFalse(reused["created"])
-            self.assertEqual(runner.calls[-1][:3], ["herdr", "agent", "prompt"])
-            skipped = secretary.publish_buddy_brief(next_day, title=TITLE, markdown=markdown, jobs_root=jobs, runner=runner)
+            self.assertEqual(state["route"], "cindy_native_schedule")
+            self.assertTrue(state["herdr_spawn_disabled"])
+            skipped = secretary.publish_buddy_brief(TODAY, title=TITLE, markdown=markdown, jobs_root=jobs, runner=runner)
             self.assertEqual(skipped["skipped"], "already_delivered")
-            before = len(runner.calls)
-            forced = secretary.publish_buddy_brief(next_day, title=TITLE, markdown=markdown, jobs_root=jobs, runner=runner, force=True)
-            self.assertTrue(forced["ok"]); self.assertGreater(len(runner.calls), before)
+            forced = secretary.publish_buddy_brief(TODAY, title=TITLE, markdown=markdown, jobs_root=jobs, runner=runner, force=True)
+            self.assertTrue(forced["ok"])
+            self.assertEqual(runner.call_count, 0)
 
     def test_generate_buddy_dry_run_has_no_herdr_calls_or_filesystem_writes(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -1155,6 +1139,17 @@ class BuddiesSecretaryTests(unittest.TestCase):
         self.assertNotIn("cycling-ui-demo", section)
         self.assert_valid_section(section)
 
+    def test_substantive_deliveries_drop_superseded_notes_and_order_refs(self):
+        section, payload = self.collect(
+            prs=[{"repo": "LeePepe/VitalStride", "number": 535, "title": "VitalStride delivery", "merged_at": "2026-11-28T12:00:00+08:00"}],
+            events=[{"goal": "vs-route-cleanup", "note": "outcome=superseded TIA-924", "EVT": "DONE", "timestamp": "2026-11-28T13:00:00+08:00"}],
+        )
+        row = next(item for item in payload["buddies"] if item["space"] == "VitalStride")
+        self.assertTrue(any(ref.startswith("[#535]") for ref in row["refs"]))
+        self.assertNotIn("TIA-924", section)
+        self.assertEqual(row["refs"][0], "[#535](https://github.com/LeePepe/VitalStride/pull/535)")
+        self.assert_valid_section(section)
+
     def test_default_host_jobs_root_reads_state_and_aidata_work_status(self):
         self.write_json(self.jobs_root / "aidata-digest/state.json", {"status": "idle", "lastResult": "success", "sourceAsOf": "2026-11-29",
             "durationSec": 274, "overviewMd": "**数仓完成** TIA-71 #351"})
@@ -1292,10 +1287,12 @@ class BuddiesSecretaryTests(unittest.TestCase):
                 self.assertTrue(all(len(row["tldr"]) <= 55 for row in payload["learning"]))
                 self.assert_valid_section(section)
 
-    def test_tia_463_current_device_shards_join_canonical_buddies(self):
-        hub = issue("TIA-463", "[M2-Sync]", description="| Space | State |\n| VitalStride | active |\n| skills-workflow | in progress |")
+    def test_tia_463_reads_only_structured_non_work_entries(self):
+        description = '<!-- M2-SYNC-STATE-START -->{"in_flight":[{"scope":"personal","summary":"VitalStride active"},{"scope":"work","summary":"Intern 招聘"}],"recent_completed":[{"scope":"personal","summary":"skills-workflow delivered"}]}<!-- M2-SYNC-STATE-END -->'
+        hub = issue("TIA-463", "[M2-Sync]", description=description)
         section, payload = self.collect(linear=[hub])
         self.assertEqual({row["space"] for row in payload["buddies"]}, {"VitalStride", "skills-workflow"})
+        self.assertNotIn("Intern 招聘", section)
         self.assertIn("[TIA-463](https://linear.app/test/TIA-463)", section)
         self.assert_valid_section(section)
 
@@ -1322,6 +1319,8 @@ class BuddiesSecretaryTests(unittest.TestCase):
         self.assertEqual(daily_brief.validate_markdown(result["markdown"]), [])
         payload = result["buddies_daily"]
         self.assertTrue(all(payload[key] for key in ("highlights", "buddies", "jobs", "learning")))
+        self.assertEqual(result["secretary_markdown"], payload["secretary_markdown"])
+        self.assertIn("## 🗂️ 每日秘书汇总", result["secretary_markdown"])
         self.assertIn("9s · Integrated job", result["markdown"])
 
     def test_validate_markdown_rejects_missing_reordered_and_unclickable_secretary_content(self):

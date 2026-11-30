@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import json
 import re
-import subprocess
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Iterable
@@ -17,9 +16,10 @@ from urllib.parse import urlsplit
 CST = timezone(timedelta(hours=8))
 REFERENCE_RE = re.compile(r"(?<![A-Za-z0-9_])(?:TIA-\d+|(?:[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)?#\d+)(?![A-Za-z0-9_])")
 PR_RE = re.compile(r"(?:https://github\.com/([^/\s()]+/[^/\s()]+)/pull/(\d+)|(?<![A-Za-z0-9_.-])(?:([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+))?#(\d+))")
-WORK_RE = re.compile(r"(?i)(?:sapphire[-_ ]|flightbook|webiq[-_ ]|work[-_ ]business|work-recruitment|bing-growth|devsync)")
+WORK_RE = re.compile(r"(?i)(?:sapphire[-_ ]|flightbook|webiq[-_ ]|work[-_ ]business|work-recruitment|bing-growth|devsync|intern\s*招聘|招聘|info-teams|info-email|my-pr-supervisor)")
 JOB_IDS = ("spec-code-drift-patrol", "local-herdr-worktree-gc", "skills-roi-diagnostic", "agent-retro-diagnostic", "backlog-grooming-and-push", "design-taste-evolution", "autopilot-health-watchdog")
 AIDASH_JOB_IDS = ("aidata-digest", "daily-learning", "linear-bot-bridge", "teams-digest")
+SUPERSEDED_RE = re.compile(r"(?i)\b(?:outcome\s*=\s*superseded|superseded_by\s*=|status\s*=\s*canceled|status\s*=\s*cancelled)\b")
 
 
 def _timestamp(value: Any) -> datetime | None:
@@ -142,10 +142,20 @@ def _load_map() -> list[dict[str, Any]]:
         payload = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return []
-    return [topic for group in payload.get("groups", []) if isinstance(group, dict) for topic in group.get("topics", []) if isinstance(topic, dict)]
+    return [
+        topic
+        for group in payload.get("groups", [])
+        if isinstance(group, dict)
+        for topic in group.get("topics", [])
+        if isinstance(topic, dict) and str(topic.get("group") or "") != "work-business"
+    ]
 
 
 _DOMAIN_MAP = _load_map()
+
+
+def _is_superseded_or_noise(text: str) -> bool:
+    return bool(SUPERSEDED_RE.search(str(text or "")))
 
 
 def _space(item: dict[str, Any]) -> str:
@@ -217,6 +227,15 @@ def _dated_rows(target: date, linear: Iterable[dict[str, Any]], commits: Iterabl
 
 def _highlights(target: date, linear: list[dict[str, Any]], commits: list[dict[str, Any]], events: list[dict[str, Any]], prs: list[dict[str, Any]], issue_urls: dict[str, str]) -> list[dict[str, Any]]:
     ranked = _dated_rows(target, linear, commits, events, prs)
+    substantive_spaces = {
+        _space(item)
+        for score, _, item, text in ranked
+        if score >= 10 and not _is_superseded_or_noise(text) and _space(item)
+    }
+    ranked = [
+        row for row in ranked
+        if not (_is_superseded_or_noise(row[3]) and _space(row[2]) in substantive_spaces)
+    ]
     ranked.sort(key=lambda row: (-row[0], _space(row[2]), _summary(row[3], 90).casefold()))
     chosen: list[dict[str, Any]] = []
     seen: set[tuple[str, str]] = set()
@@ -235,41 +254,90 @@ def _highlights(target: date, linear: list[dict[str, Any]], commits: list[dict[s
     return chosen
 
 
+def _hub_structured_rows(hub: dict[str, Any]) -> list[dict[str, Any]]:
+    """Read only structured, non-work M2 sync entries from TIA-463."""
+    description = str(hub.get("description") or "")
+    marker = re.search(r"<!--\s*M2-SYNC-STATE-START\s*-->(.*?)(?:<!--\s*M2-SYNC-STATE-END\s*-->|\Z)", description, re.S)
+    if not marker:
+        return []
+    try:
+        state = json.loads(marker.group(1).strip())
+    except (TypeError, ValueError):
+        return []
+    rows: list[dict[str, Any]] = []
+    for key in ("in_flight", "recent_completed"):
+        entries = state.get(key, []) if isinstance(state, dict) else []
+        if not isinstance(entries, list):
+            continue
+        for entry in entries:
+            if not isinstance(entry, dict) or str(entry.get("scope") or "").casefold() == "work":
+                continue
+            summary = _plain(entry.get("summary") or entry.get("title") or "")
+            if not summary or summary.startswith(("{", "[")) or '"label"' in summary or '"workspace_label"' in summary:
+                continue
+            rows.append({**hub, **entry, "note": summary, "title": summary, "_hub_kind": key})
+    return rows
+
+
 def _buddy_rows(target: date, linear: list[dict[str, Any]], commits: list[dict[str, Any]], events: list[dict[str, Any]], prs: list[dict[str, Any]], ledger_active: list[dict[str, Any]], issue_urls: dict[str, str], aidash_jobs_root: Path | None) -> list[dict[str, Any]]:
     yesterday = target - timedelta(days=1)
     grouped: dict[str, dict[str, Any]] = {}
-    source_rows: list[dict[str, Any]] = []
-    source_rows.extend(item for item in linear if _is_linear_done(item, yesterday))
-    source_rows.extend(item for item in commits if not item.get("timestamp") or _on_date(item.get("timestamp"), yesterday))
-    source_rows.extend(item for item in prs if not item.get("merged_at") or _on_date(item.get("merged_at"), yesterday))
-    source_rows.extend(item for item in events if not item.get("timestamp") or _on_date(item.get("timestamp"), yesterday))
-    source_rows.extend(ledger_active)
-    canonical_spaces = {str(topic.get("space")) for topic in _DOMAIN_MAP}
+    candidates: list[tuple[int, dict[str, Any]]] = []
+
+    def add(items: Iterable[dict[str, Any]], tier: int) -> None:
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            text = str(item.get("note") or item.get("subject") or item.get("title") or item.get("summary") or item.get("goal") or item.get("goal_id") or "完成交付")
+            item_tier = 1 if _is_superseded_or_noise(text) else tier
+            candidates.append((item_tier, {**item, "_buddy_text": text}))
+
+    add((item for item in linear if _is_linear_done(item, yesterday)), 30)
+    add((item for item in prs if not item.get("merged_at") or _on_date(item.get("merged_at"), yesterday)), 40)
+    for item in events:
+        if item.get("timestamp") and not _on_date(item.get("timestamp"), yesterday):
+            continue
+        event_text = " ".join(str(item.get(key) or "") for key in ("EVT", "note", "title", "summary", "ref", "pr"))
+        event_kind = str(item.get("EVT") or "").upper()
+        tier = 40 if event_kind == "PR_MERGED" or re.search(r"(?<!\w)#\d+", event_text) else 30 if event_kind in {"DONE", "GOAL_DONE"} else 20
+        add([item], tier)
+    add((item for item in commits if not item.get("timestamp") or _on_date(item.get("timestamp"), yesterday)), 15)
+    add(ledger_active, 20)
     for hub in linear:
         if hub.get("identifier") == "TIA-463":
-            for line in str(hub.get("description") or "").splitlines():
-                if _space({"note": line}) in canonical_spaces:
-                    source_rows.append({**hub, "title": line, "note": line})
+            add(_hub_structured_rows(hub), 20)
     if aidash_jobs_root:
         status = _read_json(aidash_jobs_root / "aidata-digest" / "work-status.json")
-        for goal in status.get("goals", []) if isinstance(status, dict) else []:
-            if isinstance(goal, dict) and not goal.get("is_unassigned_bucket") and (_on_date(goal.get("latest_activity_at"), yesterday) or _on_date(goal.get("latest_activity_at"), target)):
-                source_rows.append(goal)
-    for item in source_rows:
+        goals = status.get("goals", []) if isinstance(status, dict) else []
+        add((goal for goal in goals if isinstance(goal, dict) and not goal.get("is_unassigned_bucket") and (_on_date(goal.get("latest_activity_at"), yesterday) or _on_date(goal.get("latest_activity_at"), target))), 20)
+
+    for tier, item in candidates:
         space = _space(item)
         if not space:
             continue
-        row = grouped.setdefault(space, {"space": space, "refs": [], "summaries": [], "slugs": []})
-        row["refs"].extend(_refs(item, issue_urls))
+        row = grouped.setdefault(space, {"space": space, "refs": [], "summaries": [], "slugs": set()})
+        text = str(item.get("_buddy_text") or "完成交付")
         slug = str(item.get("goal") or item.get("goal_id") or "")
-        text = item.get("note") or item.get("subject") or item.get("title") or slug or "完成交付"
-        destination = "slugs" if str(text) == slug else "summaries"
-        row[destination].append(_summary(text, 90))
+        for ref in _refs(item, issue_urls):
+            row["refs"].append((tier, ref))
+        summary = _summary(text, 90)
+        row["summaries"].append((tier, summary))
+        if slug and text == slug:
+            row["slugs"].add(summary)
+
     result = []
     for space in sorted(grouped, key=str.casefold):
         row = grouped[space]
-        summaries = list(dict.fromkeys(row["summaries"] or row["slugs"]))
-        result.append({"space": space, "refs": list(dict.fromkeys(row["refs"]))[:4], "summary": _summary("；".join(summaries), 45)})
+        substantive = any(tier >= 15 for tier, _ in row["summaries"])
+        summaries = sorted(row["summaries"], key=lambda value: (-value[0], value[1].casefold()))
+        refs = sorted(row["refs"], key=lambda value: (-value[0], value[1].casefold()))
+        if substantive:
+            summaries = [value for value in summaries if value[0] >= 15]
+            refs = [value for value in refs if value[0] >= 15]
+        informative = [value for value in summaries if value[1] not in row["slugs"]]
+        summary_values = informative or summaries
+        summary_text = "；".join(dict.fromkeys(value for _, value in summary_values))
+        result.append({"space": space, "refs": list(dict.fromkeys(value for _, value in refs))[:4], "summary": _summary(summary_text, 45)})
     return result
 
 
@@ -458,56 +526,51 @@ def collect_and_render_buddies_secretary(target: date, linear: Iterable[dict[str
     return "\n".join(lines), payload
 
 
-def _buddy_prompt(title: str, markdown: str, linear_issue: dict[str, Any] | None, latest_path: Path) -> str:
-    todo_start = markdown.find("## 🎯 今日 Todo")
-    separator = markdown.find("\n---", todo_start if todo_start >= 0 else 0)
-    todo = markdown[todo_start:separator if separator >= 0 else len(markdown)] if todo_start >= 0 else ""
-    secretary_start = markdown.find("## 🗂️ 每日秘书汇总")
-    secretary = markdown[secretary_start:] if secretary_start >= 0 else ""
-    issue_url = str((linear_issue or {}).get("url") or "").strip()
-    identifier = str((linear_issue or {}).get("identifier") or "").strip()
-    if not issue_url and re.fullmatch(r"TIA-\d+", identifier): issue_url = f"https://linear.app/tianpeili/issue/{identifier}"
-    issue_line = f"\nLinear issue: {issue_url}" if issue_url else ""
-    try:
-        display_path = "~/" + str(latest_path.expanduser().relative_to(Path.home()))
-    except ValueError:
-        display_path = str(latest_path)
-    return (f"请作为 buddies-daily 的每日秘书，展示并播报 {title}，然后待命回答 Owner 的后续问题。"
-            f"\n本地快照：{display_path}{issue_line}\n\n{todo}\n\n{secretary}").strip()
-
-
-def _buddy_process_data(process: Any) -> dict[str, Any]:
-    raw = getattr(process, "stdout", process)
-    try:
-        value = json.loads(raw) if isinstance(raw, str) and raw.strip() else raw
-    except (TypeError, ValueError):
-        value = {}
-    return value if isinstance(value, dict) else {}
-
-
-def _buddy_find(data: Any, keys: tuple[str, ...]) -> Any:
-    if isinstance(data, dict):
-        for key in keys:
-            if key in data and data[key] not in (None, ""):
-                return data[key]
-        for value in data.values():
-            found = _buddy_find(value, keys)
-            if found not in (None, ""):
-                return found
-    elif isinstance(data, list):
-        for value in data:
-            found = _buddy_find(value, keys)
-            if found not in (None, ""):
-                return found
-    return None
-
-
-def _buddy_run(runner: Any, command: list[str]) -> Any:
-    kwargs = {"capture_output": True, "text": True, "check": False, "timeout": 120}
-    try:
-        return runner(command, **kwargs)
-    except TypeError:
-        return runner(command)
+def build_secretary_markdown(
+    title_or_target: str | date,
+    todos_or_title: list[dict[str, Any]] | str,
+    buddies_or_todos: str | list[dict[str, Any]],
+    buddies_section_or_issue: str | dict[str, Any] | None = None,
+    linear_issue: dict[str, Any] | None = None,
+) -> str:
+    """Build the self-contained markdown Cindy's native schedule broadcasts."""
+    if isinstance(title_or_target, date):
+        title = str(todos_or_title)
+        todos = buddies_or_todos if isinstance(buddies_or_todos, list) else []
+        buddies_section = str(buddies_section_or_issue or "") if isinstance(buddies_section_or_issue, str) else ""
+    else:
+        title = str(title_or_target)
+        todos = todos_or_title if isinstance(todos_or_title, list) else []
+        buddies_section = str(buddies_or_todos or "")
+        if isinstance(buddies_section_or_issue, dict) and linear_issue is None:
+            linear_issue = buddies_section_or_issue
+    labels = {
+        "needs": "🚨 待你拍板（Needs Decision）",
+        "active": "🔨 在途跟进（In Progress）",
+        "recommended": "💡 昨日完结顺推（Recommended Next-Hop）",
+    }
+    lines = [f"# {title}", "", "## 🎯 今日 Todo 摘要", ""]
+    for group, heading in labels.items():
+        selected = [item for item in todos if isinstance(item, dict) and item.get("group") == group][:3]
+        if not selected:
+            continue
+        lines += [f"**{heading}**", ""]
+        for item in selected:
+            summary = _plain(item.get("summary") or item.get("text") or "待处理")
+            refs = item.get("ref") or []
+            if isinstance(refs, str):
+                refs = [refs]
+            ref_text = " / ".join(str(ref) for ref in refs if ref) if isinstance(refs, list) else ""
+            lines.append(f"- **[{item.get('number', '?')}] {_short(summary, 55)}**" + (f" · {ref_text}" if ref_text else ""))
+    if linear_issue:
+        issue_url = _safe_url(linear_issue.get("url"))
+        identifier = str(linear_issue.get("identifier") or "")
+        issue_url = issue_url or (_issue_url(linear_issue, identifier) if identifier else "")
+        if issue_url:
+            lines += ["", f"Linear issue: {_link(identifier or 'Daily Brief', issue_url)}"]
+    if buddies_section:
+        lines += ["", buddies_section.strip()]
+    return "\n".join(lines).strip() + "\n"
 
 
 def publish_buddy_brief(
@@ -516,41 +579,40 @@ def publish_buddy_brief(
     cwd: Path | None = None, jobs_root: Path | None = None, dispatch_script: Path | None = None,
     dry_run: bool = False, force: bool = False, runner: Any | None = None,
 ) -> dict[str, Any]:
+    """Write the Cindy-native snapshot without creating or contacting a Herdr space."""
+    del title, linear_issue, cwd, dispatch_script, runner
     dedup_key = f"daily-brief-{target.isoformat()}"
-    base = {"buddy_space": space_label, "buddy_agent": agent_name, "dedup_key": dedup_key}
+    base = {
+        "buddy_space": space_label,
+        "buddy_agent": agent_name,
+        "dedup_key": dedup_key,
+        "route": "cindy_native_schedule",
+        "herdr_spawn_disabled": True,
+    }
     if dry_run:
         return {"ok": True, "dry_run": True, **base, "created": False}
     root = (jobs_root or (Path.home() / "Library" / "Application Support" / "AIDash" / "jobs")).expanduser()
     daily_dir = root / "daily-brief"
     state_path = daily_dir / "state.json"
-    get_runner = runner or subprocess.run
     try:
-        get_proc = _buddy_run(get_runner, ["herdr", "agent", "get", agent_name])
-        get_data = _buddy_process_data(get_proc)
-        status = str(_buddy_find(get_data, ("agent_status", "status", "state")) or "").casefold()
-        raw_status = str(getattr(get_proc, "stdout", "")).strip().casefold()
-        alive = getattr(get_proc, "returncode", 0) == 0 and (status in {"working", "idle", "done"} or raw_status in {"working", "idle", "done"})
         prior = _read_json(state_path)
-        if isinstance(prior, dict) and prior.get("lastDeliveredDate") == target.isoformat() and alive and not force:
+        if isinstance(prior, dict) and prior.get("lastDeliveredDate") == target.isoformat() and not force:
             return {"ok": True, "skipped": "already_delivered", **base}
-        latest_path = daily_dir / "latest-buddy-brief.md"
         daily_dir.mkdir(parents=True, exist_ok=True)
+        latest_path = daily_dir / "latest-buddy-brief.md"
         latest_path.write_text(markdown, encoding="utf-8")
-        (daily_dir / "archive" / f"{target.isoformat()}.md").parent.mkdir(parents=True, exist_ok=True)
-        (daily_dir / "archive" / f"{target.isoformat()}.md").write_text(markdown, encoding="utf-8")
-        prompt = _buddy_prompt(title, markdown, linear_issue, latest_path)
-        if alive:
-            proc = _buddy_run(get_runner, ["herdr", "agent", "prompt", agent_name, prompt])
-        else:
-            dispatch = dispatch_script or (Path(__file__).resolve().parents[3] / "team-lead" / "scripts" / "herdr-dispatch.sh")
-            workdir = (cwd or (Path.home() / "Development" / "user-skills")).expanduser()
-            proc = _buddy_run(get_runner, [str(dispatch), "--new-workspace", "--workspace-label", space_label, "--name", agent_name, "--kind", "copilot", "--cwd", str(workdir), "--prompt", prompt, "--", "--model", "gemini-4-argon", "--context", "long_context"])
-        if getattr(proc, "returncode", 0) != 0:
-            return {"ok": False, "error": "Herdr buddy delivery failed", **base}
-        data = _buddy_process_data(proc)
-        state = {"lastResult": "success", "lastDeliveredDate": target.isoformat(), "buddySpace": space_label, "buddyAgent": agent_name,
-                 "paneId": _buddy_find(data, ("paneId", "pane_id")), "workspaceId": _buddy_find(data, ("workspaceId", "workspace_id"))}
+        archive_path = daily_dir / "archive" / f"{target.isoformat()}.md"
+        archive_path.parent.mkdir(parents=True, exist_ok=True)
+        archive_path.write_text(markdown, encoding="utf-8")
+        state = {
+            "lastResult": "success",
+            "lastDeliveredDate": target.isoformat(),
+            "buddySpace": space_label,
+            "buddyAgent": agent_name,
+            "route": "cindy_native_schedule",
+            "herdr_spawn_disabled": True,
+        }
         state_path.write_text(json.dumps(state, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-        return {"ok": True, "created": not alive, **base, "pane_id": state["paneId"], "workspace_id": state["workspaceId"], "paneId": state["paneId"], "workspaceId": state["workspaceId"]}
+        return {"ok": True, "created": True, **base}
     except (OSError, ValueError, TypeError):
-        return {"ok": False, "error": "Herdr buddy delivery failed", **base}
+        return {"ok": False, "error": "Buddy snapshot write failed", **base}
