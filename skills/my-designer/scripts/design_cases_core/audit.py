@@ -22,6 +22,7 @@ from .shared import (
     _load_json, _mask_swift, _normalize_platform, _resolve_persona_whitespace, _spec_gap_warning,
 )
 from .semiotics_gates import _strip_swift_comments_preserve_strings
+from .occlusion_and_hit_targets import scan_swift_defects
 
 
 def command_lookup_defect(args: argparse.Namespace) -> int:
@@ -398,6 +399,16 @@ def command_audit_code(args: argparse.Namespace) -> int:
                         f for f in findings
                         if not (f.get('file') == str(path) and f.get('line') == sf.get('line') and f.get('case_id') == 'DC-021')
                     ]
+                drawer_keys.extend(_drawer_keys_for_case(sf['case_id']))
+                findings.append(sf)
+            for sf in scan_swift_defects(comment_free, str(path)):
+                if 'design-contract-allow' in (lines[sf['line'] - 1] if sf['line'] <= len(lines) else ''):
+                    continue
+                same_location = lambda finding: finding.get('file') == sf.get('file') and finding.get('line') == sf.get('line')
+                if sf.get('case_id') == 'UI_SPEC_ID_DEBUG_LEAK':
+                    findings = [f for f in findings if not (same_location(f) and f.get('case_id') == 'DC-021')]
+                if any(same_location(f) and f.get('case_id') == sf.get('case_id') for f in findings):
+                    continue
                 drawer_keys.extend(_drawer_keys_for_case(sf['case_id']))
                 findings.append(sf)
     spec_errors: list[dict[str, Any]] = []

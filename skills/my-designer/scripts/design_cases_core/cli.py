@@ -21,6 +21,7 @@ from .audit import (
     command_lookup_defect,
 )
 from .route import command_flow_map, command_register_case, command_route
+from .occlusion_and_hit_targets import command_check_visual_occlusion
 from .shared import (
     DEFAULT_CASES,
     DEFAULT_TAXONOMY,
@@ -164,6 +165,7 @@ def build_parser(*, flag_targets: bool = False) -> argparse.ArgumentParser:
     common.add_argument("--json", action="store_true", help="Emit JSON output (default)")
     parser = SelfDisclosingArgumentParser(description=__doc__, parents=[common])
     parser.add_argument("--check-whitespace-ratio", dest="top_whitespace_path", nargs="*", action="extend", default=None, metavar="PNG_OR_DIR")
+    parser.add_argument("--check-visual-occlusion", dest="top_visual_occlusion", nargs="*", action="extend", default=None, metavar="PNG_OR_DIR")
     parser.add_argument("--path", "--dir", dest="top_path_alias", nargs="+", action="extend", default=None, metavar="PATH")
     parser.add_argument("--max-dead-space", "--max-ratio", dest="top_max_dead_space", type=float, default=None)
     parser.add_argument("--persona", dest="top_persona", default=None, help="Tier 2 Product Persona scope (compact|default|breathing)")
@@ -242,6 +244,11 @@ def build_parser(*, flag_targets: bool = False) -> argparse.ArgumentParser:
     ws.add_argument("--max-dead-space", "--max-ratio", dest="max_dead_space", type=float, default=None)
     ws.add_argument("--persona", default=None, help="Context-scoped Tier 2 persona: compact (0.25), default (0.40), breathing (0.55 + >=0.12 advisory)")
 
+    occlusion = sub.add_parser("check-visual-occlusion", parents=[common], help="Reject screenshot or geometry evidence with dock/header occlusion")
+    occlusion.add_argument("positional_paths", nargs="*", default=[], metavar="PNG_OR_DIR")
+    occlusion.add_argument("--path", "--dir", dest="path", nargs="+", action="extend", default=None, metavar="PNG_OR_DIR")
+    occlusion.add_argument("--geometry-json", "--geometry", dest="geometry_json", action="append", default=None, metavar="GEOMETRY_JSON")
+
     vision = sub.add_parser("vision-audit", parents=[common], help="Fail-closed pixel defect audit for exported PNG screenshots")
     vision.add_argument("--dir", dest="directories", action="append", default=None, metavar="PNG_DIR")
     vision.add_argument("--image", dest="images", action="append", default=None, metavar="PNG")
@@ -303,10 +310,10 @@ def _merge_targets(*values) -> list[str]:
 def main(argv: list[str] | None = None) -> int:
     raw_argv = list(argv) if argv is not None else list(sys.argv[1:])
     # Flag-mode targets may straddle options; argparse cannot intermix subparsers.
-    selectors = {'--audit-code', '--audit-spec', '--check-section-interactivity', '--check-whitespace-ratio'}
+    selectors = {'--audit-code', '--audit-spec', '--check-section-interactivity', '--check-whitespace-ratio', '--check-visual-occlusion'}
     flag_index = next((i for i, arg in enumerate(raw_argv) if arg.split('=', 1)[0] in selectors), None)
     subcommands = {'flow-map', 'inspect-json', 'route', 'audit-code', 'audit-swift', 'check-code', 'audit',
-                   'audit-spec', 'check-whitespace-ratio', 'audit-geometry', 'check-section-interactivity',
+                   'audit-spec', 'check-whitespace-ratio', 'check-visual-occlusion', 'audit-geometry', 'check-section-interactivity',
                    'lookup-defect', 'vision-audit', 'jev-gate', 'register-case'}
     flag_targets = flag_index is not None and not any(arg in subcommands for arg in raw_argv[:flag_index])
     parser = build_parser(flag_targets=flag_targets)
@@ -368,6 +375,9 @@ def main(argv: list[str] | None = None) -> int:
         args.max_dead_space = getattr(args, "max_dead_space", None) or getattr(args, "top_max_dead_space", None)
         args.persona = getattr(args, "persona", None) or getattr(args, "top_persona", None)
         return command_check_whitespace_ratio(args)
+    if args.command == "check-visual-occlusion":
+        args.path = _merge_targets(getattr(args, 'path', None), getattr(args, 'positional_paths', None), getattr(args, 'top_path_alias', None))
+        return command_check_visual_occlusion(args)
     if args.command == "audit-geometry":
         args.path = _merge_targets(getattr(args, "path", None), getattr(args, "top_path_alias", None))
         args.positional_paths = _merge_targets(getattr(args, "positional_paths", None))
@@ -415,6 +425,11 @@ def main(argv: list[str] | None = None) -> int:
         args.query = None
         args.positional_query = []
         return command_lookup_defect(args)
+    if args.top_visual_occlusion is not None:
+        args.path = _merge_targets(args.top_visual_occlusion, args.top_path_alias, getattr(args, "top_positional_paths", None))
+        args.positional_paths = []
+        args.geometry_json = []
+        return command_check_visual_occlusion(args)
     if args.top_whitespace_path is not None or args.top_geometry_path:
         if args.top_whitespace_path is not None:
             args.path = _merge_targets(args.top_whitespace_path, args.top_path_alias, getattr(args, "top_positional_paths", None))
@@ -427,7 +442,7 @@ def main(argv: list[str] | None = None) -> int:
         args.path = _merge_targets(args.top_geometry_path, getattr(args, "top_path_alias", None))
         args.positional_paths = []
         return command_audit_geometry(args)
-    parser.error("a subcommand or --route / --flow-map / --audit-code / --audit-spec / --check-whitespace-ratio / --audit-geometry / --check-section-interactivity / --lookup-defect is required")
+    parser.error("a subcommand or --route / --flow-map / --audit-code / --audit-spec / --check-whitespace-ratio / --check-visual-occlusion / --audit-geometry / --check-section-interactivity / --lookup-defect is required")
     return 2
 
 

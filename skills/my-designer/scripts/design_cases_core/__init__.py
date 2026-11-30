@@ -6,6 +6,7 @@ from . import cli as _cli
 from . import route as _route
 from . import semiotics_gates as _semiotics_gates
 from . import shared as _shared
+from . import occlusion_and_hit_targets as _occlusion_and_hit_targets
 from . import vision_audit as _vision_audit
 from .audit import (
     audit_subtractive_spec_text,
@@ -16,6 +17,12 @@ from .audit import (
     command_check_whitespace_ratio,
     command_lookup_defect,
     detect_spec_gap_warnings,
+)
+from .occlusion_and_hit_targets import (
+    SPEC_ID_PREFIX_RE,
+    check_visual_occlusion,
+    command_check_visual_occlusion,
+    scan_swift_defects,
 )
 from .cli import (
     _gallery_errors,
@@ -114,7 +121,7 @@ semiotics_gates = _semiotics_gates
 shared = _shared
 vision_audit = _vision_audit
 
-_MODULES = [_shared, _semiotics_gates, _audit, _route, _vision_audit, _cli]
+_MODULES = [_shared, _semiotics_gates, _audit, _route, _vision_audit, _occlusion_and_hit_targets, _cli]
 _ORIGINAL_SYMBOLS = {
     name: value
     for name, value in globals().items()

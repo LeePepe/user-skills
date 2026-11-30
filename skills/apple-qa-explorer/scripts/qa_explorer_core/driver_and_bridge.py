@@ -135,11 +135,39 @@ def _discover_pngs(screenshots_dir: Path | None, explicit_pngs: Iterable[str] = 
                 found.append(item)
     return found
 
+def _discover_geometry_paths(
+    png_files: Iterable[Path], screenshots_dir: Path | None, explicit_geometry: str | None,
+) -> list[Path]:
+    screenshots_dir = Path(screenshots_dir).expanduser() if screenshots_dir else None
+    candidates: list[Path] = []
+    if explicit_geometry:
+        candidates.append(Path(explicit_geometry).expanduser())
+    else:
+        if screenshots_dir:
+            candidates.append(screenshots_dir / "geometry.json")
+        for png in png_files:
+            candidates.append(png.with_suffix(".geometry.json"))
+            candidates.append(png.parent / f"{png.stem}.geometry.json")
+        if screenshots_dir and screenshots_dir.is_dir():
+            candidates.extend(sorted(screenshots_dir.rglob("*.geometry.json")))
+            candidates.extend(sorted(screenshots_dir.rglob("geometry.json")))
+    found: list[Path] = []
+    seen: set[Path] = set()
+    for candidate in candidates:
+        resolved = candidate.resolve()
+        if resolved.is_file() and resolved not in seen:
+            seen.add(resolved)
+            found.append(resolved)
+    return found
+
+
 def run_designer_bridge(
-    png_files: list[Path], *, persona: str = "compact", geometry_json: str | None = None, vision_mock_response: str | None = None,
+    png_files: list[Path], *, persona: str = "compact", geometry_json: str | None = None,
+    vision_mock_response: str | None = None, screenshots_dir: Path | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """Invoke skills/my-designer/scripts/verify_design_cases.py on captured screenshots/geometry."""
-    meta: dict[str, Any] = {"invoked": False, "verifier": str(DESIGNER_VERIFY_SCRIPT), "images_checked": [str(p) for p in png_files], "persona": persona, "checks": {}}
+    geometry_paths = _discover_geometry_paths(png_files, screenshots_dir, geometry_json)
+    meta: dict[str, Any] = {"invoked": False, "verifier": str(DESIGNER_VERIFY_SCRIPT), "images_checked": [str(p) for p in png_files], "persona": persona, "checks": {}, "geometry_discovered": [str(p) for p in geometry_paths]}
     findings: list[dict[str, Any]] = []
     if not DESIGNER_VERIFY_SCRIPT.is_file():
         meta["error"] = f"my-designer verifier not found: {DESIGNER_VERIFY_SCRIPT}"
@@ -170,18 +198,32 @@ def run_designer_bridge(
                                                  str(defect.get("description") or "Visual defect detected"),
                                                  "Resolve visual alignment/overlap/clipping defect via my-designer Visual Traceback.", evidence=dict(defect)))
 
-    if geometry_json:
-        geom_path = Path(geometry_json).expanduser()
+    for geom_path in geometry_paths:
         meta["invoked"] = True
         g_cmd = [sys.executable, str(DESIGNER_VERIFY_SCRIPT), "audit-geometry", "--platform", "desktop", str(geom_path)]
         g_proc = subprocess.run(g_cmd, capture_output=True, text=True, check=False, timeout=20)
         g_payload = json.loads(g_proc.stdout) if g_proc.stdout.strip().startswith("{") else {"ok": g_proc.returncode == 0}
-        meta["checks"]["audit_geometry"] = {"ok": bool(g_payload.get("ok", g_proc.returncode == 0)), "returncode": g_proc.returncode, "errors": g_payload.get("errors", [])}
+        geometry_key = "audit_geometry" if len(geometry_paths) == 1 else f"audit_geometry:{geom_path.name}"
+        meta["checks"][geometry_key] = {"ok": bool(g_payload.get("ok", g_proc.returncode == 0)), "returncode": g_proc.returncode, "errors": g_payload.get("errors", [])}
         for err in g_payload.get("errors") or []:
             findings.append(finding("QA-005", "UI_DESIGNER_BRIDGE_DEFECT", "[UI_DEFECT]", str(geom_path),
                                      "my-designer audit-geometry detected AABB collision or bounds overflow", str(err),
                                      "Eliminate overlapping leaf frames or clipped fixed-width containers per my-designer navigation-evidence-contract.",
                                      evidence={"geometryJson": str(geom_path), "error": str(err)}))
+
+    if png_files or geometry_paths:
+        meta["invoked"] = True
+        visual_cmd = [sys.executable, str(DESIGNER_VERIFY_SCRIPT), "check-visual-occlusion", *[str(p) for p in png_files]]
+        for geom_path in geometry_paths:
+            visual_cmd.extend(["--geometry-json", str(geom_path)])
+        visual_proc = subprocess.run(visual_cmd, capture_output=True, text=True, check=False, timeout=30)
+        visual_payload = json.loads(visual_proc.stdout) if visual_proc.stdout.strip().startswith("{") else {"ok": visual_proc.returncode == 0, "errors": []}
+        meta["checks"]["visual_occlusion"] = {"ok": bool(visual_payload.get("ok", visual_proc.returncode == 0)), "returncode": visual_proc.returncode, "errors": visual_payload.get("errors", [])}
+        for err in visual_payload.get("errors") or []:
+            findings.append(finding("QA-005", "UI_DESIGNER_BRIDGE_DEFECT", "[UI_DEFECT]", str(geometry_paths[0] if geometry_paths else (png_files[0] if png_files else "screenshots")),
+                                     "my-designer check-visual-occlusion detected dock overlap or clipped content", str(err),
+                                     "Resolve bottom-dock safe-area clearance and top-edge clipping before accepting screenshot evidence.",
+                                     evidence={"error": str(err), "geometry": [str(path) for path in geometry_paths]}))
 
     return findings, meta
 
