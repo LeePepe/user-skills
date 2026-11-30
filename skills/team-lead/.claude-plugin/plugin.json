@@ -1,6 +1,6 @@
 {
   "name": "team-lead",
-  "description": "Goal/Task work must load this skill: coordinate Steering -> Writer -> Reviewer from Phase-0 spec.md/design.md through repo-local handoff/briefs/ and handoff/<goal>/ledger.md, receipts/ R10, worktrees/, goal-supervisor.py, goal-queue.py, herdr-dispatch.sh, feedback_guard.py, and ci-monitor.py.",
-  "version": "1.1.7",
+  "description": "Goal/Task work must load this skill: coordinate Steering -> Writer -> Reviewer through repo-local handoff/briefs/ and ~/Development/handoff/<goal>/{spec.md,design.md,ledger.md,briefs/*.md}, receipts/R10, worktrees/, goal-supervisor.py, goal-queue.py, herdr-dispatch.sh, feedback_guard.py, and ci-monitor.py.",
+  "version": "1.1.8",
   "category": "workflow"
 }

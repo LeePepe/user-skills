@@ -111,3 +111,27 @@ def read_or_compute(
         result = compute()
         write(command, args, result, resolve_root)
     return result
+
+
+def watch_root_snapshot(
+    root: Path,
+    interval: int,
+    max_wait: int,
+    snapshot: Callable[[], tuple[dict[str, Any], dict[str, Any]]],
+) -> dict[str, Any]:
+    started = time.monotonic()
+    while True:
+        scan_result, status_result = snapshot()
+        if status_result.get("needs_a_person_count", 0) or scan_result.get("anomalies"):
+            reason = "NEED_ATTENTION"
+        elif max_wait == 0 or time.monotonic() - started >= max_wait:
+            reason = "WATCH_SNAPSHOT"
+        else:
+            time.sleep(interval)
+            continue
+        return {
+            "handoff_root": str(root), "reason": reason,
+            "goals": scan_result.get("goals", []),
+            "anomalies": scan_result.get("anomalies", []),
+            "status": status_result,
+        }
