@@ -1,0 +1,33 @@
+"""Core implementation for the apple-qa-explorer CLI facade."""
+from .driver_and_bridge import (
+    capture_simulator_screenshot,
+    default_screenshots_path,
+    dispatch_timed_action,
+    default_state_path,
+    post_app_qa_command,
+    query_macos_ax_snapshot,
+    run_designer_bridge,
+)
+from .perf_behavior_interaction import (
+    audit_behavior_state_machine,
+    audit_interaction_closed_loop,
+    audit_perf_metrics,
+)
+from .rules_and_types import RULES, load_json_source
+from .state_auditor import audit_runtime_state
+
+__all__ = [
+    "RULES",
+    "audit_behavior_state_machine",
+    "audit_interaction_closed_loop",
+    "audit_perf_metrics",
+    "audit_runtime_state",
+    "capture_simulator_screenshot",
+    "default_screenshots_path",
+    "default_state_path",
+    "dispatch_timed_action",
+    "load_json_source",
+    "post_app_qa_command",
+    "query_macos_ax_snapshot",
+    "run_designer_bridge",
+]

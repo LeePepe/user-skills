@@ -1,6 +1,6 @@
 {
   "name": "apple-qa-explorer",
-  "description": "Drive macOS apps and iOS simulators non-intrusively via AXUIElement, ScreenCaptureKit, xcrun mcpbridge/simctl, and runtime introspection hooks; hunt cross-surface/statusbar/state bugs (QA-001..QA-005) and bridge screenshots into my-designer. Not for SwiftData schema modeling or App Store privacy manifests.",
-  "version": "1.0.0",
+  "description": "Drive macOS apps and iOS simulators non-intrusively via AXUIElement, ScreenCaptureKit, simctl, and runtime introspection; detect cross-surface, performance, behavior-state, interaction-loop, and UI defects (QA-001..QA-008). Not for SwiftData schema modeling or App Store privacy manifests.",
+  "version": "1.1.0",
   "category": "repo"
 }

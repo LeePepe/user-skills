@@ -1,73 +1,54 @@
 ---
 name: apple-qa-explorer
-description: "Drive macOS apps and iOS simulators non-intrusively via AXUIElement, ScreenCaptureKit, xcrun mcpbridge/simctl, and runtime introspection hooks; hunt cross-surface/statusbar/state bugs (QA-001..QA-005) and bridge screenshots into my-designer. Not for SwiftData schema modeling or App Store privacy manifests."
+description: "Drive macOS apps and iOS simulators non-intrusively via AXUIElement, ScreenCaptureKit, simctl, and runtime introspection; detect cross-surface, performance, behavior-state, interaction-loop, and UI defects (QA-001..QA-008). Not for SwiftData schema modeling or App Store privacy manifests."
 ---
 
 # apple-qa-explorer
 
-Non-intrusive macOS & iOS runtime explorer, deterministic functional/state bug hunter (`QA-001..QA-005`), and live-screenshot bridge into [`my-designer`](../my-designer/SKILL.md).
+Non-intrusive macOS/iOS runtime exploration and deterministic QA auditing for eight replayable rules.
 
-## `/howto` P7 Global 5-Tuple
+## Global 5-tuple
 
 | Dimension | Contract |
 |---|---|
-| **Inbound** | Live macOS app name/bundle (main window + `NSStatusBarWindow` / `NSPanel`), booted iOS Simulator UDID, runtime introspection snapshot (`qa-runtime-state.json` or inline `--spec-json`), and rendered/captured high-DPI PNG screenshots + geometry frames. |
-| **Internal** | `scripts/apple_qa_explorer.py`: zero-token rule catalog (`list-rules`), background AX + notification driver (`snapshot`, `act`, `explore`), deterministic cross-surface & invariant auditor (`inspect-app` / `audit-bugs`), and `--with-designer` bridge. |
-| **Calls** | macOS `System Events` AX inspection, `DistributedNotificationCenter` (`swift -e` / `osascript` without stealing user cursor focus), `screencapture -x -l`, `xcrun simctl io` / `xcrun mcpbridge`, and `skills/my-designer/scripts/verify_design_cases.py`. |
-| **PointsTo** | Unified QA report JSON merging functional/state bugs (`[FUNC_BUG]`: `QA-001..QA-004`) with UI visual/geometry defects (`[UI_DEFECT]`: `QA-005`) plus reproducible surface paths and remediation hints. |
-| **Trigger & Notify** | Invoked for live macOS/iOS app exploration, MenuBar vs main-window token/metric parity audits, Goal workbench state-invariant checks, or combined functional + UI visual patrol; exits `2` under `--strict` on blocking findings. |
+| Inbound | App name or simulator UDID, `qa-runtime-state.json`/`--spec-json`, and optional PNG/geometry evidence. |
+| Internal | `scripts/apple_qa_explorer.py` facade plus `scripts/qa_explorer_core/` auditors and drivers. |
+| Calls | Background DistributedNotificationCenter, System Events AX, `screencapture`, `xcrun simctl`, and the `my-designer` verifier. |
+| Output | JSON report with findings, counts, evidence paths, and replayable state source. |
+| Exit | `--strict` returns 2 for findings; clean reports return 0. |
 
-## Core Responsibility Boundary (Bug Hunter + `my-designer` Bridge)
+## Rule matrix
 
-1. **`apple-qa-explorer` owns hands-on background driving + `[FUNC_BUG]` detection + evidence export**:
-   - **`snapshot`**: Reads macOS windows (`NSWindow`, `NSStatusBarWindow`, `NSPanel`) or iOS Simulator AX trees, window coordinates, and app introspection snapshots (`~/Library/Application Support/<App>/qa-runtime-state.json`), and exports high-DPI PNGs.
-   - **`act` / `explore`**: Dispatches background actions (switch sidebar section, switch Goal filter, expand/collapse disclosure rows, open/close MenuBar StatusBar panel, smooth scroll) via `DistributedNotificationCenter` or AX actions without hijacking the hardware mouse.
-   - **`inspect-app` / `audit-bugs`**: Evaluates deterministic cross-surface parity, MenuBar status/bounds health, Goal stream invariants, and dead interactions / format leaks (`NaN`, `inf`, `null`, `undefined`, `%lld`, `%@`).
-2. **`my-designer` owns `[UI_DEFECT]` visual & layout gates (`--with-designer`)**:
-   - Automatically forwards captured surface PNGs and optional geometry JSON to `skills/my-designer/scripts/verify_design_cases.py` (`check-whitespace-ratio --persona compact`, `audit-geometry`, optional `vision-audit`) and merges visual failures as `QA-005` (`[UI_DEFECT]`).
+| Rule | Kind | Gate |
+|---|---|---|
+| QA-001 `CROSS_SURFACE_DATA_DRIFT` | `[FUNC_BUG]` | StatusBar/Overall totals, CLI output-token sums, CPU/CLI parity, Goal badge. |
+| QA-002 `STATUSBAR_STATE_OR_TITLE_ANOMALY` | `[FUNC_BUG]` | Populated title/tooltip, unavailable summaries, and panel bounds. |
+| QA-003 `GOAL_STREAM_INVARIANT_MISMATCH` | `[FUNC_BUG]` | Goal partition, filter, stale-terminal, and rendered-count invariants. |
+| QA-004 `DEAD_INTERACTION_OR_FORMAT_LEAK` | `[FUNC_BUG]` | Raw values/format strings/localization keys and zero-delta actions. |
+| QA-005 `UI_DESIGNER_BRIDGE_DEFECT` | `[UI_DEFECT]` | `my-designer` whitespace, geometry, and vision bridge failures. |
+| QA-006 `UI_PERF_HITCH_AND_REDRAW_STORM` | `[PERF_BUG]` | Hitch/frame budgets, action latency, main-thread stalls, and redraw storms. |
+| QA-007 `BEHAVIOR_STATE_MACHINE_DESYNC` | `[BEHAVIOR_BUG]` | Loading, empty/error, navigation, and selection state-machine consistency. |
+| QA-008 `INTERACTION_CLOSED_LOOP_FAILURE` | `[INTERACTION_BUG]` | Toggle round trips, scroll anchors, dead scroll, AX targets, and focus. |
 
-## Deterministic QA Rule Matrix (`QA-001` – `QA-005`)
-
-| Rule ID | Code | Kind | Core Invariant & Detection Contract |
-|---|---|---|---|
-| `QA-001` | `CROSS_SURFACE_DATA_DRIFT` | `[FUNC_BUG]` | StatusBar `todayTotalTokens` / `periodTotalTokens` / `CPU` / `CLI` availability or active token sum (must include `outputTokens`) drifts from `overall`, or `sidebarBadges["goalWorkStream"]` disagrees with Goal Workbench active/anomaly counts. |
-| `QA-002` | `STATUSBAR_STATE_OR_TITLE_ANOMALY` | `[FUNC_BUG]` | Populated StatusBar has empty/garbled `buttonTitle`, `toolTip` or `summaryMenuTitles` say `"Status unavailable"` while `overall.cliEntries` has live data, or open popover frame is `<= 10pt` or off-screen. |
-| `QA-003` | `GOAL_STREAM_INVARIANT_MISMATCH` | `[FUNC_BUG]` | `pulseGoalsCount` or `focusAnomalyCount + steadyDeliveredCount` contradicts `totalGoalsInArray`, `filterCounts` contradict total/buckets, focus anomaly bucket retains completed/delivered goals, or filter switch leaves state unchanged. |
-| `QA-004` | `DEAD_INTERACTION_OR_FORMAT_LEAK` | `[FUNC_BUG]` | Any surface/AX/menu string leaks `NaN`, `inf`, `null`, `undefined`, unformatted `%lld` / `%@` / `%d`, raw localization keys, or an `act`/`explore` interaction produces zero state delta. |
-| `QA-005` | `UI_DESIGNER_BRIDGE_DEFECT` | `[UI_DEFECT]` | `verify_design_cases.py` (`check-whitespace-ratio`, `audit-geometry`, or `vision-audit`) reports excessive dead space, AABB text/control collision, clipping, or visual defects on captured screenshots. |
-
-## Guardrails
-
-1. **Zero Cursor Hijack**: Prefer app introspection notifications (`DistributedNotificationCenter`) and background `AXUIElement` actions (`AXPress`, `AXScrollToVisible`) over synthetic Quartz mouse clicks.
-2. **Evidence Before Verdict**: Always persist or pass the inspected runtime state JSON and per-surface PNG paths so findings remain replayable offline via `--state-file` or `--spec-json` (regression cases live in [`references/eval-cases.json`](references/eval-cases.json); run via `skill_contract.py eval`, do not view full JSON).
-3. **Sibling Routing**:
-   - SwiftUI layout redesign, `design.md`/`spec.md` authoring, or standalone Visual Traceback -> `my-designer`.
-   - Instruments hitch profiling, crash-swarm isolation, pure-SwiftPM `.app` notarization, or App Store rejection manifests -> `ios-debugging-performance`.
-   - `swift build`, `swift test`, `xcodebuild`, or `.xcresult` triage -> `xcode-cli`.
-
-## CLI Quick Reference
+## CLI
 
 ```bash
-# List all deterministic QA rules (QA-001..QA-005)
 python3 skills/apple-qa-explorer/scripts/apple_qa_explorer.py list-rules
-
-# Inspect a live macOS app (e.g. AIDash), trigger surface rendering, and bridge PNGs to my-designer
-python3 skills/apple-qa-explorer/scripts/apple_qa_explorer.py inspect-app \
-  --app AIDash --trigger-actions --with-designer --json --strict
-
-# Offline deterministic audit against a saved runtime state snapshot or inline JSON
-python3 skills/apple-qa-explorer/scripts/apple_qa_explorer.py inspect-app \
-  --app AIDash --state-file ~/Library/Application\ Support/AIDash/qa-runtime-state.json --json --strict
-
-# Drive a non-intrusive action or multi-surface exploration patrol
-python3 skills/apple-qa-explorer/scripts/apple_qa_explorer.py act --app AIDash --action open_statusbar --json
-python3 skills/apple-qa-explorer/scripts/apple_qa_explorer.py explore --app AIDash --with-designer --json
+python3 skills/apple-qa-explorer/scripts/apple_qa_explorer.py inspect-app --app AIDash --state-file <state.json> --json --strict
+python3 skills/apple-qa-explorer/scripts/apple_qa_explorer.py inspect-app --app AIDash --spec-json '<json>' --dimension perf --measure-perf
+python3 skills/apple-qa-explorer/scripts/apple_qa_explorer.py explore --app AIDash --measure-perf --with-designer --json
+python3 skills/apple-qa-explorer/scripts/apple_qa_explorer.py act --app AIDash --action select_section:goalWorkStream --dry-run --json
 ```
 
-## When-to-Read L1 抽屉 + 必跑 L2 CLI 路由表
+`--dimension` accepts `all`, `func`, `perf`, `behavior`, `interaction`, and `ui`. `--measure-perf` records wall-clock latency for background `explore` actions into `interactionLog` so QA-006 can be replayed offline.
 
-| Trigger | Single L1 drawer | Single L2 CLI |
-|---|---|---|
-| primary task | `references/qa-bug-rules.md` | `python3 skills/apple-qa-explorer/scripts/apple_qa_explorer.py list-rules` |
-| live or snapshot audit | `references/qa-bug-rules.md` | `python3 skills/apple-qa-explorer/scripts/apple_qa_explorer.py inspect-app --help` |
-| verification | `references/qa-bug-rules.md` | `python3 skills/skill-contract/scripts/skill_contract.py eval --skill apple-qa-explorer --strict` |
+## Evidence and safety
+
+- Prefer app introspection notifications and AX actions over synthetic mouse or keyboard events; never steal cursor focus.
+- Keep the inspected state JSON and every PNG/geometry path in the report so findings are replayable.
+- `--with-designer` owns only QA-005 visual checks; performance and behavior checks remain deterministic and offline.
+- Use [`qa-bug-rules.md`](references/qa-bug-rules.md) for the runtime schema and thresholds. The active replay corpus is [`eval-cases.json`](references/eval-cases.json).
+
+## Routing boundaries
+
+SwiftUI redesign and standalone visual traceback route to `my-designer`; Instruments profiling and packaging route to `ios-debugging-performance`; Swift build/test and Xcode triage route to `xcode-cli`.
