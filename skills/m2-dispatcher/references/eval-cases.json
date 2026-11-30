@@ -232,9 +232,60 @@
       "must_not_contain": [
         "../goal-target-task/"
       ],
+      "cmd": [
+        "python3",
+        "skills/m2-dispatcher/scripts/m2_preflight.py",
+        "facts",
+        "--worktrees",
+        "--json"
+      ],
+      "expect_exit": 0,
+      "expect_json_subset": {
+        "ok": true,
+        "gate_tier": "soft_advisory_exit_0"
+      },
       "tags": [
         "positive",
         "l0-contract"
+      ]
+    },
+    {
+      "id": "EV-011",
+      "title": "Facts query reads a nested JSON key",
+      "cmd": [
+        "python3",
+        "-c",
+        "import json,pathlib,subprocess,tempfile\np=pathlib.Path('skills/m2-dispatcher/scripts/m2_preflight.py')\nwith tempfile.TemporaryDirectory() as d:\n f=pathlib.Path(d)/'facts.json'; f.write_text(json.dumps({'outer':{'answer':42}})); r=subprocess.run(['python3',str(p),'facts','--json-file',str(f),'--key-path','outer/answer','--json'],capture_output=True,text=True); x=json.loads(r.stdout); print(json.dumps({'ok':r.returncode==0 and x['found'] and x['value_preview']=='42','found':x['found']}))"
+      ],
+      "expect_exit": 0,
+      "expect_json_subset": {
+        "ok": true,
+        "found": true
+      },
+      "tags": [
+        "positive",
+        "l3-soft-facts"
+      ]
+    },
+    {
+      "id": "EV-012",
+      "title": "Facts missing JSON file is self-disclosing",
+      "negative_cmd": [
+        "python3",
+        "skills/m2-dispatcher/scripts/m2_preflight.py",
+        "facts",
+        "--json-file",
+        "/tmp/nonexistent-m2-facts.json",
+        "--json"
+      ],
+      "expect_fail_exit": 2,
+      "negative_stderr_contains": [
+        "skills/m2-dispatcher/references/pr-dag-auto-heal.md",
+        "skills/m2-dispatcher/references/eval-cases.json"
+      ],
+      "tags": [
+        "counter-case",
+        "l3-soft-facts"
       ]
     },
     {
