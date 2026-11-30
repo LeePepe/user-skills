@@ -90,7 +90,10 @@ def command_inspect_app(args: argparse.Namespace) -> int:
             shot = capture_simulator_screenshot(args.sim_udid, screenshots_dir / f"sim-{args.sim_udid}.png")
             if shot.get("ok"): pngs.append(shot["path"])
         if args.with_designer:
-            ui_findings, bridge = run_designer_bridge(_discover_pngs(screenshots_dir, pngs), persona=args.persona, geometry_json=args.geometry_json, vision_mock_response=args.vision_mock_response)
+            ui_findings, bridge = run_designer_bridge(
+                _discover_pngs(screenshots_dir, pngs), persona=args.persona, geometry_json=args.geometry_json,
+                vision_mock_response=args.vision_mock_response, screenshots_dir=screenshots_dir,
+            )
     finally:
         if temp: temp.cleanup()
     base_findings = _audit(state)

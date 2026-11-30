@@ -11,6 +11,18 @@ Keep three layers explicit: Content (solid task material), Functional (bars and 
 | state & motion | idle → intent → commit/cancel → settle; bounded transforms and reduced-motion fallback |
 | touch & preview | >=44pt mobile, >=28pt + keyboard parity on desktop; `PreviewHostKit`, `#Preview`, 120Hz for native Apple |
 
+## Hit-Target & Visual UI Separation (`DC-017`)
+
+Accessibility hit areas must not change the visual layout or card spacing. Use the platform floor (`>=44×44pt` on mobile; `>=28×28pt` on desktop) by moving outer padding into the `Button` label closure, then apply the shape there:
+
+```swift
+Button { activate() } label: {
+    content.padding(10).contentShape(Rectangle())
+}
+```
+
+Reduce the surrounding container spacing to account for the internal label padding. Never inflate a compact Button or pill with a blind outer `.frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())` (or the fixed `width: 44, height: 44` form); this is `UI_BLIND_OUTER_FRAME_HIT_TARGET` and distorts adjacent UI.
+
 ## Three-Layer Orthogonal Information Allocation Case (L1 Hero Verdict ➔ L2 Metric Tiles ➔ L3 Expanded Detail)
 
 > **Topology Scope**: The `55%–60%` L1 Hero height + bottom `Card Peek` signifier applies to hero-plus-bento dashboard topologies (`L1 Hero Verdict ➔ L2 Metric Tiles ➔ L3 Expanded Detail`).

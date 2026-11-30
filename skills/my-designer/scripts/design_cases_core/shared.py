@@ -167,6 +167,8 @@ def _drawer_keys_for_case(case_id: str, dimensions: list[str] | None = None) -> 
         keys.append("appearance")
     if cid in {"UI_CROSS_LAYER_METRIC_ECHO", "UI_SCROLL_PROMPT_CLUTTER", "SPEC_GAP_INSTRUCTIONAL_SCROLL_PROMPT"}:
         keys.extend(["interaction", "breathing"])
+    if cid in {"UI_FAKE_SCROLL_CLIP_CONTAINER", "UI_BLIND_OUTER_FRAME_HIT_TARGET"} and "interaction" not in keys:
+        keys.append("interaction")
     if cid in {"DC-004", "DC-010", "DC-011", "DC-012", "DC-016", "UI_EXPAND_STATE_MUTATION", "UI_HEADER_INTERLEAVED_INSERTION", "UI_UNCLIPPED_PANEL_OVERLAP"} and "interaction" not in keys:
         keys.append("interaction")
     if cid in {"DC-001", "DC-002", "DC-007", "DC-009", "DC-014", "DC-021", "UI_INSTRUCTIONAL_CLUTTER", "UI_SPEC_ID_DEBUG_LEAK", "UI_DUPLICATE_MAP_OR_PRIMARY_CTA", "UI_COCKPIT_RAINBOW_NUMERAL_NOISE", "UI_MINI_SPAGHETTI_CHART_COLLAPSE"} and "breathing" not in keys:

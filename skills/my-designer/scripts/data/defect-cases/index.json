@@ -242,7 +242,7 @@
     },
     {
       "id": "DC-017",
-      "title": "Compact Pill Visual-vs-Hit-Area Inflation",
+      "title": "Hit-Target & Visual UI Separation (No Blind Outer Frame Inflation)",
       "platforms": [
         "desktop",
         "mobile",
@@ -252,11 +252,16 @@
         "component",
         "layout-navigation"
       ],
-      "containers": [],
-      "symptom": "A full 44x44pt mobile or 28x28pt desktop hit frame is painted as a solid badge or citation pill, inflating the visible control.",
-      "fix_rule": "Keep the tinted visual capsule compact at roughly 20-24pt inside a transparent outer hit target sized for accessibility.",
+      "containers": [
+        "Button",
+        "ScrollView"
+      ],
+      "symptom": "A compact Button or pill uses an outer 44x44pt mobile or 28-48pt desktop frame plus Rectangle content shape, inflating layout bounds and distorting card spacing instead of separating visual UI from the hit target.",
+      "fix_rule": "Keep visual UI and card spacing unchanged: move outer padding inside the Button label closure (Button { ... } label: { content.padding(...) }.contentShape(Rectangle())) and reduce outer container spacing correspondingly. Use >=44x44pt mobile or >=28x28pt desktop hit targets without a blind outer frame.",
+      "bad_snippet": "Button(\"Info\") { showInfo = true }.frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())",
+      "good_snippet": "Button { showInfo = true } label: { Text(\"Info\").padding(10).contentShape(Rectangle()) }",
       "forbidden_regex": null,
-      "registered_at": "2026-11-26"
+      "registered_at": "2026-11-30"
     },
     {
       "id": "DC-018",
@@ -326,7 +331,7 @@
     },
     {
       "id": "DC-021",
-      "title": "Spec Identifier/Debug Chrome Leak, Cross-Layer Metric Echoing, Duplicate Map/Primary CTA, Rainbow Cockpit Numerals & Mini Spaghetti Chart Collapse",
+      "title": "Spec Identifier/Debug Chrome Leak (Including Indirect User-Facing Titles), Fake Clip Scroll, Cross-Layer Metric Echoing, Duplicate Map/Primary CTA, Rainbow Cockpit Numerals & Mini Spaghetti Chart Collapse",
       "platforms": [
         "desktop",
         "mobile"
@@ -344,8 +349,8 @@
         "LazyVGrid"
       ],
       "match_raw_strings": true,
-      "symptom": "Rendering internal spec IDs or debug chrome directly in UI (Text(\"A1 · 今日骑行\"), Text(\"已选原子: A1 A4\"), Text(\"模式A · 紧凑Bento\"), Text(\"[24/24格]\"), Text(\"Preset 1\"), or >=3 \"查看详情\" pills), echoing concrete physical telemetry readings (19°C, 东北风 14km/h, 昨骑 35.2km, 睡眠 7.6h, 恢复 88%) in both L1 Hero and L2 Bento tiles (UI_CROSS_LAYER_METRIC_ECHO), stacking multiple Map canvases or duplicate \"开始导航\" primary CTAs in one screen, painting >=4 saturated rainbow primary numerals in a cockpit grid, or overlaying >=3 multi-unit curves inside a <80pt mini chart.",
-      "fix_rule": "Encode state and hierarchy via Visual Semiotics & Three-Layer Orthogonal Information Allocation (L1 Hero Verdict -> L2 Metric Tiles -> L3 Expanded Detail): strip internal spec IDs/debug tags (UI_SPEC_ID_DEBUG_LEAK), keep L1 Hero restricted to composite score + verdict + dimension weights while assigning concrete metrics exclusively to L2 Bento tiles (UI_CROSS_LAYER_METRIC_ECHO), keep <=1 Map canvas and 1 primary CTA per viewport (UI_DUPLICATE_MAP_OR_PRIMARY_CTA), keep >=24pt cockpit numerals monochrome .primary (UI_COCKPIT_RAINBOW_NUMERAL_NOISE), and split multi-unit <80pt charts into single-series sparkline rows (UI_MINI_SPAGHETTI_CHART_COLLAPSE).",
+      "symptom": "Rendering internal spec IDs or debug chrome directly in UI, including case/return strings inside user-facing title, displayName, label, subtitle, headerTitle, cardTitle, navigationTitle, badgeText, or summaryTitle properties; fake GeometryReader + .clipped() scroll containers; bottom dock overlays without safe-area clearance; direct Text(\"A1 · 今日骑行\")/Text(\"Preset 1\") literals; or >=3 \"查看详情\" pills. The case also covers cross-layer metric echoes, duplicate maps/primary CTAs, rainbow cockpit numerals, and multi-unit curves collapsed into a <80pt chart.",
+      "fix_rule": "Encode state and hierarchy via Visual Semiotics & Three-Layer Orthogonal Information Allocation (L1 Hero Verdict -> L2 Metric Tiles -> L3 Expanded Detail): strip internal spec IDs/debug tags from direct literals and indirect user-facing string properties (UI_SPEC_ID_DEBUG_LEAK), replace fake GeometryReader + .clipped() scroll wrappers and bottom dock overlays with ScrollView/safeAreaInset(edge: .bottom), keep L1 Hero restricted to composite score + verdict + dimension weights while assigning concrete metrics exclusively to L2 Bento tiles (UI_CROSS_LAYER_METRIC_ECHO), keep <=1 Map canvas and 1 primary CTA per viewport (UI_DUPLICATE_MAP_OR_PRIMARY_CTA), keep >=24pt cockpit numerals monochrome .primary (UI_COCKPIT_RAINBOW_NUMERAL_NOISE), and split multi-unit <80pt charts into single-series sparkline rows (UI_MINI_SPAGHETTI_CHART_COLLAPSE).",
       "bad_snippet": "VStack {\n    Text(\"A1 · 今日黄金骑行时间窗\")\n    Text(\"已选原子: A1 A4 [24/24格]\")\n}",
       "good_snippet": "VStack {\n    Text(\"今日黄金骑行时间窗\")\n    Text(\"14:00 - 16:30 · 适宜出发\")\n}",
       "registered_at": "2026-11-28"

@@ -20,7 +20,7 @@
 | QA-002 | A populated StatusBar has a usable title and tooltip/menu; live CLIs are not labelled unavailable; an open panel is larger than 10pt and inside the visible screen. |
 | QA-003 | Pulse, all-filter, partition, filter-visible, and Goal terminal-state invariants conserve the Goal array. |
 | QA-004 | No rendered string contains `NaN`, `inf`, `null`, `undefined`, raw printf placeholders, raw localization keys, or a zero-delta non-idempotent interaction. |
-| QA-005 | `--with-designer` forwards PNGs/geometry to `my-designer` and maps whitespace, geometry, and vision failures to `[UI_DEFECT]`. |
+| QA-005 | `--with-designer` forwards PNGs/geometry to `my-designer`, auto-discovers `geometry.json`/PNG sidecars, runs visual-occlusion checks, and maps whitespace, dock/header clipping, geometry, and vision failures to `[UI_DEFECT]`. |
 
 ## QA-006 performance thresholds
 

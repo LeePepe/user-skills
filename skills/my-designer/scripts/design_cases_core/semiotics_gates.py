@@ -63,11 +63,13 @@ SPEC_SCROLL_PROMPT_NEGATION_RE = re.compile(
 
 UI_SPEC_ID_DEBUG_LEAK_RE = re.compile(
     r"\b(?:Text|Label)\s*\(\s*\"[^\n\"]*(?:"
-    r"\b[A-D]\d{1,2}(?:\s*[左中右上下底顶]?卡)?\s*[·:：]"
+    r"\b[A-D]\d{1,2}(?:\s*[左中右上下底顶]?卡)?\s*[·:：-]"
+    r"|\bV(?:0?[1-9]|10)(?:\s*[·:：-]|\b)"
     r"|已选原子\s*[:：]?"
-    r"|模式\s*[A-D]\s*[·:：]"
+    r"|模式\s*[A-D](?:\s*[·:：-]|\b)"
     r"|\[\s*\d+\s*/\s*\d+\s*格\s*\]"
-    r"|\bPreset\s*\d+\b"
+    r"|\bPreset\s*[1-9]\b"
+    r"|\bDemo\s+[RH]\d\b"
     r")[^\n\"]*\""
 )
 UI_REPEATED_DETAIL_LABEL_RE = re.compile(
