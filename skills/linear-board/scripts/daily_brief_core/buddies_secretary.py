@@ -676,7 +676,7 @@ def build_secretary_markdown(
             if not direct_url:
                 url_match = re.search(r"(?:https?://|file:///)[^\s)>]+", str(item.get("action") or ""))
                 direct_url = _safe_url(url_match.group(0) if url_match else "")
-            if direct_url and not re.search(r"\]\(" + re.escape(direct_url) + r"\)", ref_text):
+            if direct_url and not (re.search(r"\]\(" + re.escape(direct_url) + r"\)", ref_text) or (urlsplit(direct_url).hostname == "linear.app" and re.search(r"\[TIA-\d+\]\(", ref_text))):
                 ref_text = f"{ref_text} · {_link('打开', direct_url)}" if ref_text else _link("打开", direct_url)
             lines.append(f"- **[{item.get('number', '?')}] {_short(summary, 55)}**" + (f" · {ref_text}" if ref_text else ""))
     if buddies_section:
@@ -712,19 +712,18 @@ def _deliver_to_cindy_buddy_db(target: date, markdown: str, cindy_root: Path | N
                          (f"{CINDY_BOT_ID}:v1", CINDY_BOT_ID, 1, "daily-brief", json.dumps({"delivery": "scheduled", "route": "cindy_native_schedule"}), now_ms))
             conn.execute("INSERT OR IGNORE INTO bot_session_links (id, bot_id, session_id, profile_version, role, created_at) VALUES (?, ?, ?, ?, ?, ?)",
                          (f"{CINDY_BOT_ID}:{CINDY_SESSION_ID}", CINDY_BOT_ID, CINDY_SESSION_ID, 1, "canonical", now_ms))
-            conn.execute(
-                """INSERT INTO messages (id, client_id, session_id, role, content, created_at, agent_meta) VALUES (?, ?, ?, ?, ?, ?, ?)
-                   ON CONFLICT(session_id, client_id) DO UPDATE SET content = excluded.content, created_at = excluded.created_at, agent_meta = excluded.agent_meta""",
-                (f"dbrief_u_{target.strftime('%Y%m%d')}", trigger_client_id, CINDY_SESSION_ID, "user",
+            for msg_id, c_id, role, body, ts, meta in (
+                (f"dbrief_u_{target.strftime('%Y%m%d')}", trigger_client_id, "user",
                  json.dumps({"text": f"[UI_ACTION_TRIGGER] 每日秘书 06:00 CST 自动汇总 ({target.isoformat()})", "images": [], "files": [], "slashCommandRanges": []}, ensure_ascii=False),
                  trigger_ms, json.dumps({"delivery": "turn", "autoReviewUserText": {"kind": "scheduled-continuation"}, "executionModel": {"agentKind": "pi", "model": "gemini-4-argon"}}, ensure_ascii=False)),
-            )
-            conn.execute(
-                """INSERT INTO messages (id, client_id, session_id, role, content, created_at, agent_meta) VALUES (?, ?, ?, ?, ?, ?, ?)
-                   ON CONFLICT(session_id, client_id) DO UPDATE SET content = excluded.content, created_at = excluded.created_at, agent_meta = excluded.agent_meta""",
-                (f"dbrief_a_{target.strftime('%Y%m%d')}", assistant_client_id, CINDY_SESSION_ID, "assistant", markdown, trigger_ms + 1000,
+                (f"dbrief_a_{target.strftime('%Y%m%d')}", assistant_client_id, "assistant", markdown, trigger_ms + 1000,
                  json.dumps({"model": "gemini-4-argon", "stopReason": "stop", "assistantPhase": "final_answer", "samplingAttemptPending": False, "turnCompleted": True, "replyToClientId": trigger_client_id}, ensure_ascii=False)),
-            )
+            ):
+                cur = conn.execute("UPDATE messages SET content = ?, created_at = ?, agent_meta = ? WHERE id = ? OR (session_id = ? AND client_id = ?)",
+                                   (body, ts, meta, msg_id, CINDY_SESSION_ID, c_id))
+                if cur.rowcount == 0:
+                    conn.execute("INSERT INTO messages (id, client_id, session_id, role, content, created_at, agent_meta) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                                 (msg_id, c_id, CINDY_SESSION_ID, role, body, ts, meta))
         return {"cindy_delivered": True, **CINDY_DELIVERY_INFO}
     except (OSError, sqlite3.Error):
         return result
