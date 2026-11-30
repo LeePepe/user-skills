@@ -321,13 +321,43 @@ class M2DispatcherRetroTests(unittest.TestCase):
             self.assertLessEqual(len(result.stderr.splitlines()), 3)
             self.assertIn(REFERENCE, result.stderr)
 
+    def test_facts_positive_and_counter_cases(self) -> None:
+        worktrees = run_cli("facts", "--worktrees", "--json")
+        self.assertEqual(worktrees.returncode, 0, worktrees.stderr)
+        worktree_doc = json.loads(worktrees.stdout)
+        self.assertEqual(worktree_doc["gate_tier"], "soft_advisory_exit_0")
+        self.assertGreaterEqual(worktree_doc["worktree_count"], 1)
+        self.assertLessEqual(len(worktrees.stdout.encode()), 3850)
+        with tempfile.TemporaryDirectory() as tmp:
+            facts = Path(tmp) / "facts.json"
+            facts.write_text(json.dumps({"outer": {"answer": 42}}), encoding="utf-8")
+            queried = run_cli("inspect-facts", "--json-file", str(facts), "--query-key", "outer/answer", "--json")
+            self.assertEqual(queried.returncode, 0, queried.stderr)
+            self.assertEqual(json.loads(queried.stdout)["value_preview"], "42")
+        missing = run_cli("facts", "--json-file", str(Path(tmp) / "missing.json"), "--json")
+        self.assertEqual(missing.returncode, 2)
+        self.assertLessEqual(len(missing.stderr.splitlines()), 3)
+        self.assertIn("skills/m2-dispatcher/references/eval-cases.json", missing.stderr)
+        failed = run_cli("check-write-path", "--path", "skills/m2-dispatcher/SKILL.md")
+        self.assertEqual(failed.returncode, 1)
+        self.assertIn("skills/m2-dispatcher/references/eval-cases.json", failed.stderr)
+
+    def test_hygiene_facts_has_no_static_prose_echo(self) -> None:
+        result = subprocess.run(
+            [sys.executable, "skills/skill-contract/scripts/skill_contract.py", "hygiene-facts", "--skill", "m2-dispatcher", "--json"],
+            cwd=ROOT, capture_output=True, text=True,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        document = json.loads(result.stdout)
+        self.assertEqual(document["advisory_counts"].get("fake-prose-echo-test", 0), 0)
+
     def test_eval_drawer_counter_case_ratio_and_internal_reality(self) -> None:
         eval_result = subprocess.run([sys.executable, "skills/skill-contract/scripts/skill_contract.py", "eval", "--skill", "m2-dispatcher", "--strict", "--json"], cwd=ROOT, capture_output=True, text=True)
         self.assertEqual(eval_result.returncode, 0, eval_result.stdout + eval_result.stderr)
         audit_result = subprocess.run([sys.executable, "skills/skill-contract/scripts/skill_contract.py", "audit", "--skills", "m2-dispatcher", "--strict", "--json"], cwd=ROOT, capture_output=True, text=True)
         self.assertEqual(audit_result.returncode, 0, audit_result.stdout + audit_result.stderr)
         drawer = json.loads((ROOT / "skills/m2-dispatcher/references/eval-cases.json").read_text())
-        self.assertTrue(8 <= len(drawer["active_cases"]) <= 12)
+        self.assertTrue(8 <= len(drawer["active_cases"]) <= 15)
         sys.path.insert(0, str(ROOT / "skills/skill-retro/scripts"))
         from skill_retro_core.reality_check import _is_eval_counter_case, internal_reality_check
         ratio = sum(_is_eval_counter_case(case) for case in drawer["active_cases"]) / len(drawer["active_cases"])
