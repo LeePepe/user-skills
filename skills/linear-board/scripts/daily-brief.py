@@ -1228,7 +1228,7 @@ def generate(target: date, *, dev_root: Path, handoff_root: Path, client: Any = 
             ok = False
             warning = "Multica publication failed; brief was not published to Multica"
             warnings.append(warning)
-    secretary_markdown = build_secretary_markdown(_brief_title(target), todos, buddies_section, linear_issue=issue)
+    secretary_markdown = str(buddies_daily.get("secretary_markdown") or build_secretary_markdown(_brief_title(target), todos, buddies_section, linear_issue=issue))
     buddies_daily["secretary_markdown"] = secretary_markdown
     buddy_result = None
     if publish_buddy:
