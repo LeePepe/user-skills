@@ -767,6 +767,17 @@ class DailyBriefTests(unittest.TestCase):
                     CREATE TABLE messages (id TEXT PRIMARY KEY, client_id TEXT NOT NULL, session_id TEXT NOT NULL,
                         role TEXT NOT NULL, content TEXT NOT NULL, created_at INTEGER NOT NULL,
                         agent_meta TEXT, rewind_at INTEGER, UNIQUE(session_id, client_id));
+                    CREATE VIRTUAL TABLE messages_fts USING fts5(message_id UNINDEXED, session_id UNINDEXED, role UNINDEXED, content);
+                    CREATE TABLE messages_fts_rows (fts_rowid INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, message_id TEXT NOT NULL UNIQUE);
+                    CREATE TRIGGER messages_fts_insert AFTER INSERT ON messages WHEN new.rewind_at IS NULL
+                        BEGIN INSERT OR IGNORE INTO messages_fts_rows(message_id) VALUES (new.id);
+                              INSERT OR REPLACE INTO messages_fts(rowid, message_id, session_id, role, content)
+                              SELECT fts_rowid, new.id, new.session_id, new.role, new.content FROM messages_fts_rows WHERE message_id = new.id; END;
+                    CREATE TRIGGER messages_fts_update AFTER UPDATE OF id, session_id, role, content, rewind_at ON messages
+                        BEGIN DELETE FROM messages_fts WHERE rowid = (SELECT fts_rowid FROM messages_fts_rows WHERE message_id = old.id);
+                              INSERT OR IGNORE INTO messages_fts_rows(message_id) SELECT new.id WHERE new.rewind_at IS NULL;
+                              INSERT OR REPLACE INTO messages_fts(rowid, message_id, session_id, role, content)
+                              SELECT fts_rowid, new.id, new.session_id, new.role, new.content FROM messages_fts_rows WHERE message_id = new.id AND new.rewind_at IS NULL; END;
                     CREATE TRIGGER trg_chat_rewind_clean_vec AFTER UPDATE OF rewind_at ON messages
                         BEGIN SELECT RAISE(ABORT, 'vec0 trigger must not fire'); END;
                     """

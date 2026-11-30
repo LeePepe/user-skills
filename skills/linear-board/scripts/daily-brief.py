@@ -1235,7 +1235,7 @@ def generate(target: date, *, dev_root: Path, handoff_root: Path, client: Any = 
     buddy_result = None
     if publish_buddy:
         try:
-            buddy_result = publish_buddy_brief(target, title=_brief_title(target), markdown=secretary_markdown, linear_issue=issue, space_label=buddy_space, agent_name=buddy_agent, dry_run=dry_run, force=force_buddy, runner=buddy_runner)
+            buddy_result = publish_buddy_brief(target, title=_brief_title(target), markdown=secretary_markdown, linear_issue=brief_issue, space_label=buddy_space, agent_name=buddy_agent, jobs_root=aidash_jobs_root, dry_run=dry_run, force=force_buddy, runner=buddy_runner)
             if not dry_run and (not isinstance(buddy_result, dict) or not buddy_result.get("ok")): raise ValueError("Buddy publication not confirmed")
         except Exception:
             ok = False; warnings.append("Buddy snapshot publication failed; local snapshot was not written")
