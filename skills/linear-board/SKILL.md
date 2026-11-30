@@ -51,12 +51,12 @@ python3 scripts/linear-sync.py sync-ledger --handoff-dir <dir> --issue TIA-123
 
 ## Daily Brief
 
-`daily-brief.py` 在 CST 06:00 生成 Plan A（或 `--dual-zone` 极简双区 `issue-brief` 视图，`<=15` 行人看区 + `<details>` 折叠上下文 + `<!-- multica-cursor:daily-brief-YYYY-MM-DD -->` 水位线）。支持 `--propose-linear`、`--publish-multica` 或 `--target linear|multica|both` 双端去重发布并指派给 Owner（Multica `lee@multica.local`）。
+`daily-brief.py` 在 CST 06:00 生成 Plan A（或 `--dual-zone` 极简双区 `issue-brief` 视图，`<=15` 行人看区 + `<details>` 折叠上下文 + `<!-- multica-cursor:daily-brief-YYYY-MM-DD -->` 水位线）。支持 `--propose-linear`、`--publish-multica`、`--publish-buddy` 或 `--target linear|multica|buddy|both|all`；Buddy 发布写入本地快照并将简报交付给专用 `buddies-daily` (`m2-buddies-daily-r1`)。`--force-buddy` 可重发同日简报；`--dry-run` 不写文件、不调用 Herdr。
 
 ```bash
 python3 skills/linear-board/scripts/daily-brief.py --date today --dry-run
-python3 skills/linear-board/scripts/daily-brief.py --date today --publish-multica --json
-python3 skills/linear-board/scripts/daily-brief.py --date today --target both --json
+python3 skills/linear-board/scripts/daily-brief.py --date today --publish-buddy --dry-run --json
+python3 skills/linear-board/scripts/daily-brief.py --date today --target all --json
 ```
 
 ## Safety
