@@ -52,6 +52,12 @@ python3 skills/apple-qa-explorer/scripts/apple_qa_explorer.py act --app AIDash -
 - Flat `qa-runtime-state/v1` snapshots (including CyclingApp/VitalStride `selectedTab`, readiness, workout, and waypoint keys) are normalized non-destructively for iOS navigation/behavior checks.
 - Use [`qa-bug-rules.md`](references/qa-bug-rules.md) for the runtime schema and thresholds. The active replay corpus is [`eval-cases.json`](references/eval-cases.json).
 
+## Repo capability vs skill utilization
+
+`repo 只做能力，skill 做利用方式和 debug 怎么用`: product/shared-kit repos own only lightweight `OSSignposter` intervals (`com.leepepe.<App>.qa.signpost`), `qa-runtime-state.json`, and command listeners. They never own xctrace wrappers, XML parsers, or QA grading. This skill owns headless record/export, deterministic XML/JSON replay, and QA-006 correlation.
+
+Use `--flow-steps ... --with-instruments --instruments-template "Animation Hitches" --instruments-duration 5 --with-designer` to correlate **action ➜ screenshot occlusion (QA-005) ➜ state invariants (QA-001..004, 007, 008) ➜ hitch/View-body trace (QA-006)**. For CI, replace live capture with `--xctrace-input scripts/fixtures/xctrace_clean.xml` or an existing `.trace` bundle. `--xctrace-input` is offline and never records.
+
 ## Routing boundaries
 
-SwiftUI redesign and standalone visual traceback route to `my-designer`; Instruments profiling and packaging route to `ios-debugging-performance`; Swift build/test and Xcode triage route to `xcode-cli`.
+SwiftUI redesign and standalone visual traceback route to `my-designer`; this skill owns xctrace utilization and debug correlation; Instruments packaging and deeper five-bucket profiling route to `ios-debugging-performance`; Swift build/test and Xcode triage route to `xcode-cli`. Product repositories retain only the runtime hooks above.

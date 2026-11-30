@@ -18,6 +18,10 @@ Distilled reference drawer for [`SKILL.md`](../SKILL.md). Every rule maps 1-to-1
 
 ---
 
+## Cross-routing: automated QA-006 evidence
+
+Keep product repositories limited to signposts, runtime snapshots, and command listeners. For a live Simulator/macOS repro, use `python3 skills/apple-qa-explorer/scripts/apple_qa_explorer.py explore --flow-steps select_tab:today --with-instruments --instruments-template "Animation Hitches,SwiftUI" --with-designer --strict`; for deterministic review, substitute `--xctrace-input <export.xml|export.json|bundle.trace>`. The sibling skill parses and grades the trace, while this card records the five-bucket profiling decision and regression budget.
+
 ## Card 7: `knowledge-vault/concepts/instruments-performance-and-swiftui-debugging.md`
 - **Source Lineage**: `claude-code-apple-skills/skills/performance/profiling`, `performance/swiftui-debugging`, `dimillian-skills/swiftui-performance-audit`.
 - **Essence**: Decompose frame drops and hangs into five measurable buckets—**CPU**, **Memory/Allocations**, **Layout**, **I/O**, and **SwiftUI View-Body Update Frequency**—before changing APIs.

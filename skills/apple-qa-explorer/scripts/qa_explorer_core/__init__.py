@@ -10,6 +10,10 @@ from .driver_and_bridge import (
     post_simulator_qa_command,
     query_macos_ax_snapshot,
     run_designer_bridge,
+    SUPPORTED_INSTRUMENTS_TEMPLATES,
+    merge_xctrace_perf,
+    parse_xctrace_export,
+    run_instruments_xctrace,
 )
 from .perf_behavior_interaction import (
     audit_behavior_state_machine,
@@ -37,4 +41,8 @@ __all__ = [
     "post_simulator_qa_command",
     "query_macos_ax_snapshot",
     "run_designer_bridge",
+    "SUPPORTED_INSTRUMENTS_TEMPLATES",
+    "merge_xctrace_perf",
+    "parse_xctrace_export",
+    "run_instruments_xctrace",
 ]

@@ -22,6 +22,7 @@ Evidence-driven iOS/macOS debugging, Instruments performance engineering, pure-S
 - **Layer 0 (Deterministic Gate First)**: Run `scripts/audit_debug_perf_release.py audit-source` or `verify-bundle-spec` before manual debugging or release sign-off.
 - **Layer 1 (4-Card Playbooks, FAQs & Checklists)**: Read [`references/debugging-perf-release-cards.md`](references/debugging-perf-release-cards.md) for criminal-scene bug isolation, 5-bucket Instruments profiling, pure-SwiftPM `.app` assembly/notarization, and App Store privacy/rejection gates.
 - **Layer 2 (Regression & Trigger Drawer)**: Inspect [`references/eval-cases.json`](references/eval-cases.json) when adding regression cases or running `skill_contract.py`.
+- **Headless QA-006 routing**: During live Simulator/macOS debugging, route action capture and deterministic QA-006 grading to `apple-qa-explorer --with-instruments --instruments-template ...`; in CI or replay use `--xctrace-input <trace.xml|trace.json|bundle.trace>`. This skill owns profiling methodology; the sibling skill owns xctrace orchestration and XML/JSON utilization.
 - **Sibling Routing**:
   - Swift 6 `Sendable` / actor isolation, task cancellation ownership, SwiftUI `@Observable` state matrices, or spring/Liquid Glass feel -> `ios-concurrency-swiftui`.
   - State-driven navigation/deep links, SwiftData `VersionedSchema` migrations, characterization/snapshot test contracts, CloudKit/Push seams, or Apple Intelligence fallbacks -> `ios-architecture-testing`.
