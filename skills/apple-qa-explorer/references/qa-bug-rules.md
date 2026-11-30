@@ -11,6 +11,7 @@
 - `navigationState`/`loadingState`/`selectionState`: state-machine values and detail pane context.
 - `interactionLog`: action records with before/after state, latency, scroll offsets, and deltas.
 - `axSnapshot`/`focusState`: interactive AX frames and focus reachability.
+- Flat `qa-runtime-state/v1` payloads are valid inputs. `selectedTab`/`activeDetailDestination` map to navigation/detail evidence and simulator keys infer `platform: ios` only for this schema family; source payloads remain unchanged.
 
 ## QA-001..QA-005
 

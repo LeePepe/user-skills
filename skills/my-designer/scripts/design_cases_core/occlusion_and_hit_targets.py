@@ -28,6 +28,9 @@ _FRAME_RE = re.compile(r"\.frame\s*\(([^)]*)\)", re.DOTALL)
 _CONTENT_SHAPE_RE = re.compile(r"\.contentShape\s*\(\s*Rectangle\s*\(", re.DOTALL)
 _FAKE_CLIP_RE = re.compile(r"\bGeometryReader\b", re.DOTALL)
 _BOTTOM_DOCK_RE = re.compile(r"\b(?:bottomDock|floatingDock|bottomBar|tabBar|toolbar|dock)\b", re.IGNORECASE)
+_PREVIEW_FRAME_WIDTHS = {375, 390, 393, 402, 414, 428, 430, 440}
+_PREVIEW_FRAME_HEIGHTS = {667, 812, 844, 852, 874, 896, 926, 932, 956}
+_PREVIEW_FRAME_RE = re.compile(r"\.frame\s*\(([^)]*)\)", re.DOTALL)
 
 def _line(text: str, offset: int) -> int:
     return text.count("\n", 0, max(0, offset)) + 1
@@ -39,9 +42,22 @@ def _finding(case_id: str, title: str, path: str, line: int, match: str, fix_rul
         "file": path,
         "line": line,
         "match": match.replace("\n", " ")[:240],
-        "reference_drawer": DRAWER_GUIDANCE["interaction"][0] if case_id != "UI_SPEC_ID_DEBUG_LEAK" else DRAWER_GUIDANCE["breathing"][0],
+        "reference_drawer": DRAWER_GUIDANCE["navigation"][0] if case_id in {"UI_HARDCODED_PREVIEW_DEVICE_FRAME", "VISUAL_HORIZONTAL_VIEWPORT_GUTTER"} else (DRAWER_GUIDANCE["interaction"][0] if case_id != "UI_SPEC_ID_DEBUG_LEAK" else DRAWER_GUIDANCE["breathing"][0]),
         "fix_rule": fix_rule,
     }
+
+def _preview_blocks(source: str) -> Iterable[tuple[int, int, str]]:
+    for preview in re.finditer(r"#Preview\b", source):
+        cursor = preview.end()
+        while cursor < len(source) and source[cursor].isspace():
+            cursor += 1
+        if cursor < len(source) and source[cursor] == "(":
+            cursor = _balanced_end(source, cursor, "(", ")")
+        while cursor < len(source) and source[cursor].isspace():
+            cursor += 1
+        if cursor < len(source) and source[cursor] == "{":
+            end = _balanced_end(source, cursor)
+            yield preview.start(), end, source[preview.start():end]
 
 def _balanced_end(text: str, opening: int, left: str = "{", right: str = "}") -> int:
     depth = 1
@@ -125,11 +141,31 @@ def _blind_frame(suffix: str) -> str | None:
                 return match.group(0)
     return None
 
-def scan_swift_defects(source: str, path: str) -> list[dict[str, Any]]:
-    """Find indirect spec IDs and structural fake-scroll/hit-target anti-patterns."""
+def scan_swift_defects(source: str, path: str, *, platform: str = "mobile") -> list[dict[str, Any]]:
+    """Find indirect spec IDs, preview letterboxing, and structural UI anti-patterns."""
     findings: list[dict[str, Any]] = []
     seen: set[tuple[str, int]] = set()
     comment_free = _strip_swift_comments_preserve_strings(source)
+    normalized_platform = (platform or "mobile").strip().lower()
+    if normalized_platform in {"mobile", "ios", "ipados"}:
+        for preview_start, _, preview in _preview_blocks(comment_free):
+            if "#if os(macOS)" in preview and "#if os(iOS)" not in preview and "#if os(iPadOS)" not in preview:
+                continue
+            for frame in _PREVIEW_FRAME_RE.finditer(preview):
+                args = frame.group(1)
+                widths = {int(value) for value in re.findall(r"(?:minWidth|width)\s*:\s*(\d+)", args)}
+                heights = {int(value) for value in re.findall(r"(?:minHeight|height)\s*:\s*(\d+)", args)}
+                if not (widths & _PREVIEW_FRAME_WIDTHS and heights & _PREVIEW_FRAME_HEIGHTS):
+                    continue
+                absolute = preview_start + frame.start()
+                line = _line(source, absolute)
+                key = ("UI_HARDCODED_PREVIEW_DEVICE_FRAME", line)
+                if key not in seen:
+                    seen.add(key)
+                    findings.append(_finding(
+                        "UI_HARDCODED_PREVIEW_DEVICE_FRAME", "Hardcoded Device-Sized Preview Frame", path, line,
+                        frame.group(0), "Use .frame(maxWidth: .infinity, maxHeight: .infinity) or natural full-viewport layout in #Preview blocks so 402pt/440pt simulators render edge-to-edge without white side gutters.",
+                    ))
     scan_source, _ = _strip_preview_blocks(comment_free, comment_free)
     property_source = _STRING_LITERAL_RE.sub(
         lambda match: "".join("\n" if char == "\n" else " " for char in match.group(0)), scan_source
@@ -270,8 +306,8 @@ def _pixel_occlusion(image: Path) -> list[str]:
         base = x * channels
         return row[base], row[base + 1], row[base + 2]
 
-    def diff(c1: tuple[int, int, int], c2: tuple[int, int, int]) -> bool:
-        return max(abs(c1[0] - c2[0]), abs(c1[1] - c2[1]), abs(c1[2] - c2[2])) >= 18
+    def diff(c1: tuple[int, int, int], c2: tuple[int, int, int], threshold: int = 18) -> bool:
+        return max(abs(c1[0] - c2[0]), abs(c1[1] - c2[1]), abs(c1[2] - c2[2])) >= threshold
 
     def changed(first: bytes, second: bytes) -> float:
         step = max(1, width // 160)
@@ -282,6 +318,86 @@ def _pixel_occlusion(image: Path) -> list[str]:
         step = max(1, width // 240)
         points = list(range(0, width, step))
         return sum(diff(rgb(row, points[i]), rgb(row, points[i + 1])) for i in range(len(points) - 1))
+
+    def median(values: list[int]) -> int:
+        values = sorted(values)
+        return values[len(values) // 2]
+
+    sample_ys = list(range(max(0, int(height * 0.25)), min(height, int(height * 0.75) + 1)))
+    sample_ys = sample_ys[::max(1, len(sample_ys) // 160)]
+
+    def edge_pixel(side: str, x: int) -> tuple[int, int, int]:
+        return tuple(median([rgb(rows[y], x)[channel] for y in sample_ys]) for channel in range(3))
+
+    def screen_edge(side: str) -> int:
+        if not sample_ys:
+            return 0 if side == "left" else width - 1
+        edge = 0 if side == "left" else width - 1
+        first = edge_pixel(side, edge)
+        if max(first) > 135 or max(first) - min(first) > 18:
+            return edge
+        direction = 1 if side == "left" else -1
+        cursor = edge
+        saw_ring = False
+        while 0 <= cursor < width:
+            color = edge_pixel(side, cursor)
+            if max(color) <= 25:
+                saw_ring = True
+            elif saw_ring and max(color) > 35:
+                return cursor
+            cursor += direction
+        return edge
+
+    def strip_stats(start: int, step: int, size: int) -> tuple[tuple[int, int, int], list[tuple[int, int, int]], list[int]]:
+        row_colors: list[tuple[int, int, int]] = []
+        row_deviation: list[int] = []
+        for y in sample_ys:
+            pixels = [rgb(rows[y], start + step * offset) for offset in range(size)]
+            color = tuple(median([pixel[channel] for pixel in pixels]) for channel in range(3))
+            row_colors.append(color)
+            row_deviation.append(max(max(abs(pixel[channel] - color[channel]) for channel in range(3)) for pixel in pixels))
+        column = tuple(median([color[channel] for color in row_colors]) for channel in range(3))
+        return column, row_colors, row_deviation
+
+    def has_horizontal_gutter() -> bool:
+        lx, rx = screen_edge("left"), screen_edge("right")
+        inner_width = rx - lx + 1
+        max_gutter = min(28, int(inner_width * 0.045))
+        if max_gutter < 2 or rx <= lx + 8:
+            return False
+        for left_size in range(2, max_gutter + 1):
+            left_med, left_rows, left_dev = strip_stats(lx, 1, left_size)
+            left_interior = [rgb(rows[y], min(rx, lx + left_size + 2)) for y in sample_ys]
+            for right_size in range(max(2, left_size - 2), min(max_gutter, left_size + 2) + 1):
+                right_med, right_rows, right_dev = strip_stats(rx, -1, right_size)
+                if max(left_med) < 235 or max(right_med) < 235:
+                    continue
+                if min(left_med) < 235 or min(right_med) < 235:
+                    continue
+                if max(left_med) - min(left_med) > 8 or max(right_med) - min(right_med) > 8:
+                    continue
+                if max(abs(left_med[channel] - right_med[channel]) for channel in range(3)) > 8:
+                    continue
+                invariant_left = sum(max(abs(row[channel] - left_med[channel]) for channel in range(3)) <= 5 for row in left_rows) / max(1, len(left_rows))
+                invariant_right = sum(max(abs(row[channel] - right_med[channel]) for channel in range(3)) <= 5 for row in right_rows) / max(1, len(right_rows))
+                if invariant_left < 0.85 or invariant_right < 0.85:
+                    continue
+                stable_left = sum(deviation <= 8 for deviation in left_dev) / max(1, len(left_dev))
+                stable_right = sum(deviation <= 8 for deviation in right_dev) / max(1, len(right_dev))
+                if stable_left < 0.60 or stable_right < 0.60:
+                    continue
+                right_interior = [rgb(rows[y], max(lx, rx - right_size - 2)) for y in sample_ys]
+                left_steps = [max(left_med[channel] - color[channel] for channel in range(3)) for color in left_interior]
+                right_steps = [max(right_med[channel] - color[channel] for channel in range(3)) for color in right_interior]
+                left_sum_steps = [sum(left_med) - sum(color) for color in left_interior]
+                right_sum_steps = [sum(right_med) - sum(color) for color in right_interior]
+                left_good = [step >= 7 and total > 12 for step, total in zip(left_steps, left_sum_steps)]
+                right_good = [step >= 7 and total > 12 for step, total in zip(right_steps, right_sum_steps)]
+                left_strong = sum(step >= 12 for step in left_steps) / max(1, len(left_steps))
+                right_strong = sum(step >= 12 for step in right_steps) / max(1, len(right_steps))
+                if sum(left_good) / max(1, len(left_good)) >= 0.60 and sum(right_good) / max(1, len(right_good)) >= 0.60 and left_strong >= 0.40 and right_strong >= 0.40:
+                    return True
+        return False
 
     errors: list[str] = []
     start = int(height * 0.70)
@@ -294,10 +410,11 @@ def _pixel_occlusion(image: Path) -> list[str]:
             break
     top_transition = changed(rows[0], rows[1])
     top_activity = max(changed(rows[index], rows[index + 1]) for index in range(1, min(12, height - 1)))
-    # A sliced glyph has high horizontal frequency on row 0; flat card borders or gradients do not.
     if 0.05 < top_transition < 0.45 and top_activity > 0.25 and horiz_transitions(rows[0]) >= 8:
         errors.append("VISUAL_TOP_EDGE_OR_CONTENT_CLIPPING")
-    return errors
+    if has_horizontal_gutter():
+        errors.append("VISUAL_HORIZONTAL_VIEWPORT_GUTTER")
+    return list(dict.fromkeys(errors))
 
 
 def check_visual_occlusion(images: Iterable[Path], geometry_paths: Iterable[Path] = ()) -> tuple[list[str], list[dict[str, Any]]]:
@@ -346,7 +463,7 @@ def command_check_visual_occlusion(args: argparse.Namespace) -> int:
     payload: dict[str, Any] = {"ok": not errors, "errors": errors, "metrics": metrics}
     if errors:
         payload["reference_drawers"], payload["guidance"] = _build_self_disclosing_guidance(
-            ["navigation", "interaction"], ["Resolve bottom-dock occlusion/top-edge clipping before accepting screenshot evidence."]
+            ["navigation", "interaction"], ["Resolve horizontal viewport gutters, bottom-dock occlusion, and top-edge clipping before accepting screenshot evidence."]
         )
     print(json.dumps(payload, ensure_ascii=False, indent=2))
     return 0 if not errors else 1

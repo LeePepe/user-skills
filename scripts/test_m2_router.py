@@ -324,7 +324,7 @@ class M2RouterTests(unittest.TestCase):
     def test_domain_map_has_four_groups_and_26_topics(self):
         domain_map = self.router.load_domain_map()
         self.assertEqual(len(domain_map["groups"]), 4)
-        self.assertEqual(len(domain_map["topics"]), 28)
+        self.assertEqual(len(domain_map["topics"]), 29)
         self.assertEqual({topic["topic_id"] for topic in domain_map["topics"]} & {"financial", "shared-design-system", "work-recruitment"}, {"financial", "shared-design-system", "work-recruitment"})
         self.assertEqual(next(topic for topic in domain_map["topics"] if topic["topic_id"] == "financial")["space"], "Financial")
         self.assertEqual(next(topic for topic in domain_map["topics"] if topic["topic_id"] == "shared-design-system")["space"], "shared-design-system")
@@ -332,6 +332,8 @@ class M2RouterTests(unittest.TestCase):
         self.assertEqual(len({topic["space"].casefold() for topic in domain_map["topics"]}), len(domain_map["topics"]))
         self.assertNotIn("app-ios", {topic["topic_id"] for topic in domain_map["topics"]})
         self.assertEqual(domain_map["topics"][0]["topic_id"], "sapphire-notification")
+        skills_debug = next(topic for topic in domain_map["topics"] if topic["topic_id"] == "skills-debug")
+        self.assertEqual(skills_debug["keywords"], ["apple-qa-explorer", "qa-runtime-state", "simulator debug", "vision-audit", "visual occlusion", "QA-001", "QA-005", "QA-008"])
 
     def test_legacy_domain_map_matches_canonical_domain_map(self):
         legacy_path = ROOT / "skills" / "m2-dispatcher" / "references" / "m2-domain-map.json"
@@ -419,7 +421,7 @@ class M2RouterTests(unittest.TestCase):
             self.assertEqual(result["registered_new_domains"], [plan["targets"][0]["topic_id"]])
             registered = self.router.load_domain_map(map_path)
             new_domain_map = json.loads(map_path.read_text(encoding="utf-8"))
-            self.assertEqual(len(registered["topics"]), 29)
+            self.assertEqual(len(registered["topics"]), 30)
             new_topic = next(topic for topic in registered["topics"] if topic["topic_id"] == plan["targets"][0]["topic_id"])
             self.assertTrue(len(new_topic["keywords"]) > 0)
             self.assertEqual(len(new_domain_map["groups"]), 5)
