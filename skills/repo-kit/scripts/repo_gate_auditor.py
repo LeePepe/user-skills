@@ -40,7 +40,9 @@ if str(_SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPT_DIR))
 from pr_facts import REFERENCE_DOC as PR_FACTS_REFERENCE, build_pr_facts_report
 from gate_scope import is_self_provider_verify as _is_self_provider_verify
+from gate_scope import local_git_config as _local_git_config
 from gate_scope import repo_scope as _repo_scope
+from worktree_facts import collect_worktree_facts
 DEFAULT_DEV_ROOT = Path.home() / "Development"
 REFERENCE_DOC = "skills/repo-kit/references/repo-bound-skills-and-gates.md"
 CACHE_DIR = Path(tempfile.gettempdir()) / "repo-kit-gate-audit-cache"
@@ -144,7 +146,7 @@ class _SelfDisclosingRepoKitParser(argparse.ArgumentParser):
     def error(self, message: str) -> None:
         sys.stderr.write(
             f"[repo-kit] CLI error: {message}\n"
-            "  Fix: run `python3 skills/repo-kit/scripts/repo_gate_auditor.py {scan,check,audit,bottlenecks,loop-check,pr-facts} [--repo <dir> | --dev-root <dir>] --json`\n"
+            "  Fix: run `python3 skills/repo-kit/scripts/repo_gate_auditor.py {scan,check,audit,bottlenecks,loop-check,worktree-facts,pr-facts} [--repo <dir> | --dev-root <dir>] --json`\n"
             f"  Reference: {REFERENCE_DOC} | skills/repo-kit/references/eval-cases.json\n"
         )
         raise SystemExit(2)
@@ -291,21 +293,7 @@ def _store_cached_report(repo_dir: Path, report: Mapping[str, Any], shared_ci_he
 
 
 def _git_config_hooks_path(repo_dir: Path) -> str:
-    try:
-        proc = subprocess.run(
-            ["git", "--no-optional-locks", "-C", str(repo_dir), "config", "--local", "--get", "core.hooksPath"],
-            capture_output=True,
-            text=True,
-            timeout=3,
-            check=False,
-        )
-        if proc.returncode == 0:
-            return proc.stdout.strip()
-    except (OSError, subprocess.SubprocessError):
-        pass
-    cfg = _read_text(repo_dir / ".git" / "config")
-    m = re.search(r"(?m)^\s*hooksPath\s*=\s*(\S+)", cfg)
-    return m.group(1).strip() if m else ""
+    return _local_git_config(repo_dir, "core.hooksPath")
 
 
 def _resolve_shared_ci_head(dev_root: Path | None) -> str:
@@ -1093,6 +1081,7 @@ def _add_common_args(parser: argparse.ArgumentParser) -> None:
         "--dev-root", "--root", "--dir",
         dest="dev_root", type=Path, default=None, help="Development root containing multiple repositories (default ~/Development).",
     )
+    parser.add_argument("--cwd", dest="cwd", type=Path, default=None, help="Working directory for worktree-facts (default current directory).")
     parser.add_argument("--repos", dest="repos", default=None, help="Comma-separated repository names under --dev-root to scan.")
     parser.add_argument("--flow-map", dest="flow_map", action="store_true", default=False, help="Include repo-kit -> skill-retro flow map.")
     parser.add_argument("--strict", action="store_true", default=False, help="Exit 1 when any RG-001..RG-006 finding is detected.")
@@ -1104,7 +1093,7 @@ def _add_common_args(parser: argparse.ArgumentParser) -> None:
 
 def main(argv: Sequence[str] | None = None) -> int:
     args_list = list(sys.argv[1:] if argv is None else argv)
-    valid_subcommands = {"scan", "check", "audit", "bottlenecks", "loop-check", "pr-facts", "pr-status"}
+    valid_subcommands = {"scan", "check", "audit", "bottlenecks", "loop-check", "worktree-facts", "worktrees", "pr-facts", "pr-status"}
 
     if not args_list or args_list[0] in {"-h", "--help"}:
         top = _SelfDisclosingRepoKitParser(
@@ -1115,7 +1104,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             "command",
             nargs="?",
             choices=sorted(valid_subcommands),
-            help="Subcommand: scan | check | audit | bottlenecks | loop-check | pr-facts (alias pr-status).",
+            help="Subcommand: scan | check | audit | bottlenecks | loop-check | worktree-facts (alias worktrees) | pr-facts (alias pr-status).",
         )
         _add_common_args(top)
         top.parse_args(args_list)
@@ -1132,8 +1121,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         rest = args_list[1:]
     else:
         sys.stderr.write(
-            f"[repo-kit] Unknown subcommand: {first!r} (choose from: scan, check, audit, bottlenecks, loop-check, pr-facts)\n"
-            "  Fix: run `python3 skills/repo-kit/scripts/repo_gate_auditor.py {scan,check,audit,bottlenecks,loop-check,pr-facts} [--repo <dir> | --dev-root <dir>] --json`\n"
+            f"[repo-kit] Unknown subcommand: {first!r} (choose from: scan, check, audit, bottlenecks, loop-check, worktree-facts, pr-facts)\n"
+            "  Fix: run `python3 skills/repo-kit/scripts/repo_gate_auditor.py {scan,check,audit,bottlenecks,loop-check,worktree-facts,pr-facts} [--repo <dir> | --dev-root <dir>] --json`\n"
             f"  Reference: {REFERENCE_DOC}\n"
         )
         raise SystemExit(2)
@@ -1171,6 +1160,17 @@ def main(argv: Sequence[str] | None = None) -> int:
         "full": ns.full,
         "no_cache": ns.no_cache,
     }
+    if subcmd in {"worktree-facts", "worktrees"}:
+        try:
+            report = collect_worktree_facts(ns.repo or ns.cwd or Path.cwd(), summary=ns.compact and not ns.full)
+        except ValueError as exc:
+            sys.stderr.write(f"[repo-kit] worktree-facts error: {exc}\n  Reference: {REFERENCE_DOC}\n")
+            return 2
+        print(json.dumps(report, ensure_ascii=False, indent=2))
+        if ns.strict and report["prunable_count"]:
+            sys.stderr.write(f"[repo-kit] {report['prunable_count']} prunable worktree(s) detected.\n  Reference: {REFERENCE_DOC}\n")
+            return 1
+        return 0
     if subcmd == "bottlenecks":
         report = build_bottlenecks_report(**common_kw, flow_map=ns.flow_map)
     elif subcmd == "loop-check":

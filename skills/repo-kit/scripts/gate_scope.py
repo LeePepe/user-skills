@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections import Counter
+from functools import lru_cache
 from pathlib import Path
 import re
 import subprocess
@@ -21,7 +22,59 @@ def _read_text(path: Path) -> str:
         return ""
 
 
+def _git_config_path(repo_dir: Path) -> Path | None:
+    git_entry = repo_dir / ".git"
+    if git_entry.is_dir():
+        return git_entry / "config"
+    if not git_entry.is_file():
+        return None
+    pointer = _read_text(git_entry).strip()
+    if not pointer.lower().startswith("gitdir:"):
+        return None
+    git_dir = Path(pointer.split(":", 1)[1].strip())
+    if not git_dir.is_absolute():
+        git_dir = (repo_dir / git_dir).resolve()
+    commondir = _read_text(git_dir / "commondir").strip()
+    if commondir:
+        common = Path(commondir)
+        if not common.is_absolute():
+            common = (git_dir / common).resolve()
+        return common / "config"
+    return git_dir / "config"
+
+
+def _parse_git_config(repo_dir: Path) -> dict[str, str]:
+    config_path = _git_config_path(repo_dir)
+    if config_path is None:
+        return {}
+    values: dict[str, str] = {}
+    section = ""
+    try:
+        lines = config_path.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return values
+    for line in lines:
+        stripped = line.strip()
+        if not stripped or stripped.startswith(("#", ";")):
+            continue
+        section_match = re.fullmatch(r'\[([^]]+)\]', stripped)
+        if section_match:
+            section = section_match.group(1).strip()
+            quoted = re.fullmatch(r'(\w+)\s+"([^"]+)"', section)
+            if quoted:
+                section = f"{quoted.group(1)}.{quoted.group(2)}"
+            continue
+        if "=" not in stripped or not section:
+            continue
+        key, value = (part.strip() for part in stripped.split("=", 1))
+        values[f"{section}.{key}"] = value
+    return values
+
+
 def _git_config(repo_dir: Path, key: str) -> str:
+    local = _parse_git_config(repo_dir).get(key, "")
+    if local or _git_config_path(repo_dir) is not None:
+        return local
     try:
         proc = subprocess.run(
             ["git", "--no-optional-locks", "-C", str(repo_dir), "config", "--get", key],
@@ -37,17 +90,13 @@ def _git_config(repo_dir: Path, key: str) -> str:
     return ""
 
 
+def local_git_config(repo_dir: Path, key: str) -> str:
+    """Return a local config value without spawning git."""
+    return _parse_git_config(repo_dir).get(key, "")
+
+
 def _git_remote_url(repo_dir: Path, remote: str = "origin") -> str:
-    configured = _git_config(repo_dir, f"remote.{remote}.url")
-    if configured:
-        return configured
-    cfg = _read_text(repo_dir / ".git" / "config")
-    section = re.escape(remote)
-    match = re.search(
-        rf'(?ms)^\[remote "{section}"\]\s*\n(?:\s*[^\n]*\n)*?\s*url\s*=\s*(\S+)',
-        cfg,
-    )
-    return match.group(1).strip() if match else ""
+    return _git_config(repo_dir, f"remote.{remote}.url")
 
 
 def _github_remote_slug(remote_url: str) -> str:
@@ -65,23 +114,27 @@ def _github_owner_repo(remote_url: str) -> tuple[str, str]:
     return owner, repo
 
 
-def _git_identity_values(repo_dir: Path) -> tuple[str, ...]:
-    values = tuple(
-        value
-        for key in ("user.name", "user.email")
-        if (value := _git_config(repo_dir, key))
-    )
-    if values:
-        return values
-    cfg = _read_text(repo_dir / ".git" / "config")
-    match = re.search(r"(?ms)^\[user\]\s*\n(.*?)(?=^\[|\Z)", cfg)
-    if not match:
+@lru_cache(maxsize=1)
+def _global_git_identity_values() -> tuple[str, ...]:
+    try:
+        proc = subprocess.run(
+            ["git", "--no-optional-locks", "config", "--global", "--get-regexp", r"^user\.(name|email)$"],
+            capture_output=True,
+            text=True,
+            timeout=3,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
         return ()
-    return tuple(
-        value.strip()
-        for value in re.findall(r"(?m)^\s*(?:name|email)\s*=\s*(.+)$", match.group(1))
-        if value.strip()
-    )
+    if proc.returncode != 0:
+        return ()
+    return tuple(line.split(None, 1)[1].strip() for line in proc.stdout.splitlines() if " " in line)
+
+
+def _git_identity_values(repo_dir: Path) -> tuple[str, ...]:
+    local = _parse_git_config(repo_dir)
+    values = tuple(local[key] for key in ("user.name", "user.email") if local.get(key))
+    return values or _global_git_identity_values()
 
 
 def _identity_owners(identity_values: Sequence[str]) -> set[str]:
@@ -96,21 +149,43 @@ def _identity_owners(identity_values: Sequence[str]) -> set[str]:
     return owners
 
 
+def _dev_root_fingerprint(dev_root: Path) -> tuple[tuple[str, int, int], ...]:
+    try:
+        children = sorted(dev_root.iterdir(), key=lambda path: path.name)
+    except OSError:
+        return ()
+    result: list[tuple[str, int, int]] = []
+    for child in children:
+        config_path = _git_config_path(child)
+        if config_path is None:
+            continue
+        try:
+            stat = config_path.stat()
+        except OSError:
+            continue
+        result.append((str(child.resolve()), stat.st_mtime_ns, stat.st_size))
+    return tuple(result)
+
+
+@lru_cache(maxsize=32)
+def _remote_owner_counts(dev_root_key: str, fingerprint: tuple[tuple[str, int, int], ...]) -> tuple[tuple[str, int], ...]:
+    counts: Counter[str] = Counter()
+    for child_name, _, _ in fingerprint:
+        owner, _ = _github_owner_repo(_git_remote_url(Path(child_name)))
+        if owner:
+            counts[owner.lower()] += 1
+    return tuple(sorted(counts.items()))
+
+
 def _dominant_remote_owner(dev_root: Path | None, *, exclude: Path) -> str:
     if dev_root is None or not dev_root.is_dir():
         return ""
-    owners: list[str] = []
-    try:
-        children = tuple(dev_root.iterdir())
-    except OSError:
-        return ""
-    for child in children:
-        if child.resolve() == exclude.resolve() or not (child / ".git").exists():
-            continue
-        owner, _ = _github_owner_repo(_git_remote_url(child))
-        if owner:
-            owners.append(owner.lower())
-    counts = Counter(owners)
+    counts = Counter(dict(_remote_owner_counts(str(dev_root.resolve()), _dev_root_fingerprint(dev_root))))
+    excluded_owner, _ = _github_owner_repo(_git_remote_url(exclude))
+    if excluded_owner:
+        counts[excluded_owner.lower()] -= 1
+        if counts[excluded_owner.lower()] <= 0:
+            del counts[excluded_owner.lower()]
     if not counts:
         return ""
     owner, count = counts.most_common(1)[0]

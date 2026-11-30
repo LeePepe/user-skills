@@ -1,7 +1,7 @@
 {
   "schema": "skill-eval-cases/v1",
   "version": 1,
-  "updated": "2026-11-29",
+  "updated": "2026-12-01",
   "active_cases": [
     {
       "id": "EV-RK-001",
@@ -235,6 +235,29 @@
       "verify_lines": ["Invalid pr-facts arguments return exit 2 with a short reference pointer."],
       "assertions": [{"severity": "hard", "fatal": true, "passed": true, "check": "Invalid pr-facts number returns bounded exit 2 guidance"}],
       "registered_at": "2026-11-27"
+    },
+    {
+      "id": "EV-RK-011",
+      "title": "Positive command: worktree-facts emits deterministic worktree facts",
+      "tags": ["cli", "positive", "worktree-facts", "facts-only"],
+      "cmd": "python3 skills/repo-kit/scripts/repo_gate_auditor.py worktree-facts --repo . --json",
+      "expect_exit": 0,
+      "expect_json_subset": {"ok": true, "schema": "repo-kit-worktree-facts/v1", "gate_tier": "soft_advisory_exit_0", "skill": "repo-kit"},
+      "verify_lines": ["worktree-facts returns the repo-kit worktree facts schema without hard-locking advisory states."],
+      "assertions": [{"severity": "hard", "fatal": true, "passed": true, "check": "worktree-facts --repo . returns the facts schema"}],
+      "registered_at": "2026-12-01"
+    },
+    {
+      "id": "EV-RK-012",
+      "title": "Counter-case: invalid worktree-facts repository exits 2 with bounded guidance",
+      "tags": ["cli", "negative", "counter-case", "worktree-facts", "self-disclosing"],
+      "negative_cmd": "python3 skills/repo-kit/scripts/repo_gate_auditor.py worktree-facts --repo /nonexistent-repo-kit-path",
+      "expect_fail_exit": 2,
+      "negative_stderr_contains": ["skills/repo-kit/references/repo-bound-skills-and-gates.md"],
+      "negative_stderr_max_lines": 3,
+      "verify_lines": ["Invalid worktree-facts repositories fail closed with a short reference pointer."],
+      "assertions": [{"severity": "hard", "fatal": true, "passed": true, "check": "Invalid worktree-facts repository returns bounded exit 2 guidance"}],
+      "registered_at": "2026-12-01"
     }
   ],
   "trigger_evals": [
