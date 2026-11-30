@@ -272,16 +272,18 @@ def _pixel_occlusion(image: Path) -> list[str]:
         base = x * channels
         return row[base], row[base + 1], row[base + 2]
 
+    def diff(c1: tuple[int, int, int], c2: tuple[int, int, int]) -> bool:
+        return max(abs(c1[0] - c2[0]), abs(c1[1] - c2[1]), abs(c1[2] - c2[2])) >= 18
+
     def changed(first: bytes, second: bytes) -> float:
         step = max(1, width // 160)
         points = range(0, width, step)
-        return sum(rgb(first, x) != rgb(second, x) for x in points) / max(1, len(range(0, width, step)))
+        return sum(diff(rgb(first, x), rgb(second, x)) for x in points) / max(1, len(points))
 
-    def row_variance(row: bytes) -> float:
-        step = max(1, width // 160)
+    def horiz_transitions(row: bytes) -> int:
+        step = max(1, width // 240)
         points = list(range(0, width, step))
-        colors = [rgb(row, x) for x in points]
-        return sum(color != colors[0] for color in colors[1:]) / max(1, len(colors) - 1)
+        return sum(diff(rgb(row, points[i]), rgb(row, points[i + 1])) for i in range(len(points) - 1))
 
     errors: list[str] = []
     start = int(height * 0.70)
@@ -289,16 +291,13 @@ def _pixel_occlusion(image: Path) -> list[str]:
         transition = changed(rows[y - 1], rows[y])
         stable = max(changed(rows[index], rows[index + 1]) for index in range(y, min(height - 1, y + 10)))
         immediate_activity = changed(rows[max(0, y - 2)], rows[y - 1])
-        sliced_content = row_variance(rows[y - 1]) > 0.02 or (
-            row_variance(rows[max(0, y - 2)]) > 0.02 and immediate_activity > 0.25 and row_variance(rows[y - 1]) > 0.005
-        )
-        if transition > 0.55 and stable < 0.12 and immediate_activity > 0.05 and sliced_content:
+        if transition > 0.55 and stable < 0.02 and immediate_activity > 0.25 and horiz_transitions(rows[y - 1]) >= 18:
             errors.append("VISUAL_BOTTOM_DOCK_OCCLUSION")
             break
     top_transition = changed(rows[0], rows[1])
     top_activity = max(changed(rows[index], rows[index + 1]) for index in range(1, min(12, height - 1)))
-    # A sliced glyph usually changes only part of the first row; full-row gradients are normal content.
-    if 0.05 < top_transition < 0.45 and top_activity > 0.25:
+    # A sliced glyph has high horizontal frequency on row 0; flat card borders or gradients do not.
+    if 0.05 < top_transition < 0.45 and top_activity > 0.25 and horiz_transitions(rows[0]) >= 8:
         errors.append("VISUAL_TOP_EDGE_OR_CONTENT_CLIPPING")
     return errors
 
