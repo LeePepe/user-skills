@@ -1181,7 +1181,7 @@ def generate(target: date, *, dev_root: Path, handoff_root: Path, client: Any = 
                     write_state=not dry_run,
                 )
                 resolved_groomed_top3 = list(groom_res.get("top3_push_candidates") or [])
-    buddies_section, buddies_daily = collect_and_render_buddies_secretary(target, linear, commits, events, prs, ledger_active, dev_root=dev_root, aidash_jobs_root=aidash_jobs_root, digest_buffer_path=digest_buffer_path, patrol_digest=patrol_digest)
+    issue_urls = _reference_urls([*linear, *commits, *events, *(prs or []), *(ledger_active or [])]); buddies_section, buddies_daily = collect_and_render_buddies_secretary(target, linear, commits, events, prs, ledger_active, dev_root=dev_root, aidash_jobs_root=aidash_jobs_root, digest_buffer_path=digest_buffer_path, patrol_digest=patrol_digest, issue_urls=issue_urls)
     plan_a_markdown, todos = render_brief(target, linear, commits, events, w1 + w2 + w3 + w4, prs, ledger_active, jev_runner=jev_runner, groomed_top3=resolved_groomed_top3, buddies_section=buddies_section)
     rollup_counts = {"linear": sum(_issue_is_completed(i, yesterday) for i in linear), "commits": len(commits), "prs": len(prs), "events": len(events)}
     use_dual_zone = bool(dual_zone or (publish_multica and not propose_linear))
@@ -1228,7 +1228,9 @@ def generate(target: date, *, dev_root: Path, handoff_root: Path, client: Any = 
             ok = False
             warning = "Multica publication failed; brief was not published to Multica"
             warnings.append(warning)
-    secretary_markdown = str(buddies_daily.get("secretary_markdown") or build_secretary_markdown(_brief_title(target), todos, buddies_section, linear_issue=issue))
+    if isinstance(issue, dict): issue_urls.update(_reference_urls([issue]))
+    brief_issue = issue or next((i for i in linear if f"daily-brief-{target.isoformat()}" in str(i.get("description") or "") or i.get("title") == _brief_title(target)), None)
+    secretary_markdown = build_secretary_markdown(_brief_title(target), todos, buddies_section, linear_issue=brief_issue, issue_urls=issue_urls)
     buddies_daily["secretary_markdown"] = secretary_markdown
     buddy_result = None
     if publish_buddy:

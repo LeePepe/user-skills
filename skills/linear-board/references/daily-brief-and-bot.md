@@ -13,7 +13,9 @@ The first line is `<!-- GTT-LINEAR-DEDUP:daily-brief-YYYY-MM-DD -->`. The first 
 3. `📌 今日计划（Planned & Learn）`
 4. `💡 昨日完结顺推（Recommended Next-Hop）`
 
-Each Todo is one line, has a visible summary of at most 25 characters, one direct action link or command, and clickable TIA/PR references. Recommendations are capped at three and never dispatch automatically.
+Each Todo is one line, has a visible summary of at most 25 characters, one direct action link or command, and clickable TIA/PR references. Recommendations are capped at three and never dispatch automatically. The native secretary markdown puts a clickable `> 📋 **Linear 日报原单**：[TIA-xxx](...)` directly below its title; every Todo `TIA-xxx` reference is linked, and URL-only handoff items expose `· [打开](...)` (including `file:///...`) with blank lines between buckets.
+
+Learning cards only use `https://leepepe.github.io/learn/<slug>` when `blog_published: true` and any existing local `learn/<slug>/index.html` is verified. Otherwise they link the source or `[Daily Learn YYYY-MM-DD]` issue and remain `待发博客`; no unverified 404 URL is fabricated. Tests that pass a custom `jobs_root` do not touch the live Cindy database unless `cindy_root` is explicitly supplied.
 
 After `---`, the completed heading is `## 📊 昨日完成 (MM-DD · N 项 · workflow-hub 四大方向)`. Always render these layers in order, with accurate counts:
 
@@ -23,6 +25,8 @@ After `---`, the completed heading is `## 📊 昨日完成 (MM-DD · N 项 · w
 4. Knowledge & Narrative
 
 Each layer contains a populated three-column table (`项目 | 单据 / PR | 一句话结果`) or `_无_`. Results are at most 20 visible characters. Every displayed `TIA-123` and `#123` is a real Markdown link with a valid destination; code spans and fenced code are literal text, not links. The validator rejects malformed numbering, links, counts, headings, budgets, or layer order.
+
+The native secretary Markdown repeats a prominent `Linear 日报原单` link immediately below its title and makes every `TIA-123` Todo reference clickable; direct Todo URLs render as `[打开](...)`. Learning cards may use a `leepepe.github.io/learn/<slug>` URL only when `blog_published: true` and a matching `learn/<slug>/index.html` is verified when the site checkout is available. Otherwise the card links to its source or Daily Learn issue and is labeled `待发博客`. Tests passing a custom `jobs_root` must also pass `cindy_root` explicitly; a custom jobs root with `cindy_root=None` never opens the host CindyGlobal database.
 
 ## Jev truth table
 
