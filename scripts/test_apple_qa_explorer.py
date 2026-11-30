@@ -1,61 +1,374 @@
+import contextlib
+import copy
+import io
 import json
+import os
 import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "skills/apple-qa-explorer/scripts/apple_qa_explorer.py"
 sys.path.insert(0, str(SCRIPT.parent))
+import apple_qa_explorer as cli
 from qa_explorer_core import (audit_behavior_state_machine, audit_interaction_closed_loop,
                               audit_perf_metrics, audit_runtime_state)
+from qa_explorer_core import driver_and_bridge as driver
+
+
+class FakeClock:
+    def __init__(self):
+        self.now = 0.0
+
+    def counter(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.now += seconds
 
 
 class AppleQAExplorerTests(unittest.TestCase):
-    def test_clean_counter_case_has_no_findings(self):
-        state = {
-            "overall": {"todayGrandTotalTokens": 150, "periodGrandTotalTokens": 500, "cliEntries": [{"id": "cli", "inputTokens": 100, "outputTokens": 50, "cachedTokens": 0, "totalTokens": 150, "isAvailable": True}]},
-            "goalWorkbench": {"pulseGoalsCount": 2, "totalGoalsInArray": 2, "focusAnomalyCount": 1, "steadyDeliveredCount": 1, "filterCounts": {"all": 2, "activeAndBlocked": 1, "needsOptimization": 0, "delivered": 1}},
-            "statusBar": {"stateKind": "populated", "buttonTitle": "150", "toolTip": "Live", "statusBarTodayTotalTokens": 150, "statusBarPeriodTotalTokens": 500, "summaryMenuTitles": ["cli: 150"]},
-        }
-        self.assertEqual(audit_runtime_state(state), [])
-        self.assertEqual(audit_perf_metrics(state), [])
-        self.assertEqual(audit_behavior_state_machine(state), [])
-        self.assertEqual(audit_interaction_closed_loop(state), [])
+    def run_cli(self, *args):
+        proc = subprocess.run([sys.executable, str(SCRIPT), *args], cwd=ROOT, text=True, capture_output=True)
+        self.assertTrue(proc.stdout, proc.stderr)
+        return proc.returncode, json.loads(proc.stdout)
 
-    def test_qa006_perf_positive_and_counter(self):
-        bad = {"perfMetrics": {"hitchCount": 1, "droppedFramePct": 6, "p95FrameTimeMs": 18, "viewBodyEvaluationsPerAction": 41, "redundantStateMutations": 1, "actionLatencies": [{"latencyMs": 251}]}}
-        findings = audit_perf_metrics(bad)
-        self.assertTrue(findings)
-        self.assertTrue(all(item["rule_id"] == "QA-006" and item["kind"] == "[PERF_BUG]" for item in findings))
-        self.assertEqual(audit_perf_metrics({"perfMetrics": {"hitchCount": 0, "droppedFramePct": 1, "p95FrameTimeMs": 8}}), [])
+    def capture_cli(self, *args):
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            code = cli.main(list(args))
+        return code, json.loads(output.getvalue())
 
-    def test_qa007_behavior_positive_and_counter(self):
-        bad = {"loadingState": {"isLoading": True, "loadingElapsedMs": 6000, "dataLoaded": True}, "selectionState": {"visibleItemCount": 3, "isEmptyStateVisible": True, "isContentVisible": True}}
-        findings = audit_behavior_state_machine(bad)
-        self.assertGreaterEqual(len(findings), 2)
-        self.assertTrue(all(item["rule_id"] == "QA-007" for item in findings))
-        self.assertEqual(audit_behavior_state_machine({"loadingState": {"isLoading": False}, "selectionState": {"visibleItemCount": 1, "isContentVisible": True}}), [])
+    def assert_rule(self, auditor, state, rule, count=1, surface=None):
+        findings = auditor(state)
+        self.assertEqual(len(findings), count, findings)
+        self.assertEqual({item["rule_id"] for item in findings}, {rule})
+        if surface:
+            self.assertEqual({item["surface"] for item in findings}, {surface})
+        return findings
 
-    def test_qa008_interaction_positive_and_counter(self):
-        bad = {"interactionLog": [
-            {"action": "open_statusbar", "after": {"isPanelOpen": True}},
-            {"action": "close_statusbar", "after": {"isPanelOpen": True}},
-            {"action": "scroll", "contentHeight": 1000, "viewportHeight": 400, "scrollDelta": 0},
-        ], "focusState": {"focusExpected": True, "focusedElement": None}, "axSnapshot": {"role": "AXButton", "frame": {"width": 20, "height": 20}}}
-        findings = audit_interaction_closed_loop(bad)
-        self.assertGreaterEqual(len(findings), 3)
-        self.assertTrue(all(item["rule_id"] == "QA-008" for item in findings))
-        self.assertEqual(audit_interaction_closed_loop({"interactionLog": [{"action": "scroll", "contentHeight": 100, "viewportHeight": 400, "scrollDelta": 0}], "focusState": {"focusExpected": False}}), [])
+    def test_legacy_rules_isolated_positive_and_counter_cases(self):
+        cases = [
+            ("QA-001", {"overall": {"todayGrandTotalTokens": 10}, "statusBar": {"stateKind": "empty", "todayTotalTokens": 9}}, {"overall": {"todayGrandTotalTokens": 10}, "statusBar": {"stateKind": "empty", "todayTotalTokens": 10}}),
+            ("QA-001", {"overall": {"cliEntries": [{"inputTokens": 100, "outputTokens": 50, "cachedTokens": 10, "totalTokens": 110}]}}, {"overall": {"cliEntries": [{"inputTokens": 100, "outputTokens": 50, "cachedTokens": 10, "totalTokens": 160}]}}),
+            ("QA-001", {"overall": {"cpuUsagePct": 10}, "statusBar": {"stateKind": "empty", "cpuUsagePct": 25.01}}, {"overall": {"cpuUsagePct": 10}, "statusBar": {"stateKind": "empty", "cpuUsagePct": 25}}),
+            ("QA-002", {"statusBar": {"stateKind": "populated", "buttonTitle": ""}}, {"statusBar": {"stateKind": "populated", "buttonTitle": "Live"}}),
+            ("QA-002", {"statusBar": {"isPanelOpen": True, "panelFrame": {"width": 10, "height": 20}}}, {"statusBar": {"isPanelOpen": True, "panelFrame": {"width": 10.01, "height": 20}}}),
+            ("QA-003", {"goalWorkbench": {"pulseGoalsCount": 1, "totalGoalsInArray": 2}}, {"goalWorkbench": {"pulseGoalsCount": 2, "totalGoalsInArray": 2}}),
+            ("QA-003", {"goalWorkbench": {"focusAnomalyGoals": [{"id": "A", "status": "completed"}]}}, {"goalWorkbench": {"focusAnomalyGoals": [{"id": "A", "status": "completed", "hasUnresolvedAnomaly": True}]}}),
+            ("QA-004", {"overall": {"title": "NaN"}}, {"overall": {"title": "25%"}}),
+            ("QA-004", {"interactionLog": [{"action": "expand_goal", "changed": False}]}, {"interactionLog": [{"action": "expand_goal", "changed": False, "allowNoOp": True}]}),
+        ]
+        for rule, bad, good in cases:
+            with self.subTest(rule=rule, state=bad):
+                self.assert_rule(audit_runtime_state, bad, rule)
+                self.assertEqual(audit_runtime_state(good), [])
 
-    def test_cli_reports_all_new_dimensions(self):
-        state = {"perfMetrics": {"hitchCount": 1}, "loadingState": {"isLoading": True, "loadingElapsedMs": 6001}}
-        proc = subprocess.run([sys.executable, str(SCRIPT), "inspect-app", "--app", "Test", "--spec-json", json.dumps(state), "--dimension", "perf", "--strict"], cwd=ROOT, text=True, capture_output=True)
-        payload = json.loads(proc.stdout)
-        self.assertEqual(proc.returncode, 2)
-        self.assertEqual(payload["perf_bug_count"], 1)
-        self.assertEqual(payload["behavior_bug_count"], 0)
-        self.assertEqual(payload["total_findings"], 1)
+    def test_qa005_synthetic_and_clean_png_bridge(self):
+        code, bad = self.run_cli("inspect-app", "--spec-json", "{}", "--with-designer", "--synthetic-dead-space-png", "--strict")
+        self.assertEqual(code, 2)
+        self.assertEqual(bad["counts_by_rule"], {"QA-005": 1})
+        with tempfile.TemporaryDirectory() as tmp:
+            png = Path(tmp) / "clean.png"
+            png.write_bytes(driver._synthetic_dead_space_png(header_rows=500))
+            code, good = self.run_cli("inspect-app", "--spec-json", "{}", "--with-designer", "--screenshot", str(png), "--strict")
+        self.assertEqual(code, 0)
+        self.assertTrue(good["designer_bridge"]["invoked"])
+        self.assertEqual(good["findings"], [])
+
+    def test_qa006_isolated_thresholds_and_exact_boundaries(self):
+        gates = [("hitchCount", 0, 1), ("hitchRateMsPerSec", 5, 5.01), ("droppedFramePct", 5, 5.01),
+                 ("p95FrameTimeMs", 16.67, 16.68), ("mainThreadBlockedMs", 100, 100.01),
+                 ("viewBodyEvaluationsPerAction", 40, 41), ("redundantStateMutations", 0, 1)]
+        for source in ("perfMetrics", "scrollTrace"):
+            for key, limit, bad in gates:
+                with self.subTest(source=source, gate=key):
+                    findings = self.assert_rule(audit_perf_metrics, {source: {key: bad}}, "QA-006", surface=source)
+                    self.assertEqual(findings[0]["evidence"][key], bad)
+                    self.assertEqual(audit_perf_metrics({source: {key: limit}}), [])
+        for source in ("interactionLog", "actionLatencies"):
+            for key, limit in (("latencyMs", 250), ("durationMs", 250), ("mainThreadBlockedMs", 100)):
+                for value, count in ((limit, 0), (limit + 0.01, 1)):
+                    state = {source: [{key: value}]} if source == "interactionLog" else {"perfMetrics": {source: [{key: value}]}}
+                    with self.subTest(source=source, key=key, value=value):
+                        findings = audit_perf_metrics(state)
+                        self.assertEqual(len(findings), count, findings)
+                        if count:
+                            self.assertEqual(findings[0]["rule_id"], "QA-006")
+
+    def test_qa006_per_source_and_per_sample_refresh_budgets(self):
+        for fps, limit in ((60, 16.67), (120, 8.33)):
+            for source in ("perfMetrics", "scrollTrace"):
+                with self.subTest(fps=fps, source=source):
+                    self.assertEqual(audit_perf_metrics({source: {"targetFps": fps, "p95FrameTimeMs": limit}}), [])
+                    self.assert_rule(audit_perf_metrics, {source: {"targetFps": fps, "p95FrameTimeMs": limit + 0.01}}, "QA-006", surface=source)
+        for trace in ({"targetFps": 120, "p95FrameTimeMs": 10}, [{"targetFps": 120, "p95FrameTimeMs": 10}, {"targetFps": 60, "p95FrameTimeMs": 12}]):
+            findings = self.assert_rule(audit_perf_metrics, {"perfMetrics": {"targetFps": 60}, "scrollTrace": trace}, "QA-006")
+            self.assertEqual(findings[0]["evidence"]["targetFps"], 120)
+            self.assertEqual(findings[0]["evidence"]["limit"], 8.33)
+        self.assertEqual(audit_perf_metrics({"perfMetrics": {"targetFps": 120}, "scrollTrace": {"targetFps": 60, "p95FrameTimeMs": 12}}), [])
+        self.assertEqual(audit_perf_metrics({"perfMetrics": {"targetFps": 120}, "scrollTrace": [{"targetFps": 60, "p95FrameTimeMs": 12}, {"p95FrameTimeMs": 8.33}]}), [])
+        self.assert_rule(audit_perf_metrics, {"perfMetrics": {"targetFps": 120}, "scrollTrace": [{"p95FrameTimeMs": 10}]}, "QA-006", surface="scrollTrace[0]")
+
+    def test_qa007_loading_surfaces_boundary_and_populated_data(self):
+        for surface in ("loadingState", "overall", "goalWorkbench", "statusBar"):
+            for flag in ({"isLoading": True}, {"stateKind": "loading"}):
+                with self.subTest(surface=surface, flag=flag):
+                    self.assert_rule(audit_behavior_state_machine, {surface: {**flag, "loadingElapsedMs": 5001}}, "QA-007", surface=surface)
+                    self.assertEqual(audit_behavior_state_machine({surface: {**flag, "loadingElapsedMs": 5000}}), [])
+                    for data in ({"dataLoaded": True}, {"totalGoalsInArray": 1}, {"cliEntries": [{"id": "CLI"}]}):
+                        self.assert_rule(audit_behavior_state_machine, {surface: {**flag, **data}}, "QA-007", surface=surface)
+            self.assert_rule(audit_behavior_state_machine, {surface: {"isLoading": True}, "dataLoaded": True}, "QA-007", surface=surface)
+
+    def test_qa007_coherent_visibility_scopes(self):
+        for surface in ("selectionState", "navigationState", "overall", "goalWorkbench", "statusBar", "state"):
+            cases = [({"visibleItemCount": 1, "isEmptyStateVisible": True}, {"visibleItemCount": 1, "isContentVisible": True}),
+                     ({"isEmptyStateVisible": True, "isContentVisible": True}, {"visibleItemCount": 0, "isEmptyStateVisible": True}),
+                     ({"visibleItemCount": 0, "isContentVisible": True, "isEmptyStateVisible": True}, {"visibleItemCount": 1, "isContentVisible": True}),
+                     ({"errorBannerVisible": True, "status": "healthy", "errorMessage": ""}, {"errorBannerVisible": True, "status": "healthy", "errorMessage": "Offline"}),
+                     ({"visibleItemCount": 0, "isLoading": False, "isEmptyStateVisible": False, "errorBannerVisible": False}, {"visibleItemCount": 0, "isEmptyStateVisible": True})]
+            for bad, good in cases:
+                with self.subTest(surface=surface, bad=bad):
+                    wrap = lambda value: value if surface == "state" else {surface: value}
+                    self.assert_rule(audit_behavior_state_machine, wrap(bad), "QA-007", surface=surface)
+                    self.assertEqual(audit_behavior_state_machine(wrap(good)), [])
+        self.assertEqual(audit_behavior_state_machine({"overall": {"visibleItemCount": 4, "isContentVisible": True}, "goalWorkbench": {"visibleItemCount": 0, "isEmptyStateVisible": True}}), [])
+        self.assert_rule(audit_behavior_state_machine, {"overall": {"visibleItemCount": 4}, "goalWorkbench": {"visibleItemCount": 2, "isEmptyStateVisible": True}}, "QA-007", surface="goalWorkbench")
+
+    def test_qa007_navigation_pop_clear_and_top_route(self):
+        for detail_key in ("detailPane", "renderedDetail"):
+            cases = [({"navigationState": {"selectedSection": "A"}}, {"activeSection": "B"}, {"activeSection": "A"}),
+                     ({"navigationState": {"navigationPath": []}}, {"detailSelectionID": "A"}, {}),
+                     ({"navigationState": {"navigationPath": []}}, {"navigationPath": ["A"]}, {"navigationPath": []}),
+                     ({"selectionState": {"selectedID": None}}, {"detailSelectionID": "A"}, {"detailSelectionID": None}),
+                     ({"selectionState": {"selectedId": None}}, {"detailSelectionID": "A"}, {}),
+                     ({"navigationState": {"navigationPath": ["A"]}}, {"detailSelectionID": "B"}, {"detailSelectionID": "A"}),
+                     ({"navigationState": {"navigationPath": [{"selectionID": "A"}]}}, {"detailSelectionID": "B"}, {"detailSelectionID": "A"})]
+            for context, bad, good in cases:
+                with self.subTest(context=context, detail_key=detail_key):
+                    expected = 2 if "navigationPath" in bad else 1
+                    self.assert_rule(audit_behavior_state_machine, {**context, detail_key: bad}, "QA-007", count=expected)
+                    self.assertEqual(audit_behavior_state_machine({**context, detail_key: good}), [])
+            self.assertEqual(audit_behavior_state_machine({"navigationState": {"navigationPath": [{"id": "A"}]}, "selectionState": {"selectedID": "B"}, detail_key: {"detailSelectionID": "B"}}), [])
+        self.assert_rule(audit_behavior_state_machine, {"navigationState": {"navigationPath": []}, "selectionState": {"selectedID": None}, "detailPane": {"detailSelectionID": "A"}}, "QA-007", count=2)
+
+    def test_qa008_statusbar_and_target_paired_goal_restoration(self):
+        for key in ("isPanelOpen", "isPopoverOpen"):
+            for after in (True, False):
+                log = [{"action": "open_statusbar", "before": {key: False}}, {"action": "close_statusbar", "after": {key: after}}]
+                self.assertEqual(len(audit_interaction_closed_loop({"interactionLog": log})), int(after))
+        for encoding in ("colon", "goal_id", "target", "params"):
+            def event(cmd, target, **state):
+                item = {"action": f"{cmd}:{target}" if encoding == "colon" else cmd, **state}
+                if encoding == "params":
+                    item["params"] = {"goal_id": target}
+                elif encoding != "colon":
+                    item[encoding] = target
+                return item
+            opening = event("expand_goal", "A", before={"expandedGoalIDs": ["B"]}, after={"expandedGoalIDs": ["A", "B"]})
+            unrelated = event("collapse_goal", "B", after={"isExpanded": False})
+            for final_ids, count in ((["B"], 0), (["A", "B"], 1)):
+                log = [opening, unrelated, event("collapse_goal", "A", after={"expandedGoalIDs": final_ids})]
+                with self.subTest(encoding=encoding, ids=final_ids):
+                    self.assertEqual(len(audit_interaction_closed_loop({"interactionLog": log})), count)
+            self.assert_rule(audit_interaction_closed_loop, {"interactionLog": [opening, event("collapse_goal", "A", after={"isExpanded": True})]}, "QA-008")
+        self.assertEqual(audit_interaction_closed_loop({"interactionLog": [{"action": "expand_goal:A", "before": {"expandedGoalIDs": ["A", "B"]}}, {"action": "collapse_goal:A", "after": {"expandedGoalIDs": ["A", "B"]}}]}), [])
+
+    def test_qa008_colon_and_separate_field_filter_roundtrips(self):
+        for encoding in ("action", "cmd", "filter"):
+            for final_count, count in ((5, 0), (3, 1)):
+                log = []
+                for target, visible in (("A", 5), ("a", 2), ("A", final_count)):
+                    entry = {encoding: f"SELECT_GOAL_FILTER:{target}"} if encoding != "filter" else {"action": "select_goal_filter", "filter": target}
+                    log.append({**entry, "after": {"visibleGoalsCount": visible}})
+                with self.subTest(encoding=encoding, count=count):
+                    findings = audit_interaction_closed_loop({"interactionLog": log})
+                    self.assertEqual(len(findings), count, findings)
+                    if count:
+                        self.assertEqual(findings[0]["evidence"]["filter"], "A")
+
+    def test_qa008_scroll_anchor_and_context_reset_exemptions(self):
+        for offset, count in ((120, 0), (120.01, 1), (-120.01, 1)):
+            item = {"action": "expand_goal:A", "before": {"scrollOffsetY": offset}, "after": {"scrollOffsetY": 0}}
+            self.assertEqual(len(audit_interaction_closed_loop({"interactionLog": [item]})), count)
+        for context in ("navigationPath", "activeRoute", "selectedSection", "activeTab", "selectedFilter", "filter"):
+            before = {"navigationPath": [], "scrollOffsetY": 200, context: "A"}
+            after = {"navigationPath": [], "scrollOffsetY": 0, context: "B"}
+            self.assertEqual(audit_interaction_closed_loop({"interactionLog": [{"action": "expand_goal:A", "before": before, "after": after}]}), [])
+        for action, key in (("select_goal_filter:B", "selectedFilter"), ("select_section:B", "selectedSection")):
+            item = {"action": action, "before": {key: "A", "scrollOffsetY": 200}, "after": {key: "B", "scrollOffsetY": 0}}
+            self.assertEqual(audit_interaction_closed_loop({"interactionLog": [item]}), [])
+            item["action"] = action.replace(":B", ":A")
+            item["after"][key] = "A"
+            self.assert_rule(audit_interaction_closed_loop, {"interactionLog": [item]}, "QA-008")
+
+    def test_qa008_dead_scroll_hit_target_and_focus_boundaries(self):
+        self.assert_rule(audit_interaction_closed_loop, {"interactionLog": [{"cmd": "scroll", "contentHeight": 401, "viewportHeight": 400, "scrollDelta": 0}]}, "QA-008")
+        for content, delta in ((400, 0), (401, 1)):
+            self.assertEqual(audit_interaction_closed_loop({"interactionLog": [{"action": "scroll", "contentHeight": content, "viewportHeight": 400, "scrollDelta": delta}]}), [])
+        for platform, minimum in (("macos", 24), ("ios", 44)):
+            for role in ("AXButton", "AXPopUpButton", "AXDisclosureTriangle", "AXTextField", "AXCheckBox"):
+                for side in ("width", "height"):
+                    frame = {"width": minimum, "height": minimum}
+                    state = {"platform": platform, "axSnapshot": {"children": [{"AXRole": role, "AXFrame": frame}]}}
+                    self.assertEqual(audit_interaction_closed_loop(state), [])
+                    frame[side] -= 0.01
+                    self.assert_rule(audit_interaction_closed_loop, state, "QA-008", surface="axSnapshot")
+        self.assert_rule(audit_interaction_closed_loop, {"focusState": {"focusExpected": True, "focusedElement": None}}, "QA-008", surface="focusState")
+        self.assertEqual(audit_interaction_closed_loop({"focusState": {"focusExpected": True, "focusedElement": "button"}}), [])
+        self.assertEqual(audit_interaction_closed_loop({"focusState": {"focusExpected": False, "focusedElement": None}}), [])
+
+    def test_cli_all_dimensions_and_legacy_alias(self):
+        state = {"overall": {"title": "NaN"}, "perfMetrics": {"hitchCount": 1}, "statusBar": {"stateKind": "loading", "loadingElapsedMs": 5001}, "focusState": {"focusExpected": True}}
+        for dimension, rule in (("all", None), ("func", "QA-004"), ("perf", "QA-006"), ("behavior", "QA-007"), ("interaction", "QA-008"), ("ui", "QA-005")):
+            with self.subTest(dimension=dimension):
+                code, payload = self.run_cli("audit-bugs", "--spec-json", json.dumps(state), "--dimension", dimension, "--with-designer", "--synthetic-dead-space-png", "--json", "--strict")
+                self.assertEqual(code, 2)
+                self.assertEqual(payload["total_findings"], 5 if dimension == "all" else 1)
+                if rule:
+                    self.assertEqual(payload["counts_by_rule"], {rule: 1})
+                for key in ("functional_bug_count", "ui_defect_count", "perf_bug_count", "behavior_bug_count", "interaction_bug_count"):
+                    self.assertIn(key, payload)
+        code, payload = self.run_cli("inspect-app", "--spec-json", json.dumps(state), "--dimension", "ui", "--strict")
+        self.assertEqual(code, 0)
+        self.assertEqual(payload["findings"], [])
+
+    def test_cli_list_rules_snapshot_nested_json_and_action_encoding(self):
+        code, rules = self.run_cli("list-rules", "--json")
+        self.assertEqual(code, 0)
+        self.assertEqual(rules["rule_count"], 8)
+        with tempfile.TemporaryDirectory() as tmp:
+            state_file = Path(tmp) / "state.json"
+            state_file.write_text('{"overall": {"title": "Live"}}')
+            out_file = Path(tmp) / "nested" / "snapshot.json"
+            code, output = self.run_cli("snapshot", "--offline", "--state-file", str(state_file), "--out", str(out_file), "--json")
+            self.assertEqual(code, 0)
+            self.assertEqual(json.loads(out_file.read_text()), output)
+            self.assertTrue(out_file.read_text().endswith("\n"))
+        for command, parameter in (("SELECT_GOAL_FILTER", "filter"), ("EXPAND_GOAL", "goal_id"), ("COLLAPSE_GOAL", "target")):
+            code, output = self.run_cli("act", "--action", f"{command}:CaseSensitiveID", "--dry-run", "--json")
+            self.assertEqual(code, 0)
+            self.assertEqual(output["cmd"], command.lower())
+            self.assertEqual(output["params"], {parameter: "CaseSensitiveID"})
+
+    def test_measure_perf_acknowledged_slow_fast_and_failed_dispatch(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "runtime.json"
+            for delay, ok, expected in ((0.01, True, 0), (0.251, True, 1), (0.3, False, 0)):
+                clock = FakeClock()
+                path.write_text('{"selectedID": "A", "timestamp": 1}')
+                def post(*_args):
+                    clock.sleep(delay)
+                    if ok:
+                        path.write_text('{"selectedID": "B", "timestamp": 2}')
+                    return {"ok": ok}
+                with patch.object(driver, "post_app_qa_command", side_effect=post), patch.object(driver.time, "perf_counter", side_effect=clock.counter), patch.object(driver.time, "sleep", side_effect=clock.sleep):
+                    result = driver.dispatch_timed_action("Test", "select_goal", state_file=path)
+                self.assertEqual(result["ok"], ok)
+                self.assertAlmostEqual(result["dispatchLatencyMs"], delay * 1000)
+                if ok:
+                    self.assertEqual(result["latencySource"], "state_ack")
+                    self.assertTrue(result["changed"])
+                    self.assertAlmostEqual(result["latencyMs"], delay * 1000)
+                else:
+                    self.assertNotIn("latencyMs", result)
+                    self.assertNotIn("changed", result)
+                audited, measured = driver.merge_measured_perf({}, [result])
+                self.assertEqual(len(measured), int(ok))
+                self.assertEqual(len(audit_perf_metrics(audited)), expected)
+                self.assertEqual(audit_runtime_state(audited), [])
+
+    def test_measure_perf_bounded_poll_creation_timestamp_and_no_ack(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "runtime.json"
+            for mode in ("missing", "unchanged", "delayed", "timestamp_only"):
+                clock = FakeClock()
+                if path.exists():
+                    path.unlink()
+                if mode != "missing":
+                    path.write_text('{"selectedID": "A", "timestamp": 1}')
+                stamp = path.stat().st_mtime_ns if path.exists() else None
+                def post(*_args):
+                    clock.sleep(0.26)
+                    if mode in {"missing", "timestamp_only"}:
+                        path.write_text('{"selectedID": "A", "timestamp": 2}')
+                        if stamp is not None:
+                            os.utime(path, ns=(stamp, stamp))
+                    return {"ok": True}
+                def sleep(seconds):
+                    clock.sleep(seconds)
+                    if mode == "delayed" and clock.now >= 0.36:
+                        path.write_text('{"selectedID": "B", "timestamp": 2}')
+                with patch.object(driver, "post_app_qa_command", side_effect=post), patch.object(driver.time, "perf_counter", side_effect=clock.counter), patch.object(driver.time, "sleep", side_effect=sleep):
+                    result = driver.dispatch_timed_action("Test", "select_goal", state_file=path)
+                self.assertLessEqual(clock.now - 0.26, 0.300001)
+                if mode == "unchanged":
+                    self.assertEqual(result["latencySource"], "notification_roundtrip")
+                    self.assertNotIn("changed", result)
+                    self.assertTrue(result["allowNoOp"])
+                    self.assertEqual(audit_perf_metrics({"interactionLog": [result]}), [])
+                else:
+                    self.assertEqual(result["latencySource"], "state_ack")
+                if mode == "missing":
+                    self.assertNotIn("changed", result)
+                    self.assertTrue(result["allowNoOp"])
+                if mode == "timestamp_only":
+                    self.assertFalse(result["changed"])
+                    self.assert_rule(audit_runtime_state, {"interactionLog": [result]}, "QA-004")
+                if mode == "delayed":
+                    self.assertTrue(result["changed"])
+                    self.assertGreaterEqual(result["latencyMs"], 360)
+
+    def test_measured_perf_preserves_state_and_existing_latency_formats(self):
+        sample = {"ok": True, "action": "select_goal", "latencyMs": 251, "latencySource": "state_ack"}
+        for original in ({"perfMetrics": None, "interactionLog": None},
+                         {"perfMetrics": {"actionLatencies": {"open_statusbar": 250}}},
+                         {"perfMetrics": {"actionLatencies": {"mainThreadBlockedMs": 100}}}):
+            before = copy.deepcopy(original)
+            audited, measured = driver.merge_measured_perf(original, [sample])
+            self.assertEqual(original, before)
+            self.assert_rule(audit_perf_metrics, audited, "QA-006")
+            self.assertNotIn("allowNoOp", sample)
+            self.assertTrue(measured[0]["allowNoOp"])
+            self.assertEqual(audit_runtime_state(audited), [])
+
+    def test_measure_perf_cli_replay_and_offline_dry_run_safety(self):
+        samples = [{"ok": True, "action": "select_section", "latencyMs": 251, "dispatchLatencyMs": 10, "latencySource": "state_ack"},
+                   {"ok": True, "action": "select_section", "latencyMs": 10, "dispatchLatencyMs": 10, "latencySource": "state_ack"},
+                   {"ok": False, "action": "select_goal_filter", "dispatchLatencyMs": 300}]
+        samples += [{"ok": True, "action": "snapshot", "latencyMs": 300, "dispatchLatencyMs": 300, "latencySource": "notification_roundtrip"}] * 5
+        with patch.object(cli, "dispatch_timed_action", side_effect=samples) as dispatch, patch.object(cli, "_load_state", return_value=({}, "mock-state", None, {})), patch.object(cli.time, "sleep"):
+            code, output = self.capture_cli("explore", "--measure-perf", "--json", "--strict")
+        self.assertEqual(dispatch.call_count, 8)
+        self.assertEqual(code, 2)
+        self.assertEqual(output["counts_by_rule"], {"QA-006": 1})
+        self.assertEqual(len(output["actions_dispatched"]), 8)
+        self.assertEqual(len(output["measured_action_latencies"]), 7)
+        self.assertEqual(output["measured_perf"]["actionLatencies"], output["measured_action_latencies"])
+        for sample in output["measured_action_latencies"]:
+            self.assertTrue(sample["ok"])
+            self.assertTrue(sample["allowNoOp"])
+            self.assertNotIn("changed", sample)
+        replay_code, replay = self.capture_cli("inspect-app", "--spec-json", json.dumps(output["audited_state"]), "--strict")
+        self.assertEqual(replay_code, code)
+        self.assertEqual(replay["findings"], output["findings"])
+        with patch.object(cli, "dispatch_timed_action") as dispatch, patch.object(cli, "post_app_qa_command") as post:
+            for args in (("explore", "--spec-json", "{}"), ("inspect-app", "--spec-json", "{}", "--trigger-actions")):
+                code, result = self.capture_cli(*args, "--measure-perf")
+                self.assertEqual(code, 0)
+                self.assertEqual(result["measured_action_latencies"], [])
+            with patch.object(cli, "_load_state", return_value=({}, "mock-state", None, {})):
+                self.capture_cli("explore", "--dry-run", "--measure-perf")
+            dispatch.assert_not_called()
+            post.assert_not_called()
+        with patch.object(cli, "dispatch_timed_action", return_value={"ok": False, "dispatchLatencyMs": 300}) as dispatch, patch.object(cli, "_load_state", return_value=({}, "mock-state", None, {})), patch.object(cli.time, "sleep"):
+            _, result = self.capture_cli("inspect-app", "--trigger-actions", "--measure-perf")
+        self.assertEqual(dispatch.call_count, 4)
+        self.assertEqual(result["measured_action_latencies"], [])
+        self.assertEqual(result["findings"], [])
 
 
 if __name__ == "__main__":

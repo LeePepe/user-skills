@@ -22,7 +22,7 @@
         "rules",
         "contract"
       ],
-      "cmd": "python3 skills/apple-qa-explorer/scripts/apple_qa_explorer.py list-rules",
+      "cmd": "python3 skills/apple-qa-explorer/scripts/apple_qa_explorer.py list-rules --json",
       "expect_exit": 0,
       "expect_json_subset": {
         "ok": true,
@@ -38,13 +38,22 @@
     },
     {
       "id": "EV-002",
-      "title": "Pass clean cross-surface runtime snapshot",
+      "title": "Clean legacy and exact perf/behavior/interaction boundaries",
       "tags": [
         "inspect-app",
         "clean-state",
         "counter-case"
       ],
-      "cmd": "python3 skills/apple-qa-explorer/scripts/apple_qa_explorer.py inspect-app --app AIDash --spec-json '{\"overall\":{\"selectedSection\":\"overview\",\"todayGrandTotalTokens\":15000,\"periodGrandTotalTokens\":95000,\"sidebarBadges\":{\"goalWorkStream\":2},\"cliEntries\":[{\"id\":\"claude\",\"displayName\":\"Claude Code\",\"inputTokens\":10000,\"outputTokens\":5000,\"cachedTokens\":0,\"totalTokens\":15000,\"isAvailable\":true}]},\"goalWorkbench\":{\"pulseGoalsCount\":5,\"totalGoalsInArray\":5,\"focusAnomalyCount\":2,\"steadyDeliveredCount\":3,\"selectedFilter\":\"activeAndBlocked\",\"visibleGoalsCount\":2,\"filterCounts\":{\"all\":5,\"activeAndBlocked\":2,\"needsOptimization\":1,\"delivered\":3}},\"statusBar\":{\"stateKind\":\"populated\",\"buttonTitle\":\"15.0K\",\"toolTip\":\"Live\",\"isPanelOpen\":true,\"panelFrame\":{\"x\":980,\"y\":32,\"width\":360,\"height\":460},\"screenVisibleFrame\":{\"x\":0,\"y\":0,\"width\":1512,\"height\":982},\"statusBarTodayTotalTokens\":15000,\"statusBarPeriodTotalTokens\":95000,\"summaryMenuTitles\":[\"Claude Code: 15,000 tokens\"]}}' --strict",
+      "cmd": [
+        "python3",
+        "skills/apple-qa-explorer/scripts/apple_qa_explorer.py",
+        "inspect-app",
+        "--app",
+        "AIDash",
+        "--spec-json",
+        "{\"overall\":{\"selectedSection\":\"overview\",\"todayGrandTotalTokens\":15000,\"periodGrandTotalTokens\":95000,\"sidebarBadges\":{\"goalWorkStream\":2},\"cliEntries\":[{\"id\":\"claude\",\"displayName\":\"Claude Code\",\"inputTokens\":10000,\"outputTokens\":5000,\"cachedTokens\":0,\"totalTokens\":15000,\"isAvailable\":true}],\"visibleItemCount\":4,\"isContentVisible\":true},\"goalWorkbench\":{\"pulseGoalsCount\":5,\"totalGoalsInArray\":5,\"focusAnomalyCount\":2,\"steadyDeliveredCount\":3,\"selectedFilter\":\"activeAndBlocked\",\"visibleGoalsCount\":2,\"filterCounts\":{\"all\":5,\"activeAndBlocked\":2,\"needsOptimization\":1,\"delivered\":3},\"visibleItemCount\":0,\"isEmptyStateVisible\":true},\"statusBar\":{\"stateKind\":\"populated\",\"buttonTitle\":\"15.0K\",\"toolTip\":\"Live\",\"isPanelOpen\":true,\"panelFrame\":{\"x\":980,\"y\":32,\"width\":360,\"height\":460},\"screenVisibleFrame\":{\"x\":0,\"y\":0,\"width\":1512,\"height\":982},\"statusBarTodayTotalTokens\":15000,\"statusBarPeriodTotalTokens\":95000,\"summaryMenuTitles\":[\"Claude Code: 15,000 tokens\"]},\"perfMetrics\":{\"targetFps\":60,\"hitchCount\":0,\"hitchRateMsPerSec\":5,\"droppedFramePct\":5,\"p95FrameTimeMs\":16.67,\"mainThreadBlockedMs\":100,\"viewBodyEvaluationsPerAction\":40,\"redundantStateMutations\":0,\"actionLatencies\":[{\"action\":\"select_goal\",\"latencyMs\":250,\"mainThreadBlockedMs\":100}]},\"scrollTrace\":[{\"targetFps\":120,\"p95FrameTimeMs\":8.33},{\"targetFps\":60,\"p95FrameTimeMs\":16.67}],\"loadingState\":{\"isLoading\":false,\"dataLoaded\":true},\"navigationState\":{\"selectedSection\":\"overview\",\"navigationPath\":[\"A\"]},\"selectionState\":{\"selectedID\":\"A\"},\"detailPane\":{\"activeSection\":\"overview\",\"detailSelectionID\":\"A\"},\"interactionLog\":[{\"action\":\"open_statusbar\",\"before\":{\"isPanelOpen\":false},\"after\":{\"isPanelOpen\":true}},{\"action\":\"close_statusbar\",\"after\":{\"isPanelOpen\":false}},{\"action\":\"expand_goal:A\",\"before\":{\"expandedGoalIDs\":[\"B\"]},\"after\":{\"expandedGoalIDs\":[\"A\",\"B\"]}},{\"action\":\"collapse_goal:A\",\"after\":{\"expandedGoalIDs\":[\"B\"]}},{\"action\":\"select_goal_filter:A\",\"after\":{\"visibleGoalsCount\":5}},{\"action\":\"select_goal_filter:a\",\"after\":{\"visibleGoalsCount\":2}},{\"action\":\"select_goal_filter:A\",\"after\":{\"visibleGoalsCount\":5}},{\"action\":\"expand_goal:A\",\"before\":{\"scrollOffsetY\":120},\"after\":{\"scrollOffsetY\":0}},{\"action\":\"select_section:B\",\"before\":{\"navigationPath\":[],\"selectedSection\":\"A\",\"scrollOffsetY\":200},\"after\":{\"navigationPath\":[],\"selectedSection\":\"B\",\"scrollOffsetY\":0}},{\"action\":\"scroll\",\"contentHeight\":401,\"viewportHeight\":400,\"scrollDelta\":1}],\"axSnapshot\":{\"role\":\"AXButton\",\"frame\":{\"width\":24,\"height\":24}},\"focusState\":{\"focusExpected\":true,\"focusedElement\":\"button\"}}",
+        "--strict"
+      ],
       "expect_exit": 0,
       "expect_json_subset": {
         "ok": true,
@@ -155,6 +164,113 @@
         "QA-008",
         "INTERACTION_CLOSED_LOOP_FAILURE"
       ]
+    },
+    {
+      "id": "EV-009",
+      "title": "Isolated legacy QA-001..QA-005 positive and clean PNG counter-cases",
+      "tags": [
+        "regression",
+        "positive",
+        "counter-case"
+      ],
+      "cmd": [
+        "python3",
+        "-m",
+        "unittest",
+        "scripts.test_apple_qa_explorer.AppleQAExplorerTests.test_legacy_rules_isolated_positive_and_counter_cases",
+        "scripts.test_apple_qa_explorer.AppleQAExplorerTests.test_qa005_synthetic_and_clean_png_bridge"
+      ],
+      "expect_exit": 0
+    },
+    {
+      "id": "EV-010",
+      "title": "Per-source and per-sample perf thresholds with exact boundaries",
+      "tags": [
+        "regression",
+        "positive",
+        "counter-case"
+      ],
+      "cmd": [
+        "python3",
+        "-m",
+        "unittest",
+        "scripts.test_apple_qa_explorer.AppleQAExplorerTests.test_qa006_isolated_thresholds_and_exact_boundaries",
+        "scripts.test_apple_qa_explorer.AppleQAExplorerTests.test_qa006_per_source_and_per_sample_refresh_budgets"
+      ],
+      "expect_exit": 0
+    },
+    {
+      "id": "EV-011",
+      "title": "Coherent loading/visibility and stale navigation positive/counter-cases",
+      "tags": [
+        "regression",
+        "positive",
+        "counter-case"
+      ],
+      "cmd": [
+        "python3",
+        "-m",
+        "unittest",
+        "scripts.test_apple_qa_explorer.AppleQAExplorerTests.test_qa007_loading_surfaces_boundary_and_populated_data",
+        "scripts.test_apple_qa_explorer.AppleQAExplorerTests.test_qa007_coherent_visibility_scopes",
+        "scripts.test_apple_qa_explorer.AppleQAExplorerTests.test_qa007_navigation_pop_clear_and_top_route"
+      ],
+      "expect_exit": 0
+    },
+    {
+      "id": "EV-012",
+      "title": "Target-paired loops, colon filters, scroll, hit-target and focus counter-cases",
+      "tags": [
+        "regression",
+        "positive",
+        "counter-case"
+      ],
+      "cmd": [
+        "python3",
+        "-m",
+        "unittest",
+        "scripts.test_apple_qa_explorer.AppleQAExplorerTests.test_qa008_statusbar_and_target_paired_goal_restoration",
+        "scripts.test_apple_qa_explorer.AppleQAExplorerTests.test_qa008_colon_and_separate_field_filter_roundtrips",
+        "scripts.test_apple_qa_explorer.AppleQAExplorerTests.test_qa008_scroll_anchor_and_context_reset_exemptions",
+        "scripts.test_apple_qa_explorer.AppleQAExplorerTests.test_qa008_dead_scroll_hit_target_and_focus_boundaries"
+      ],
+      "expect_exit": 0
+    },
+    {
+      "id": "EV-013",
+      "title": "CLI compatibility, nested snapshot JSON and every dimension",
+      "tags": [
+        "regression",
+        "positive",
+        "counter-case"
+      ],
+      "cmd": [
+        "python3",
+        "-m",
+        "unittest",
+        "scripts.test_apple_qa_explorer.AppleQAExplorerTests.test_cli_all_dimensions_and_legacy_alias",
+        "scripts.test_apple_qa_explorer.AppleQAExplorerTests.test_cli_list_rules_snapshot_nested_json_and_action_encoding"
+      ],
+      "expect_exit": 0
+    },
+    {
+      "id": "EV-014",
+      "title": "Honest acknowledged timings, failed dispatch, bounded poll and replay",
+      "tags": [
+        "regression",
+        "positive",
+        "counter-case"
+      ],
+      "cmd": [
+        "python3",
+        "-m",
+        "unittest",
+        "scripts.test_apple_qa_explorer.AppleQAExplorerTests.test_measure_perf_acknowledged_slow_fast_and_failed_dispatch",
+        "scripts.test_apple_qa_explorer.AppleQAExplorerTests.test_measure_perf_bounded_poll_creation_timestamp_and_no_ack",
+        "scripts.test_apple_qa_explorer.AppleQAExplorerTests.test_measure_perf_cli_replay_and_offline_dry_run_safety",
+        "scripts.test_apple_qa_explorer.AppleQAExplorerTests.test_measured_perf_preserves_state_and_existing_latency_formats"
+      ],
+      "expect_exit": 0
     }
   ]
 }

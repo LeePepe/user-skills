@@ -2,11 +2,13 @@
 from __future__ import annotations
 
 import binascii
+import copy
 import json
 from pathlib import Path
 import struct
 import subprocess
 import sys
+import time
 from collections.abc import Iterable, Mapping
 from typing import Any
 import zlib
@@ -183,15 +185,67 @@ def run_designer_bridge(
 
     return findings, meta
 
-def dispatch_timed_action(app_name: str, cmd_name: str, params: Mapping[str, str] | None = None) -> dict[str, Any]:
-    """Dispatch one background action and record wall-clock action latency."""
-    import time
+SNAPSHOT_TIME_KEYS = ("timestamp", "snapshotTimestamp", "updatedAt", "capturedAt", "generatedAt")
+
+
+def _timing_read_snapshot(path: Path) -> tuple[dict[str, Any] | None, Any]:
+    try:
+        stamp = path.stat().st_mtime_ns
+        state = json.loads(path.read_text(encoding="utf-8"))
+        if isinstance(state, dict):
+            return state, (stamp, *(state.get(key) for key in SNAPSHOT_TIME_KEYS))
+    except (OSError, ValueError):
+        pass
+    return None, None
+
+
+def dispatch_timed_action(app_name: str, cmd_name: str, params: Mapping[str, str] | None = None, *, state_file: Path | str | None = None) -> dict[str, Any]:
+    """Measure transport separately from a bounded runtime snapshot acknowledgement."""
+    path = Path(state_file).expanduser() if state_file else default_state_path(app_name)
+    before, before_stamp = _timing_read_snapshot(path)
     started = time.perf_counter()
-    result = post_app_qa_command(app_name, cmd_name, params)
-    elapsed_ms = (time.perf_counter() - started) * 1000.0
-    result["latencyMs"] = elapsed_ms
-    result["action"] = cmd_name
+    result = dict(post_app_qa_command(app_name, cmd_name, params))
+    dispatched = time.perf_counter()
+    result.update({"ok": result.get("ok") is True, "action": cmd_name, "params": dict(params or {}), "dispatchLatencyMs": (dispatched - started) * 1000.0})
+    if not result["ok"]:
+        return result
+    deadline = dispatched + 0.3
+    while True:
+        after, after_stamp = _timing_read_snapshot(path)
+        observed = time.perf_counter()
+        if after is not None and after_stamp != before_stamp and observed <= deadline:
+            result.update({"latencyMs": (observed - started) * 1000.0, "latencySource": "state_ack", "state_file": str(path), "after": after})
+            if before is not None:
+                result["before"] = before
+                result["changed"] = {key: value for key, value in before.items() if key not in SNAPSHOT_TIME_KEYS} != {key: value for key, value in after.items() if key not in SNAPSHOT_TIME_KEYS}
+            break
+        remaining = deadline - observed
+        if remaining <= 0:
+            result.update({"latencyMs": result["dispatchLatencyMs"], "latencySource": "notification_roundtrip"})
+            break
+        time.sleep(min(0.02, remaining))
+    if "changed" not in result:
+        result["allowNoOp"] = True
     return result
+
+
+def merge_measured_perf(state: dict[str, Any], dispatched: list[dict[str, Any]]) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    audited = copy.deepcopy(state)
+    measured = [copy.deepcopy(item) for item in dispatched if item.get("ok") is True]
+    for item in measured:
+        if "changed" not in item:
+            item["allowNoOp"] = True
+    metrics = audited.get("perfMetrics")
+    if not isinstance(metrics, dict):
+        metrics = audited["perfMetrics"] = {}
+    existing = metrics.get("actionLatencies", [])
+    if isinstance(existing, Mapping):
+        existing = [existing] if any(key in existing for key in ("latencyMs", "durationMs", "mainThreadBlockedMs")) else [{"action": key, "latencyMs": value} for key, value in existing.items()]
+    metrics["actionLatencies"] = (list(existing) if isinstance(existing, list) else []) + measured
+    if not isinstance(audited.get("interactionLog"), list):
+        audited["interactionLog"] = []
+    audited["interactionLog"].extend(copy.deepcopy(measured))
+    return audited, measured
 
 
 def _synthetic_dead_space_png(width: int = 400, height: int = 500, header_rows: int = 60) -> bytes:

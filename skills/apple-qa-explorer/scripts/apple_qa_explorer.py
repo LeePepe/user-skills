@@ -14,7 +14,7 @@ from qa_explorer_core import (RULES, audit_behavior_state_machine, audit_interac
     audit_perf_metrics, audit_runtime_state, capture_simulator_screenshot, default_screenshots_path,
     default_state_path, dispatch_timed_action, load_json_source, post_app_qa_command,
     query_macos_ax_snapshot, run_designer_bridge)
-from qa_explorer_core.driver_and_bridge import _discover_pngs, _synthetic_dead_space_png
+from qa_explorer_core.driver_and_bridge import _discover_pngs, _synthetic_dead_space_png, merge_measured_perf
 
 RULES_REFERENCE_DRAWER = "skills/apple-qa-explorer/references/qa-bug-rules.md"
 DIMENSIONS = {"all": None, "func": "[FUNC_BUG]", "perf": "[PERF_BUG]", "behavior": "[BEHAVIOR_BUG]", "interaction": "[INTERACTION_BUG]", "ui": "[UI_DEFECT]"}
@@ -75,9 +75,9 @@ def command_inspect_app(args: argparse.Namespace) -> int:
         print(json.dumps({"ok": False, "app": app, "error": str(exc), "reference": RULES_REFERENCE_DRAWER}, indent=2)); return 2
     if not state.get("overall") and ax is not None and not ax.get("running") and source == "live-ax-only":
         print(json.dumps({"ok": False, "app": app, "error": f"No runtime state file at {default_path} and process {app!r} is not running in System Events.", "hint": "Launch the app or pass --state-file / --spec-json for offline inspection."}, indent=2)); return 2
-    if args.measure_perf and dispatched:
-        state.setdefault("interactionLog", [])
-        state["interactionLog"].extend({"action": item.get("action"), "latencyMs": item.get("latencyMs"), "changed": True} for item in dispatched if item.get("latencyMs") is not None)
+    measured = []
+    if args.measure_perf:
+        state, measured = merge_measured_perf(state, dispatched)
     ui_findings: list[dict[str, Any]] = []
     bridge: dict[str, Any] = {"invoked": False}
     screenshots_dir = Path(args.screenshots_dir).expanduser() if args.screenshots_dir else (default_screenshots_path(app) if args.spec_json is None and args.state_file is None else None)
@@ -97,6 +97,7 @@ def command_inspect_app(args: argparse.Namespace) -> int:
     payload = {"ok": not _filtered(base_findings + ui_findings, args.dimension), "app": app, "state_source": source, "dimension": args.dimension, "designer_bridge": bridge, "reference": RULES_REFERENCE_DRAWER}
     payload.update(_report(base_findings, ui_findings, args.dimension))
     if dispatched: payload["actions_dispatched"] = dispatched
+    if args.measure_perf: payload.update({"measured_perf": {"actionLatencies": measured}, "measured_action_latencies": measured, "audited_state": state})
     if ax is not None: payload["ax_summary"] = {"running": bool(ax.get("running")), "window_count": len(ax.get("windows") or []), "menubar_item_count": len(ax.get("menuBarItems") or [])}
     print(json.dumps(payload, ensure_ascii=False, indent=2))
     return 2 if args.strict and not payload["ok"] else 0
@@ -113,14 +114,17 @@ def command_snapshot(args: argparse.Namespace) -> int:
     out = {"ok": isinstance(data, dict) or bool(ax.get("running")), "app": app, "state_file": str(path) if path.is_file() else None, "has_runtime_state": isinstance(data, dict), "ax": ax}
     if notif is not None: out["notification"] = notif
     if isinstance(data, dict): out.update({"runtime_state_keys": sorted(data), "runtime_state": data})
-    if args.out: Path(args.out).expanduser().write_text(json.dumps(out, ensure_ascii=False, indent=2) + "\\n", encoding="utf-8")
+    if args.out:
+        out_file = Path(args.out).expanduser(); out_file.parent.mkdir(parents=True, exist_ok=True)
+        out_file.write_text(json.dumps(out, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     print(json.dumps(out, ensure_ascii=False, indent=2)); return 0 if out["ok"] else 2
 
 
 def command_act(args: argparse.Namespace) -> int:
     app = (args.app or "AIDash").strip() or "AIDash"; cmd, params = args.action.strip(), {}
     if ":" in cmd:
-        cmd, value = [part.strip() for part in cmd.split(":", 1)]; params[{"select_section": "section", "select_goal_filter": "filter", "expand_goal": "goal_id"}.get(cmd, "target")] = value
+        cmd, value = [part.strip() for part in cmd.split(":", 1)]; cmd = cmd.lower(); params[{"select_section": "section", "select_goal_filter": "filter", "expand_goal": "goal_id"}.get(cmd, "target")] = value
+    cmd = cmd.lower()
     for attr, key in (("section", "section"), ("goal_filter", "filter"), ("goal_id", "goal_id")):
         if getattr(args, attr, None): params[key] = getattr(args, attr)
     out = {"ok": True, "dry_run": True, "app": app, "cmd": cmd, "params": params} if args.dry_run else post_app_qa_command(app, cmd, params)
@@ -140,7 +144,7 @@ def command_explore(args: argparse.Namespace) -> int:
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="apple_qa_explorer.py", description="Drive macOS/iOS apps via AX + introspection hooks and audit QA-001..QA-008.")
-    sub = parser.add_subparsers(dest="subcommand", required=True); rules = sub.add_parser("list-rules", help="List deterministic QA-001..QA-008 rules"); rules.set_defaults(func=command_list_rules)
+    sub = parser.add_subparsers(dest="subcommand", required=True); rules = sub.add_parser("list-rules", help="List deterministic QA-001..QA-008 rules"); rules.add_argument("--json", action="store_true"); rules.set_defaults(func=command_list_rules)
     def inspect_flags(target: argparse.ArgumentParser) -> None:
         target.add_argument("--app", default="AIDash"); target.add_argument("--state-file"); target.add_argument("--spec-json"); target.add_argument("--trigger-actions", action="store_true"); target.add_argument("--no-ax", action="store_true"); target.add_argument("--with-designer", action="store_true"); target.add_argument("--persona", default="compact", choices=["compact", "default", "breathing"]); target.add_argument("--screenshots-dir"); target.add_argument("--screenshot", dest="screenshots", action="append"); target.add_argument("--geometry-json"); target.add_argument("--vision-mock-response"); target.add_argument("--synthetic-dead-space-png", action="store_true"); target.add_argument("--sim-udid"); target.add_argument("--dimension", choices=tuple(DIMENSIONS), default="all"); target.add_argument("--measure-perf", action="store_true"); target.add_argument("--json", action="store_true"); target.add_argument("--strict", action="store_true")
     inspect = sub.add_parser("inspect-app", aliases=["audit-bugs"], help="Inspect runtime state for QA-001..QA-008"); inspect_flags(inspect); inspect.set_defaults(func=command_inspect_app)

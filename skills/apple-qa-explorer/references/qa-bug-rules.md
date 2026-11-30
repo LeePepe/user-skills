@@ -24,15 +24,17 @@
 
 ## QA-006 performance thresholds
 
-`hitchCount > 0`, `hitchRateMsPerSec > 5.0`, `droppedFramePct > 5.0`, or `p95FrameTimeMs > 16.67` at 60Hz (`> 8.33` at 120Hz) is a finding. Any action `latencyMs`/`durationMs > 250ms` or `mainThreadBlockedMs > 100ms` is a finding. `viewBodyEvaluationsPerAction > 40` and `redundantStateMutations > 0` identify redraw storms.
+`hitchCount > 0`, `hitchRateMsPerSec > 5.0`, `droppedFramePct > 5.0`, or `p95FrameTimeMs > 16.67` at 60Hz (`> 8.33` at 120Hz) is a finding. Resolve `targetFps` independently for each source/trace sample, falling back to `perfMetrics.targetFps` then 60. Any action `latencyMs`/`durationMs > 250ms` or `mainThreadBlockedMs > 100ms` is a finding. `viewBodyEvaluationsPerAction > 40` and `redundantStateMutations > 0` identify redraw storms.
+
+Live `--measure-perf` records `ok`, action, and `dispatchLatencyMs`. A runtime file creation, mtime change, or snapshot timestamp update within a bounded 300ms post-dispatch poll yields `latencySource: state_ack` and end-to-end `latencyMs`; this acknowledges state, not actual paint or causality. Successful unacknowledged dispatches expose `latencySource: notification_roundtrip` with transport-only `latencyMs`, excluded from QA-006 UI-latency checks. Failures expose no latency sample and never enter `perfMetrics.actionLatencies`/`interactionLog`. Only compared runtime snapshots produce `changed`; unknown changes set `allowNoOp: true`. Reports include `measured_perf`, `measured_action_latencies`, and `audited_state` for exact offline `--spec-json` replay. `inspect-app` needs `--trigger-actions` to sample; offline/dry-run inputs sample nothing.
 
 ## QA-007 behavior thresholds
 
-A loading/skeleton state older than 5 seconds or still visible after data arrives is invalid. Empty content with visible rows, a healthy status with a blank error banner, and a blank viewport with no loading/empty/error explanation are invalid. Selected section/tab/route and detail section/selection ID must agree.
+A loading/skeleton state older than 5 seconds or still visible after local/global data arrives is invalid on each surface; findings retain that surface. Evaluate empty/content/error/blank-viewport tuples within a single surface, never combine unrelated counts and flags. Selected section/tab/route and detail section/selection ID must agree; explicit empty navigation or cleared selection invalidates stale detail, and the top route must match detail unless an explicit matching selection overrides it.
 
 ## QA-008 interaction thresholds
 
-`open_statusbar`/`close_statusbar`, `expand_goal`/`collapse_goal`, and Goal filter `A -> B -> A` must restore state/counts. In-place disclosure/selection must not reset a scrolled anchor by more than 120pt to zero. A scrollable container (`contentHeight > viewportHeight`) must produce non-zero `scrollDelta`. Interactive AX controls require 24pt targets on macOS and 44pt on iOS; expected focus must have a focused element.
+`open_statusbar`/`close_statusbar` and `expand_goal`/`collapse_goal` pair by target (`goal_id`, `target`, params, or inline `:id`) and restore that target's pre-open state, leaving unrelated expanded rows intact. Goal filter `A -> B -> A` restores counts; command names normalize to lowercase while IDs/filter values retain case. In-place disclosure/selection must not reset an anchor to zero with `abs(before-after) > 120pt`; independently changed route, section, tab, or filter exempts an intentional reset. A scrollable container (`contentHeight > viewportHeight`) must produce non-zero `scrollDelta`. Interactive AX controls require 24pt targets on macOS and 44pt on iOS; expected focus must have a focused element.
 
 ## Safety and evidence
 

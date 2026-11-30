@@ -40,7 +40,7 @@ python3 skills/apple-qa-explorer/scripts/apple_qa_explorer.py explore --app AIDa
 python3 skills/apple-qa-explorer/scripts/apple_qa_explorer.py act --app AIDash --action select_section:goalWorkStream --dry-run --json
 ```
 
-`--dimension` accepts `all`, `func`, `perf`, `behavior`, `interaction`, and `ui`. `--measure-perf` records wall-clock latency for background `explore` actions into `interactionLog` so QA-006 can be replayed offline.
+`--dimension` accepts `all`, `func`, `perf`, `behavior`, `interaction`, and `ui`. Live `explore --measure-perf` (or `inspect-app --trigger-actions --measure-perf`) separates `dispatchLatencyMs` from end-to-end runtime snapshot acknowledgement (`latencySource: state_ack`, polling at most 300ms after dispatch). A snapshot update is not proof of paint completion or action causality. Without acknowledgement, successful dispatches expose `notification_roundtrip` transport timing, excluded from QA-006's UI latency gate; failed dispatches have no `latencyMs` and are not injected into audit logs. `changed` is recorded only for compared snapshots; unobserved changes use `allowNoOp: true`. JSON exposes `measured_perf`, `measured_action_latencies`, and `audited_state`; replay the last object via `--spec-json` for identical QA-006 results. Offline inputs and dry runs never dispatch or manufacture samples.
 
 ## Evidence and safety
 
