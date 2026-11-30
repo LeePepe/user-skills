@@ -7,7 +7,12 @@ import re
 from pathlib import Path
 from typing import Any, Iterable
 
-from .shared import DRAWER_GUIDANCE, EVIDENCE, _build_self_disclosing_guidance
+from .shared import (
+    DRAWER_GUIDANCE,
+    EVIDENCE,
+    _build_self_disclosing_guidance,
+    _strip_preview_blocks,
+)
 from .semiotics_gates import _strip_swift_comments_preserve_strings
 
 SPEC_ID_PREFIX_RE = re.compile(
@@ -101,14 +106,6 @@ def _mask_range(text: str, start: int, end: int) -> str:
             chars[index] = " "
     return "".join(chars)
 
-def _strip_preview_blocks(source: str) -> str:
-    masked = source
-    for preview in list(re.finditer(r"#Preview\b", source)):
-        opening = source.find("{", preview.end())
-        closing = source.find("\n", preview.end()) if opening < 0 else _balanced_end(source, opening)
-        masked = _mask_range(masked, preview.start(), closing)
-    return masked
-
 def _property_window(source: str, start: int, end: int) -> tuple[int, int]:
     cursor = end
     while cursor < len(source) and source[cursor] not in "={\n":
@@ -132,7 +129,8 @@ def scan_swift_defects(source: str, path: str) -> list[dict[str, Any]]:
     """Find indirect spec IDs and structural fake-scroll/hit-target anti-patterns."""
     findings: list[dict[str, Any]] = []
     seen: set[tuple[str, int]] = set()
-    scan_source = _strip_preview_blocks(_strip_swift_comments_preserve_strings(source))
+    comment_free = _strip_swift_comments_preserve_strings(source)
+    scan_source, _ = _strip_preview_blocks(comment_free, comment_free)
     property_source = _STRING_LITERAL_RE.sub(
         lambda match: "".join("\n" if char == "\n" else " " for char in match.group(0)), scan_source
     )

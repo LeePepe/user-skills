@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
+import io
 import json
 import re
 import sys
@@ -22,6 +24,7 @@ from .audit import (
 )
 from .route import command_flow_map, command_register_case, command_route
 from .occlusion_and_hit_targets import command_check_visual_occlusion
+from .worktrees import command_inspect_worktrees
 from .shared import (
     DEFAULT_CASES,
     DEFAULT_TAXONOMY,
@@ -163,6 +166,8 @@ def build_parser(*, flag_targets: bool = False) -> argparse.ArgumentParser:
     common.add_argument("--cases-file", default=str(DEFAULT_CASES))
     common.add_argument("--taxonomy", default=str(DEFAULT_TAXONOMY))
     common.add_argument("--json", action="store_true", help="Emit JSON output (default)")
+    common.add_argument("--summary", action="store_true", default=argparse.SUPPRESS, help="Emit bounded JSON output")
+    common.add_argument("--compact", action="store_true", default=argparse.SUPPRESS, help="Alias for --summary")
     parser = SelfDisclosingArgumentParser(description=__doc__, parents=[common])
     parser.add_argument("--check-whitespace-ratio", dest="top_whitespace_path", nargs="*", action="extend", default=None, metavar="PNG_OR_DIR")
     parser.add_argument("--check-visual-occlusion", dest="top_visual_occlusion", nargs="*", action="extend", default=None, metavar="PNG_OR_DIR")
@@ -188,7 +193,8 @@ def build_parser(*, flag_targets: bool = False) -> argparse.ArgumentParser:
     parser.add_argument("--collision-threshold", type=float, default=2.0)
     parser.add_argument("--platform", "--surface", dest="top_platform", choices=["desktop", "macos", "mobile", "ios", "web"], default=None)
     parser.add_argument("--full", "--verbose", dest="top_full", action="store_true", help="Emit the uncompacted payload")
-    parser.add_argument("--summary", dest="top_summary", action="store_true", help="Emit the bounded default payload")
+    parser.add_argument("--inspect-worktrees", dest="top_inspect_worktrees", nargs="?", const="__PATH_REQUIRED__",
+                        default=None, metavar="REPO_OR_DIR", help="Read-only git worktree fact collector")
     if flag_targets:
         parser.add_argument("top_positional_paths", nargs="*", metavar="PATH")
         parser.set_defaults(command=None)
@@ -200,8 +206,6 @@ def build_parser(*, flag_targets: bool = False) -> argparse.ArgumentParser:
     inspect.add_argument("inspect_path", nargs="*", metavar="JSON_PATH")
     inspect.add_argument("--path", "--dir", dest="inspect_path_flag", nargs="+", action="extend", default=None, metavar="JSON_PATH")
     inspect.add_argument("--full", "--verbose", dest="full", action="store_true", help="Emit the uncompacted payload")
-    inspect.add_argument("--summary", action="store_true", help="Emit the bounded default payload")
-
     route = sub.add_parser("route", parents=[common])
     route.add_argument("--platform", choices=["desktop", "macos", "mobile", "ios", "web"], default=None)
     route.add_argument("--dimensions", "--dimension", default="")
@@ -211,7 +215,6 @@ def build_parser(*, flag_targets: bool = False) -> argparse.ArgumentParser:
     route.add_argument("--surface", default=None, help="Platform alias; with --platform, may be a UI surface hint")
     route.add_argument("--path", default=None, help="Optional target source path hint")
     route.add_argument("--full", "--verbose", dest="full", action="store_true", help="Emit the uncompacted payload")
-    route.add_argument("--summary", action="store_true", help="Emit the bounded default payload")
 
     audit = sub.add_parser(
         "audit-code",
@@ -294,6 +297,9 @@ def build_parser(*, flag_targets: bool = False) -> argparse.ArgumentParser:
     reg.add_argument("--symptom", required=True)
     reg.add_argument("--fix-rule", required=True)
     reg.add_argument("--forbidden-regex", default=None)
+    worktrees = sub.add_parser("inspect-worktrees", parents=[common], help="Read-only git worktree fact collector")
+    worktrees.add_argument("worktree_target", nargs="?", metavar="REPO_OR_DIR")
+    worktrees.add_argument("--repo", "--path", "--dir", dest="worktree_path", default=None, metavar="REPO_OR_DIR")
     return parser
 
 
@@ -307,12 +313,39 @@ def _merge_targets(*values) -> list[str]:
     return targets
 
 
+def _summary_requested(args: argparse.Namespace) -> bool:
+    return bool(
+        getattr(args, "summary", False)
+        or getattr(args, "compact", False)
+        or getattr(args, "top_summary", False)
+    )
+
+
+def _invoke_bounded(command, args: argparse.Namespace) -> int:
+    if not _summary_requested(args):
+        return command(args)
+    output = io.StringIO()
+    with contextlib.redirect_stdout(output):
+        status = command(args)
+    text = output.getvalue()
+    if not text:
+        return status
+    try:
+        payload = json.loads(text)
+    except json.JSONDecodeError:
+        print(text, end="")
+    else:
+        print(shared.compact_json_dumps(payload, max_bytes=20000))
+    return status
+
+
 def main(argv: list[str] | None = None) -> int:
     raw_argv = list(argv) if argv is not None else list(sys.argv[1:])
     # Flag-mode targets may straddle options; argparse cannot intermix subparsers.
-    selectors = {'--audit-code', '--audit-spec', '--check-section-interactivity', '--check-whitespace-ratio', '--check-visual-occlusion'}
+    selectors = {'--audit-code', '--audit-spec', '--check-section-interactivity', '--check-whitespace-ratio',
+                 '--check-visual-occlusion', '--inspect-worktrees'}
     flag_index = next((i for i, arg in enumerate(raw_argv) if arg.split('=', 1)[0] in selectors), None)
-    subcommands = {'flow-map', 'inspect-json', 'route', 'audit-code', 'audit-swift', 'check-code', 'audit',
+    subcommands = {'flow-map', 'inspect-json', 'inspect-worktrees', 'route', 'audit-code', 'audit-swift', 'check-code', 'audit',
                    'audit-spec', 'check-whitespace-ratio', 'check-visual-occlusion', 'audit-geometry', 'check-section-interactivity',
                    'lookup-defect', 'vision-audit', 'jev-gate', 'register-case'}
     flag_targets = flag_index is not None and not any(arg in subcommands for arg in raw_argv[:flag_index])
@@ -330,6 +363,18 @@ def main(argv: list[str] | None = None) -> int:
         platform = args.surface
     args.platform = _normalize_platform(platform or "desktop")
 
+    if args.command == "inspect-worktrees" or getattr(args, "top_inspect_worktrees", None) is not None:
+        targets = _merge_targets(
+            getattr(args, "worktree_target", None),
+            getattr(args, "worktree_path", None),
+            None if getattr(args, "top_inspect_worktrees", None) == "__PATH_REQUIRED__" else getattr(args, "top_inspect_worktrees", None),
+            getattr(args, "top_path_alias", None),
+            getattr(args, "top_positional_paths", None),
+        )
+        if len(targets) > 1:
+            parser.error("inspect-worktrees accepts at most one REPO_OR_DIR")
+        args.worktree_path = targets[0] if targets else None
+        return _invoke_bounded(command_inspect_worktrees, args)
     if args.command == "inspect-json" or args.top_inspect_json is not None:
         targets = _merge_targets(
             getattr(args, "inspect_path", None), getattr(args, "inspect_path_flag", None),
@@ -343,16 +388,16 @@ def main(argv: list[str] | None = None) -> int:
         args.inspect_path = targets[0]
         if not hasattr(args, "full"):
             args.full = bool(getattr(args, "top_full", False))
-        return command_inspect_json(args)
+        return _invoke_bounded(command_inspect_json, args)
     if args.command == "flow-map" or args.top_flow_map:
-        return route.command_flow_map(args)
+        return _invoke_bounded(route.command_flow_map, args)
     if args.command == "route" or args.top_route:
         if args.command != "route":
             args.dimensions = getattr(args, "top_dimensions", "")
             args.container = getattr(args, "top_container", None)
             args.persona = getattr(args, "top_persona", None)
             args.full = bool(getattr(args, "top_full", False))
-        return route.command_route(args)
+        return _invoke_bounded(route.command_route, args)
 
     if args.command in {"audit-code", "audit-swift", "check-code", "audit"}:
         args.path = _merge_targets(getattr(args, "path", None), getattr(args, "top_path_alias", None), getattr(args, "top_extra_paths", None))
@@ -363,38 +408,38 @@ def main(argv: list[str] | None = None) -> int:
         args.snippet = getattr(args, "snippet", None) or getattr(args, "top_snippet", None)
         args.max_dead_space = getattr(args, "max_dead_space", None) or getattr(args, "top_max_dead_space", None)
         args.persona = getattr(args, "persona", None) or getattr(args, "top_persona", None)
-        return command_audit_code(args)
+        return _invoke_bounded(command_audit_code, args)
     if args.command == "audit-spec":
         args.spec_files_list = _merge_targets(getattr(args, "spec_files_list", None), getattr(args, "top_path_alias", None), getattr(args, "top_spec_files_list", None))
         args.positional_specs = _merge_targets(getattr(args, "positional_specs", None))
         args.strict_spec_gaps = bool(getattr(args, "strict_spec_gaps", False) or getattr(args, "top_strict_spec_gaps", False))
-        return command_audit_spec(args)
+        return _invoke_bounded(command_audit_spec, args)
     if args.command == "check-whitespace-ratio":
         args.path = _merge_targets(getattr(args, "path", None), getattr(args, "top_path_alias", None))
         args.positional_paths = _merge_targets(getattr(args, "positional_paths", None))
         args.max_dead_space = getattr(args, "max_dead_space", None) or getattr(args, "top_max_dead_space", None)
         args.persona = getattr(args, "persona", None) or getattr(args, "top_persona", None)
-        return command_check_whitespace_ratio(args)
+        return _invoke_bounded(command_check_whitespace_ratio, args)
     if args.command == "check-visual-occlusion":
         args.path = _merge_targets(getattr(args, 'path', None), getattr(args, 'positional_paths', None), getattr(args, 'top_path_alias', None))
-        return command_check_visual_occlusion(args)
+        return _invoke_bounded(command_check_visual_occlusion, args)
     if args.command == "audit-geometry":
         args.path = _merge_targets(getattr(args, "path", None), getattr(args, "top_path_alias", None))
         args.positional_paths = _merge_targets(getattr(args, "positional_paths", None))
-        return command_audit_geometry(args)
+        return _invoke_bounded(command_audit_geometry, args)
     if args.command == "check-section-interactivity":
         args.interactivity_path = _merge_targets(getattr(args, "interactivity_path", None), getattr(args, "top_path_alias", None))
         args.positional_paths = _merge_targets(getattr(args, "positional_paths", None))
         args.snippet = getattr(args, "snippet", None) or getattr(args, "top_snippet", None)
-        return command_check_section_interactivity(args)
+        return _invoke_bounded(command_check_section_interactivity, args)
     if args.command == "lookup-defect":
-        return command_lookup_defect(args)
+        return _invoke_bounded(command_lookup_defect, args)
     if args.command == "vision-audit":
-        return command_vision_audit(args)
+        return _invoke_bounded(command_vision_audit, args)
     if args.command == "register-case":
-        return command_register_case(args)
+        return _invoke_bounded(command_register_case, args)
     if args.command == "jev-gate":
-        return command_jev_gate(args)
+        return _invoke_bounded(command_jev_gate, args)
 
     if args.top_audit_code is not None:
         args.path = _merge_targets(args.top_audit_code, getattr(args, "top_path_alias", None), getattr(args, "top_extra_paths", None), getattr(args, "top_positional_paths", None))
@@ -409,27 +454,27 @@ def main(argv: list[str] | None = None) -> int:
         args.persona = getattr(args, "top_persona", None)
         args.audit_geometry = getattr(args, "top_geometry_path", None)
         args.platform = _normalize_platform(getattr(args, "top_platform", None) or "desktop")
-        return command_audit_code(args)
+        return _invoke_bounded(command_audit_code, args)
     if args.top_audit_spec is not None:
         args.spec_files_list = _merge_targets(args.top_audit_spec, getattr(args, "top_path_alias", None), getattr(args, "top_spec_files_list", None), getattr(args, "top_positional_paths", None))
         args.positional_specs = []
         args.strict_spec_gaps = bool(getattr(args, "top_strict_spec_gaps", False))
-        return command_audit_spec(args)
+        return _invoke_bounded(command_audit_spec, args)
     if args.top_interactivity_path is not None:
         args.interactivity_path = _merge_targets(args.top_interactivity_path, args.top_path_alias, getattr(args, "top_positional_paths", None))
         args.positional_paths = []
         args.snippet = args.top_snippet
-        return command_check_section_interactivity(args)
+        return _invoke_bounded(command_check_section_interactivity, args)
     if args.top_lookup_defect is not None:
         args.lookup_defect = args.top_lookup_defect
         args.query = None
         args.positional_query = []
-        return command_lookup_defect(args)
+        return _invoke_bounded(command_lookup_defect, args)
     if args.top_visual_occlusion is not None:
         args.path = _merge_targets(args.top_visual_occlusion, args.top_path_alias, getattr(args, "top_positional_paths", None))
         args.positional_paths = []
         args.geometry_json = []
-        return command_check_visual_occlusion(args)
+        return _invoke_bounded(command_check_visual_occlusion, args)
     if args.top_whitespace_path is not None or args.top_geometry_path:
         if args.top_whitespace_path is not None:
             args.path = _merge_targets(args.top_whitespace_path, args.top_path_alias, getattr(args, "top_positional_paths", None))
@@ -438,10 +483,10 @@ def main(argv: list[str] | None = None) -> int:
             args.positional_paths = []
             args.persona = args.top_persona
             args.max_dead_space = args.top_max_dead_space
-            return command_check_whitespace_ratio(args)
+            return _invoke_bounded(command_check_whitespace_ratio, args)
         args.path = _merge_targets(args.top_geometry_path, getattr(args, "top_path_alias", None))
         args.positional_paths = []
-        return command_audit_geometry(args)
+        return _invoke_bounded(command_audit_geometry, args)
     parser.error("a subcommand or --route / --flow-map / --audit-code / --audit-spec / --check-whitespace-ratio / --check-visual-occlusion / --audit-geometry / --check-section-interactivity / --lookup-defect is required")
     return 2
 

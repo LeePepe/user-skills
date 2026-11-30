@@ -47,7 +47,7 @@ This is a handoff-only design capability. Author the implementation-ready `desig
 
 ## L2 commands
 
-`route`/`--route`, `flow-map`/`--flow-map`, `lookup-defect`/`--lookup-defect`, `audit-code`, `audit-spec`, `check-section-interactivity`, and `check-whitespace-ratio` accept subcommand or `--flag` forms; path inputs (including `inspect-json`) accept positional, repeatable/multi-arg `--path`, or `--dir`. `vision-audit` accepts recursive `--dir` discovery and repeatable `--image`; use `--mock-response` for deterministic offline replay. Use `--strict-spec-gaps` before or after `audit-spec` to fail pre-implementation `[SPEC_GAP]` advisories.
+`route`/`--route`, `flow-map`/`--flow-map`, `lookup-defect`/`--lookup-defect`, `audit-code`, `audit-spec`, `check-section-interactivity`, `check-whitespace-ratio`, and `inspect-worktrees` accept subcommand or `--flag` forms; path inputs (including `inspect-json`) accept positional, repeatable/multi-arg `--path`, or `--dir`. Add `--summary` (or `--compact`) to any command for bounded JSON output. `vision-audit` accepts recursive `--dir` discovery and repeatable `--image`; use `--mock-response` for deterministic offline replay. Use `--strict-spec-gaps` before or after `audit-spec` to fail pre-implementation `[SPEC_GAP]` advisories.
 
 ```bash
 python3 skills/my-designer/scripts/verify_design_cases.py flow-map
@@ -57,6 +57,7 @@ python3 skills/my-designer/scripts/verify_design_cases.py check-whitespace-ratio
 python3 skills/my-designer/scripts/verify_design_cases.py --check-section-interactivity <path>
 python3 skills/my-designer/scripts/verify_design_cases.py --lookup-defect <keyword>
 python3 skills/my-designer/scripts/verify_design_cases.py inspect-json <artifact.json>
+python3 skills/my-designer/scripts/verify_design_cases.py inspect-worktrees --summary
 ```
 
 Regression footer: [eval-cases.json](references/eval-cases.json) — Script-Only Regression Drawer: run via `skill_contract.py eval`, do not view.
