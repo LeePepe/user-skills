@@ -8,12 +8,12 @@ from pathlib import Path
 import sys
 import tempfile
 import time
-from typing import Any
+from typing import Any, Mapping
 
 from qa_explorer_core import (RULES, audit_behavior_state_machine, audit_interaction_closed_loop,
     audit_perf_metrics, audit_runtime_state, capture_simulator_screenshot, default_screenshots_path,
-    default_state_path, dispatch_timed_action, load_json_source, post_app_qa_command,
-    query_macos_ax_snapshot, run_designer_bridge)
+    default_state_path, discover_simulator_state_path, dispatch_timed_action, load_json_source,
+    post_app_qa_command, post_simulator_qa_command, query_macos_ax_snapshot, run_designer_bridge)
 from qa_explorer_core.driver_and_bridge import _discover_pngs, _synthetic_dead_space_png, merge_measured_perf
 
 RULES_REFERENCE_DRAWER = "skills/apple-qa-explorer/references/qa-bug-rules.md"
@@ -46,11 +46,51 @@ def command_list_rules(_args: argparse.Namespace) -> int:
     return 0
 
 
+def _parse_flow_steps(raw: str | None) -> list[tuple[str, dict[str, str]]]:
+    steps: list[tuple[str, dict[str, str]]] = []
+    mapping = {
+        "select_tab": "tab", "open_detail": "detail", "select_section": "section",
+        "select_goal_filter": "filter", "expand_goal": "goal_id",
+    }
+    for item in (raw or "").split(","):
+        value = item.strip()
+        if not value:
+            continue
+        cmd, separator, target = value.partition(":")
+        cmd = cmd.strip().lower()
+        params: dict[str, str] = {}
+        if separator and target.strip():
+            target = target.strip()
+            params[mapping.get(cmd, "target")] = target
+            if cmd in {"select_tab", "open_detail"}:
+                params["target"] = target
+        if cmd:
+            steps.append((cmd, params))
+    return steps
+
+
+def _flow_slug(cmd: str, params: dict[str, str], index: int) -> str:
+    target = params.get("target") or next(iter(params.values()), "")
+    raw = "-".join(part for part in (cmd, target) if part)
+    safe = "".join(char if char.isalnum() or char in "-_" else "-" for char in raw).strip("-")
+    return safe[:64] or f"step-{index:02d}"
+
+
+def _runtime_state_is_populated(state: Mapping[str, Any]) -> bool:
+    return bool(state.get("overall") or state.get("schema") == "qa-runtime-state/v1" or any(
+        key in state for key in ("selectedTab", "readinessTotalScore", "isInActiveWorkoutSession", "activeWaypoints", "activeDetailDestination")
+    ))
+
+
 def _load_state(args: argparse.Namespace, app: str) -> tuple[dict[str, Any], str | None, dict[str, Any] | None, dict[str, Any]]:
     explicit, source = load_json_source(args.state_file, args.spec_json)
     if explicit is not None:
         return dict(explicit), source, None, {}
     path = default_state_path(app)
+    if getattr(args, "sim_udid", None):
+        discovered = discover_simulator_state_path(args.sim_udid, getattr(args, "bundle_id", None) or app)
+        if discovered:
+            path = discovered
     if path.is_file():
         data = json.loads(path.read_text(encoding="utf-8"))
         state = dict(data) if isinstance(data, dict) else {}
@@ -62,10 +102,36 @@ def _load_state(args: argparse.Namespace, app: str) -> tuple[dict[str, Any], str
     return state, source, ax, path
 
 
+def _execute_flow(args: argparse.Namespace, app: str, screenshots_dir: Path | None) -> tuple[list[dict[str, Any]], list[str]]:
+    if not getattr(args, "flow_steps", None) or getattr(args, "dry_run", False) or args.state_file or args.spec_json is not None:
+        return [], []
+    actions: list[dict[str, Any]] = []
+    pngs: list[str] = []
+    for index, (cmd, params) in enumerate(_parse_flow_steps(args.flow_steps), start=1):
+        if args.sim_udid:
+            result = post_simulator_qa_command(args.sim_udid, app, cmd, params, bundle_id=getattr(args, "bundle_id", None))
+        elif args.measure_perf:
+            result = dispatch_timed_action(app, cmd, params)
+        else:
+            result = post_app_qa_command(app, cmd, params)
+        result.setdefault("action", cmd)
+        result.setdefault("params", params)
+        actions.append(result)
+        time.sleep(0.25)
+        if args.sim_udid and screenshots_dir:
+            shot = capture_simulator_screenshot(args.sim_udid, screenshots_dir / f"sim-step-{index:02d}-{_flow_slug(cmd, params, index)}.png")
+            if shot.get("ok"):
+                pngs.append(shot["path"])
+    return actions, pngs
+
+
 def command_inspect_app(args: argparse.Namespace) -> int:
     app = (args.app or "AIDash").strip() or "AIDash"
     dispatched: list[dict[str, Any]] = list(getattr(args, "_measured_actions", []))
-    if args.trigger_actions and not args.state_file and args.spec_json is None:
+    screenshots_dir = Path(args.screenshots_dir).expanduser() if args.screenshots_dir else (default_screenshots_path(app) if args.spec_json is None and args.state_file is None else None)
+    flow_actions, flow_pngs = _execute_flow(args, app, screenshots_dir)
+    dispatched.extend(flow_actions)
+    if args.trigger_actions and not args.state_file and args.spec_json is None and not getattr(args, "flow_steps", None):
         for cmd in ("snapshot", "open_statusbar", "render_live_surfaces", "close_statusbar"):
             dispatched.append(dispatch_timed_action(app, cmd) if args.measure_perf else post_app_qa_command(app, cmd))
         time.sleep(0.25)
@@ -73,20 +139,19 @@ def command_inspect_app(args: argparse.Namespace) -> int:
         state, source, ax, default_path = _load_state(args, app)
     except (OSError, ValueError, json.JSONDecodeError) as exc:
         print(json.dumps({"ok": False, "app": app, "error": str(exc), "reference": RULES_REFERENCE_DRAWER}, indent=2)); return 2
-    if not state.get("overall") and ax is not None and not ax.get("running") and source == "live-ax-only":
+    if not _runtime_state_is_populated(state) and ax is not None and not ax.get("running") and source == "live-ax-only":
         print(json.dumps({"ok": False, "app": app, "error": f"No runtime state file at {default_path} and process {app!r} is not running in System Events.", "hint": "Launch the app or pass --state-file / --spec-json for offline inspection."}, indent=2)); return 2
     measured = []
     if args.measure_perf:
         state, measured = merge_measured_perf(state, dispatched)
     ui_findings: list[dict[str, Any]] = []
     bridge: dict[str, Any] = {"invoked": False}
-    screenshots_dir = Path(args.screenshots_dir).expanduser() if args.screenshots_dir else (default_screenshots_path(app) if args.spec_json is None and args.state_file is None else None)
     temp: tempfile.TemporaryDirectory[str] | None = None
     try:
-        pngs = list(args.screenshots or [])
+        pngs = list(args.screenshots or []) + flow_pngs
         if args.synthetic_dead_space_png:
             temp = tempfile.TemporaryDirectory(prefix="apple-qa-synth-"); fixture = Path(temp.name) / "synthetic-dead-space.png"; fixture.write_bytes(_synthetic_dead_space_png()); pngs.append(str(fixture))
-        if args.sim_udid and screenshots_dir:
+        if args.sim_udid and screenshots_dir and not flow_pngs:
             shot = capture_simulator_screenshot(args.sim_udid, screenshots_dir / f"sim-{args.sim_udid}.png")
             if shot.get("ok"): pngs.append(shot["path"])
         if args.with_designer:
@@ -109,12 +174,16 @@ def command_inspect_app(args: argparse.Namespace) -> int:
 def command_snapshot(args: argparse.Namespace) -> int:
     app = (args.app or "AIDash").strip() or "AIDash"; notif = None
     if not args.offline:
-        notif = post_app_qa_command(app, "snapshot")
-        if args.render_surfaces: post_app_qa_command(app, "render_live_surfaces")
+        notif = post_simulator_qa_command(args.sim_udid, app, "snapshot", bundle_id=args.bundle_id) if args.sim_udid else post_app_qa_command(app, "snapshot")
+        if args.render_surfaces:
+            if args.sim_udid:
+                post_simulator_qa_command(args.sim_udid, app, "render_live_surfaces", bundle_id=args.bundle_id)
+            else:
+                post_app_qa_command(app, "render_live_surfaces")
         time.sleep(0.15)
-    path = Path(args.state_file).expanduser() if args.state_file else default_state_path(app); data = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else None
+    path = Path(args.state_file).expanduser() if args.state_file else (discover_simulator_state_path(args.sim_udid, args.bundle_id or app) if args.sim_udid else default_state_path(app)); data = json.loads(path.read_text(encoding="utf-8")) if path and path.is_file() else None
     ax = query_macos_ax_snapshot(app) if not args.offline else {"running": False, "windows": [], "menuBarItems": []}
-    out = {"ok": isinstance(data, dict) or bool(ax.get("running")), "app": app, "state_file": str(path) if path.is_file() else None, "has_runtime_state": isinstance(data, dict), "ax": ax}
+    out = {"ok": isinstance(data, dict) or bool(ax.get("running")), "app": app, "state_file": str(path) if path and path.is_file() else None, "has_runtime_state": isinstance(data, dict), "ax": ax}
     if notif is not None: out["notification"] = notif
     if isinstance(data, dict): out.update({"runtime_state_keys": sorted(data), "runtime_state": data})
     if args.out:
@@ -130,29 +199,31 @@ def command_act(args: argparse.Namespace) -> int:
     cmd = cmd.lower()
     for attr, key in (("section", "section"), ("goal_filter", "filter"), ("goal_id", "goal_id")):
         if getattr(args, attr, None): params[key] = getattr(args, attr)
-    out = {"ok": True, "dry_run": True, "app": app, "cmd": cmd, "params": params} if args.dry_run else post_app_qa_command(app, cmd, params)
+    out = {"ok": True, "dry_run": True, "app": app, "cmd": cmd, "params": params} if args.dry_run else (post_simulator_qa_command(args.sim_udid, app, cmd, params, bundle_id=args.bundle_id) if args.sim_udid else post_app_qa_command(app, cmd, params))
     print(json.dumps(out, ensure_ascii=False, indent=2)); return 0 if out.get("ok") else 2
 
 
 def command_explore(args: argparse.Namespace) -> int:
-    app = (args.app or "AIDash").strip() or "AIDash"; steps = (("select_section", {"section": "overview"}), ("select_section", {"section": "goalWorkStream"}), ("select_goal_filter", {"filter": "activeAndBlocked"}), ("select_goal_filter", {"filter": "all"}), ("open_statusbar", None), ("render_live_surfaces", None), ("snapshot", None), ("close_statusbar", None))
+    app = (args.app or "AIDash").strip() or "AIDash"
+    steps = (("select_section", {"section": "overview"}), ("select_section", {"section": "goalWorkStream"}), ("select_goal_filter", {"filter": "activeAndBlocked"}), ("select_goal_filter", {"filter": "all"}), ("open_statusbar", None), ("render_live_surfaces", None), ("snapshot", None), ("close_statusbar", None))
     measured = []
-    if not args.state_file and args.spec_json is None and not args.dry_run:
-        for cmd, params in steps: measured.append(dispatch_timed_action(app, cmd, params) if args.measure_perf else post_app_qa_command(app, cmd, params)); time.sleep(0.08)
+    if not args.flow_steps and not args.state_file and args.spec_json is None and not args.dry_run:
+        for cmd, params in steps:
+            measured.append(dispatch_timed_action(app, cmd, params) if args.measure_perf else post_app_qa_command(app, cmd, params))
+            time.sleep(0.08)
     args.trigger_actions = False
     args._measured_actions = measured
-    result = command_inspect_app(args)
-    return result
+    return command_inspect_app(args)
 
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="apple_qa_explorer.py", description="Drive macOS/iOS apps via AX + introspection hooks and audit QA-001..QA-008.")
     sub = parser.add_subparsers(dest="subcommand", required=True); rules = sub.add_parser("list-rules", help="List deterministic QA-001..QA-008 rules"); rules.add_argument("--json", action="store_true"); rules.set_defaults(func=command_list_rules)
     def inspect_flags(target: argparse.ArgumentParser) -> None:
-        target.add_argument("--app", default="AIDash"); target.add_argument("--state-file"); target.add_argument("--spec-json"); target.add_argument("--trigger-actions", action="store_true"); target.add_argument("--no-ax", action="store_true"); target.add_argument("--with-designer", action="store_true"); target.add_argument("--persona", default="compact", choices=["compact", "default", "breathing"]); target.add_argument("--screenshots-dir"); target.add_argument("--screenshot", dest="screenshots", action="append"); target.add_argument("--geometry-json"); target.add_argument("--vision-mock-response"); target.add_argument("--synthetic-dead-space-png", action="store_true"); target.add_argument("--sim-udid"); target.add_argument("--dimension", choices=tuple(DIMENSIONS), default="all"); target.add_argument("--measure-perf", action="store_true"); target.add_argument("--json", action="store_true"); target.add_argument("--strict", action="store_true")
+        target.add_argument("--app", default="AIDash"); target.add_argument("--bundle-id"); target.add_argument("--state-file"); target.add_argument("--spec-json"); target.add_argument("--trigger-actions", action="store_true"); target.add_argument("--no-ax", action="store_true"); target.add_argument("--with-designer", action="store_true"); target.add_argument("--persona", default="compact", choices=["compact", "default", "breathing"]); target.add_argument("--screenshots-dir"); target.add_argument("--screenshot", dest="screenshots", action="append"); target.add_argument("--geometry-json"); target.add_argument("--vision-mock-response"); target.add_argument("--synthetic-dead-space-png", action="store_true"); target.add_argument("--sim-udid"); target.add_argument("--flow-steps"); target.add_argument("--dimension", choices=tuple(DIMENSIONS), default="all"); target.add_argument("--measure-perf", action="store_true"); target.add_argument("--json", action="store_true"); target.add_argument("--strict", action="store_true")
     inspect = sub.add_parser("inspect-app", aliases=["audit-bugs"], help="Inspect runtime state for QA-001..QA-008"); inspect_flags(inspect); inspect.set_defaults(func=command_inspect_app)
-    snap = sub.add_parser("snapshot"); snap.add_argument("--app", default="AIDash"); snap.add_argument("--state-file"); snap.add_argument("--render-surfaces", action="store_true"); snap.add_argument("--offline", action="store_true"); snap.add_argument("--out"); snap.add_argument("--json", action="store_true"); snap.set_defaults(func=command_snapshot)
-    act = sub.add_parser("act"); act.add_argument("--app", default="AIDash"); act.add_argument("--action", required=True); act.add_argument("--section"); act.add_argument("--goal-filter"); act.add_argument("--goal-id"); act.add_argument("--dry-run", action="store_true"); act.add_argument("--json", action="store_true"); act.set_defaults(func=command_act)
+    snap = sub.add_parser("snapshot"); snap.add_argument("--app", default="AIDash"); snap.add_argument("--bundle-id"); snap.add_argument("--sim-udid"); snap.add_argument("--state-file"); snap.add_argument("--render-surfaces", action="store_true"); snap.add_argument("--offline", action="store_true"); snap.add_argument("--out"); snap.add_argument("--json", action="store_true"); snap.set_defaults(func=command_snapshot)
+    act = sub.add_parser("act"); act.add_argument("--app", default="AIDash"); act.add_argument("--bundle-id"); act.add_argument("--sim-udid"); act.add_argument("--action", required=True); act.add_argument("--section"); act.add_argument("--goal-filter"); act.add_argument("--goal-id"); act.add_argument("--dry-run", action="store_true"); act.add_argument("--json", action="store_true"); act.set_defaults(func=command_act)
     explore = sub.add_parser("explore"); inspect_flags(explore); explore.add_argument("--dry-run", action="store_true"); explore.set_defaults(func=command_explore)
     return parser
 

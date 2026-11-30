@@ -37,6 +37,7 @@ python3 skills/apple-qa-explorer/scripts/apple_qa_explorer.py list-rules
 python3 skills/apple-qa-explorer/scripts/apple_qa_explorer.py inspect-app --app AIDash --state-file <state.json> --json --strict
 python3 skills/apple-qa-explorer/scripts/apple_qa_explorer.py inspect-app --app AIDash --spec-json '<json>' --dimension perf --measure-perf
 python3 skills/apple-qa-explorer/scripts/apple_qa_explorer.py explore --app AIDash --measure-perf --with-designer --json
+python3 skills/apple-qa-explorer/scripts/apple_qa_explorer.py explore --app CyclingApp --sim-udid booted --bundle-id com.leepepe.CyclingApp --flow-steps select_tab:today,open_detail:multiHazard --with-designer --json
 python3 skills/apple-qa-explorer/scripts/apple_qa_explorer.py act --app AIDash --action select_section:goalWorkStream --dry-run --json
 ```
 
@@ -47,6 +48,8 @@ python3 skills/apple-qa-explorer/scripts/apple_qa_explorer.py act --app AIDash -
 - Prefer app introspection notifications and AX actions over synthetic mouse or keyboard events; never steal cursor focus.
 - Keep the inspected state JSON and every PNG/geometry path in the report so findings are replayable.
 - `--with-designer` owns only QA-005 visual checks; performance and behavior checks remain deterministic and offline.
+- AIDash state, screenshots, and `qa-auth.token` auto-discover under `Application Support/<App>/qa/` before legacy top-level paths. Simulator flows write a command inbox, post Darwin notifications, and capture `sim-step-XX-<slug>.png` evidence for every step.
+- Flat `qa-runtime-state/v1` snapshots (including CyclingApp/VitalStride `selectedTab`, readiness, workout, and waypoint keys) are normalized non-destructively for iOS navigation/behavior checks.
 - Use [`qa-bug-rules.md`](references/qa-bug-rules.md) for the runtime schema and thresholds. The active replay corpus is [`eval-cases.json`](references/eval-cases.json).
 
 ## Routing boundaries

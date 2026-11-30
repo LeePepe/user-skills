@@ -173,7 +173,7 @@ def _drawer_keys_for_case(case_id: str, dimensions: list[str] | None = None) -> 
         keys.append("interaction")
     if cid in {"DC-001", "DC-002", "DC-007", "DC-009", "DC-014", "DC-021", "UI_INSTRUCTIONAL_CLUTTER", "UI_SPEC_ID_DEBUG_LEAK", "UI_DUPLICATE_MAP_OR_PRIMARY_CTA", "UI_COCKPIT_RAINBOW_NUMERAL_NOISE", "UI_MINI_SPAGHETTI_CHART_COLLAPSE"} and "breathing" not in keys:
         keys.append("breathing")
-    if cid in {"DC-003", "DC-005", "DC-008", "DC-013", "DC-018"}:
+    if cid in {"DC-003", "DC-005", "DC-008", "DC-013", "DC-018", "UI_HARDCODED_PREVIEW_DEVICE_FRAME", "VISUAL_HORIZONTAL_VIEWPORT_GUTTER"}:
         keys.append("navigation")
     if cid == "DC-015" or cid.startswith("SUBTRACTIVE_"):
         keys.append("modernization")

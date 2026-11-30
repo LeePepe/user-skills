@@ -390,6 +390,34 @@
             "user-skills",
             "Skills Repository and CI"
           ]
+        },
+        {
+          "topic_id": "skills-debug",
+          "group": "user-skills",
+          "title": "Skills Debug",
+          "target_repo": "user-skills",
+          "cwd": "~/Development/user-skills",
+          "keywords": [
+            "apple-qa-explorer",
+            "qa-runtime-state",
+            "simulator debug",
+            "vision-audit",
+            "visual occlusion",
+            "QA-001",
+            "QA-005",
+            "QA-008"
+          ],
+          "aliases": [
+            "debug skill",
+            "qa explorer",
+            "skills-debug",
+            "simulator qa"
+          ],
+          "space": "skills-debug",
+          "space_aliases": [
+            "user-skills",
+            "Skills Debug"
+          ]
         }
       ]
     },

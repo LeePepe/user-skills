@@ -10,6 +10,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 VERIFY = ROOT / "skills/my-designer/scripts/verify_design_cases.py"
 APPLE = ROOT / "skills/apple-qa-explorer/scripts/apple_qa_explorer.py"
+sys.path.insert(0, str(ROOT / "skills/my-designer/scripts"))
+from design_cases_core.occlusion_and_hit_targets import scan_swift_defects
 
 
 def _png_bytes(rows):
@@ -56,6 +58,36 @@ class QADesignerVisualHitTargetTests(unittest.TestCase):
                 code, payload = self.run_verify("audit-code", "--platform", "mobile", "--snippet", snippet)
                 self.assertEqual(code, 1)
                 self.assertIn(case_id, {item["case_id"] for item in payload["findings"]})
+
+    def test_hardcoded_preview_frame_is_mobile_only(self):
+        finding_ids = {item["case_id"] for item in scan_swift_defects('#Preview { Text("Today").frame(width: 390, height: 844) }', "<snippet>.swift")}
+        self.assertIn("UI_HARDCODED_PREVIEW_DEVICE_FRAME", finding_ids)
+        self.assertNotIn("UI_HARDCODED_PREVIEW_DEVICE_FRAME", {item["case_id"] for item in scan_swift_defects('#Preview { Text("Today").frame(width: 390, height: 844) }', "<snippet>.swift", platform="desktop")})
+        code_desk, payload_desk = self.run_verify("audit-code", "--platform", "desktop", "--snippet", '#Preview { Text("Today").frame(width: 390, height: 844) }')
+        self.assertEqual(code_desk, 0, payload_desk)
+        code_mac_guard, payload_mac_guard = self.run_verify("audit-code", "--platform", "mobile", "--snippet", '#if os(macOS)\n#Preview { Text("Mac").frame(width: 390, height: 844) }\n#endif')
+        self.assertEqual(code_mac_guard, 0, payload_mac_guard)
+
+    def test_raw_and_bezel_wrapped_horizontal_gutters_fail(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for name, bezel in (("raw", False), ("bezel", True)):
+                width, height = 200, 100
+                rows = []
+                for _ in range(height):
+                    row = []
+                    for x in range(width):
+                        if bezel and (x < 10 or x >= 190): pixel = (30, 30, 30, 255)
+                        elif bezel and (10 <= x < 14 or 186 <= x < 190): pixel = (5, 5, 5, 255)
+                        elif (14 if bezel else 0) <= x < (20 if bezel else 6) or (180 if bezel else 194) < x <= (186 if bezel else 199): pixel = (248, 248, 248, 255)
+                        else: pixel = (235, 240, 245, 255)
+                        row.append(bytes(pixel))
+                    rows.append(row)
+                path = root / f"{name}.png"
+                path.write_bytes(_png_bytes(rows))
+                code, payload = self.run_verify("check-visual-occlusion", str(path))
+                self.assertEqual(code, 1, payload)
+                self.assertIn("VISUAL_HORIZONTAL_VIEWPORT_GUTTER", payload["errors"])
 
     def test_spec_id_and_sibling_frame_counter_cases(self):
         clean_cases = (

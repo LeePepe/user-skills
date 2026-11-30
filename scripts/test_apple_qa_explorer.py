@@ -15,7 +15,8 @@ SCRIPT = ROOT / "skills/apple-qa-explorer/scripts/apple_qa_explorer.py"
 sys.path.insert(0, str(SCRIPT.parent))
 import apple_qa_explorer as cli
 from qa_explorer_core import (audit_behavior_state_machine, audit_interaction_closed_loop,
-                              audit_perf_metrics, audit_runtime_state)
+                              audit_perf_metrics, audit_runtime_state, default_screenshots_path,
+                              default_state_path, discover_qa_auth_token, normalize_runtime_state)
 from qa_explorer_core import driver_and_bridge as driver
 
 
@@ -49,6 +50,28 @@ class AppleQAExplorerTests(unittest.TestCase):
         if surface:
             self.assertEqual({item["surface"] for item in findings}, {surface})
         return findings
+
+    def test_aidash_qa_subdir_paths_and_token_discovery(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch.dict(os.environ, {"HOME": tmp}):
+                base = Path(tmp) / "Library/Application Support/AIDash"
+                (base / "qa").mkdir(parents=True)
+                (base / "qa" / "qa-auth.token").write_text(" token-123 \n", encoding="utf-8")
+                self.assertEqual(default_state_path("AIDash"), base / "qa" / "qa-runtime-state.json")
+                self.assertEqual(default_screenshots_path("AIDash"), base / "qa" / "qa-screenshots")
+                self.assertEqual(discover_qa_auth_token("AIDash"), "token-123")
+                with patch.object(driver.subprocess, "run", return_value=type("Proc", (), {"returncode": 0, "stderr": "", "stdout": ""})()):
+                    result = driver.post_app_qa_command("AIDash", "snapshot")
+                self.assertEqual(result["payload"]["token"], "token-123")
+
+    def test_flat_runtime_state_normalizes_without_mutation_and_catches_stale_detail(self):
+        state = {"schema": "qa-runtime-state/v1", "selectedTab": "today", "readinessTotalScore": 80, "activeDetailDestination": "today"}
+        original = copy.deepcopy(state)
+        self.assertEqual(normalize_runtime_state(state)["platform"], "ios")
+        self.assertEqual(state, original)
+        self.assertEqual(audit_runtime_state(state), [])
+        stale = {**state, "activeDetailDestination": "route"}
+        self.assertEqual([item["rule_id"] for item in audit_behavior_state_machine(stale)], ["QA-007"])
 
     def test_legacy_rules_isolated_positive_and_counter_cases(self):
         cases = [

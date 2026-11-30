@@ -444,6 +444,11 @@ class RepoKitGateAuditorTests(unittest.TestCase):
     def test_scope_conditioned_rg001_exempts_upstream_but_catches_owned_engineering(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
+            sibling = _init_git_repo(root / "sibling-owned")
+            (sibling / ".git" / "config").write_text(
+                "[core]\n\trepositoryformatversion = 0\n[remote \"origin\"]\n\turl = https://github.com/testowner/sibling-owned.git\n",
+                encoding="utf-8",
+            )
             upstream = _init_git_repo(root / "falcon")
             (upstream / ".github" / "workflows").mkdir(parents=True)
             (upstream / ".github" / "workflows" / "ci.yml").write_text("name: CI\n", encoding="utf-8")
@@ -452,7 +457,7 @@ class RepoKitGateAuditorTests(unittest.TestCase):
                 "[core]\n\trepositoryformatversion = 0\n[remote \"origin\"]\n\turl = https://github.com/nocoo/falcon.git\n",
                 encoding="utf-8",
             )
-            upstream_report = AUDITOR.inspect_single_repo(upstream)
+            upstream_report = AUDITOR.inspect_single_repo(upstream, dev_root=root)
             self.assertNotIn("RG-001", upstream_report["triggered_rules"])
             self.assertEqual(upstream_report["scope_classification"], "exempt_third_party_upstream")
 
@@ -460,7 +465,7 @@ class RepoKitGateAuditorTests(unittest.TestCase):
             (owned / ".github" / "workflows").mkdir(parents=True)
             (owned / ".github" / "workflows" / "ci.yml").write_text("name: CI\n", encoding="utf-8")
             (owned / "AGENTS.md").write_text("# Engineering repo\n", encoding="utf-8")
-            owned_report = AUDITOR.inspect_single_repo(owned)
+            owned_report = AUDITOR.inspect_single_repo(owned, dev_root=root)
             self.assertIn("RG-001", owned_report["triggered_rules"])
 
     def test_personal_namespace_fork_requires_upstream_evidence_and_unmodified_history(self) -> None:

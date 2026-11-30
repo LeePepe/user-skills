@@ -19,14 +19,36 @@ REPO_ROOT = Path(__file__).resolve().parents[4]
 DESIGNER_VERIFY_SCRIPT = REPO_ROOT / "skills" / "my-designer" / "scripts" / "verify_design_cases.py"
 
 
-def default_state_path(app_name: str) -> Path:
+def _app_support_dir(app_name: str) -> Path:
     clean = (app_name or "AIDash").strip() or "AIDash"
-    return Path.home() / "Library" / "Application Support" / clean / "qa-runtime-state.json"
+    return Path.home() / "Library" / "Application Support" / clean
+
+
+def default_state_path(app_name: str) -> Path:
+    base = _app_support_dir(app_name)
+    top = base / "qa-runtime-state.json"
+    nested = base / "qa" / "qa-runtime-state.json"
+    return nested if nested.is_file() or (base / "qa").is_dir() and not top.exists() else top
 
 
 def default_screenshots_path(app_name: str) -> Path:
-    clean = (app_name or "AIDash").strip() or "AIDash"
-    return Path.home() / "Library" / "Application Support" / clean / "qa-screenshots"
+    base = _app_support_dir(app_name)
+    top = base / "qa-screenshots"
+    nested = base / "qa" / "qa-screenshots"
+    return nested if nested.exists() or (base / "qa").is_dir() and not top.exists() else top
+
+
+def discover_qa_auth_token(app_name: str) -> str | None:
+    base = _app_support_dir(app_name)
+    for path in (base / "qa" / "qa-auth.token", base / "qa-auth.token"):
+        try:
+            token = path.read_text(encoding="utf-8").strip()
+        except OSError:
+            continue
+        if token:
+            return token
+    return None
+
 
 def post_app_qa_command(
     app_name: str,
@@ -41,6 +63,10 @@ def post_app_qa_command(
         for key, val in params.items():
             if val is not None:
                 payload[str(key)] = str(val)
+    if "token" not in payload:
+        token = discover_qa_auth_token(app_name)
+        if token:
+            payload["token"] = token
     names = [f"com.leepepe.{app_name}.qa.command"]
     if app_name == "AIDash":
         names.append("com.leepepe.AIDash.qa.inspect")
@@ -104,6 +130,102 @@ def query_macos_ax_snapshot(app_name: str, *, timeout_sec: float = 5.0) -> dict[
         return parsed if isinstance(parsed, dict) else {"running": False, "app": app_name, "windows": [], "menuBarItems": []}
     except (OSError, subprocess.SubprocessError, json.JSONDecodeError) as exc:
         return {"running": False, "app": app_name, "axError": str(exc), "windows": [], "menuBarItems": []}
+
+def _simulator_bundle_candidates(bundle_id_or_app: str) -> list[str]:
+    value = (bundle_id_or_app or "").strip()
+    if not value:
+        return []
+    app_name = value.rsplit(".", 1)[-1]
+    candidates = [value] if "." in value else []
+    candidates.extend([f"com.leepepe.{app_name.lower()}", f"com.leepepe.{app_name}"])
+    return list(dict.fromkeys(candidates))
+
+
+def _simulator_app_container(sim_udid: str, bundle_id_or_app: str, *, timeout_sec: float = 8.0) -> tuple[Path | None, list[str], str | None]:
+    attempted: list[str] = []
+    for bundle_id in _simulator_bundle_candidates(bundle_id_or_app):
+        attempted.append(bundle_id)
+        try:
+            proc = subprocess.run(
+                ["xcrun", "simctl", "get_app_container", sim_udid, bundle_id, "data"],
+                capture_output=True, text=True, check=False, timeout=timeout_sec,
+            )
+        except (OSError, subprocess.SubprocessError):
+            continue
+        if proc.returncode == 0:
+            raw = proc.stdout.strip().splitlines()
+            if raw:
+                container = Path(raw[-1].strip()).expanduser()
+                if container.is_dir():
+                    return container, attempted, None
+    return None, attempted, "simulator app data container not found"
+
+
+def discover_simulator_state_path(sim_udid: str, bundle_id_or_app: str) -> Path | None:
+    """Find a simulator app's QA state, falling back to the host app-support path."""
+    app_name = (bundle_id_or_app or "").strip().rsplit(".", 1)[-1] or "AIDash"
+    container, _, _ = _simulator_app_container(sim_udid, bundle_id_or_app)
+    if container:
+        support = container / "Library" / "Application Support"
+        candidates = (
+            support / app_name / "qa" / "qa-runtime-state.json",
+            support / app_name / "qa-runtime-state.json",
+            support / "qa-runtime-state.json",
+            container / "Documents" / "qa-runtime-state.json",
+        )
+        for candidate in candidates:
+            if candidate.is_file():
+                return candidate
+    host = default_state_path(app_name)
+    return host if host.is_file() else None
+
+
+def post_simulator_qa_command(
+    sim_udid: str,
+    app_name: str,
+    cmd: str,
+    params: Mapping[str, str] | None = None,
+    *,
+    bundle_id: str | None = None,
+    timeout_sec: float = 8.0,
+) -> dict[str, Any]:
+    """Write a simulator inbox envelope and wake the app with Darwin notifications."""
+    payload_params = {str(key): str(value) for key, value in (params or {}).items() if value is not None}
+    envelope = {
+        "id": f"qa-{time.time_ns()}", "cmd": cmd, "action": cmd,
+        "params": payload_params, "updatedAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+    }
+    container, attempted, container_error = _simulator_app_container(sim_udid, bundle_id or app_name, timeout_sec=timeout_sec)
+    inbox: Path | None = None
+    write_error = None
+    if container:
+        inbox = container / "Library" / "Application Support" / app_name / "qa-command-inbox.json"
+        try:
+            inbox.parent.mkdir(parents=True, exist_ok=True)
+            inbox.write_text(json.dumps(envelope, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        except OSError as exc:
+            write_error = str(exc)
+    names = [f"com.leepepe.{app_name}.qa.command"]
+    if bundle_id:
+        names.append(f"{bundle_id}.qa.command")
+    notifications: list[dict[str, Any]] = []
+    for name in dict.fromkeys(names):
+        try:
+            proc = subprocess.run(
+                ["xcrun", "simctl", "spawn", sim_udid, "notifyutil", "-p", name],
+                capture_output=True, text=True, check=False, timeout=timeout_sec,
+            )
+            notifications.append({"name": name, "ok": proc.returncode == 0, "returncode": proc.returncode, "stderr": proc.stderr.strip()[:240]})
+        except (OSError, subprocess.SubprocessError) as exc:
+            notifications.append({"name": name, "ok": False, "error": str(exc)})
+    return {
+        "ok": bool(inbox and inbox.is_file()) and any(item.get("ok") for item in notifications),
+        "app": app_name, "sim_udid": sim_udid, "bundle_id": bundle_id,
+        "cmd": cmd, "params": payload_params, "envelope": envelope,
+        "inbox": str(inbox) if inbox else None, "bundle_candidates": attempted,
+        "notifications": notifications, "error": write_error or (None if container else container_error),
+    }
+
 
 def capture_simulator_screenshot(sim_udid: str, out_png: Path, *, timeout_sec: float = 10.0) -> dict[str, Any]:
     out_png.parent.mkdir(parents=True, exist_ok=True)
@@ -222,7 +344,7 @@ def run_designer_bridge(
         for err in visual_payload.get("errors") or []:
             findings.append(finding("QA-005", "UI_DESIGNER_BRIDGE_DEFECT", "[UI_DEFECT]", str(geometry_paths[0] if geometry_paths else (png_files[0] if png_files else "screenshots")),
                                      "my-designer check-visual-occlusion detected dock overlap or clipped content", str(err),
-                                     "Resolve bottom-dock safe-area clearance and top-edge clipping before accepting screenshot evidence.",
+                                     "Resolve horizontal viewport gutters, bottom-dock safe-area clearance, and top-edge clipping before accepting screenshot evidence.",
                                      evidence={"error": str(err), "geometry": [str(path) for path in geometry_paths]}))
 
     return findings, meta

@@ -20,4 +20,9 @@ The two-stage route uses `magpie/group/designer` then `magpie/group/coding`. Eve
 
 Geometry evidence must show accessible targets without visual inflation: use `>=44×44pt` on mobile and `>=28×28pt` on desktop, while keeping compact pills/cards at their intended visual size. Put the expansion inside the `Button` label (`content.padding(...).contentShape(Rectangle())`) and reduce outer spacing correspondingly. Do not append a blind outer `frame(44×44)+Rectangle` hit shape to a compact Button or pill; it triggers `UI_BLIND_OUTER_FRAME_HIT_TARGET` and can distort card spacing.
 
+## Preview and viewport edge gates
+
+- `UI_HARDCODED_PREVIEW_DEVICE_FRAME`: mobile `#Preview` blocks must not clamp to device-specific `.frame(width: ..., height: ...)` values. Use natural sizing or `.frame(maxWidth: .infinity, maxHeight: .infinity)` so newer 402pt/440pt devices fill edge-to-edge.
+- `VISUAL_HORIZONTAL_VIEWPORT_GUTTER`: screenshot evidence fails when matching, near-white vertical strips remain on both active-screen edges and step into a darker/tinted canvas. Check raw viewport and bezel-wrapped captures; this is distinct from normal light-mode content variation.
+
 A reviewer must be able to reproduce the route without inventing architecture.

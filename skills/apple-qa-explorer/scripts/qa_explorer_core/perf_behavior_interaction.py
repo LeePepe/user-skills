@@ -5,6 +5,7 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 from .rules_and_types import as_float, as_int, finding
+from .state_auditor import normalize_runtime_state
 
 
 def _perf_record(rule: str, surface: str, title: str, detail: str, remediation: str, evidence: Mapping[str, Any]) -> dict[str, Any]:
@@ -105,6 +106,7 @@ def _behavior_section(state: Mapping[str, Any], name: str) -> Mapping[str, Any]:
 
 def audit_behavior_state_machine(state: Mapping[str, Any]) -> list[dict[str, Any]]:
     """Audit loading, empty/error, and navigation/selection state-machine invariants."""
+    state = normalize_runtime_state(state)
     findings: list[dict[str, Any]] = []
     surfaces = [(name, _behavior_section(state, name)) for name in ("loadingState", "overall", "goalWorkbench", "statusBar", "selectionState", "navigationState")]
     surfaces.append(("state", state))

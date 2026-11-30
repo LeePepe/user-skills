@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+import copy
 import re
 from typing import Any
 
@@ -10,8 +11,28 @@ from .rules_and_types import (
     TERMINAL_GOAL_STATES, as_float, as_int, compact_token_variants, finding, iter_text_leaves,
 )
 
+def normalize_runtime_state(state: Mapping[str, Any]) -> dict[str, Any]:
+    """Adapt flat qa-runtime-state/v1 snapshots without mutating their source keys."""
+    normalized = copy.deepcopy(dict(state))
+    flat = normalized.get("schema") == "qa-runtime-state/v1" or any(
+        key in normalized for key in ("selectedTab", "readinessTotalScore", "isInActiveWorkoutSession", "activeWaypoints")
+    )
+    if not flat:
+        return normalized
+    if "platform" not in normalized and any(key in normalized for key in ("selectedTab", "isInActiveWorkoutSession", "activeWaypoints")):
+        normalized["platform"] = "ios"
+    selected_tab = normalized.get("selectedTab")
+    active_detail = normalized.get("activeDetailDestination")
+    if "navigationState" not in normalized and selected_tab is not None:
+        normalized["navigationState"] = {"activeTab": selected_tab}
+    if active_detail is not None and "detailPane" not in normalized:
+        normalized["detailPane"] = {"activeSection": active_detail}
+    return normalized
+
+
 def audit_runtime_state(state: Mapping[str, Any]) -> list[dict[str, Any]]:
     """Run deterministic QA-001..QA-004 checks against a runtime state object."""
+    state = normalize_runtime_state(state)
     findings: list[dict[str, Any]] = []
     overall = state.get("overall") if isinstance(state.get("overall"), Mapping) else {}
     goal_wb = state.get("goalWorkbench") if isinstance(state.get("goalWorkbench"), Mapping) else {}
