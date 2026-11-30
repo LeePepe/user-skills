@@ -10,7 +10,7 @@ from typing import Any, Callable
 SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
-from daily_brief_core.buddies_secretary import build_secretary_markdown, collect_and_render_buddies_secretary, publish_buddy_brief
+from daily_brief_core.buddies_secretary import _goal_objectives, _humanize_summary, _objective_for, _truncate_boundary, build_secretary_markdown, collect_and_render_buddies_secretary, publish_buddy_brief
 CST = timezone(timedelta(hours=8))
 OWNER_ID = "0680d5e4-720a-4724-a1d4-b9660c0d1495"
 MULTICA_DEFAULT_SERVER_URL = "http://192.168.31.17:18080"
@@ -21,8 +21,9 @@ DEFAULT_PARENT = ""
 DEFAULT_PROJECT = "user-skills"
 DEFAULT_MILESTONE = "Skills Workflow"
 PERSONAL_REPOS = ("user-skills", "VoxPocket", "AIDash", "shared-design-system", "Financial", "leepepe.github.io")
-EXCLUDED_TERMS = ("work business", "bing", "workplace")
-LEDGER_TOKENS = ("work", "sapphire", "flightbook", "webiq", "bing", "devsync")
+EXCLUDED_TERMS = ("work business", "bing", "workplace", "webiq", "sapphire", "flightbook", "china-backport", "devsync")
+LEDGER_TOKENS = ("work", "sapphire", "flightbook", "webiq", "bing", "devsync", "china-backport")
+CONTAINER_ISSUE_PREFIX_RE = re.compile(r"^\s*\[(?:Epic|Root|M2-Sync)\]", re.I)
 BLOCKING = {"NEED_GO", "NEED_OWNER_DECISION", "TASK_BLOCKED", "INPUT_BLOCKED", "REVIEW_FAIL"}
 EVENT_RE = re.compile(r"^\s*[-*]\s+(?P<stamp>\S+)\s+\|\s+(?P<body>.*)$")
 EMAIL_ACTION_MARKER_RE = re.compile(r"(?m)^[ \t]*<!--\s*GTT-EMAIL-ACTION:v1\s+(\{[^\n]*?\})\s*-->[ \t]*$")
@@ -170,8 +171,8 @@ def collect_prs(repos: tuple[str, ...], target: date, *, runner: Callable[..., A
                 if not isinstance(detail, dict) or any(detail.get(k) is None for k in ("additions", "deletions", "changed_files")): raise ValueError("Missing PR metrics")
             except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired, ValueError):
                 warnings.append(f"PR metrics unavailable: {repo}")
-                detail = {}
-            rows.append({"repo": repo, "number": number, "title": pr.get("title", ""), "url": pr.get("html_url", ""), **{k: detail.get(k) for k in ("additions", "deletions", "changed_files")}})
+                detail = {"_metrics_unavailable": True}
+            rows.append({"repo": repo, "number": number, "title": pr.get("title", ""), "url": pr.get("html_url", ""), "_metrics_unavailable": bool(detail.get("_metrics_unavailable")), **{k: detail.get(k) for k in ("additions", "deletions", "changed_files")}})
     return rows, warnings
 
 def _ledger_header(lines: list[str]) -> dict[str, str]:
@@ -189,7 +190,7 @@ def _ledger_excluded(path: Path, lines: list[str]) -> bool:
     if name.startswith("_watch"): return True
     if re.match(r"^work(?:[-_]|$)", name) or any(name.startswith(token) for token in LEDGER_TOKENS if token != "work"): return True
     header = _ledger_header(lines)
-    return any(_excluded_text([value]) or re.search(r"(?i)(?<!\w)(?:bing|sapphire|flightbook|webiq|devsync)\w*", value)
+    return any(_excluded_text([value]) or re.search(r"(?i)(?<!\w)(?:bing|sapphire|flightbook|webiq|devsync|china-backport)\w*", value)
                for key, value in header.items() if key in {"project", "repo", "linear", "linear issue", "goal"})
 
 def _ledger_tasks(lines: list[str]) -> list[dict[str, str]]:
@@ -337,7 +338,10 @@ def _issue_context(issue: dict[str, Any]) -> str:
 
 def _plain(value: Any) -> str:
     text = re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", str(value or ""))
-    return re.sub(r"\s+", " ", re.sub(r"[*`<>|]", "", text)).strip()
+    text = re.sub(r"<((?:https?://|file:///)[^>\s]+)>", r"\1", text)
+    text = re.sub(r"</?[A-Za-z][^>]*>", "", text)
+    text = re.sub(r"<(?!=)|(?<![<=!])>", "", text)
+    return re.sub(r"\s+", " ", re.sub(r"[*`|]", "", text)).strip()
 
 def _short(value: Any, limit: int) -> str:
     return _plain(value)[:limit].strip()
@@ -351,7 +355,7 @@ def _link(url: Any, label: str) -> str:
     return f"[{_plain(label)}]({url.replace('|', '%7C').replace('(', '%28').replace(')', '%29')})"
 
 LAYERS = (
-    ("Products & Apps", "产品与应用", ("voxpocket", "aidash", "financial", "vitalstride", "webiqsearch", "nas", "nascontrol")),
+    ("Products & Apps", "产品与应用", ("voxpocket", "aidash", "financial", "vitalstride", "cyclingapp", "webiqsearch", "nas", "nascontrol")),
     ("Shared Foundations", "共享底座", ("shared-design-system", "designsystem", "shared-ci", "shared-telemetry", "raven", "agent-herdr")),
     ("Engineering Workflows", "工程工作流与技能", ("user-skills", "linear-board", "m2-dispatcher", "personal-m2-assistant", "team-lead", "my-designer", "design-studio", "code-review", "repo-kit", "skill-contract", "workflow-hub")),
     ("Knowledge & Narrative", "知识沉淀与叙事", ("knowledge-digest", "daily learn", "knowledge", "retro-loop", "story-craft", "save-tool", "leepepe.github.io", "blog demos")),
@@ -387,6 +391,9 @@ def _layer(project: str, item: dict[str, Any]) -> int:
     destination = " ".join((project, str(item.get("repo") or ""), str(item.get("project") or "")))
     for index in (0, 1, 3):
         if match(destination, LAYERS[index][2]): return index
+    slug = str(item.get("goal") or project or "").casefold()
+    if slug.startswith(("vs-", "cycling-", "vp-")): return 0
+    if slug.startswith("sds-"): return 1
     context = " ".join(str(item.get(key) or "") for key in ("goal", "title", "subject", "note"))
     for index in (3, 0, 1, 2):
         if match(context, LAYERS[index][2]): return index
@@ -397,12 +404,15 @@ def _reference_context(item: dict[str, Any], project: str = "") -> str:
     text = " ".join(str(item.get(key) or "") for key in ("url", "ref", "pr", "note", "title", "subject"))
     repo = str(item.get("repo") or "")
     if repo and not repo.startswith("/") and repo.count("/") == 1: return repo
-    known = PERSONAL_REPOS + ("VitalStride", "WebIQSearch", "Nas", "NasControl", "shared-ci", "shared-telemetry", "raven", "agent-herdr")
+    known = PERSONAL_REPOS + ("VitalStride", "CyclingApp", "WebIQSearch", "Nas", "NasControl", "shared-ci", "shared-telemetry", "raven", "agent-herdr")
     if repo and _repo_name(repo).casefold() in {token.casefold() for token in known}: return f"LeePepe/{_repo_name(repo)}"
     match = PR_URL_RE.search(text)
     if match: return match[1]
     name = _repo_name(project)
     if name.casefold() in {token.casefold() for token in known}: return f"LeePepe/{name}"
+    slug = str(item.get("goal") or project or "").casefold()
+    for prefix, mapped in (("vs-", "VitalStride"), ("cycling-", "CyclingApp"), ("vp-", "VoxPocket"), ("sds-", "shared-design-system"), ("aidash-", "AIDash"), ("us-", "user-skills"), ("skill-retro-", "user-skills"), ("agent-retro-", "user-skills")):
+        if slug.startswith(prefix): return f"LeePepe/{mapped}"
     context = " ".join((project, str(item.get("goal") or ""), str(item.get("title") or "")))
     matches = [token for token in known if re.search(r"(?<![a-z0-9])" + re.escape(token.casefold()) + r"(?![a-z0-9])", context.casefold())]
     return f"LeePepe/{matches[0]}" if len(matches) == 1 else ""
@@ -418,18 +428,40 @@ def _reference_urls(items: list[dict[str, Any]]) -> dict[str, str]:
                 if re.fullmatch(r"TIA-\d+", label) and _link(url, label): urls.setdefault(label, url)
     return urls
 
-def _linked_text(value: Any, issue_urls: dict[str, str], repo: str = "", *, limit: int | None = None) -> str:
+def _trim_unclosed_parens(text: str) -> str:
+    for o, c in (("(", ")"), ("（", "）")):
+        while text.count(o) > text.count(c):
+            idx = text.rfind(o)
+            if idx < 0: break
+            text = text[:idx].rstrip(" -·:：,，;") or (text[:idx] + text[idx + 1:])
+    return text.rstrip(" -·:：,，;")
+
+def _is_container_issue(issue: dict[str, Any] | None) -> bool:
+    return bool(isinstance(issue, dict) and CONTAINER_ISSUE_PREFIX_RE.match(str(issue.get("title") or "")) and _extract_email_action(issue) is None)
+
+def _clean_todo_title(value: Any) -> str:
+    raw = _plain(value)
+    if not raw: return ""
+    stripped = re.sub(r"^\s*\[Goal\]\s*[A-Za-z0-9][A-Za-z0-9_.-]*(?:[:：]\s*|\s+[—–-]\s+|\s+(?=\S))", "", raw, flags=re.I)
+    if stripped != raw and stripped.strip() and not stripped.lstrip().startswith(("(", "（")): return stripped.strip()
+    return re.sub(r"^\s*\[Goal\]\s*", "", raw, flags=re.I).strip() or raw
+
+def _linked_text(value: Any, issue_urls: dict[str, str], repo: str = "", *, limit: int | None = None, close_parens: bool = False, word_boundary: bool = False) -> str:
     text = _plain(value)
     pr_urls = {f"#{match[2]}": match[0] for match in PR_URL_RE.finditer(str(value or ""))}
     for reference in REFERENCE_RE.findall(text):
         url = _pr_url(reference, repo)
         if url: pr_urls[reference] = url
     if limit is not None:
-        # Do not turn a cut TIA-1234/#1234 token into a different ticket/PR.
         end = limit
         for match in REFERENCE_RE.finditer(text):
             if match.start() < end < match.end(): end = match.start(); break
-        text = text[:end].strip()
+        if word_boundary and len(text) > end:
+            text = _truncate_boundary(text, end)
+        else:
+            text = text[:end].strip()
+        if close_parens:
+            text = _trim_unclosed_parens(text)
     def replace(match: re.Match[str]) -> str:
         label = match[0]
         if label.startswith("TIA-"):
@@ -469,7 +501,7 @@ def _area(project: str, item: dict[str, Any]) -> str:
 
 def _completed_sources(yesterday: date, linear: list[dict[str, Any]], commits: list[dict[str, Any]], events: list[dict[str, Any]], prs: list[dict[str, Any]]) -> list[tuple[str, dict[str, Any], str]]:
     sources = [((item.get("project") or {}).get("name") or "Personal", item, "Linear")
-               for item in linear if _issue_is_completed(item, yesterday) and not _brief_issue(item) and not _excluded_text([str(item.get("title") or ""), str((item.get("project") or {}).get("name") or "")], root_self=True)]
+               for item in linear if _issue_is_completed(item, yesterday) and not _brief_issue(item) and not _is_container_issue(item) and not _excluded_text([str(item.get("title") or ""), str((item.get("project") or {}).get("name") or "")], root_self=True)]
     sources += [(_repo_name(item["repo"]), item, "Git") for item in commits if not item.get("timestamp") or _date_in(item["timestamp"], yesterday)]
     sources += [(_repo_name(item["repo"]), item, "PR") for item in prs if not item.get("merged_at") or _date_in(item["merged_at"], yesterday)]
     sources += [(item.get("goal", "Handoff"), item, "ledger") for item in events
@@ -605,17 +637,11 @@ def _load_backlog_groomer_module() -> Any:
     finally: sys.dont_write_bytecode = old_flag
     return module
 
-def _normalize_groomed_top3_items(
-    raw_items: list[dict[str, Any]] | None,
-    entries: dict[str, dict[str, Any]],
-    issue_urls: dict[str, str],
-) -> list[dict[str, Any]]:
+def _normalize_groomed_top3_items(raw_items: list[dict[str, Any]] | None, entries: dict[str, dict[str, Any]], issue_urls: dict[str, str]) -> list[dict[str, Any]]:
     if not raw_items: return []
-    out: list[dict[str, Any]] = []
-    seen_idents: set[str] = set()
+    out, seen_idents = [], set()
     for raw in raw_items:
-        if not isinstance(raw, dict): continue
-        if raw.get("ready_to_push") is False: continue
+        if not isinstance(raw, dict) or raw.get("ready_to_push") is False: continue
         ident = str(raw.get("identifier") or raw.get("ref") or "").strip()
         if ident and ident.casefold() in seen_idents: continue
         url = str(raw.get("url") or issue_urls.get(ident) or (f"https://linear.app/tianpeili/issue/{ident}" if re.fullmatch(r"TIA-\d+", ident) else "")).strip()
@@ -627,33 +653,55 @@ def _normalize_groomed_top3_items(
         summary = (raw_title if raw_title.startswith("顺推") else f"顺推 {raw_title}")[:25].strip()
         project = str(raw.get("project") or "user-skills").strip()
         ref = ident if re.fullmatch(r"TIA-\d+", ident) else (str(raw.get("ref") or project).strip() or "backlog")
-        repo = _reference_context(raw, project)
-        score = float(raw.get("composite_score") or raw.get("roi_score") or raw.get("next_hop_priority") or 0.75)
+        repo, score = _reference_context(raw, project), float(raw.get("composite_score") or raw.get("roi_score") or raw.get("next_hop_priority") or 0.75)
         if ident: seen_idents.add(ident.casefold())
-        out.append({
-            "group": "recommended",
-            "summary": summary,
-            "action": action,
-            "ref": ref,
-            "repo": repo,
-            "stages": [],
-            "topics": [_area(project, raw).casefold()],
-            "parts": [summary, _item(f"{ident} {_plain(raw.get('title') or summary)} [{project}] {url}".strip(), "backlog groomer")],
-            "next_hop_kind": str(raw.get("readiness_choice") or "backlog_top3_push"),
-            "next_hop_priority": score,
-            "decision_source": str(raw.get("decision_source") or "backlog_groomer"),
-            "groomed_top3": True,
-            "groomed_identifier": ident,
-        })
+        out.append({"group": "recommended", "summary": summary, "action": action, "ref": ref, "repo": repo, "stages": [], "topics": [_area(project, raw).casefold()],
+                    "parts": [summary, _item(f"{ident} {_plain(raw.get('title') or summary)} [{project}] {url}".strip(), "backlog groomer")],
+                    "next_hop_kind": str(raw.get("readiness_choice") or "backlog_top3_push"), "next_hop_priority": score,
+                    "decision_source": str(raw.get("decision_source") or "backlog_groomer"), "groomed_top3": True, "groomed_identifier": ident})
     return out
 
 def _annotate_groomed_entry(entry: dict[str, Any], groomed: dict[str, Any], rank: int) -> None:
-    entry["groomed_top3"] = True
-    entry["groomed_rank"] = rank
-    entry["groomed_identifier"] = str(groomed.get("groomed_identifier") or groomed.get("identifier") or groomed.get("ref") or "").strip()
+    entry.update({"groomed_top3": True, "groomed_rank": rank, "groomed_identifier": str(groomed.get("groomed_identifier") or groomed.get("identifier") or groomed.get("ref") or "").strip()})
     raw_summary = _plain(entry.get("summary") or "")
-    if not raw_summary.startswith("Top3 "):
-        entry["summary"] = f"Top3 {raw_summary}".strip()
+    if not raw_summary.startswith("Top3 "): entry["summary"] = f"Top3 {raw_summary}".strip()
+
+def _canonical_rollup_project(project: str, item: dict[str, Any], repo: str) -> str:
+    if repo: return _repo_name(repo).casefold()
+    slug = str(item.get("goal") or project or "").strip().casefold()
+    for prefix, mapped in (("vs-", "vitalstride"), ("cycling-", "cyclingapp"), ("vp-", "voxpocket"), ("sds-", "shared-design-system"), ("aidash-", "aidash"), ("us-", "user-skills"), ("skill-retro-", "user-skills"), ("agent-retro-", "user-skills"), ("wf", "user-skills")):
+        if slug.startswith(prefix): return mapped
+    return _repo_name(project).casefold() or "personal"
+
+def _rollup_identities(project: str, item: dict[str, Any], repo: str) -> tuple[set[str], set[str], set[str], str]:
+    text = " ".join(str(item.get(k) or "") for k in ("identifier", "title", "subject", "note", "ref", "pr", "url", "sha", "line"))
+    tias, prs, shas = set(re.findall(r"\bTIA-\d+\b", text)), {f"{m[1].casefold()}#{m[2]}" for m in PR_URL_RE.finditer(text)}, set()
+    for token in REFERENCE_RE.findall(text):
+        pr_match = None if token.startswith("TIA-") else EXPLICIT_PR_RE.fullmatch(token)
+        if pr_match and (pr_match[1] or repo): prs.add(f"{(pr_match[1] or repo).casefold()}#{pr_match[2]}")
+    if item.get("number") and repo: prs.add(f"{repo.casefold()}#{item['number']}")
+    raw_sha = str(item.get("sha") or "").strip().casefold()
+    if re.fullmatch(r"[0-9a-f]{7,40}", raw_sha): shas.add(raw_sha[:7])
+    for m in re.finditer(r"(?i)(?:sha=|commit=|merge_sha=|head_sha=|merged(?:\s+to\s+main)?\s*\(|at\s+|->\s*|\bcommit\s+|\(\s*)([0-9a-f]{7,40})(?=\b|\s*\))", text): shas.add(m.group(1)[:7].casefold())
+    goal = str(item.get("goal") or "").strip().casefold()
+    if not goal:
+        gm = re.search(r"(?i)\[Goal\]\s*([A-Za-z0-9][A-Za-z0-9_-]{2,})", text) or re.search(r"(?i)\bGoal\s+([a-z0-9]+(?:-[a-z0-9]+)+)\b", text)
+        if gm: goal = gm.group(1).casefold()
+    return tias, prs, shas, goal
+
+def _format_rollup_result(raw_result: Any, item: dict[str, Any], repo: str, issue_urls: dict[str, str], goal_objectives: dict[str, dict[str, Any]], linear_titles: dict[str, str]) -> str:
+    cleaned_raw = re.sub(r"(?i)\bPR\s+(?=(?:PR\b|#\d+\b))", "", str(raw_result or ""))
+    cleaned_plain = _plain(cleaned_raw)
+    noise_re = r"(?i)(?:^\s*(?:feat|fix|refactor|perf|chore|docs|test|ci|build|[a-z][a-z0-9_-]*)\s*(?:\([^)]*\))?!?:|^\s*\[goal\]|\b(?:sha|commit)=[0-9a-f]{6,}|\bstatus=(?:FIXED_AND_MERGED|HEALTHY_NO_ISSUES|PR_MERGED)\b|\b(?:prior_pr|post_fix_count)=|\bwriter\s+r\d+\s+commit\b|\bmerged\s+pr\b|\bpr\s+#?\d*\s*merged\b|\ball\s+tasks\s+done\b|\bfolded\s+into\s+pr\b|\brecorded\s+fixed_and_merged\b|\bcommitted\s+[0-9a-f]{7,}\b|^merge\s+pull\s+request\b)"
+    has_noise = bool(re.search(noise_re, cleaned_plain))
+    objective = _objective_for(item, goal_objectives, linear_titles) if (goal_objectives.get("by_slug") or linear_titles) else ""
+    if has_noise or objective:
+        humanized = _humanize_summary(cleaned_plain, objective, limit=20)
+        if humanized and humanized != "完成交付": return _trim_unclosed_parens(humanized)
+        if has_noise: return _trim_unclosed_parens(_humanize_summary(cleaned_plain, "", limit=20) or "完成交付")
+    linked = re.sub(r"\bPR\s+PR\b", "PR", _linked_text(cleaned_raw, issue_urls, repo, limit=20, close_parens=True, word_boundary=True))
+    if len(_plain(linked)) > 20: linked = _linked_text(_trim_unclosed_parens(_plain(linked)[:20]), issue_urls, repo, limit=20, close_parens=True, word_boundary=True)
+    return linked or "完成交付"
 
 
 def render_brief(target: date, linear: list[dict[str, Any]], commits: list[dict[str, str]], events: list[dict[str, str]], warnings: list[str], prs: list[dict[str, Any]] | None = None, ledger_active: list[dict[str, str]] | None = None, *, jev_runner: Callable[..., Any] | None = None, groomed_top3: list[dict[str, Any]] | None = None, buddies_section: str | None = None, dev_root: Path | None = None, aidash_jobs_root: Path | None = None, digest_buffer_path: Path | None = None, patrol_digest: dict[str, dict[str, Any]] | None = None) -> tuple[str, list[dict[str, Any]]]:
@@ -665,7 +713,8 @@ def render_brief(target: date, linear: list[dict[str, Any]], commits: list[dict[
     by_identifier = {str(issue.get("identifier")): issue for issue in linear if issue.get("identifier")}
     issue_urls = _reference_urls([*linear, *commits, *events, *(prs or []), *(ledger_active or [])])
     for index, issue in enumerate(linear):
-        if _closed_issue(issue) or _brief_issue(issue): continue
+        if _closed_issue(issue) or _brief_issue(issue) or _is_container_issue(issue): continue
+        title_str = str(issue.get("title") or "")
         state = str((issue.get("state") or {}).get("name") or (issue.get("state") or {}).get("type") or "").casefold()
         raw_labels = issue.get("labels") or {}
         label_nodes = raw_labels.get("nodes", []) if isinstance(raw_labels, dict) else raw_labels
@@ -673,13 +722,13 @@ def render_brief(target: date, linear: list[dict[str, Any]], commits: list[dict[
         group = None
         if _needs_decision(issue, labels, state): group = "needs"
         elif state in {"in progress", "in review", "started", "inprogress", "in_review"}: group = "active"
-        elif (state in {"todo", "backlog"} and issue.get("priority") in {1, 2}) or re.match(rf"\[Daily Learn {re.escape(target.isoformat())}\]", str(issue.get("title", ""))): group = "planned"
+        elif (state in {"todo", "backlog"} and issue.get("priority") in {1, 2}) or re.match(rf"\[Daily Learn {re.escape(target.isoformat())}\]", title_str): group = "planned"
         if group:
             key = str(issue.get("identifier") or issue.get("id") or f"linear-{index}")
             email_meta = _extract_email_action(issue)
             email_url = str((email_meta or {}).get("email_url") or (email_meta or {}).get("target_link") or "").split("#", 1)[0].strip()
             action_link = _link(email_url, "📧 打开原邮件") if email_url else _link(issue.get("url") or issue_urls.get(key) or (f"https://linear.app/tianpeili/issue/{key}" if re.fullmatch(r"TIA-\d+", key) else ""), "打开")
-            summary_text = str((email_meta or {}).get("brief_summary") or issue.get("title") or key)
+            summary_text = _clean_todo_title((email_meta or {}).get("brief_summary") or title_str or key) or key
             entries[key] = {"group": group, "parts": [_item(_issue_context(issue), "Linear TIA")],
                             "summary": summary_text, "action": action_link,
                             "ref": key, "repo": _reference_context(issue, (issue.get("project") or {}).get("name", "")),
@@ -688,13 +737,15 @@ def render_brief(target: date, linear: list[dict[str, Any]], commits: list[dict[
     for item in ledger_active or []:
         identifier = item.get("identifier", "")
         bound_issue = by_identifier.get(identifier)
-        if bound_issue and (_closed_issue(bound_issue) or _brief_issue(bound_issue)): continue
+        if bound_issue and (_closed_issue(bound_issue) or _brief_issue(bound_issue) or _is_container_issue(bound_issue)): continue
+        if _is_container_issue(item): continue
         group = item.get("group", "needs")
         if group not in rank: continue
         key = identifier or f"ledger:{item.get('goal', '')}"
         if key not in entries:
             parts = [_item(_issue_context(bound_issue), "Linear TIA")] if bound_issue else []
-            entries[key] = {"group": group, "parts": parts, "summary": (bound_issue or {}).get("title") or item.get("title") or item.get("goal"),
+            raw_ledger_summary = (bound_issue or {}).get("title") or item.get("title") or item.get("goal")
+            entries[key] = {"group": group, "parts": parts, "summary": _clean_todo_title(raw_ledger_summary) or str(raw_ledger_summary or ""),
                             "action": _link((bound_issue or {}).get("url") or item.get("ledger"), "打开"), "ref": identifier or item.get("goal", "goal"),
                             "repo": _reference_context(item, item.get("goal", "")), "topics": [], "stages": []}
         entry = entries[key]
@@ -707,31 +758,19 @@ def render_brief(target: date, linear: list[dict[str, Any]], commits: list[dict[
     base_recommendations = list(_recommendations(yesterday, linear, commits, events, prs or [], entries, issue_urls, jev_runner))
     groomed_new: list[dict[str, Any]] = []
     if groomed_top3:
-        closed_or_excluded_ids = {
-            str(issue.get("identifier") or "").strip().casefold()
-            for issue in linear
-            if issue.get("identifier") and (_closed_issue(issue) or _brief_issue(issue))
-        }
-        groomed_items = _normalize_groomed_top3_items(groomed_top3, entries, issue_urls)
+        closed_or_excluded_ids = {str(i.get("identifier") or "").strip().casefold() for i in linear if i.get("identifier") and (_closed_issue(i) or _brief_issue(i) or _is_container_issue(i))}
         selected_groomed = 0
-        for groomed in groomed_items:
-            if selected_groomed >= 3:
-                break
+        for groomed in _normalize_groomed_top3_items(groomed_top3, entries, issue_urls):
+            if selected_groomed >= 3: break
+            if CONTAINER_ISSUE_PREFIX_RE.match(str(groomed.get("summary") or "").removeprefix("顺推 ").strip()): continue
             ident = str(groomed.get("groomed_identifier") or groomed.get("identifier") or groomed.get("ref") or "").strip()
-            if ident and ident.casefold() in closed_or_excluded_ids:
-                continue
-            existing = entries.get(ident)
-            if existing is None and ident:
-                existing = next((entry for entry in entries.values() if str(entry.get("ref") or "").strip().casefold() == ident.casefold()), None)
+            if ident and ident.casefold() in closed_or_excluded_ids: continue
+            existing = entries.get(ident) or (next((e for e in entries.values() if str(e.get("ref") or "").strip().casefold() == ident.casefold()), None) if ident else None)
             if existing is not None:
-                if existing.get("group") in {"needs", "active"}:
-                    continue
-                selected_groomed += 1
-                _annotate_groomed_entry(existing, groomed, selected_groomed)
+                if existing.get("group") in {"needs", "active"}: continue
+                selected_groomed += 1; _annotate_groomed_entry(existing, groomed, selected_groomed)
             else:
-                selected_groomed += 1
-                groomed["groomed_rank"] = selected_groomed
-                groomed_new.append(groomed)
+                selected_groomed += 1; groomed["groomed_rank"] = selected_groomed; groomed_new.append(groomed)
         groomed_ids = {str(item.get("groomed_identifier") or item.get("identifier") or item.get("ref") or "").strip() for item in groomed_new}
         base_recommendations = [item for item in base_recommendations if str(item.get("ref") or "").strip() not in groomed_ids]
     rec_items = (groomed_new + base_recommendations)[:3]
@@ -745,7 +784,7 @@ def render_brief(target: date, linear: list[dict[str, Any]], commits: list[dict[
         for entry in entries.values():
             if entry["group"] != group: continue
             number = len(todos) + 1
-            summary = _linked_text(entry["summary"], issue_urls, entry["repo"], limit=25) or "待办"
+            summary = _linked_text(entry["summary"], issue_urls, entry["repo"], limit=25, close_parens=True) or "待办"
             refs = " / ".join([entry["ref"], *dict.fromkeys(entry["stages"])])
             reference = _linked_text(entry["ref"], issue_urls, entry["repo"])
             if not REFERENCE_RE.search(entry["ref"]): reference = _code(entry["ref"])
@@ -757,35 +796,111 @@ def render_brief(target: date, linear: list[dict[str, Any]], commits: list[dict[
                           "action": action, "ref": refs, "group": group, "stages": list(dict.fromkeys(entry["stages"])),
                           **{key: entry[key] for key in ("next_hop_kind", "next_hop_priority", "decision_source", "groomed_top3", "groomed_rank", "groomed_identifier") if key in entry}})
     if not todos: lines.append("- 无已核实待办。")
-    rollup: list[list[tuple[str, str, str]]] = [[] for _ in LAYERS]
-    def add_row(project: str, item: dict[str, Any], primary: str, result: Any) -> None:
+    goal_objectives = _goal_objectives(dev_root)
+    linear_titles: dict[str, str] = {}
+    for item in linear:
+        ident = str(item.get("identifier") or "")
+        cleaned_t = re.sub(r"^\s*\[(?:Goal|Epic)\]\s*[A-Za-z0-9_-]+\s*[:：]\s*", "", str(item.get("title") or "")).strip()
+        if re.search(r"[一-龥]", cleaned_t) and re.fullmatch(r"TIA-\d+", ident):
+            linear_titles[ident] = cleaned_t
+    rollup_records: list[dict[str, Any]] = []
+
+    def _find_matching_record(layer_idx: int, c_proj: str, tias: set[str], pr_keys: set[str], shas: set[str], goal_key: str, *, match_goal: bool) -> dict[str, Any] | None:
+        def same_scope(r: dict[str, Any]) -> bool:
+            return r["layer"] == layer_idx and (r["c_proj"] == c_proj or "personal" in {r["c_proj"], c_proj})
+        for pred in (lambda r: same_scope(r) and bool(pr_keys and (r["prs"] & pr_keys)), lambda r: same_scope(r) and bool(tias and (r["tias"] & tias)),
+                     lambda r: same_scope(r) and bool(shas and (r["shas"] & shas)), lambda r: same_scope(r) and bool(match_goal and goal_key and r["goal"] == goal_key)):
+            found = next((rec for rec in rollup_records if pred(rec)), None)
+            if found is not None: return found
+        return None
+
+    def _upsert_rollup(source_kind: str, project: str, item: dict[str, Any], primary: str, raw_result: Any, extra_refs: list[str] | None = None) -> None:
         repo = _reference_context(item, project)
-        refs = list(dict.fromkeys([primary, *_source_refs(item, issue_urls, repo)]))
-        rollup[_layer(project, item)].append((_linked_text(project, issue_urls, repo), " · ".join(ref for ref in refs if ref), _linked_text(result, issue_urls, repo, limit=20)))
-    for issue in linear:
-        if not _issue_is_completed(issue, yesterday): continue
-        project = (issue.get("project") or {}).get("name") or "Personal"
-        identifier = str(issue.get("identifier") or issue.get("id") or "Linear")
-        ref = _linked_text(identifier, issue_urls) if REFERENCE_RE.search(identifier) else _link(issue.get("url"), identifier) or _code(identifier)
-        add_row(project, issue, ref, issue.get("title"))
-    for commit in commits:
-        add_row(_repo_name(commit["repo"]), commit, _code(commit["sha"]), commit["subject"])
+        layer_idx, c_proj = _layer(project, item), _canonical_rollup_project(project, item, repo)
+        refs = [r for r in dict.fromkeys([primary, *_source_refs(item, issue_urls, repo), *(extra_refs or [])]) if r and r != "PR"]
+        tias, pr_keys, shas, goal_key = _rollup_identities(project, item, repo)
+        for detail in (goal_objectives.get("by_pr", {}).get(k) for k in {pk.rsplit("/", 1)[-1] for pk in pr_keys}):
+            if detail:
+                goal_key = goal_key or str(detail.get("slug") or "").casefold()
+                tias.update(detail.get("tias", [])); shas.update(detail.get("shas", []))
+        for detail in (goal_objectives.get("by_tia", {}).get(k) for k in list(tias)):
+            if detail and (c_proj == "personal" or not detail.get("repo_short") or detail.get("repo_short") == c_proj):
+                goal_key = goal_key or str(detail.get("slug") or "").casefold()
+                tias.update(detail.get("tias", [])); shas.update(detail.get("shas", []))
+        if goal_key and goal_key in goal_objectives.get("by_slug", {}):
+            detail = goal_objectives["by_slug"][goal_key]
+            if c_proj == "personal" or not detail.get("repo_short") or detail.get("repo_short") == c_proj:
+                tias.update(detail.get("tias", [])); shas.update(detail.get("shas", []))
+        match_rec = _find_matching_record(layer_idx, c_proj, tias, pr_keys, shas, goal_key, match_goal=source_kind in {"event", "commit"})
+        result_str = _format_rollup_result(raw_result, item, repo, issue_urls, goal_objectives, linear_titles)
+        if match_rec is not None:
+            for ref in refs:
+                if ref not in match_rec["refs"]:
+                    insert_at = len(match_rec["refs"]) if (ref.startswith("`") and match_rec["refs"]) else next((idx for idx, ex in enumerate(match_rec["refs"]) if ex.startswith("`")), len(match_rec["refs"]))
+                    match_rec["refs"].insert(insert_at, ref)
+            match_rec["tias"].update(tias); match_rec["prs"].update(pr_keys); match_rec["shas"].update(shas)
+            match_rec["goal"] = match_rec["goal"] or goal_key
+            if match_rec["c_proj"] == "personal" and c_proj != "personal": match_rec["c_proj"] = c_proj
+            if match_rec["result"] in {"完成交付", "完成", "PR"} and result_str not in {"完成交付", "完成", "PR"}: match_rec["result"] = result_str
+            return
+        rollup_records.append({"layer": layer_idx, "c_proj": c_proj, "project": _linked_text(project, issue_urls, repo), "refs": refs or ([primary] if primary else ["—"]),
+                               "result": result_str, "tias": set(tias), "prs": set(pr_keys), "shas": set(shas), "goal": goal_key, "source": source_kind})
+
+    for bridge_item in [*(events or []), *(commits or [])]:
+        b_repo = _reference_context(bridge_item, str(bridge_item.get("goal") or bridge_item.get("repo") or ""))
+        b_repo_short = _canonical_rollup_project(str(bridge_item.get("goal") or bridge_item.get("repo") or ""), bridge_item, b_repo)
+        b_tias, b_prs, b_shas, b_goal = _rollup_identities(str(bridge_item.get("goal") or ""), bridge_item, b_repo)
+        if not (b_tias or b_prs or b_shas): continue
+        pr_shorts = {k.rsplit("/", 1)[-1] for k in b_prs}
+        detail = goal_objectives["by_slug"].setdefault(b_goal, {"slug": b_goal, "repo_short": b_repo_short, "objective": "", "tias": [], "prs": [], "shas": []}) if b_goal else {"slug": "", "repo_short": b_repo_short, "objective": "", "tias": [], "prs": [], "shas": []}
+        detail.setdefault("repo_short", b_repo_short)
+        detail["tias"] = sorted(set(detail.get("tias", [])) | b_tias); detail["prs"] = sorted(set(detail.get("prs", [])) | pr_shorts)
+        detail["shas"] = sorted(set(detail.get("shas", [])) | b_shas)
+        for pr_short in detail["prs"]:
+            cur = goal_objectives["by_pr"].setdefault(pr_short, detail)
+            if cur is not detail and (not cur.get("repo_short") or cur.get("repo_short") == b_repo_short):
+                cur["tias"] = sorted(set(cur.get("tias", [])) | set(detail["tias"])); cur["shas"] = sorted(set(cur.get("shas", [])) | set(detail["shas"]))
+        for tia_id in detail["tias"]:
+            existing_tia = goal_objectives["by_tia"].get(tia_id)
+            if existing_tia is None:
+                goal_objectives["by_tia"][tia_id] = detail
+            elif existing_tia is not detail and b_goal and existing_tia.get("slug") == b_goal:
+                existing_tia["prs"] = sorted(set(existing_tia.get("prs", [])) | set(detail["prs"]))
+                existing_tia["shas"] = sorted(set(existing_tia.get("shas", [])) | set(detail["shas"]))
     for pr in prs or []:
         repo = _reference_context(pr, pr["repo"])
         number = str(pr.get("number") or str(pr.get("url", "")).rstrip("/").rsplit("/", 1)[-1])
         ref = _link(pr.get("url"), f"#{number}" if number.isdigit() else "PR") or (_linked_text(f"#{number}", issue_urls, repo) if number.isdigit() else "PR")
         metrics = ", ".join(f"{k}={pr[k]}" for k in ("additions", "deletions", "changed_files") if pr.get(k) is not None)
-        add_row(_repo_name(pr["repo"]), pr, ref, pr.get("title"))
-        if metrics:
-            layer = rollup[_layer(_repo_name(pr["repo"]), pr)]
-            project, refs, result = layer[-1]
-            layer[-1] = (project, refs + f" · {_code(metrics)}", result)
-    for event in events:
+        _upsert_rollup("pr", _repo_name(pr["repo"]), pr, ref, pr.get("title"), [_code(metrics)] if metrics else None)
+    for issue in linear:
+        if not _issue_is_completed(issue, yesterday) or _brief_issue(issue): continue
+        project = (issue.get("project") or {}).get("name") or "Personal"
+        identifier = str(issue.get("identifier") or issue.get("id") or "Linear")
+        ref = _linked_text(identifier, issue_urls) if REFERENCE_RE.search(identifier) else _link(issue.get("url"), identifier) or _code(identifier)
+        _upsert_rollup("linear", project, issue, ref, issue.get("title"))
+    for event in reversed(events):
+        event_note = str(event.get("note") or "")
+        if re.search(r"(?i)\bstatus=HEALTHY_NO_ISSUES\b", event_note):
+            continue
         ref = str(event.get("identifier") or event.get("task") or event.get("id") or event.get("EVT", "event"))
         repo = _reference_context(event, event.get("goal", ""))
         link = _linked_text(ref, issue_urls, repo) if REFERENCE_RE.search(ref) else _link(event.get("ref") or event.get("pr") or event.get("ledger"), ref) or _code(ref)
         result = event.get("note") or event.get("title") or event.get("EVT", "完成")
-        add_row(event.get("goal", "Handoff"), event, link, result)
+        _upsert_rollup("event", event.get("goal", "Handoff"), event, link, result)
+    for commit in commits:
+        subject = str(commit.get("subject") or "")
+        if re.match(r"(?i)^Merge\s+(?:pull\s+request\s+#\d+|branch\s+)", subject):
+            # Merge commits whose PR is already present merge into the PR record; standalone merge commits still dedupe via PR#
+            pass
+        _upsert_rollup("commit", _repo_name(commit["repo"]), commit, _code(commit["sha"]), subject)
+    rollup: list[list[tuple[str, str, str]]] = [[] for _ in LAYERS]
+    for rec in rollup_records:
+        # Cap visible refs per row while keeping all clickable TIA/# links first so validate_markdown stays happy
+        clickable_refs = [r for r in rec["refs"] if "](" in r]
+        other_refs = [r for r in rec["refs"] if "](" not in r]
+        ordered_refs = clickable_refs + other_refs[: max(1, 3 - len(clickable_refs))]
+        rollup[rec["layer"]].append((rec["project"], " · ".join(r for r in ordered_refs if r), rec["result"]))
     count = sum(len(rows) for rows in rollup)
     lines += ["", "---", "", f"## 📊 昨日完成 ({yesterday:%m-%d} · {count} 项 · workflow-hub 四大方向)"]
     for index, ((name, translation, _), rows) in enumerate(zip(LAYERS, rollup), 1):
@@ -906,196 +1021,90 @@ def _sanitize_human_zone_text(text: str) -> str:
     cleaned = re.sub(r"(?<![A-Za-z0-9_-])(?:S(?:1[0-2]|[1-9])|M[1-5]|EV-\d{1,4}|DC-\d{1,4}|H[1-5]|R10|V[1-5])(?![A-Za-z0-9_-])", "", cleaned)
     cleaned = re.sub(r"\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b", "", cleaned)
     cleaned = re.sub(r"(?<![A-Za-z0-9_-])[0-9a-f]{7,40}(?![A-Za-z0-9_-])", "", cleaned)
-    cleaned = re.sub(
-        r"`[^`\n]*(?:python3?|pytest|bash|sh|curl|gh|multica|git|\.\/scripts\/|skills\/[A-Za-z0-9_-]+\/scripts\/)[^`\n]*`",
-        "该高频探针模式",
-        cleaned,
-    )
-    cleaned = re.sub(
-        r"(?:(?<![A-Za-z0-9_/-])(?:python3?|pytest|bash|sh|curl|gh|multica|git)\s+\S+(?:\s+--?[A-Za-z0-9_-]+|\s+\S+\.py\b)(?:\s+--?[A-Za-z0-9_=.-]+)*)"
-        r"|(?:\./scripts/[A-Za-z0-9_./-]+)"
-        r"|(?:\bskills/[A-Za-z0-9_-]+/scripts/[A-Za-z0-9_.-]+\.py\b)",
-        "脚本入口",
-        cleaned,
-    )
+    cleaned = re.sub(r"`[^`\n]*(?:python3?|pytest|bash|sh|curl|gh|multica|git|\.\/scripts\/|skills\/[A-Za-z0-9_-]+\/scripts\/)[^`\n]*`", "该高频探针模式", cleaned)
+    cleaned = re.sub(r"(?:(?<![A-Za-z0-9_/-])(?:python3?|pytest|bash|sh|curl|gh|multica|git)\s+\S+(?:\s+--?[A-Za-z0-9_-]+|\s+\S+\.py\b)(?:\s+--?[A-Za-z0-9_=.-]+)*)|(?:\./scripts/[A-Za-z0-9_./-]+)|(?:\bskills/[A-Za-z0-9_-]+/scripts/[A-Za-z0-9_.-]+\.py\b)", "脚本入口", cleaned)
     return re.sub(r"\s+", " ", cleaned).strip(" ·—-：:")
-
 
 def _extract_skill_retro_digest_proposals(patrol_digest: dict[str, dict[str, Any]]) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     roi_entry = patrol_digest.get("skill-retro-diagnostic") or patrol_digest.get("skills-roi-diagnostic")
-    if not isinstance(roi_entry, dict):
-        return {}, []
-    sr = roi_entry.get("skill_retro")
-    if not isinstance(sr, dict):
-        return {}, []
+    sr = roi_entry.get("skill_retro") if isinstance(roi_entry, dict) else None
+    if not isinstance(sr, dict): return {}, []
     raw_props = sr.get("proposals")
-    if not isinstance(raw_props, list):
-        return sr, []
-    return sr, [p for p in raw_props if isinstance(p, dict)]
+    return (sr, [p for p in raw_props if isinstance(p, dict)]) if isinstance(raw_props, list) else (sr, [])
 
 def _load_daily_patrol_digest_entries(target: date) -> dict[str, dict[str, Any]]:
     try:
-        loop_mod = _load_multica_loop_runner()
-        buf = loop_mod.load_daily_digest_buffer()
-        entries = buf.get("entries") if isinstance(buf, dict) else {}
-        if not isinstance(entries, dict):
-            return {}
-        merged: dict[str, dict[str, Any]] = {}
-        today_map = entries.get(target.isoformat())
-        if isinstance(today_map, dict):
-            for lid, entry in today_map.items():
-                if isinstance(entry, dict):
-                    merged[lid] = dict(entry)
-        # Fallback to yesterday's actionable entries if a loop ran after yesterday's 06:00 brief and hasn't run yet today
-        prev_map = entries.get((target - timedelta(days=1)).isoformat())
-        if isinstance(prev_map, dict):
-            for lid, entry in prev_map.items():
-                if lid not in merged and isinstance(entry, dict) and entry.get("actionable"):
-                    merged[lid] = dict(entry)
+        entries = (_load_multica_loop_runner().load_daily_digest_buffer() or {}).get("entries")
+        if not isinstance(entries, dict): return {}
+        today_map, prev_map = entries.get(target.isoformat()), entries.get((target - timedelta(days=1)).isoformat())
+        merged = {lid: dict(e) for lid, e in (today_map.items() if isinstance(today_map, dict) else ()) if isinstance(e, dict)}
+        for lid, e in (prev_map.items() if isinstance(prev_map, dict) else ()):
+            if lid not in merged and isinstance(e, dict) and e.get("actionable"): merged[lid] = dict(e)
         return merged
-    except Exception:
-        return {}
+    except Exception: return {}
 
-
-def render_dual_zone_brief(
-    target: date,
-    plan_a_markdown: str,
-    todos: list[dict[str, Any]],
-    *,
-    rollup_counts: dict[str, int] | None = None,
-    patrol_digest: dict[str, dict[str, Any]] | None = None,
-) -> str:
+def render_dual_zone_brief(target: date, plan_a_markdown: str, todos: list[dict[str, Any]], *, rollup_counts: dict[str, int] | None = None, patrol_digest: dict[str, dict[str, Any]] | None = None) -> str:
     """Render a strict Dual-Zone issue body wrapping Plan A daily brief context inside <details>."""
     issue_brief = _load_issue_brief_module()
-    yesterday = target - timedelta(days=1)
     completed_total = sum((rollup_counts or {}).values()) if rollup_counts else sum(1 for ln in plan_a_markdown.splitlines() if ln.startswith("| **"))
     todo_total = len(todos)
     resolved_patrol = patrol_digest if patrol_digest is not None else _load_daily_patrol_digest_entries(target)
     skill_retro_meta, skill_retro_proposals = _extract_skill_retro_digest_proposals(resolved_patrol)
-    actionable_patrols = [
-        (lid, entry)
-        for lid, entry in sorted(resolved_patrol.items())
-        if isinstance(entry, dict)
-        and entry.get("actionable")
-        and (entry.get("items") or (lid in {"skills-roi-diagnostic", "skill-retro-diagnostic"} and skill_retro_proposals))
-    ]
-    bucket_label_map = {
-        "needs": "待你拍板阻塞项，确认后才能继续推进",
-        "active": "在途跟进任务，保持进度与质量验收",
-        "planned": "今日高优计划与推荐学习事项",
-        "recommended": "基于昨日完结成果顺推的下一步动作",
-    }
+    actionable_patrols = [(lid, e) for lid, e in sorted(resolved_patrol.items()) if isinstance(e, dict) and e.get("actionable") and (e.get("items") or (lid in {"skills-roi-diagnostic", "skill-retro-diagnostic"} and skill_retro_proposals))]
+    bucket_label_map = {"needs": "待你拍板阻塞项，确认后才能继续推进", "active": "在途跟进任务，保持进度与质量验收", "planned": "今日高优计划与推荐学习事项", "recommended": "基于昨日完结成果顺推的下一步动作"}
     groomed = [row for row in todos if row.get("groomed_top3") and row.get("group") not in {"needs", "active"}][:3]
     if groomed:
         groomed_nums = {row.get("number") for row in groomed}
         ordinary = [row for row in todos if row.get("number") not in groomed_nums]
-        reserved_ordinary = ordinary[: max(0, 8 - len(groomed))]
-        display_rows = sorted(
-            reserved_ordinary + groomed,
-            key=lambda r: int(r.get("number") or 0),
-        )[:8]
+        display_rows = sorted(ordinary[: max(0, 8 - len(groomed))] + groomed, key=lambda r: int(r.get("number") or 0))[:8]
     else:
         display_rows = todos[:8]
     retro_note = f"、含 {len(skill_retro_proposals)} 项技能自演进提案" if skill_retro_proposals else ""
     patrol_note = f"（已聚合 {len(resolved_patrol)} 路工程自动巡检{retro_note}）" if resolved_patrol else ""
-    if todo_total or actionable_patrols:
-        tldr = f"昨日共完成 {completed_total} 项产出，今日聚焦 {todo_total} 项重点待办{patrol_note}，勾选或留言即可派发执行。"
-    else:
-        tldr = f"昨日共完成 {completed_total} 项产出{patrol_note}，今日暂无阻塞或待拍板事项。"
-
+    tldr = (f"昨日共完成 {completed_total} 项产出，今日聚焦 {todo_total} 项重点待办{patrol_note}，勾选或留言即可派发执行。" if (todo_total or actionable_patrols)
+            else f"昨日共完成 {completed_total} 项产出{patrol_note}，今日暂无阻塞或待拍板事项。")
     items: list[str | dict[str, Any]] = []
     seen_human_what: set[str] = set()
     for idx, row in enumerate(display_rows, 1):
         is_groomed = bool(row.get("groomed_top3")) and row.get("group") not in {"needs", "active"}
         summary = _sanitize_human_zone_text(str(row.get("summary") or "待办事项")) or "待办事项"
-        if is_groomed and not summary.startswith("Top3"):
-            summary = _sanitize_human_zone_text(f"Top3 {summary}") or "Top3 顺推待办"
-        action = str(row.get("action") or "").strip()
-        ref = str(row.get("ref") or "").strip()
-        link_tokens = [tok for tok in (action, ref) if tok and "](" in tok]
-        if link_tokens and "](" not in summary:
-            what = f"{summary}（{link_tokens[0]}）"
-        else:
-            what = summary
+        if is_groomed and not summary.startswith("Top3"): summary = _sanitize_human_zone_text(f"Top3 {summary}") or "Top3 顺推待办"
+        link_tokens = [tok for tok in (str(row.get("action") or "").strip(), str(row.get("ref") or "").strip()) if tok and "](" in tok]
+        what = f"{summary}（{link_tokens[0]}）" if (link_tokens and "](" not in summary) else summary
         number = int(row.get("number") or idx)
         bucket_desc = bucket_label_map.get(str(row.get("group") or ""), "今日重点跟进事项")
-        if is_groomed:
-            why = f"Top3 顺推 #{number}（{summary[:18]}）：依赖已就绪，勾选或按编号派发"
-        else:
-            why = f"#{number} {bucket_desc}（{summary[:16]}）"
-        seen_human_what.add(_plain(what).casefold())
-        items.append(f"- [ ] **[{number}] {what}** — {why}")
+        why = f"Top3 顺推 #{number}（{summary[:18]}）：依赖已就绪，勾选或按编号派发" if is_groomed else f"#{number} {bucket_desc}（{summary[:16]}）"
+        seen_human_what.add(_plain(what).casefold()); items.append(f"- [ ] **[{number}] {what}** — {why}")
     next_num = len(items) + 1
-    # Surface up to 2 high-signal skill-retro proposals distinctly before generic patrol rollups
     for prop in skill_retro_proposals[:2]:
-        if len(items) >= 10:
-            break
-        raw_what = str(prop.get("human_what") or prop.get("title") or "").strip()
-        raw_why = str(prop.get("human_why") or prop.get("plain_reason") or prop.get("action") or "").strip()
-        p_what = _sanitize_human_zone_text(raw_what)[:42]
-        p_why = _sanitize_human_zone_text(raw_why)[:52] or "技能四层自演进高信号防呆项"
-        norm_what = _plain(p_what).casefold()
-        if p_what and norm_what not in seen_human_what:
-            seen_human_what.add(norm_what)
-            items.append(f"- [ ] **[{next_num}] {p_what}** — {p_why}")
-            next_num += 1
+        if len(items) >= 10: break
+        p_what = _sanitize_human_zone_text(str(prop.get("human_what") or prop.get("title") or "").strip())[:42]
+        p_why = _sanitize_human_zone_text(str(prop.get("human_why") or prop.get("plain_reason") or prop.get("action") or "").strip())[:52] or "技能四层自演进高信号防呆项"
+        if p_what and _plain(p_what).casefold() not in seen_human_what:
+            seen_human_what.add(_plain(p_what).casefold()); items.append(f"- [ ] **[{next_num}] {p_what}** — {p_why}"); next_num += 1
     for lid, entry in actionable_patrols[:3]:
-        if len(items) >= 11:
-            break
-        if lid in {"skills-roi-diagnostic", "skill-retro-diagnostic"} and skill_retro_proposals:
-            # High-signal skill-retro proposals are already surfaced directly above
-            continue
-        candidate_items = [it for it in (entry.get("items") or [])[:1] if isinstance(it, dict)]
-        for cand in candidate_items:
+        if len(items) >= 11: break
+        if lid in {"skills-roi-diagnostic", "skill-retro-diagnostic"} and skill_retro_proposals: continue
+        for cand in [it for it in (entry.get("items") or [])[:1] if isinstance(it, dict)]:
             p_what = _sanitize_human_zone_text(str(cand.get("what") or lid))[:42]
             p_why = _sanitize_human_zone_text(str(cand.get("why") or entry.get("summary") or "巡检聚合跟进"))[:48]
-            norm_what = _plain(p_what).casefold()
-            if p_what and norm_what not in seen_human_what:
-                seen_human_what.add(norm_what)
-                items.append(f"- [ ] **[{next_num}] {p_what}** — {p_why}")
-                next_num += 1
-                break
-    if not items:
-        items.append({"what": "保持常规巡检与节奏", "why": "当前无阻塞或高优待办事项"})
-
+            if p_what and _plain(p_what).casefold() not in seen_human_what:
+                seen_human_what.add(_plain(p_what).casefold()); items.append(f"- [ ] **[{next_num}] {p_what}** — {p_why}"); next_num += 1; break
+    if not items: items.append({"what": "保持常规巡检与节奏", "why": "当前无阻塞或高优待办事项"})
     stripped_plan_a = re.sub(r"\A<!--\s*GTT-LINEAR-DEDUP:[^\n]*-->\n?", "", plan_a_markdown).strip()
     if resolved_patrol:
-        patrol_md_lines = ["", "## 🛡️ 工程自动巡检与自愈摘要（`auto_fix_and_digest_only`）", ""]
-        for lid, entry in sorted(resolved_patrol.items()):
-            if not isinstance(entry, dict):
-                continue
-            patrol_md_lines.append(
-                f"- **`{lid}`** (`actionable={entry.get('actionable')}`, `delta={entry.get('delta_count', 0)}`): {entry.get('summary') or 'clean'}"
-            )
+        patrol_md_lines = ["", "## 🛡️ 工程自动巡检与自愈摘要（`auto_fix_and_digest_only`）", ""] + [
+            f"- **`{lid}`** (`actionable={e.get('actionable')}`, `delta={e.get('delta_count', 0)}`): {e.get('summary') or 'clean'}"
+            for lid, e in sorted(resolved_patrol.items()) if isinstance(e, dict)]
         if skill_retro_meta or skill_retro_proposals:
-            patrol_md_lines.extend(
-                [
-                    "",
-                    "### 🧬 4-Layer Skill Retro Digest (`retro_story_engine.py skill-retro`)",
-                    "",
-                    f"- **Cohort**: `sessions={skill_retro_meta.get('sample_size', 0)}` · "
-                    f"`slow_flywheel_ready={skill_retro_meta.get('slow_flywheel_ready', False)}` · "
-                    f"`proposals={len(skill_retro_proposals)}` · "
-                    f"`observation_pool={skill_retro_meta.get('observation_pool_count', 0)}`",
-                ]
-            )
-            for prop in skill_retro_proposals[:4]:
-                patrol_md_lines.append(
-                    f"- **`[{prop.get('priority', 'P2')}][{prop.get('layer', 'L0')}] {prop.get('skill')}`** "
-                    f"(`{prop.get('category')}`): {prop.get('plain_reason') or prop.get('title') or ''} — {prop.get('action') or ''}"
-                )
+            patrol_md_lines += ["", "### 🧬 4-Layer Skill Retro Digest (`retro_story_engine.py skill-retro`)", "",
+                                f"- **Cohort**: `sessions={skill_retro_meta.get('sample_size', 0)}` · `slow_flywheel_ready={skill_retro_meta.get('slow_flywheel_ready', False)}` · `proposals={len(skill_retro_proposals)}` · `observation_pool={skill_retro_meta.get('observation_pool_count', 0)}`"]
+            patrol_md_lines += [f"- **`[{p.get('priority', 'P2')}][{p.get('layer', 'L0')}] {p.get('skill')}`** (`{p.get('category')}`): {p.get('plain_reason') or p.get('title') or ''} — {p.get('action') or ''}" for p in skill_retro_proposals[:4]]
         stripped_plan_a = (stripped_plan_a + "\n" + "\n".join(patrol_md_lines)).strip()
     dedup_key = f"daily-brief-{target.isoformat()}"
-    rendered = issue_brief.render_dual_zone_issue(
-        tldr=tldr,
-        items=items,
-        cursor=dedup_key,
-        extra_comments=[f"<!-- GTT-LINEAR-DEDUP:{dedup_key} -->"],
-        ai_context_md=stripped_plan_a or f"- `date`: `{target.isoformat()}`",
-    )
+    rendered = issue_brief.render_dual_zone_issue(tldr=tldr, items=items, cursor=dedup_key, extra_comments=[f"<!-- GTT-LINEAR-DEDUP:{dedup_key} -->"], ai_context_md=stripped_plan_a or f"- `date`: `{target.isoformat()}`")
     verification = issue_brief.verify_dual_zone_issue(rendered)
-    if not verification["ok"]:
-        raise ValueError(f"Dual-Zone daily brief verification failed: {verification['violations']}")
+    if not verification["ok"]: raise ValueError(f"Dual-Zone daily brief verification failed: {verification['violations']}")
     return rendered
 
 
@@ -1103,49 +1112,19 @@ def render_dual_zone_brief(
 def _load_multica_loop_runner() -> Any:
     path = Path(__file__).resolve().parents[2] / "team-lead/scripts/multica_loop_runner.py"
     spec = importlib.util.spec_from_file_location("daily_brief_multica_loop", path)
-    if not spec or not spec.loader:
-        raise ImportError("Canonical multica_loop_runner unavailable")
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = module
+    if not spec or not spec.loader: raise ImportError("Canonical multica_loop_runner unavailable")
+    module = importlib.util.module_from_spec(spec); sys.modules[spec.name] = module
     old_flag = sys.dont_write_bytecode
     try:
-        sys.dont_write_bytecode = True
-        spec.loader.exec_module(module)
-    finally:
-        sys.dont_write_bytecode = old_flag
+        sys.dont_write_bytecode = True; spec.loader.exec_module(module)
+    finally: sys.dont_write_bytecode = old_flag
     return module
 
-
-def publish_multica_brief(
-    target: date,
-    *,
-    title: str,
-    dual_zone_markdown: str,
-    server_url: str = MULTICA_DEFAULT_SERVER_URL,
-    workspace_id: str = MULTICA_DEFAULT_WORKSPACE_ID,
-    assignee_id: str = MULTICA_OWNER_ID,
-    priority: str = "medium",
-    status: str = "todo",
-    dry_run: bool = False,
-    multica_runner: Callable[..., subprocess.CompletedProcess[str]] | None = None,
-) -> dict[str, Any]:
-    loop_mod = _load_multica_loop_runner()
-    dedup_key = f"daily-brief-{target.isoformat()}"
-    kwargs: dict[str, Any] = {
-        "title": title,
-        "description": dual_zone_markdown,
-        "cursor": dedup_key,
-        "assignee_id": assignee_id,
-        "priority": priority,
-        "status": status,
-        "retire_prior_prefix": "[Daily Brief",
-        "current_date": target.isoformat(),
-        "server_url": server_url,
-        "workspace_id": workspace_id,
-        "dry_run": dry_run,
-    }
-    if multica_runner is not None:
-        kwargs["runner"] = multica_runner
+def publish_multica_brief(target: date, *, title: str, dual_zone_markdown: str, server_url: str = MULTICA_DEFAULT_SERVER_URL, workspace_id: str = MULTICA_DEFAULT_WORKSPACE_ID, assignee_id: str = MULTICA_OWNER_ID, priority: str = "medium", status: str = "todo", dry_run: bool = False, multica_runner: Callable[..., subprocess.CompletedProcess[str]] | None = None) -> dict[str, Any]:
+    loop_mod = _load_multica_loop_runner(); dedup_key = f"daily-brief-{target.isoformat()}"
+    kwargs: dict[str, Any] = {"title": title, "description": dual_zone_markdown, "cursor": dedup_key, "assignee_id": assignee_id, "priority": priority, "status": status,
+                              "retire_prior_prefix": "[Daily Brief", "current_date": target.isoformat(), "server_url": server_url, "workspace_id": workspace_id, "dry_run": dry_run}
+    if multica_runner is not None: kwargs["runner"] = multica_runner
     return loop_mod.upsert_multica_dual_zone_issue(**kwargs)
 
 def generate(target: date, *, dev_root: Path, handoff_root: Path, client: Any = None, propose_linear: bool = False, publish_multica: bool = False, publish_buddy: bool = False, force_buddy: bool = False, buddy_space: str = "buddies-daily", buddy_agent: str = "m2-buddies-daily-r1", dry_run: bool = False, parent: str | None = DEFAULT_PARENT, dual_zone: bool = False, multica_server_url: str = MULTICA_DEFAULT_SERVER_URL, multica_workspace_id: str = MULTICA_DEFAULT_WORKSPACE_ID, multica_assignee_id: str = MULTICA_OWNER_ID, multica_status: str = "todo", multica_runner: Callable[..., subprocess.CompletedProcess[str]] | None = None, buddy_runner: Callable[..., subprocess.CompletedProcess[str]] | None = None, runner: Callable[..., Any] = subprocess.check_output, jev_runner: Callable[..., Any] | None = None, groomed_top3: list[dict[str, Any]] | None = None, groom_backlog_on_generate: bool = False, patrol_digest: dict[str, dict[str, Any]] | None = None, aidash_jobs_root: Path | None = None, digest_buffer_path: Path | None = None) -> dict[str, Any]:
@@ -1182,10 +1161,11 @@ def generate(target: date, *, dev_root: Path, handoff_root: Path, client: Any = 
                 )
                 resolved_groomed_top3 = list(groom_res.get("top3_push_candidates") or [])
     issue_urls = _reference_urls([*linear, *commits, *events, *(prs or []), *(ledger_active or [])]); buddies_section, buddies_daily = collect_and_render_buddies_secretary(target, linear, commits, events, prs, ledger_active, dev_root=dev_root, aidash_jobs_root=aidash_jobs_root, digest_buffer_path=digest_buffer_path, patrol_digest=patrol_digest, issue_urls=issue_urls)
-    plan_a_markdown, todos = render_brief(target, linear, commits, events, w1 + w2 + w3 + w4, prs, ledger_active, jev_runner=jev_runner, groomed_top3=resolved_groomed_top3, buddies_section=buddies_section)
-    rollup_counts = {"linear": sum(_issue_is_completed(i, yesterday) for i in linear), "commits": len(commits), "prs": len(prs), "events": len(events)}
+    plan_a_markdown, todos = render_brief(target, linear, commits, events, w1 + w2 + w3 + w4, prs, ledger_active, jev_runner=jev_runner, groomed_top3=resolved_groomed_top3, buddies_section=buddies_section, dev_root=dev_root)
+    completed_rows_count = sum(1 for ln in plan_a_markdown.splitlines() if ln.startswith("| **"))
+    rollup_counts = {"linear": sum(_issue_is_completed(i, yesterday) and not _brief_issue(i) for i in linear), "commits": len(commits), "prs": len(prs), "events": len(events), "dedup_total": completed_rows_count}
     use_dual_zone = bool(dual_zone or (publish_multica and not propose_linear))
-    dual_zone_markdown = render_dual_zone_brief(target, plan_a_markdown, todos, rollup_counts=rollup_counts, patrol_digest=patrol_digest) if (use_dual_zone or publish_multica) else ""
+    dual_zone_markdown = render_dual_zone_brief(target, plan_a_markdown, todos, rollup_counts={"dedup": completed_rows_count}, patrol_digest=patrol_digest) if (use_dual_zone or publish_multica) else ""
     markdown = dual_zone_markdown if use_dual_zone else plan_a_markdown
     issue = None; multica_result = None; ok = True; warnings = w1 + w2 + w3 + w4 + groom_warnings; archive_result = None
     if propose_linear and not dry_run:

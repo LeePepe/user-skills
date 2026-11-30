@@ -1151,29 +1151,32 @@ class BuddiesSecretaryTests(unittest.TestCase):
                     day = target + timedelta(days=offset)
                     stamp = f"{day.isoformat()}T00:00:00+08:00"
                     rows["linear"].append(issue(f"TIA-{offset + 10}", f"{label} issue", "Done", "completed", completedAt=stamp))
-                    rows["prs"].append({"repo": "LeePepe/AIDash", "number": offset + 20, "title": f"{label} PR", "merged_at": stamp})
+                    rows["prs"].append({"repo": "LeePepe/AIDash", "number": offset + 20, "title": f"{label} PR", "merged_at": stamp, "changed_files": 6})
                     rows["commits"].append({"repo": "VitalStride", "sha": f"abc{offset + 3}", "subject": f"{label} commit", "timestamp": stamp})
                     rows["events"].append({"goal": "cycling-ui-demo", "note": f"{label} event", "EVT": "GOAL_DONE", "timestamp": stamp})
                 rows["linear"].append(issue("TIA-99", "Canceled issue", "Canceled", "canceled", completedAt=f"{target - timedelta(days=1)}T05:00:00+08:00"))
                 rows["events"].append({"goal": "wf03", "note": "Not completed", "EVT": "TASK_STARTED", "timestamp": f"{target - timedelta(days=1)}T05:00:00+08:00"})
                 section, payload = self.collect(**rows)
-                self.assertEqual({row["source"] for row in payload["highlights"]}, {"pr", "linear", "commit", "event"})
-                self.assertEqual(len(payload["highlights"]), 4)
-                self.assertEqual(payload["highlights"][0]["source"], "pr")
+                # All 4 yesterday completion sources enter buddies, while highlights only surface high-threshold PR milestones
+                self.assertEqual({row["space"] for row in payload["buddies"]}, {"AIDash", "VitalStride", "CyclingApp", "skills-workflow"})
+                self.assertEqual([row["source"] for row in payload["highlights"]], ["pr"])
+                self.assertEqual(len(payload["highlights"]), 1)
                 self.assertEqual(payload["yesterday"], (target - timedelta(days=1)).isoformat())
                 self.assertNotIn("Today", section)
                 self.assertNotIn("Old", section)
                 self.assertNotIn("Canceled", section)
                 self.assert_valid_section(section)
 
-    def test_utc_boundaries_top_five_ranking_and_deduplication(self):
-        prs = [{"repo": "LeePepe/AIDash", "number": number, "title": f"Delivery {number}",
+    def test_utc_boundaries_top_three_high_threshold_ranking_and_deduplication(self):
+        spaces = ("LeePepe/AIDash", "LeePepe/VitalStride", "LeePepe/VoxPocket", "LeePepe/user-skills")
+        prs = [{"repo": spaces[number % len(spaces)], "number": number, "title": f"Delivery {number}",
                 "merged_at": "2026-11-27T16:00:00Z", "changed_files": number} for number in range(1, 8)]
         prs += [dict(prs[-1]), {"repo": "LeePepe/AIDash", "number": 99, "title": "Today boundary", "merged_at": "2026-11-28T16:00:00Z"}]
         section, payload = self.collect(prs=prs, commits=[{"repo": "AIDash", "subject": "Low impact", "sha": "abc", "timestamp": "2026-11-28T15:59:59Z"}])
-        self.assertEqual(len(payload["highlights"]), 5)
-        self.assertEqual(payload["highlights"][0]["summary"], "Delivery 7")
-        self.assertEqual(len({row["summary"] for row in payload["highlights"]}), 5)
+        self.assertEqual(len(payload["highlights"]), 3)
+        self.assertEqual([row["summary"] for row in payload["highlights"]], ["Delivery 7", "Delivery 6", "Delivery 5"])
+        self.assertEqual(len({row["space"] for row in payload["highlights"]}), 3)
+        self.assertTrue(all(row["score"] >= 35 for row in payload["highlights"]))
         self.assertNotIn("Today boundary", section)
         self.assertTrue(all(row["source"] == "pr" for row in payload["highlights"]))
         self.assert_valid_section(section)
@@ -1195,7 +1198,9 @@ class BuddiesSecretaryTests(unittest.TestCase):
         self.assertEqual(secretary._space({"repo": "Personal", "title": "Daily Learn"}), "学习与写博客")
 
     def test_buddy_aggregation_deduplicates_and_prefers_informative_notes(self):
-        active = [{"goal": slug, "title": slug} for slug in ("cycling-ui-demo", "cycling-new-demo", "us-5-ui-bug-eval-gates", "wf03-prmon")]
+        active = [{"goal": slug, "title": slug} for slug in ("cycling-ui-demo", "cycling-new-demo")]
+        active += [{"goal": "us-5-ui-bug-eval-gates", "title": "us-5-ui-bug-eval-gates", "note": "编排门禁加固 TIA-46"},
+                   {"goal": "wf03-prmon", "title": "wf03-prmon"}]
         active += [{"goal": "cycling-ui-demo", "title": "cycling-ui-demo", "note": "交付骑行预览 TIA-44", "repo": "CyclingApp"},
                    {"goal": "cycling-new-demo", "title": "cycling-new-demo", "note": "交付骑行预览 TIA-45", "repo": "CyclingApp"}]
         for excluded in ("sapphire-notification", "flightbook", "webiq-search", "work-recruitment"):
@@ -1450,8 +1455,9 @@ class BuddiesSecretaryTests(unittest.TestCase):
         self.card("Integrated lesson", "2026-11-29")
         self.write_json(self.jobs_root / "aidata-digest/state.json", {"sourceAsOf": "2026-11-29", "durationSec": 9, "overviewMd": "Integrated job TIA-40 #40"})
         client = FakeClient([issue("TIA-40", "AIDash completed", "Done", "completed", completedAt="2026-11-28T12:00:00+08:00")])
+        prs = [{"repo": "LeePepe/AIDash", "number": 40, "title": "AIDash milestone release", "merged_at": "2026-11-28T12:00:00+08:00", "changed_files": 6, "additions": 240, "deletions": 20, "url": "https://github.com/LeePepe/AIDash/pull/40"}]
         with mock.patch.object(daily_brief, "collect_git", return_value=([], [])), \
-             mock.patch.object(daily_brief, "collect_prs", return_value=([], [])), \
+             mock.patch.object(daily_brief, "collect_prs", return_value=(prs, [])), \
              mock.patch.object(daily_brief, "collect_handoff", return_value=([], [], [])):
             result = daily_brief.generate(self.target, dev_root=self.dev_root, handoff_root=self.root / "handoff",
                 client=client, dry_run=True, propose_linear=True, aidash_jobs_root=self.jobs_root, jev_runner=mock.Mock(return_value=None))
@@ -1480,6 +1486,218 @@ class BuddiesSecretaryTests(unittest.TestCase):
         for candidate, expected in cases:
             with self.subTest(expected=expected):
                 self.assertTrue(any(expected in error for error in daily_brief.validate_markdown(candidate)))
+
+    def test_rollup_cross_source_deduplication_excludes_prior_brief_and_cleans_pr_pr_noise(self):
+        prior_brief = issue(
+            "TIA-1121",
+            "[Daily Brief 2026-11-28] 昨日汇总 (11-27) 与今日 Todo (11-28)",
+            "Done",
+            "completed",
+            completedAt="2026-11-28T06:05:00+08:00",
+            project={"name": "user-skills"},
+        )
+        completed_issue = issue(
+            "TIA-1137",
+            "[Goal] aidash-qa-introspection-hook: AIDash 只读自省与 QA 接入层",
+            "Done",
+            "completed",
+            completedAt="2026-11-28T23:17:00+08:00",
+            project={"name": "AIDash"},
+        )
+        prs = [
+            {
+                "repo": "LeePepe/AIDash",
+                "number": 353,
+                "title": "feat(app): add QA runtime introspection hook & MenuBar AX IDs",
+                "url": "https://github.com/LeePepe/AIDash/pull/353",
+                "merged_at": "2026-11-28T23:16:00+08:00",
+                "additions": 727,
+                "deletions": 20,
+                "changed_files": 11,
+            }
+        ]
+        commits = [
+            {"repo": "AIDash", "sha": "fbb0d66", "subject": "feat(app): add QA runtime introspection hook (#353)"},
+            {"repo": "AIDash", "sha": "7780f49", "subject": "fix(security): gate listener TIA-1137"},
+        ]
+        events = [
+            {"goal": "aidash-qa-introspection-hook", "identifier": "TIA-1137", "EVT": "DONE", "note": "PR #353 merged (fbb0d66)"},
+            {"goal": "aidash-qa-introspection-hook", "identifier": "TIA-1137", "EVT": "GOAL_DONE", "note": "Goal aidash-qa-introspection-hook complete; PR #353 merged to main"},
+            {"goal": "vs-picker-training-history-stats", "identifier": "TIA-1134", "EVT": "DONE", "ref": "PR #538 (2462f7f)", "note": "Merged PR #538; R10 at receipts/tk1.md"},
+            {"goal": "vs-picker-training-history-stats", "identifier": "TIA-1134", "EVT": "GOAL_DONE", "note": "PR #538 merged (2462f7f); verified"},
+            {"goal": "agent-retro-team-lead", "EVT": "GOAL_DONE", "note": "status=HEALTHY_NO_ISSUES; writers_spawned=0"},
+        ]
+        markdown, _ = daily_brief.render_brief(self.target, [prior_brief, completed_issue], commits, events, [], prs)
+        self.assertEqual(daily_brief.validate_markdown(markdown), [])
+        self.assertNotIn("TIA-1121", markdown)
+        self.assertNotIn("PR PR", markdown)
+        self.assertNotIn("HEALTHY_NO_ISSUES", markdown)
+        table_rows = [ln for ln in markdown.splitlines() if ln.startswith("| **")]
+        # AIDash PR+Issue+2 Commits+2 Events collapse into 1 row; vs-picker 2 events collapse into 1 row
+        self.assertEqual(len(table_rows), 2)
+        self.assertIn("[#538](https://github.com/LeePepe/VitalStride/pull/538)", markdown)
+        self.assertIn("AIDash 只读自省与 QA 接入层", markdown)
+
+    def test_on_demand_highlights_render_routine_message_when_only_minor_items_exist(self):
+        minor_prs = [{"repo": "LeePepe/AIDash", "number": 12, "title": "fix: minor typo", "merged_at": "2026-11-28T10:00:00+08:00", "changed_files": 1, "additions": 4}]
+        commits = [{"repo": "user-skills", "sha": "abc1234", "subject": "chore: update comment", "timestamp": "2026-11-28T11:00:00+08:00"}]
+        section, payload = self.collect(prs=minor_prs, commits=commits)
+        self.assertEqual(payload["highlights"], [])
+        self.assertIn("今日以常规迭代与巡检为主，无重大里程碑亮点", section)
+        self.assert_valid_section(section)
+
+    def test_buddy_consolidation_merges_skills_subspaces_and_drops_refless_empty_shells(self):
+        prs = [
+            {"repo": "LeePepe/user-skills", "number": 284, "title": "fix(my-designer): cap visible drawers", "merged_at": "2026-11-28T10:00:00+08:00"},
+            {"repo": "LeePepe/user-skills", "number": 281, "title": "fix(repo-kit): scope RG-001 exemptions", "merged_at": "2026-11-28T11:00:00+08:00"},
+            {"repo": "LeePepe/user-skills", "number": 286, "title": "fix(agent-retro): calibrate HZN3 targeted-verify & first-fault attribution lock", "merged_at": "2026-11-28T12:00:00+08:00"},
+            {"repo": "LeePepe/AIDash", "number": 352, "title": "perf: eliminate Goal workbench scroll hitches & tighten focus bucket", "merged_at": "2026-11-28T13:00:00+08:00"},
+        ]
+        events = [
+            {"goal": "aidash-goal-scroll-smoothness", "EVT": "GOAL_DONE", "timestamp": "2026-11-28T13:05:00+08:00", "note": "live work-status.json refreshed; /Applications/AIDash.app rebuilt & reinstalled"},
+        ]
+        self.write_json(self.jobs_root / "aidata-digest/work-status.json", {"goals": [
+            {"goal_id": "raven-gateway", "repo": "raven", "title": "raven-gateway", "latest_activity_at": "2026-11-28T14:00:00+08:00"},
+            {"goal_id": "knowledge-digest-maint", "repo": "user-skills", "title": "knowledge-digest", "latest_activity_at": "2026-11-28T15:00:00+08:00"},
+        ]})
+        section, payload = self.collect(prs=prs, events=events, aidash_jobs_root=self.jobs_root)
+        spaces = {row["space"]: row for row in payload["buddies"]}
+        self.assertEqual(set(spaces), {"AIDash", "skills-workflow"})
+        self.assertNotIn("raven", spaces)
+        self.assertNotIn("skills-design", spaces)
+        self.assertNotIn("skills-repo-ci", spaces)
+        self.assertNotIn("skills-retro-story", spaces)
+        # High-tier PR feature summary outranks low-signal work-status/rebuild log
+        self.assertIn("消除 Goal workbench 滚动卡顿并收紧焦点分桶", spaces["AIDash"]["summary"])
+        self.assert_valid_section(section)
+
+    def test_todo_excludes_work_terms_and_containers_and_closes_truncated_parentheses(self):
+        raw_issues = [
+            issue("TIA-981", "[Goal] webiq-sdk27-261125", "In Progress", "started"),
+            issue("TIA-1111", "[Goal] china-backport-884-34-6", "In Progress", "started"),
+            issue("TIA-483", "[Epic] 个人技术博客全站重设计", "In Progress", "started"),
+            issue("TIA-463", "[M2-Sync] 跨设备总账本", "In Progress", "started"),
+            issue("TIA-1153", "[Goal] us-qa-bridge: 落地 QA 桥接（含 Simulator 与 macOS 双端验收）", "In Progress", "started"),
+        ]
+        eligible, warnings = daily_brief.collect_linear(FakeClient(raw_issues), self.target)
+        self.assertFalse(warnings)
+        self.assertEqual([i["identifier"] for i in eligible], ["TIA-483", "TIA-463", "TIA-1153"])
+        active_ledgers = [
+            {"goal": "strata-goal-a", "title": "strata-goal-a（Goal A · TK2a 验收", "state": "blocked", "group": "needs", "ledger": "file:///tmp/strata/ledger.md"},
+            {"goal": "vs-compact-density-impl", "title": "vs-compact-density-impl（V02 紧凑密度", "state": "blocked", "group": "needs", "ledger": "file:///tmp/vs/ledger.md"},
+        ]
+        markdown, todos = daily_brief.render_brief(self.target, eligible, [], [], [], ledger_active=active_ledgers)
+        self.assertEqual(daily_brief.validate_markdown(markdown), [])
+        summaries = [row["summary"] for row in todos]
+        self.assertNotIn("TIA-483", markdown)
+        self.assertNotIn("TIA-463", markdown)
+        self.assertNotIn("TIA-981", markdown)
+        self.assertNotIn("TIA-1111", markdown)
+        self.assertIn("strata-goal-a", summaries)
+        self.assertIn("vs-compact-density-impl", summaries)
+        for s in summaries:
+            self.assertEqual(s.count("（"), s.count("）"))
+            self.assertEqual(s.count("("), s.count(")"))
+        sec_md = secretary.build_secretary_markdown(
+            "[Daily Brief 2026-11-30]",
+            [
+                *[{"group": "needs", "number": idx, "summary": f"待拍板 {idx}", "ref": [f"TIA-{idx}"]} for idx in range(1, 6)],
+                {"group": "active", "number": 6, "summary": "在途实现", "ref": ["TIA-6"]},
+            ],
+            "",
+        )
+        self.assertIn("**🚨 待你拍板（Needs Decision）（前 3/5 项）**", sec_md)
+        self.assertIn("- **[4 · 原单 #6] 在途实现**", sec_md)
+
+    def test_container_exclusion_across_decision_ledger_and_groomed_ingresses(self):
+        decision_epic = issue("TIA-484", "[Epic] 新版画廊选型，待拍板", "In Review", "started", labels={"nodes": [{"name": "Needs Decision"}]})
+        done_root = issue("TIA-485", "[Root] 退役父单", "Done", "completed", completedAt="2026-11-28T10:00:00+08:00")
+        m2_sync = issue("TIA-463", "[M2-Sync] 跨设备总账本", "In Progress", "started")
+        active_ledgers = [
+            {"identifier": "TIA-484", "goal": "gallery-epic", "title": "[Epic] 新版画廊选型，待拍板", "state": "blocked", "group": "needs", "ledger": "file:///tmp/epic/ledger.md"},
+            {"goal": "orphan-epic", "title": "[Epic] 未绑定容器", "state": "blocked", "group": "needs", "ledger": "file:///tmp/orphan/ledger.md"},
+        ]
+        groomed_top3 = [
+            {"identifier": "TIA-463", "title": "[M2-Sync] 跨设备总账本", "project": "user-skills", "ready_to_push": True},
+            {"identifier": "TIA-999", "title": "[Epic] 未加载容器顺推", "project": "user-skills", "ready_to_push": True},
+            {"identifier": "TIA-777", "title": "真正可执行高优事项", "project": "user-skills", "ready_to_push": True},
+        ]
+        markdown, todos = daily_brief.render_brief(
+            self.target,
+            [decision_epic, done_root, m2_sync],
+            [],
+            [],
+            [],
+            ledger_active=active_ledgers,
+            groomed_top3=groomed_top3,
+        )
+        self.assertEqual(daily_brief.validate_markdown(markdown), [])
+        self.assertEqual(len(todos), 1)
+        self.assertIn("TIA-777", todos[0]["ref"])
+        todo_section = markdown.split("---", 1)[0]
+        for forbidden in ("TIA-484", "TIA-485", "TIA-463", "TIA-999", "orphan-epic"):
+            self.assertNotIn(forbidden, todo_section)
+
+    def test_goal_slug_stripping_handles_no_colon_and_slug_only_titles(self):
+        data = [
+            issue("TIA-201", "[Goal] vs-compact-density-impl 训练页面密度收敛", "In Progress", "started"),
+            issue("TIA-202", "[Goal] pr-auto-review (Gemma 双模型评审)", "In Progress", "started"),
+            issue("TIA-203", "[Goal] mydes-vis-261126", "In Progress", "started"),
+        ]
+        markdown, todos = daily_brief.render_brief(self.target, data, [], [], [])
+        self.assertEqual(daily_brief.validate_markdown(markdown), [])
+        by_ref = {row["ref"]: row["summary"] for row in todos}
+        self.assertEqual(by_ref["TIA-201"], "训练页面密度收敛")
+        self.assertEqual(by_ref["TIA-202"], "pr-auto-review")
+        self.assertEqual(by_ref["TIA-203"], "mydes-vis-261126")
+
+    def test_ordinary_english_result_truncates_on_word_boundary_with_ref_integrity(self):
+        prs = [
+            {"repo": "LeePepe/AIDash", "number": 360, "title": "Improve navigation performance across panels", "url": "https://github.com/LeePepe/AIDash/pull/360"},
+            {"repo": "LeePepe/AIDash", "number": 361, "title": "Improve TIA-888 navigation performance", "url": "https://github.com/LeePepe/AIDash/pull/361"},
+        ]
+        markdown, _ = daily_brief.render_brief(self.target, [], [], [], [], prs)
+        self.assertEqual(daily_brief.validate_markdown(markdown), [])
+        completed_section = markdown.split("## 📊 昨日完成", 1)[1].split("## 🗂️", 1)[0]
+        self.assertIn("| Improve navigation… |", completed_section)
+        self.assertNotIn("Improve navigation p", completed_section)
+        self.assertIn("[TIA-888](https://linear.app/tianpeili/issue/TIA-888)", completed_section)
+
+    def test_parenthesized_sha_event_bridges_pr_and_sha_only_commit_and_keeps_project_scope(self):
+        # F4: isolated PR + parenthesized SHA event + SHA-only commit -> 1 deduplicated row
+        prs = [{"repo": "LeePepe/VitalStride", "number": 538, "title": "Add picker training history stats", "url": "https://github.com/LeePepe/VitalStride/pull/538"}]
+        events = [{"goal": "vs-picker-training-history-stats", "EVT": "DONE", "ref": "PR #538 (2462f7f)", "note": "Completed picker stats card"}]
+        commits = [{"repo": "VitalStride", "sha": "2462f7f", "subject": "Update ExerciseCard subtitle layout"}]
+        markdown, _ = daily_brief.render_brief(self.target, [], commits, events, [], prs)
+        self.assertEqual(daily_brief.validate_markdown(markdown), [])
+        rows = [ln for ln in markdown.splitlines() if ln.startswith("| **")]
+        self.assertEqual(len(rows), 1)
+        # F5: two distinct repositories sharing coordination TIA-1137 stay in their own layer/project rows
+        cross_prs = [
+            {"repo": "LeePepe/AIDash", "number": 353, "title": "AIDash QA hook TIA-1137", "url": "https://github.com/LeePepe/AIDash/pull/353"},
+            {"repo": "LeePepe/shared-design-system", "number": 49, "title": "SDS token export TIA-1137", "url": "https://github.com/LeePepe/shared-design-system/pull/49"},
+        ]
+        cross_md, _ = daily_brief.render_brief(self.target, [], [], [], [], cross_prs)
+        self.assertEqual(daily_brief.validate_markdown(cross_md), [])
+        self.assertIn("### 1. Products & Apps（产品与应用 · 1 项）", cross_md)
+        self.assertIn("### 2. Shared Foundations（共享底座 · 1 项）", cross_md)
+        self.assertIn("| **AIDash** |", cross_md)
+        self.assertIn("| **shared-design-system** |", cross_md)
+
+    def test_live_metrics_unavailable_pr_does_not_leak_into_highlights(self):
+        def degraded_runner(command, **kwargs):
+            if "--paginate" in command:
+                return json.dumps([[{"number": 12, "title": "fix: minor typo", "html_url": "https://github.com/LeePepe/AIDash/pull/12", "merged_at": "2026-11-28T10:00:00+08:00"}]])
+            raise subprocess.TimeoutExpired(command, 15)
+
+        pr_rows, warnings = daily_brief.collect_prs(("LeePepe/AIDash",), date(2026, 11, 28), runner=degraded_runner)
+        self.assertTrue(warnings)
+        self.assertTrue(pr_rows[0]["_metrics_unavailable"])
+        for host_mode in (False, True):
+            section, payload = self.collect(prs=pr_rows, use_host_sources=host_mode, aidash_jobs_root=self.jobs_root)
+            self.assertEqual(payload["highlights"], [])
+            self.assertIn("今日以常规迭代与巡检为主，无重大里程碑亮点", section)
+            self.assert_valid_section(section)
 
 
 if __name__ == "__main__":
