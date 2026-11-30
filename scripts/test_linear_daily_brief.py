@@ -4,6 +4,7 @@ import io
 import json
 import os
 import re
+import sqlite3
 import subprocess
 import tempfile
 import time
@@ -738,6 +739,63 @@ class DailyBriefTests(unittest.TestCase):
             forced = secretary.publish_buddy_brief(TODAY, title=TITLE, markdown=markdown, jobs_root=jobs, runner=runner, force=True)
             self.assertTrue(forced["ok"])
             self.assertEqual(runner.call_count, 0)
+
+    def test_publish_buddy_brief_delivers_idempotently_to_cindy_sqlite(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cindy_root = root / "CindyGlobal"
+            cindy_root.mkdir()
+            db_path = cindy_root / "cindy-test.db"
+            with sqlite3.connect(db_path) as conn:
+                conn.executescript(
+                    """
+                    CREATE TABLE sessions (id TEXT PRIMARY KEY, title TEXT NOT NULL, model TEXT NOT NULL,
+                        effort TEXT NOT NULL, permission_mode TEXT NOT NULL, status TEXT NOT NULL,
+                        created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, agent_kind TEXT NOT NULL,
+                        source TEXT NOT NULL, workspace_kind TEXT NOT NULL, last_activity_at INTEGER,
+                        cleared_at INTEGER);
+                    CREATE TABLE bot_profiles (id TEXT PRIMARY KEY, display_name TEXT NOT NULL,
+                        description TEXT NOT NULL, avatar TEXT NOT NULL, avatar_color TEXT NOT NULL,
+                        status TEXT NOT NULL, current_version INTEGER NOT NULL, canonical_session_id TEXT,
+                        created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
+                    CREATE TABLE bot_profile_versions (id TEXT PRIMARY KEY, bot_id TEXT NOT NULL,
+                        version INTEGER NOT NULL, identity_source TEXT NOT NULL, capabilities_json TEXT NOT NULL,
+                        created_at INTEGER NOT NULL, UNIQUE(bot_id, version));
+                    CREATE TABLE bot_session_links (id TEXT PRIMARY KEY, bot_id TEXT NOT NULL,
+                        session_id TEXT NOT NULL, profile_version INTEGER NOT NULL, role TEXT NOT NULL,
+                        created_at INTEGER NOT NULL);
+                    CREATE TABLE messages (id TEXT PRIMARY KEY, client_id TEXT NOT NULL, session_id TEXT NOT NULL,
+                        role TEXT NOT NULL, content TEXT NOT NULL, created_at INTEGER NOT NULL,
+                        agent_meta TEXT, rewind_at INTEGER, UNIQUE(session_id, client_id));
+                    CREATE TRIGGER trg_chat_rewind_clean_vec AFTER UPDATE OF rewind_at ON messages
+                        BEGIN SELECT RAISE(ABORT, 'vec0 trigger must not fire'); END;
+                    """
+                )
+            runner = mock.Mock(side_effect=AssertionError("native delivery must not call Herdr"))
+            markdown = "# 每日秘书\n交付摘要"
+            first = secretary.publish_buddy_brief(TODAY, title=TITLE, markdown=markdown, jobs_root=root / "jobs", cindy_root=cindy_root, runner=runner)
+            forced = secretary.publish_buddy_brief(TODAY, title=TITLE, markdown=markdown + "\n更新", jobs_root=root / "jobs", cindy_root=cindy_root, force=True, runner=runner)
+            self.assertTrue(first["cindy_delivered"])
+            self.assertTrue(forced["cindy_delivered"])
+            self.assertEqual(first["bot_id"], "bot_1796018800000_buddiesdaily")
+            self.assertEqual(first["canonical_session_id"], "68f5d5e2-0600-4b8d-9b88-202611300600")
+            self.assertEqual(runner.call_count, 0)
+            with sqlite3.connect(db_path) as conn:
+                rows = conn.execute("SELECT role, content, rewind_at FROM messages ORDER BY role").fetchall()
+                self.assertEqual(rows[0][0], "assistant")
+                self.assertEqual(rows[0][1], markdown + "\n更新")
+                self.assertEqual(json.loads(rows[1][1])["text"], f"[UI_ACTION_TRIGGER] 每日秘书 06:00 CST 自动汇总 ({TODAY.isoformat()})")
+                self.assertTrue(all(rewind_at is None for _, _, rewind_at in rows))
+                self.assertEqual(conn.execute("SELECT COUNT(*) FROM bot_profiles").fetchone()[0], 1)
+                self.assertEqual(conn.execute("SELECT COUNT(*) FROM bot_session_links").fetchone()[0], 1)
+
+    def test_publish_buddy_brief_without_cindy_database_still_writes_snapshot(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            result = secretary.publish_buddy_brief(TODAY, title=TITLE, markdown="summary", jobs_root=root / "jobs", cindy_root=root / "missing")
+            self.assertTrue(result["ok"])
+            self.assertFalse(result["cindy_delivered"])
+            self.assertTrue((root / "jobs/daily-brief/latest-buddy-brief.md").exists())
 
     def test_generate_buddy_dry_run_has_no_herdr_calls_or_filesystem_writes(self):
         with tempfile.TemporaryDirectory() as tmp:
