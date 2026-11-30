@@ -151,12 +151,14 @@ def command_inspect_app(args: argparse.Namespace) -> int:
                 dispatched.append(dispatch_timed_action(app, cmd) if args.measure_perf else post_app_qa_command(app, cmd))
             time.sleep(0.25)
 
+    planned_actions = len(_parse_flow_steps(args.flow_steps)) if getattr(args, "flow_steps", None) else (
+        len(args._explore_steps) if getattr(args, "_explore_steps", None) else (4 if args.trigger_actions else 0)
+    )
     if live_capture:
         bridge = run_instruments_xctrace(
             app, template=args.instruments_template, duration_sec=args.instruments_duration,
             sim_udid=args.sim_udid, attach=getattr(args, "attach", None), launch_cmd=getattr(args, "launch_cmd", None),
-            action_callback=action_window, dry_run=False,
-            action_count=len(getattr(args, "flow_steps", "").split(",")) if args.flow_steps else 0,
+            action_callback=action_window, dry_run=False, action_count=planned_actions,
         )
     else:
         action_window()
@@ -164,7 +166,7 @@ def command_inspect_app(args: argparse.Namespace) -> int:
             app, template=args.instruments_template, duration_sec=args.instruments_duration,
             sim_udid=args.sim_udid, attach=getattr(args, "attach", None), launch_cmd=getattr(args, "launch_cmd", None),
             xctrace_input=getattr(args, "xctrace_input", None), dry_run=getattr(args, "dry_run", False) or bool(args.state_file or args.spec_json),
-            action_count=len(getattr(args, "flow_steps", "").split(",")) if args.flow_steps else 0,
+            action_count=planned_actions or len(dispatched),
         ) if active_instruments else {"invoked": False, "template": args.instruments_template, "trace_path": None, "extracted_metrics": {}}
     try:
         state, source, ax, default_path = _load_state(args, app)
@@ -204,7 +206,7 @@ def command_inspect_app(args: argparse.Namespace) -> int:
     if bridge.get("invoked"): payload["audited_state"] = state
     if ax is not None: payload["ax_summary"] = {"running": bool(ax.get("running")), "window_count": len(ax.get("windows") or []), "menubar_item_count": len(ax.get("menuBarItems") or [])}
     print(json.dumps(payload, ensure_ascii=False, indent=2))
-    return 2 if args.strict and not payload["ok"] else 0
+    return 2 if bridge_failed or (args.strict and not payload["ok"]) else 0
 
 
 def command_snapshot(args: argparse.Namespace) -> int:

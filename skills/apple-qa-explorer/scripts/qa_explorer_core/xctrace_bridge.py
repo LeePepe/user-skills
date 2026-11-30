@@ -114,15 +114,22 @@ def _xml_tables(raw: str | bytes) -> tuple[dict[str, list[dict[str, Any]]], floa
     for node in root.iter():
         tag = node.tag.rsplit("}", 1)[-1].casefold()
         if tag in {"refresh-rate", "fps", "target-fps"}:
-            try:
-                fps = int(float("".join(node.itertext()).strip()))
-            except ValueError:
-                pass
-        if tag not in {"table", "schema"} or not node.attrib.get("schema", node.attrib.get("name")):
+            m_fps = re.search(r"(\d+(?:\.\d+)?)", node.attrib.get("fmt") or "".join(node.itertext()))
+            if m_fps:
+                fps = int(float(m_fps.group(1)))
+        if tag not in {"table", "schema", "node"}:
             continue
         name = node.attrib.get("schema", node.attrib.get("name", "")).casefold()
-        rows = [child for child in node.iter() if child.tag.rsplit("}", 1)[-1].casefold() == "row"]
-        tables.setdefault(name, []).extend(_flat_element(row, ids) for row in rows)
+        if not name and tag == "node":
+            child_schema = next((c for c in list(node) if c.tag.rsplit("}", 1)[-1].casefold() == "schema"), None)
+            name = (child_schema.attrib.get("name") or child_schema.attrib.get("schema") or "").casefold() if child_schema is not None else ""
+        if not name:
+            continue
+        rows = [child for child in list(node) if child.tag.rsplit("}", 1)[-1].casefold() == "row"]
+        if not rows and tag != "node":
+            rows = [child for child in node.iter() if child.tag.rsplit("}", 1)[-1].casefold() == "row"]
+        if rows or tag in {"table", "schema"}:
+            tables.setdefault(name, []).extend(_flat_element(row, ids) for row in rows)
     for node in root.iter():
         if node.tag.rsplit("}", 1)[-1].casefold() == "summary":
             for child in node.iter():
@@ -196,11 +203,20 @@ def parse_xctrace_export(raw_or_payload: str | bytes | Path | Mapping[str, Any] 
     elif isinstance(raw_or_payload, Sequence) and not isinstance(raw_or_payload, (str, bytes, bytearray)):
         tables, toc_duration, toc_fps, payload_meta = {}, None, None, {}
         for item in raw_or_payload:
-            part = parse_xctrace_export(item, action_count=action_count, duration_sec=duration_sec, target_fps=target_fps)
-            for key, value in part.get("_tables", {}).items():
+            if isinstance(item, Mapping):
+                part_tables, part_dur, part_fps, part_meta = _normalise_tables(item)
+                payload_meta.update(part_meta)
+            else:
+                item_text = item.decode() if isinstance(item, bytes) else str(item)
+                if item_text.lstrip().startswith(("{", "[")):
+                    part_tables, part_dur, part_fps, part_meta = _normalise_tables(json.loads(item_text))
+                    payload_meta.update(part_meta)
+                else:
+                    part_tables, part_dur, part_fps = _xml_tables(item_text)
+            for key, value in part_tables.items():
                 tables.setdefault(key, []).extend(value)
-            toc_duration = toc_duration or part.get("summary", {}).get("durationSec")
-            toc_fps = toc_fps or part.get("summary", {}).get("targetFps")
+            toc_duration = toc_duration if toc_duration is not None else part_dur
+            toc_fps = toc_fps if toc_fps is not None else part_fps
     else:
         text = raw_or_payload.decode() if isinstance(raw_or_payload, bytes) else str(raw_or_payload)
         if text.lstrip().startswith("{") or text.lstrip().startswith("["):
@@ -375,5 +391,6 @@ def merge_xctrace_perf(state: Mapping[str, Any], extracted: Mapping[str, Any], *
             metrics[key] = max(existing, value) if isinstance(existing, (int, float)) and not isinstance(existing, bool) else value
     if "targetFps" in source and "targetFps" not in metrics:
         metrics["targetFps"] = source["targetFps"]
-    metrics.update({"source": "xctrace", "template": template, "tracePath": trace_path, "xctraceSummary": dict(extracted.get("summary") or extracted)})
+    raw_summary = extracted.get("summary") if isinstance(extracted.get("summary"), Mapping) else {k: v for k, v in extracted.items() if k != "_tables"}
+    metrics.update({"source": "xctrace", "template": template, "tracePath": trace_path, "xctraceSummary": dict(raw_summary)})
     return audited
