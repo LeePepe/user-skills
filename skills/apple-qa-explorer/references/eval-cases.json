@@ -271,6 +271,30 @@
         "scripts.test_apple_qa_explorer.AppleQAExplorerTests.test_measured_perf_preserves_state_and_existing_latency_formats"
       ],
       "expect_exit": 0
+    },
+    {
+      "id": "EV-015",
+      "title": "Replay clean and hitch-storm Instruments traces through QA-006",
+      "tags": [
+        "xctrace",
+        "QA-006",
+        "counter-case"
+      ],
+      "cmd": "python3 skills/apple-qa-explorer/scripts/apple_qa_explorer.py inspect-app --with-instruments --xctrace-input skills/apple-qa-explorer/scripts/fixtures/xctrace_clean.xml --dimension perf --strict --json",
+      "expect_exit": 0,
+      "expect_json_subset": {
+        "ok": true
+      },
+      "expect_stdout_contains": [
+        "instruments_bridge",
+        "\"invoked\": true"
+      ],
+      "negative_cmd": "python3 skills/apple-qa-explorer/scripts/apple_qa_explorer.py inspect-app --with-instruments --xctrace-input skills/apple-qa-explorer/scripts/fixtures/xctrace_hitch_storm.xml --dimension perf --strict --json",
+      "expect_fail_exit": 2,
+      "negative_stdout_contains": [
+        "QA-006",
+        "instruments_bridge"
+      ]
     }
   ]
 }

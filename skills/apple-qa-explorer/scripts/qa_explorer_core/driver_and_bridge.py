@@ -14,6 +14,12 @@ from typing import Any
 import zlib
 
 from .rules_and_types import finding
+from .xctrace_bridge import (
+    SUPPORTED_INSTRUMENTS_TEMPLATES,
+    merge_xctrace_perf,
+    parse_xctrace_export,
+    run_instruments_xctrace,
+)
 
 REPO_ROOT = Path(__file__).resolve().parents[4]
 DESIGNER_VERIFY_SCRIPT = REPO_ROOT / "skills" / "my-designer" / "scripts" / "verify_design_cases.py"
