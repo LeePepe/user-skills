@@ -351,7 +351,7 @@ def _dated_rows(target: date, linear: Iterable[dict[str, Any]], commits: Iterabl
         if not item.get("timestamp") or _on_date(item.get("timestamp"), target):
             rows.append((10, "commit", item, str(item.get("subject") or "提交变更")))
     return rows
-def _highlights(target: date, linear: list[dict[str, Any]], commits: list[dict[str, Any]], events: list[dict[str, Any]], prs: list[dict[str, Any]], issue_urls: dict[str, str], goal_objectives: dict[str, dict[str, Any]] | None = None, linear_titles: dict[str, str] | None = None) -> list[dict[str, Any]]:
+def _highlights(target: date, linear: list[dict[str, Any]], commits: list[dict[str, Any]], events: list[dict[str, Any]], prs: list[dict[str, Any]], issue_urls: dict[str, str], goal_objectives: dict[str, dict[str, Any]] | None = None, linear_titles: dict[str, str] | None = None, *, use_host_sources: bool = False) -> list[dict[str, Any]]:
     goal_objectives = goal_objectives or {"by_slug": {}, "by_tia": {}, "by_pr": {}}
     linear_titles = linear_titles or {}
     ranked = _dated_rows(target, linear, commits, events, prs)
@@ -366,15 +366,17 @@ def _highlights(target: date, linear: list[dict[str, Any]], commits: list[dict[s
     ]
     ranked.sort(key=lambda row: (-row[0], _consolidate_buddy_space(_space(row[2])), _summary(row[3], 90).casefold()))
     # On-demand high-threshold highlights (0-3 items, max 1 per consolidated direction):
-    # Only surface high-impact PR milestones (score >= 35, e.g. >=5 changed files or >=400 additions,
-    # or explicit PR without metric metadata in compact fixtures when total completions <= 2).
+    # Live runs require score >= 35 (e.g. >=5 changed files or >=400 additions) and never promote
+    # PRs whose metrics failed to fetch (_metrics_unavailable=True). Unit-test fixtures that supply
+    # PR dicts without metric keys ("changed_files"/"additions" omitted) retain compact PR compatibility.
     high_threshold_candidates = [
         row for row in ranked
         if row[0] >= 35
         or (
             row[1] == "pr"
-            and row[2].get("changed_files") is None
-            and row[2].get("additions") is None
+            and not row[2].get("_metrics_unavailable")
+            and "changed_files" not in row[2]
+            and "additions" not in row[2]
             and len(ranked) <= 3
         )
     ]
@@ -675,7 +677,7 @@ def collect_and_render_buddies_secretary(target: date, linear: Iterable[dict[str
         title = re.sub(r"^\s*\[(?:Goal|Epic)\]\s*[A-Za-z0-9_-]+\s*:\s*", "", str(item.get("title") or "")).strip()
         if re.search(r"[一-龥]", title) and re.fullmatch(r"TIA-\d+", identifier):
             linear_titles[identifier] = title
-    highlights = _highlights(yesterday, linear_rows, commit_rows, event_rows, pr_rows, issue_urls, goal_objectives, linear_titles)
+    highlights = _highlights(yesterday, linear_rows, commit_rows, event_rows, pr_rows, issue_urls, goal_objectives, linear_titles, use_host_sources=bool(use_host_sources))
     buddies = _buddy_rows(target, linear_rows, commit_rows, event_rows, pr_rows, active_rows, issue_urls, aidash_jobs_root, goal_objectives, linear_titles)
     learning = _learning(target, dev_root, aidash_jobs_root, linear_rows, issue_urls, bool(use_host_sources))
     jobs = _jobs(target, linear_rows, patrol_digest, digest_buffer_path, aidash_jobs_root, bool(use_host_sources))

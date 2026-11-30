@@ -10,14 +10,7 @@ from typing import Any, Callable
 SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
-from daily_brief_core.buddies_secretary import (
-    _goal_objectives,
-    _humanize_summary,
-    _objective_for,
-    build_secretary_markdown,
-    collect_and_render_buddies_secretary,
-    publish_buddy_brief,
-)
+from daily_brief_core.buddies_secretary import _goal_objectives, _humanize_summary, _objective_for, _truncate_boundary, build_secretary_markdown, collect_and_render_buddies_secretary, publish_buddy_brief
 CST = timezone(timedelta(hours=8))
 OWNER_ID = "0680d5e4-720a-4724-a1d4-b9660c0d1495"
 MULTICA_DEFAULT_SERVER_URL = "http://192.168.31.17:18080"
@@ -178,8 +171,8 @@ def collect_prs(repos: tuple[str, ...], target: date, *, runner: Callable[..., A
                 if not isinstance(detail, dict) or any(detail.get(k) is None for k in ("additions", "deletions", "changed_files")): raise ValueError("Missing PR metrics")
             except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired, ValueError):
                 warnings.append(f"PR metrics unavailable: {repo}")
-                detail = {}
-            rows.append({"repo": repo, "number": number, "title": pr.get("title", ""), "url": pr.get("html_url", ""), **{k: detail.get(k) for k in ("additions", "deletions", "changed_files")}})
+                detail = {"_metrics_unavailable": True}
+            rows.append({"repo": repo, "number": number, "title": pr.get("title", ""), "url": pr.get("html_url", ""), "_metrics_unavailable": bool(detail.get("_metrics_unavailable")), **{k: detail.get(k) for k in ("additions", "deletions", "changed_files")}})
     return rows, warnings
 
 def _ledger_header(lines: list[str]) -> dict[str, str]:
@@ -443,26 +436,30 @@ def _trim_unclosed_parens(text: str) -> str:
             text = text[:idx].rstrip(" -·:：,，;") or (text[:idx] + text[idx + 1:])
     return text.rstrip(" -·:：,，;")
 
+def _is_container_issue(issue: dict[str, Any] | None) -> bool:
+    return bool(isinstance(issue, dict) and CONTAINER_ISSUE_PREFIX_RE.match(str(issue.get("title") or "")) and _extract_email_action(issue) is None)
+
 def _clean_todo_title(value: Any) -> str:
     raw = _plain(value)
     if not raw: return ""
-    stripped = re.sub(r"^\s*\[Goal\]\s*[A-Za-z0-9][A-Za-z0-9_.-]*\s*[:：]\s*", "", raw, flags=re.I)
-    if stripped != raw and stripped.strip(): return stripped.strip()
+    stripped = re.sub(r"^\s*\[Goal\]\s*[A-Za-z0-9][A-Za-z0-9_.-]*(?:[:：]\s*|\s+[—–-]\s+|\s+(?=\S))", "", raw, flags=re.I)
+    if stripped != raw and stripped.strip() and not stripped.lstrip().startswith(("(", "（")): return stripped.strip()
     return re.sub(r"^\s*\[Goal\]\s*", "", raw, flags=re.I).strip() or raw
 
-
-def _linked_text(value: Any, issue_urls: dict[str, str], repo: str = "", *, limit: int | None = None, close_parens: bool = False) -> str:
+def _linked_text(value: Any, issue_urls: dict[str, str], repo: str = "", *, limit: int | None = None, close_parens: bool = False, word_boundary: bool = False) -> str:
     text = _plain(value)
     pr_urls = {f"#{match[2]}": match[0] for match in PR_URL_RE.finditer(str(value or ""))}
     for reference in REFERENCE_RE.findall(text):
         url = _pr_url(reference, repo)
         if url: pr_urls[reference] = url
     if limit is not None:
-        # Do not turn a cut TIA-1234/#1234 token into a different ticket/PR.
         end = limit
         for match in REFERENCE_RE.finditer(text):
             if match.start() < end < match.end(): end = match.start(); break
-        text = text[:end].strip()
+        if word_boundary and len(text) > end:
+            text = _truncate_boundary(text, end)
+        else:
+            text = text[:end].strip()
         if close_parens:
             text = _trim_unclosed_parens(text)
     def replace(match: re.Match[str]) -> str:
@@ -504,7 +501,7 @@ def _area(project: str, item: dict[str, Any]) -> str:
 
 def _completed_sources(yesterday: date, linear: list[dict[str, Any]], commits: list[dict[str, Any]], events: list[dict[str, Any]], prs: list[dict[str, Any]]) -> list[tuple[str, dict[str, Any], str]]:
     sources = [((item.get("project") or {}).get("name") or "Personal", item, "Linear")
-               for item in linear if _issue_is_completed(item, yesterday) and not _brief_issue(item) and not _excluded_text([str(item.get("title") or ""), str((item.get("project") or {}).get("name") or "")], root_self=True)]
+               for item in linear if _issue_is_completed(item, yesterday) and not _brief_issue(item) and not _is_container_issue(item) and not _excluded_text([str(item.get("title") or ""), str((item.get("project") or {}).get("name") or "")], root_self=True)]
     sources += [(_repo_name(item["repo"]), item, "Git") for item in commits if not item.get("timestamp") or _date_in(item["timestamp"], yesterday)]
     sources += [(_repo_name(item["repo"]), item, "PR") for item in prs if not item.get("merged_at") or _date_in(item["merged_at"], yesterday)]
     sources += [(item.get("goal", "Handoff"), item, "ledger") for item in events
@@ -669,6 +666,13 @@ def _annotate_groomed_entry(entry: dict[str, Any], groomed: dict[str, Any], rank
     raw_summary = _plain(entry.get("summary") or "")
     if not raw_summary.startswith("Top3 "): entry["summary"] = f"Top3 {raw_summary}".strip()
 
+def _canonical_rollup_project(project: str, item: dict[str, Any], repo: str) -> str:
+    if repo: return _repo_name(repo).casefold()
+    slug = str(item.get("goal") or project or "").strip().casefold()
+    for prefix, mapped in (("vs-", "vitalstride"), ("cycling-", "cyclingapp"), ("vp-", "voxpocket"), ("sds-", "shared-design-system"), ("aidash-", "aidash"), ("us-", "user-skills"), ("skill-retro-", "user-skills"), ("agent-retro-", "user-skills"), ("wf", "user-skills")):
+        if slug.startswith(prefix): return mapped
+    return _repo_name(project).casefold() or "personal"
+
 def _rollup_identities(project: str, item: dict[str, Any], repo: str) -> tuple[set[str], set[str], set[str], str]:
     text = " ".join(str(item.get(k) or "") for k in ("identifier", "title", "subject", "note", "ref", "pr", "url", "sha", "line"))
     tias, prs, shas = set(re.findall(r"\bTIA-\d+\b", text)), {f"{m[1].casefold()}#{m[2]}" for m in PR_URL_RE.finditer(text)}, set()
@@ -678,7 +682,7 @@ def _rollup_identities(project: str, item: dict[str, Any], repo: str) -> tuple[s
     if item.get("number") and repo: prs.add(f"{repo.casefold()}#{item['number']}")
     raw_sha = str(item.get("sha") or "").strip().casefold()
     if re.fullmatch(r"[0-9a-f]{7,40}", raw_sha): shas.add(raw_sha[:7])
-    for m in re.finditer(r"(?i)(?:sha=|commit=|merge_sha=|head_sha=|merged(?:\s+to\s+main)?\s*\(|at\s+|->\s*|\bcommit\s+)([0-9a-f]{7,40})\b", text): shas.add(m.group(1)[:7].casefold())
+    for m in re.finditer(r"(?i)(?:sha=|commit=|merge_sha=|head_sha=|merged(?:\s+to\s+main)?\s*\(|at\s+|->\s*|\bcommit\s+|\(\s*)([0-9a-f]{7,40})(?=\b|\s*\))", text): shas.add(m.group(1)[:7].casefold())
     goal = str(item.get("goal") or "").strip().casefold()
     if not goal:
         gm = re.search(r"(?i)\[Goal\]\s*([A-Za-z0-9][A-Za-z0-9_-]{2,})", text) or re.search(r"(?i)\bGoal\s+([a-z0-9]+(?:-[a-z0-9]+)+)\b", text)
@@ -695,8 +699,8 @@ def _format_rollup_result(raw_result: Any, item: dict[str, Any], repo: str, issu
         humanized = _humanize_summary(cleaned_plain, objective, limit=20)
         if humanized and humanized != "完成交付": return _trim_unclosed_parens(humanized)
         if has_noise: return _trim_unclosed_parens(_humanize_summary(cleaned_plain, "", limit=20) or "完成交付")
-    linked = re.sub(r"\bPR\s+PR\b", "PR", _linked_text(cleaned_raw, issue_urls, repo, limit=20, close_parens=True))
-    if len(_plain(linked)) > 20: linked = _linked_text(_trim_unclosed_parens(_plain(linked)[:20]), issue_urls, repo, limit=20, close_parens=True)
+    linked = re.sub(r"\bPR\s+PR\b", "PR", _linked_text(cleaned_raw, issue_urls, repo, limit=20, close_parens=True, word_boundary=True))
+    if len(_plain(linked)) > 20: linked = _linked_text(_trim_unclosed_parens(_plain(linked)[:20]), issue_urls, repo, limit=20, close_parens=True, word_boundary=True)
     return linked or "完成交付"
 
 
@@ -709,14 +713,12 @@ def render_brief(target: date, linear: list[dict[str, Any]], commits: list[dict[
     by_identifier = {str(issue.get("identifier")): issue for issue in linear if issue.get("identifier")}
     issue_urls = _reference_urls([*linear, *commits, *events, *(prs or []), *(ledger_active or [])])
     for index, issue in enumerate(linear):
-        if _closed_issue(issue) or _brief_issue(issue): continue
+        if _closed_issue(issue) or _brief_issue(issue) or _is_container_issue(issue): continue
         title_str = str(issue.get("title") or "")
         state = str((issue.get("state") or {}).get("name") or (issue.get("state") or {}).get("type") or "").casefold()
         raw_labels = issue.get("labels") or {}
         label_nodes = raw_labels.get("nodes", []) if isinstance(raw_labels, dict) else raw_labels
         labels = " ".join(str(x.get("name", "")) for x in label_nodes)
-        if CONTAINER_ISSUE_PREFIX_RE.match(title_str) and not _needs_decision(issue, labels, state):
-            continue
         group = None
         if _needs_decision(issue, labels, state): group = "needs"
         elif state in {"in progress", "in review", "started", "inprogress", "in_review"}: group = "active"
@@ -735,9 +737,8 @@ def render_brief(target: date, linear: list[dict[str, Any]], commits: list[dict[
     for item in ledger_active or []:
         identifier = item.get("identifier", "")
         bound_issue = by_identifier.get(identifier)
-        if bound_issue and (_closed_issue(bound_issue) or _brief_issue(bound_issue)): continue
-        if bound_issue and CONTAINER_ISSUE_PREFIX_RE.match(str(bound_issue.get("title") or "")) and item.get("group") != "needs":
-            continue
+        if bound_issue and (_closed_issue(bound_issue) or _brief_issue(bound_issue) or _is_container_issue(bound_issue)): continue
+        if _is_container_issue(item): continue
         group = item.get("group", "needs")
         if group not in rank: continue
         key = identifier or f"ledger:{item.get('goal', '')}"
@@ -757,10 +758,11 @@ def render_brief(target: date, linear: list[dict[str, Any]], commits: list[dict[
     base_recommendations = list(_recommendations(yesterday, linear, commits, events, prs or [], entries, issue_urls, jev_runner))
     groomed_new: list[dict[str, Any]] = []
     if groomed_top3:
-        closed_or_excluded_ids = {str(i.get("identifier") or "").strip().casefold() for i in linear if i.get("identifier") and (_closed_issue(i) or _brief_issue(i))}
+        closed_or_excluded_ids = {str(i.get("identifier") or "").strip().casefold() for i in linear if i.get("identifier") and (_closed_issue(i) or _brief_issue(i) or _is_container_issue(i))}
         selected_groomed = 0
         for groomed in _normalize_groomed_top3_items(groomed_top3, entries, issue_urls):
             if selected_groomed >= 3: break
+            if CONTAINER_ISSUE_PREFIX_RE.match(str(groomed.get("summary") or "").removeprefix("顺推 ").strip()): continue
             ident = str(groomed.get("groomed_identifier") or groomed.get("identifier") or groomed.get("ref") or "").strip()
             if ident and ident.casefold() in closed_or_excluded_ids: continue
             existing = entries.get(ident) or (next((e for e in entries.values() if str(e.get("ref") or "").strip().casefold() == ident.casefold()), None) if ident else None)
@@ -803,26 +805,33 @@ def render_brief(target: date, linear: list[dict[str, Any]], commits: list[dict[
             linear_titles[ident] = cleaned_t
     rollup_records: list[dict[str, Any]] = []
 
-    def _find_matching_record(tias: set[str], pr_keys: set[str], shas: set[str], goal_key: str, *, match_goal: bool) -> dict[str, Any] | None:
-        for pred in (lambda r: bool(pr_keys and (r["prs"] & pr_keys)), lambda r: bool(tias and (r["tias"] & tias)),
-                     lambda r: bool(shas and (r["shas"] & shas)), lambda r: bool(match_goal and goal_key and r["goal"] == goal_key)):
+    def _find_matching_record(layer_idx: int, c_proj: str, tias: set[str], pr_keys: set[str], shas: set[str], goal_key: str, *, match_goal: bool) -> dict[str, Any] | None:
+        def same_scope(r: dict[str, Any]) -> bool:
+            return r["layer"] == layer_idx and (r["c_proj"] == c_proj or "personal" in {r["c_proj"], c_proj})
+        for pred in (lambda r: same_scope(r) and bool(pr_keys and (r["prs"] & pr_keys)), lambda r: same_scope(r) and bool(tias and (r["tias"] & tias)),
+                     lambda r: same_scope(r) and bool(shas and (r["shas"] & shas)), lambda r: same_scope(r) and bool(match_goal and goal_key and r["goal"] == goal_key)):
             found = next((rec for rec in rollup_records if pred(rec)), None)
             if found is not None: return found
         return None
 
     def _upsert_rollup(source_kind: str, project: str, item: dict[str, Any], primary: str, raw_result: Any, extra_refs: list[str] | None = None) -> None:
         repo = _reference_context(item, project)
+        layer_idx, c_proj = _layer(project, item), _canonical_rollup_project(project, item, repo)
         refs = [r for r in dict.fromkeys([primary, *_source_refs(item, issue_urls, repo), *(extra_refs or [])]) if r and r != "PR"]
         tias, pr_keys, shas, goal_key = _rollup_identities(project, item, repo)
-        for detail_map, keys in ((goal_objectives.get("by_pr", {}), {k.rsplit("/", 1)[-1] for k in pr_keys}), (goal_objectives.get("by_tia", {}), list(tias))):
-            for detail in (detail_map.get(k) for k in keys):
-                if detail:
-                    goal_key = goal_key or str(detail.get("slug") or "").casefold()
-                    tias.update(detail.get("tias", [])); shas.update(detail.get("shas", []))
+        for detail in (goal_objectives.get("by_pr", {}).get(k) for k in {pk.rsplit("/", 1)[-1] for pk in pr_keys}):
+            if detail:
+                goal_key = goal_key or str(detail.get("slug") or "").casefold()
+                tias.update(detail.get("tias", [])); shas.update(detail.get("shas", []))
+        for detail in (goal_objectives.get("by_tia", {}).get(k) for k in list(tias)):
+            if detail and (c_proj == "personal" or not detail.get("repo_short") or detail.get("repo_short") == c_proj):
+                goal_key = goal_key or str(detail.get("slug") or "").casefold()
+                tias.update(detail.get("tias", [])); shas.update(detail.get("shas", []))
         if goal_key and goal_key in goal_objectives.get("by_slug", {}):
             detail = goal_objectives["by_slug"][goal_key]
-            tias.update(detail.get("tias", [])); shas.update(detail.get("shas", []))
-        match_rec = _find_matching_record(tias, pr_keys, shas, goal_key, match_goal=source_kind in {"event", "commit"})
+            if c_proj == "personal" or not detail.get("repo_short") or detail.get("repo_short") == c_proj:
+                tias.update(detail.get("tias", [])); shas.update(detail.get("shas", []))
+        match_rec = _find_matching_record(layer_idx, c_proj, tias, pr_keys, shas, goal_key, match_goal=source_kind in {"event", "commit"})
         result_str = _format_rollup_result(raw_result, item, repo, issue_urls, goal_objectives, linear_titles)
         if match_rec is not None:
             for ref in refs:
@@ -831,27 +840,33 @@ def render_brief(target: date, linear: list[dict[str, Any]], commits: list[dict[
                     match_rec["refs"].insert(insert_at, ref)
             match_rec["tias"].update(tias); match_rec["prs"].update(pr_keys); match_rec["shas"].update(shas)
             match_rec["goal"] = match_rec["goal"] or goal_key
+            if match_rec["c_proj"] == "personal" and c_proj != "personal": match_rec["c_proj"] = c_proj
             if match_rec["result"] in {"完成交付", "完成", "PR"} and result_str not in {"完成交付", "完成", "PR"}: match_rec["result"] = result_str
             return
-        rollup_records.append({"layer": _layer(project, item), "project": _linked_text(project, issue_urls, repo), "refs": refs or ([primary] if primary else ["—"]),
+        rollup_records.append({"layer": layer_idx, "c_proj": c_proj, "project": _linked_text(project, issue_urls, repo), "refs": refs or ([primary] if primary else ["—"]),
                                "result": result_str, "tias": set(tias), "prs": set(pr_keys), "shas": set(shas), "goal": goal_key, "source": source_kind})
 
     for bridge_item in [*(events or []), *(commits or [])]:
         b_repo = _reference_context(bridge_item, str(bridge_item.get("goal") or bridge_item.get("repo") or ""))
+        b_repo_short = _canonical_rollup_project(str(bridge_item.get("goal") or bridge_item.get("repo") or ""), bridge_item, b_repo)
         b_tias, b_prs, b_shas, b_goal = _rollup_identities(str(bridge_item.get("goal") or ""), bridge_item, b_repo)
         if not (b_tias or b_prs or b_shas): continue
         pr_shorts = {k.rsplit("/", 1)[-1] for k in b_prs}
-        detail = goal_objectives["by_slug"].setdefault(b_goal, {"slug": b_goal, "objective": "", "tias": [], "prs": [], "shas": []}) if b_goal else {"slug": "", "objective": "", "tias": [], "prs": [], "shas": []}
+        detail = goal_objectives["by_slug"].setdefault(b_goal, {"slug": b_goal, "repo_short": b_repo_short, "objective": "", "tias": [], "prs": [], "shas": []}) if b_goal else {"slug": "", "repo_short": b_repo_short, "objective": "", "tias": [], "prs": [], "shas": []}
+        detail.setdefault("repo_short", b_repo_short)
         detail["tias"] = sorted(set(detail.get("tias", [])) | b_tias); detail["prs"] = sorted(set(detail.get("prs", [])) | pr_shorts)
         detail["shas"] = sorted(set(detail.get("shas", [])) | b_shas)
         for pr_short in detail["prs"]:
             cur = goal_objectives["by_pr"].setdefault(pr_short, detail)
-            if cur is not detail:
+            if cur is not detail and (not cur.get("repo_short") or cur.get("repo_short") == b_repo_short):
                 cur["tias"] = sorted(set(cur.get("tias", [])) | set(detail["tias"])); cur["shas"] = sorted(set(cur.get("shas", [])) | set(detail["shas"]))
         for tia_id in detail["tias"]:
-            cur = goal_objectives["by_tia"].setdefault(tia_id, detail)
-            if cur is not detail:
-                cur["prs"] = sorted(set(cur.get("prs", [])) | set(detail["prs"])); cur["shas"] = sorted(set(cur.get("shas", [])) | set(detail["shas"]))
+            existing_tia = goal_objectives["by_tia"].get(tia_id)
+            if existing_tia is None:
+                goal_objectives["by_tia"][tia_id] = detail
+            elif existing_tia is not detail and b_goal and existing_tia.get("slug") == b_goal:
+                existing_tia["prs"] = sorted(set(existing_tia.get("prs", [])) | set(detail["prs"]))
+                existing_tia["shas"] = sorted(set(existing_tia.get("shas", [])) | set(detail["shas"]))
     for pr in prs or []:
         repo = _reference_context(pr, pr["repo"])
         number = str(pr.get("number") or str(pr.get("url", "")).rstrip("/").rsplit("/", 1)[-1])
@@ -1097,49 +1112,19 @@ def render_dual_zone_brief(target: date, plan_a_markdown: str, todos: list[dict[
 def _load_multica_loop_runner() -> Any:
     path = Path(__file__).resolve().parents[2] / "team-lead/scripts/multica_loop_runner.py"
     spec = importlib.util.spec_from_file_location("daily_brief_multica_loop", path)
-    if not spec or not spec.loader:
-        raise ImportError("Canonical multica_loop_runner unavailable")
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = module
+    if not spec or not spec.loader: raise ImportError("Canonical multica_loop_runner unavailable")
+    module = importlib.util.module_from_spec(spec); sys.modules[spec.name] = module
     old_flag = sys.dont_write_bytecode
     try:
-        sys.dont_write_bytecode = True
-        spec.loader.exec_module(module)
-    finally:
-        sys.dont_write_bytecode = old_flag
+        sys.dont_write_bytecode = True; spec.loader.exec_module(module)
+    finally: sys.dont_write_bytecode = old_flag
     return module
 
-
-def publish_multica_brief(
-    target: date,
-    *,
-    title: str,
-    dual_zone_markdown: str,
-    server_url: str = MULTICA_DEFAULT_SERVER_URL,
-    workspace_id: str = MULTICA_DEFAULT_WORKSPACE_ID,
-    assignee_id: str = MULTICA_OWNER_ID,
-    priority: str = "medium",
-    status: str = "todo",
-    dry_run: bool = False,
-    multica_runner: Callable[..., subprocess.CompletedProcess[str]] | None = None,
-) -> dict[str, Any]:
-    loop_mod = _load_multica_loop_runner()
-    dedup_key = f"daily-brief-{target.isoformat()}"
-    kwargs: dict[str, Any] = {
-        "title": title,
-        "description": dual_zone_markdown,
-        "cursor": dedup_key,
-        "assignee_id": assignee_id,
-        "priority": priority,
-        "status": status,
-        "retire_prior_prefix": "[Daily Brief",
-        "current_date": target.isoformat(),
-        "server_url": server_url,
-        "workspace_id": workspace_id,
-        "dry_run": dry_run,
-    }
-    if multica_runner is not None:
-        kwargs["runner"] = multica_runner
+def publish_multica_brief(target: date, *, title: str, dual_zone_markdown: str, server_url: str = MULTICA_DEFAULT_SERVER_URL, workspace_id: str = MULTICA_DEFAULT_WORKSPACE_ID, assignee_id: str = MULTICA_OWNER_ID, priority: str = "medium", status: str = "todo", dry_run: bool = False, multica_runner: Callable[..., subprocess.CompletedProcess[str]] | None = None) -> dict[str, Any]:
+    loop_mod = _load_multica_loop_runner(); dedup_key = f"daily-brief-{target.isoformat()}"
+    kwargs: dict[str, Any] = {"title": title, "description": dual_zone_markdown, "cursor": dedup_key, "assignee_id": assignee_id, "priority": priority, "status": status,
+                              "retire_prior_prefix": "[Daily Brief", "current_date": target.isoformat(), "server_url": server_url, "workspace_id": workspace_id, "dry_run": dry_run}
+    if multica_runner is not None: kwargs["runner"] = multica_runner
     return loop_mod.upsert_multica_dual_zone_issue(**kwargs)
 
 def generate(target: date, *, dev_root: Path, handoff_root: Path, client: Any = None, propose_linear: bool = False, publish_multica: bool = False, publish_buddy: bool = False, force_buddy: bool = False, buddy_space: str = "buddies-daily", buddy_agent: str = "m2-buddies-daily-r1", dry_run: bool = False, parent: str | None = DEFAULT_PARENT, dual_zone: bool = False, multica_server_url: str = MULTICA_DEFAULT_SERVER_URL, multica_workspace_id: str = MULTICA_DEFAULT_WORKSPACE_ID, multica_assignee_id: str = MULTICA_OWNER_ID, multica_status: str = "todo", multica_runner: Callable[..., subprocess.CompletedProcess[str]] | None = None, buddy_runner: Callable[..., subprocess.CompletedProcess[str]] | None = None, runner: Callable[..., Any] = subprocess.check_output, jev_runner: Callable[..., Any] | None = None, groomed_top3: list[dict[str, Any]] | None = None, groom_backlog_on_generate: bool = False, patrol_digest: dict[str, dict[str, Any]] | None = None, aidash_jobs_root: Path | None = None, digest_buffer_path: Path | None = None) -> dict[str, Any]:
