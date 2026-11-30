@@ -129,20 +129,22 @@ class QADesignerVisualHitTargetTests(unittest.TestCase):
                 bg = (bg_v, bg_v, min(255, bg_v + 4), 255)
                 row = []
                 for x in range(width):
-                    grad_x = min(255, bg[0] + (x % 2))  # subtle 1-RGB horizontal gradient noise
+                    grad_x = min(255, bg[0] + (x % 2))  # subtle 1-RGB horizontal gradient
                     pixel = (grad_x, bg[1], bg[2], 255)
-                    # Top card border near y=0..6 with rounded inset (changes only at left/right margins)
+                    # Rounded top card border at y=0..2 (changes only at left/right margins unless glyphs are sliced)
                     if y == 0 and sliced_top and 20 <= x < 68:
                         pixel = ink if x % 3 == 0 else pixel
-                    elif y == 0 and not sliced_top and 48 <= x < 96:
+                    elif y == 0 and not sliced_top and 56 <= x < width - 56:
                         pixel = border
                     elif y == 1 and sliced_top and 20 <= x < 68:
                         pixel = ink if x % 2 == 1 else pixel
                     elif y == 2 and sliced_top and 20 <= x < 110:
                         pixel = border
-                    elif y in (1, 2) and not sliced_top and 14 <= x < width - 14:
-                        pixel = border if x in (14, width - 15) or y == 1 else card_fill
-                    # Bottom bordered card around y=76..86 followed by dock-like footer or gradient background
+                    elif y == 1 and not sliced_top and 48 <= x < width - 48:
+                        pixel = border if x in (48, width - 49) else card_fill
+                    elif y == 2 and not sliced_top and 36 <= x < width - 36:
+                        pixel = border if x in (36, width - 37) else (249, 249, 251, 255)
+                    # Rounded bottom bordered card at y=72..84 above a solid dock/footer
                     elif sliced_bottom and y == 84:
                         pixel = ink if (16 <= x < width - 16 and x % 3 == 0) else card_fill
                     elif sliced_bottom and y >= 85:
@@ -153,9 +155,7 @@ class QADesignerVisualHitTargetTests(unittest.TestCase):
                             is_edge = y in (72, 84) or x in (12 + inset, width - 13 - inset)
                             pixel = border if is_edge else (246 - (y - 72), 246 - (y - 72), 248, 255)
                     elif not sliced_bottom and y >= 85:
-                        # Smooth 1-RGB gradient dock/footer below card border
-                        footer_v = 32 + ((y - 85) % 2)
-                        pixel = (footer_v, footer_v, footer_v + 4, 255)
+                        pixel = dock
                     row.append(bytes(pixel))
                 rows.append(row)
             return rows
@@ -167,6 +167,20 @@ class QADesignerVisualHitTargetTests(unittest.TestCase):
             code, payload = self.run_verify("check-visual-occlusion", str(clean_card))
             self.assertEqual(code, 0, payload)
             self.assertEqual(payload["errors"], [])
+
+            smooth_gradient = root / "smooth_gradient_surface.png"
+            smooth_rows = []
+            for y in range(height):
+                if y >= 90:
+                    v = 40  # solid dock below 1-RGB smooth background gradient
+                    smooth_rows.append([bytes((v, v, v + 4, 255)) for _ in range(width)])
+                else:
+                    v = 180 + (y % 40)  # 1-RGB-step vertical + horizontal gradient
+                    smooth_rows.append([bytes((v + (x % 2), v, min(255, v + 3), 255)) for x in range(width)])
+            smooth_gradient.write_bytes(_png_bytes(smooth_rows))
+            code_grad, payload_grad = self.run_verify("check-visual-occlusion", str(smooth_gradient))
+            self.assertEqual(code_grad, 0, payload_grad)
+            self.assertEqual(payload_grad["errors"], [])
 
             top_clipped = root / "top_clipped_glyphs.png"
             top_clipped.write_bytes(_png_bytes(build_gradient_card_rows(sliced_top=True)))
