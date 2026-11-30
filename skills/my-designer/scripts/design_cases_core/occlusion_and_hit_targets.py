@@ -141,6 +141,20 @@ def _blind_frame(suffix: str) -> str | None:
                 return match.group(0)
     return None
 
+def _is_macos_only_context(source: str, offset: int) -> bool:
+    stack: list[str] = []
+    for directive in re.finditer(r"(?m)^\s*#(if|elseif|else|endif)\b([^\n]*)", source[:offset]):
+        kind, cond = directive.group(1), directive.group(2)
+        if kind == "if":
+            stack.append(cond)
+        elif kind == "elseif":
+            stack[-1:] = [cond]
+        elif kind == "else":
+            stack[-1:] = [f"!({stack[-1]})" if stack else ""]
+        elif kind == "endif" and stack:
+            stack.pop()
+    return any("os(macOS)" in cond and "os(iOS)" not in cond and "os(iPadOS)" not in cond and not cond.startswith("!(") for cond in stack)
+
 def scan_swift_defects(source: str, path: str, *, platform: str = "mobile") -> list[dict[str, Any]]:
     """Find indirect spec IDs, preview letterboxing, and structural UI anti-patterns."""
     findings: list[dict[str, Any]] = []
@@ -149,7 +163,9 @@ def scan_swift_defects(source: str, path: str, *, platform: str = "mobile") -> l
     normalized_platform = (platform or "mobile").strip().lower()
     if normalized_platform in {"mobile", "ios", "ipados"}:
         for preview_start, _, preview in _preview_blocks(comment_free):
-            if "#if os(macOS)" in preview and "#if os(iOS)" not in preview and "#if os(iPadOS)" not in preview:
+            if _is_macos_only_context(comment_free, preview_start) or (
+                "#if os(macOS)" in preview and "#if os(iOS)" not in preview and "#if os(iPadOS)" not in preview
+            ):
                 continue
             for frame in _PREVIEW_FRAME_RE.finditer(preview):
                 args = frame.group(1)

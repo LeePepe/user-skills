@@ -63,6 +63,10 @@ class QADesignerVisualHitTargetTests(unittest.TestCase):
         finding_ids = {item["case_id"] for item in scan_swift_defects('#Preview { Text("Today").frame(width: 390, height: 844) }', "<snippet>.swift")}
         self.assertIn("UI_HARDCODED_PREVIEW_DEVICE_FRAME", finding_ids)
         self.assertNotIn("UI_HARDCODED_PREVIEW_DEVICE_FRAME", {item["case_id"] for item in scan_swift_defects('#Preview { Text("Today").frame(width: 390, height: 844) }', "<snippet>.swift", platform="desktop")})
+        code_desk, payload_desk = self.run_verify("audit-code", "--platform", "desktop", "--snippet", '#Preview { Text("Today").frame(width: 390, height: 844) }')
+        self.assertEqual(code_desk, 0, payload_desk)
+        code_mac_guard, payload_mac_guard = self.run_verify("audit-code", "--platform", "mobile", "--snippet", '#if os(macOS)\n#Preview { Text("Mac").frame(width: 390, height: 844) }\n#endif')
+        self.assertEqual(code_mac_guard, 0, payload_mac_guard)
 
     def test_raw_and_bezel_wrapped_horizontal_gutters_fail(self):
         with tempfile.TemporaryDirectory() as tmp:

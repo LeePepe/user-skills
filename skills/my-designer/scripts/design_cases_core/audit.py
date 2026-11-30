@@ -401,7 +401,7 @@ def command_audit_code(args: argparse.Namespace) -> int:
                     ]
                 drawer_keys.extend(_drawer_keys_for_case(sf['case_id']))
                 findings.append(sf)
-            for sf in scan_swift_defects(comment_free, str(path)):
+            for sf in scan_swift_defects(comment_free, str(path), platform=args.platform):
                 if 'design-contract-allow' in (lines[sf['line'] - 1] if sf['line'] <= len(lines) else ''):
                     continue
                 same_location = lambda finding: finding.get('file') == sf.get('file') and finding.get('line') == sf.get('line')
