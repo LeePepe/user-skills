@@ -115,6 +115,85 @@ class QADesignerVisualHitTargetTests(unittest.TestCase):
         self.assertEqual(payload["errors"], [])
         self.assertEqual({Path(item["geometry"]).name for item in payload["metrics"] if "geometry" in item}, {"surface.geometry.json", "geometry.json"})
 
+    def test_bordered_gradient_card_does_not_false_positive_and_sliced_glyphs_still_fail(self):
+        width, height = 160, 120
+        border = (140, 145, 155, 255)
+        card_fill = (250, 250, 252, 255)
+        ink = (20, 40, 120, 255)
+        dock = (24, 24, 28, 255)
+
+        def build_gradient_card_rows(sliced_top=False, sliced_bottom=False):
+            rows = []
+            for y in range(height):
+                bg_v = min(255, 200 + (y // 2))  # 1-RGB-step smooth vertical gradient
+                bg = (bg_v, bg_v, min(255, bg_v + 4), 255)
+                row = []
+                for x in range(width):
+                    grad_x = min(255, bg[0] + (x % 2))  # subtle 1-RGB horizontal gradient
+                    pixel = (grad_x, bg[1], bg[2], 255)
+                    # Rounded top card border at y=0..2 (changes only at left/right margins unless glyphs are sliced)
+                    if y == 0 and sliced_top and 20 <= x < 68:
+                        pixel = ink if x % 3 == 0 else pixel
+                    elif y == 0 and not sliced_top and 56 <= x < width - 56:
+                        pixel = border
+                    elif y == 1 and sliced_top and 20 <= x < 68:
+                        pixel = ink if x % 2 == 1 else pixel
+                    elif y == 2 and sliced_top and 20 <= x < 110:
+                        pixel = border
+                    elif y == 1 and not sliced_top and 48 <= x < width - 48:
+                        pixel = border if x in (48, width - 49) else card_fill
+                    elif y == 2 and not sliced_top and 36 <= x < width - 36:
+                        pixel = border if x in (36, width - 37) else (249, 249, 251, 255)
+                    # Rounded bottom bordered card at y=72..84 above a solid dock/footer
+                    elif sliced_bottom and y == 84:
+                        pixel = ink if (16 <= x < width - 16 and x % 3 == 0) else card_fill
+                    elif sliced_bottom and y >= 85:
+                        pixel = dock
+                    elif 72 <= y <= 84 and 12 <= x < width - 12:
+                        inset = 4 if y in (72, 84) else (2 if y in (73, 83) else 0)
+                        if 12 + inset <= x < width - 12 - inset:
+                            is_edge = y in (72, 84) or x in (12 + inset, width - 13 - inset)
+                            pixel = border if is_edge else (246 - (y - 72), 246 - (y - 72), 248, 255)
+                    elif not sliced_bottom and y >= 85:
+                        pixel = dock
+                    row.append(bytes(pixel))
+                rows.append(row)
+            return rows
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            clean_card = root / "bordered_gradient_card.png"
+            clean_card.write_bytes(_png_bytes(build_gradient_card_rows()))
+            code, payload = self.run_verify("check-visual-occlusion", str(clean_card))
+            self.assertEqual(code, 0, payload)
+            self.assertEqual(payload["errors"], [])
+
+            smooth_gradient = root / "smooth_gradient_surface.png"
+            smooth_rows = []
+            for y in range(height):
+                if y >= 90:
+                    v = 40  # solid dock below 1-RGB smooth background gradient
+                    smooth_rows.append([bytes((v, v, v + 4, 255)) for _ in range(width)])
+                else:
+                    v = 180 + (y % 40)  # 1-RGB-step vertical + horizontal gradient
+                    smooth_rows.append([bytes((v + (x % 2), v, min(255, v + 3), 255)) for x in range(width)])
+            smooth_gradient.write_bytes(_png_bytes(smooth_rows))
+            code_grad, payload_grad = self.run_verify("check-visual-occlusion", str(smooth_gradient))
+            self.assertEqual(code_grad, 0, payload_grad)
+            self.assertEqual(payload_grad["errors"], [])
+
+            top_clipped = root / "top_clipped_glyphs.png"
+            top_clipped.write_bytes(_png_bytes(build_gradient_card_rows(sliced_top=True)))
+            code_top, payload_top = self.run_verify("check-visual-occlusion", str(top_clipped))
+            self.assertEqual(code_top, 1, payload_top)
+            self.assertIn("VISUAL_TOP_EDGE_OR_CONTENT_CLIPPING", payload_top["errors"])
+
+            bottom_occluded = root / "bottom_occluded_glyphs.png"
+            bottom_occluded.write_bytes(_png_bytes(build_gradient_card_rows(sliced_bottom=True)))
+            code_bot, payload_bot = self.run_verify("check-visual-occlusion", str(bottom_occluded))
+            self.assertEqual(code_bot, 1, payload_bot)
+            self.assertIn("VISUAL_BOTTOM_DOCK_OCCLUSION", payload_bot["errors"])
+
 
 if __name__ == "__main__":
     unittest.main()
