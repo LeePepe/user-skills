@@ -8,11 +8,12 @@ from pathlib import Path
 from typing import Any, Iterable
 
 from .shared import DRAWER_GUIDANCE, EVIDENCE, _build_self_disclosing_guidance
+from .semiotics_gates import _strip_swift_comments_preserve_strings
 
 SPEC_ID_PREFIX_RE = re.compile(
-    r"(?:\b[A-D]\d{1,2}(?:\s*[·:：-]|\b)|\bV(?:0?[1-9]|10)(?:\s*[·:：-]|\b)|"
-    r"已选原子\s*[:：]?|模式\s*[A-D](?:\s*[·:：-]|\b)|\[\s*\d+\s*/\s*\d+\s*格\s*\]|"
-    r"\bPreset\s*[1-9]\b|\bDemo\s+[RH]\d\b)", re.IGNORECASE
+    r"(?:\b[A-D][1-9]\s*[·:：\-—]|\bV(?:0[1-9]|10)(?:\s*[·:：\-—]|\b)|\bV[1-9]\s*[·:：\-—]|"
+    r"已选原子\s*[:：]?|模式\s*[A-D](?:\s*[·:：\-—]|\b)|\[\s*\d+\s*/\s*\d+\s*格\s*\]|"
+    r"\bPreset\s*[1-9]\d*\b|\bDemo\s*[RH]\d+\b)"
 )
 USER_FACING_PROPERTY_RE = re.compile(
     r"\b(?:var|let)\s+(?:title|displayName|label|subtitle|headerTitle|cardTitle|navigationTitle|badgeText|summaryTitle)\b"
@@ -131,8 +132,11 @@ def scan_swift_defects(source: str, path: str) -> list[dict[str, Any]]:
     """Find indirect spec IDs and structural fake-scroll/hit-target anti-patterns."""
     findings: list[dict[str, Any]] = []
     seen: set[tuple[str, int]] = set()
-    scan_source = _strip_preview_blocks(source)
-    for prop in USER_FACING_PROPERTY_RE.finditer(scan_source):
+    scan_source = _strip_preview_blocks(_strip_swift_comments_preserve_strings(source))
+    property_source = _STRING_LITERAL_RE.sub(
+        lambda match: "".join("\n" if char == "\n" else " " for char in match.group(0)), scan_source
+    )
+    for prop in USER_FACING_PROPERTY_RE.finditer(property_source):
         start, end = _property_window(scan_source, prop.start(), prop.end())
         window = scan_source[start:end]
         for literal in _STRING_LITERAL_RE.finditer(window):
@@ -147,12 +151,12 @@ def scan_swift_defects(source: str, path: str) -> list[dict[str, Any]]:
                         match.group(0), "Strip internal A1/V01/Preset/Demo identifiers from user-facing title, label, and displayName strings.",
                     ))
 
-    for match in _FAKE_CLIP_RE.finditer(source):
-        window = source[match.start():match.start() + 1400]
+    for match in _FAKE_CLIP_RE.finditer(scan_source):
+        window = scan_source[match.start():match.start() + 1400]
         clipped = re.search(r"\.clipped\s*\(", window)
         if not clipped or re.search(r"\bScrollView\b|\.safeAreaInset\s*\(\s*edge\s*:\s*\.bottom", window):
             continue
-        if not re.search(r"\bScrollContainer\b|\.frame\s*\([^)]*(?:height|maxHeight|minHeight)", source[max(0, match.start() - 220):match.start() + clipped.end()]):
+        if not re.search(r"\bScrollContainer\b|\.frame\s*\([^)]*(?:height|maxHeight|minHeight)", scan_source[max(0, match.start() - 220):match.start() + clipped.end()]):
             continue
         line = _line(source, match.start())
         key = ("UI_FAKE_SCROLL_CLIP_CONTAINER", line)
@@ -163,8 +167,8 @@ def scan_swift_defects(source: str, path: str) -> list[dict[str, Any]]:
                 "Use a real ScrollView or a bounded layout with safeAreaInset(edge: .bottom); do not replace scrolling with GeometryReader + .clipped().",
             ))
 
-    for dock in re.finditer(r"\bZStack\s*\(\s*alignment\s*:\s*\.bottom\b", source):
-        window = source[dock.start():dock.start() + 1500]
+    for dock in re.finditer(r"\bZStack\s*\(\s*alignment\s*:\s*\.bottom\b", scan_source):
+        window = scan_source[dock.start():dock.start() + 1500]
         if ".safeAreaInset" in window or not _BOTTOM_DOCK_RE.search(window):
             continue
         line = _line(source, dock.start())
@@ -176,7 +180,7 @@ def scan_swift_defects(source: str, path: str) -> list[dict[str, Any]]:
                 "Place the floating bottom dock in safeAreaInset(edge: .bottom) so cards and controls are not occluded.",
             ))
 
-    for button, suffix in _button_postfixes(source):
+    for button, suffix in _button_postfixes(scan_source):
         frame = _blind_frame(suffix)
         if not frame:
             continue
@@ -334,10 +338,13 @@ def _targets(args: argparse.Namespace) -> list[Path]:
             files.extend(sorted(path.rglob("*.png")))
     return list(dict.fromkeys(files))
 
-
 def command_check_visual_occlusion(args: argparse.Namespace) -> int:
     images = _targets(args)
     geometry = [Path(item).expanduser() for item in (getattr(args, "geometry_json", None) or [])]
+    if not geometry:
+        candidates = [candidate for image in images for candidate in (image.with_suffix(".geometry.json"), image.parent / "geometry.json")]
+        candidates += [Path(item).expanduser() / "geometry.json" for value in (getattr(args, "path", None), getattr(args, "positional_paths", None)) for item in (value if isinstance(value, list) else [value] if value else []) if Path(item).expanduser().is_dir()]
+        geometry = list(dict.fromkeys(candidate for candidate in candidates if candidate.is_file()))
     errors, metrics = check_visual_occlusion(images, geometry)
     payload: dict[str, Any] = {"ok": not errors, "errors": errors, "metrics": metrics}
     if errors:

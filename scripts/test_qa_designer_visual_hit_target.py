@@ -49,12 +49,27 @@ class QADesignerVisualHitTargetTests(unittest.TestCase):
             ('var title: String { return "V01 · debug" }', "UI_SPEC_ID_DEBUG_LEAK"),
             ('ScrollContainer { GeometryReader { _ in Text("x") }.frame(height: 200).clipped() }', "UI_FAKE_SCROLL_CLIP_CONTAINER"),
             ('Button("Info") {}.frame(width: 44, height: 44).contentShape(Rectangle())', "UI_BLIND_OUTER_FRAME_HIT_TARGET"),
+            ('Button(action: { go() }, label: { Text("Info") }).frame(width: 44, height: 44).contentShape(Rectangle())', "UI_BLIND_OUTER_FRAME_HIT_TARGET"),
         )
         for snippet, case_id in cases:
             with self.subTest(case_id=case_id):
                 code, payload = self.run_verify("audit-code", "--platform", "mobile", "--snippet", snippet)
                 self.assertEqual(code, 1)
                 self.assertIn(case_id, {item["case_id"] for item in payload["findings"]})
+
+    def test_spec_id_and_sibling_frame_counter_cases(self):
+        clean_cases = (
+            '#Preview("V01 · Compact") { Text("Today") }',
+            'var title: String { switch mode { case .v01: return "Overview" } }',
+            '// var title: String { return "Demo R1 · internal" }',
+            'VStack { Button("Info") {}; Rectangle().frame(width: 32, height: 32).contentShape(Rectangle()) }',
+            'VStack { Rectangle().frame(width: 32, height: 32).contentShape(Rectangle()); Button("Info") {} }',
+        )
+        for snippet in clean_cases:
+            with self.subTest(snippet=snippet):
+                code, payload = self.run_verify("audit-code", "--platform", "mobile", "--snippet", snippet)
+                self.assertEqual(code, 0, payload)
+                self.assertEqual(payload["findings"], [])
 
     def test_label_padding_is_a_counter_case(self):
         code, payload = self.run_verify(
@@ -89,13 +104,16 @@ class QADesignerVisualHitTargetTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / "surface.png").write_bytes(_png_bytes(_png_rows()))
-            (root / "surface.geometry.json").write_text(json.dumps({
+            clean_geometry = json.dumps({
                 "viewportWidth": 300, "viewportHeight": 600,
                 "nodes": [{"id": "bottomDock", "role": "bottomDock", "frame": {"x": 0, "y": 540, "width": 300, "height": 60}}],
-            }), encoding="utf-8")
+            })
+            (root / "surface.geometry.json").write_text(clean_geometry, encoding="utf-8")
+            (root / "geometry.json").write_text(clean_geometry, encoding="utf-8")
             code, payload = self.run_verify("check-visual-occlusion", str(root))
         self.assertEqual(code, 0, payload)
         self.assertEqual(payload["errors"], [])
+        self.assertEqual({Path(item["geometry"]).name for item in payload["metrics"] if "geometry" in item}, {"surface.geometry.json", "geometry.json"})
 
 
 if __name__ == "__main__":
