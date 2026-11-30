@@ -22,7 +22,7 @@ if str(SCRIPT_DIR) not in sys.path:
 from feedback_guard import _receipt_summary  # noqa: E402
 from jev_client import jev_decide  # noqa: E402
 from skill_runtime.cli_contract import SelfDisclosingArgumentParser  # noqa: E402
-from goal_supervisor_cache import read_or_compute  # noqa: E402
+from goal_supervisor_cache import read_or_compute, watch_root_snapshot  # noqa: E402
 from summary_runtime import emit_json  # noqa: E402
 ROLE_TTL_SECONDS = {
     "explorer": 600,
@@ -77,14 +77,11 @@ def agent_items(payload: Any) -> list[dict[str, Any]]:
         value = payload
     return [item for item in value if isinstance(item, dict)] if isinstance(value, list) else []
 
-
 def agent_name(agent: dict[str, Any]) -> str:
     return str(agent.get("name") or agent.get("agent_name") or "")
 
-
 def agent_status(agent: dict[str, Any]) -> str:
     return str(agent.get("agent_status") or agent.get("status") or "").lower()
-
 
 def role_for(name: str) -> str:
     m = re.search(r"(?:^|-)(?:t(?:k)?\d+[a-z0-9]*-)?(goal-tl|team-lead|team_lead|pr-monitor|pr_monitor|prmon|reviewer|rev|designer|des|explorer|exp|writer)(?:-r\d+)?$", name.lower())
@@ -98,7 +95,6 @@ def role_for(name: str) -> str:
             return role
     return "reviewer"
 
-
 def goal_events(ledger: Path) -> list[tuple[dt.datetime, str]]:
     events: list[tuple[dt.datetime, str]] = []
     for line in ledger.read_text(encoding="utf-8").splitlines():
@@ -106,7 +102,6 @@ def goal_events(ledger: Path) -> list[tuple[dt.datetime, str]]:
         if match:
             events.append((parse_time(match.group("timestamp")), match.group("event")))
     return events
-
 
 def receipt_exists(goal: Path, name: str) -> bool:
     """Bind grounded R10 evidence to an agent/task, never just a role substring."""
@@ -137,7 +132,6 @@ def receipt_exists(goal: Path, name: str) -> bool:
             continue
     return False
 
-
 def load_agents(path: Path | None) -> list[dict[str, Any]]:
     if path:
         return agent_items(json.loads(path.read_text(encoding="utf-8")))
@@ -149,10 +143,8 @@ def load_agents(path: Path | None) -> list[dict[str, Any]]:
     except (OSError, ValueError, subprocess.CalledProcessError):
         return []
 
-
 TL_MARKERS = ("-goal-tl-", "-team-lead-")
 _CWD_KEYS = ("cwd", "workdir", "work_dir", "working_directory", "pane_cwd")
-
 
 def agent_cwd(agent: dict[str, Any]) -> str:
     for key in _CWD_KEYS:
@@ -167,14 +159,12 @@ def agent_cwd(agent: dict[str, Any]) -> str:
                 return value.strip()
     return ""
 
-
 def ledger_tl_name(text: str) -> str:
     for line in text.splitlines():
         if "TL:" in line:
             token = line.split("TL:", 1)[1].strip().split()
             return token[0] if token else ""
     return ""
-
 
 def ledger_agent_names(text: str) -> set[str]:
     names: set[str] = set()
@@ -187,7 +177,6 @@ def ledger_agent_names(text: str) -> set[str]:
             names.add(token)
     return names
 
-
 def tl_stem(name: str) -> str:
     for marker in TL_MARKERS:
         index = name.find(marker)
@@ -195,10 +184,8 @@ def tl_stem(name: str) -> str:
             return name[:index]
     return ""
 
-
 def hyphen_prefixed(name: str, prefix: str) -> bool:
     return bool(prefix) and (name == prefix or name.startswith(prefix + "-"))
-
 
 def stem_matches_goal(stem: str, goal_name: str) -> bool:
     """True when `stem` is the goal folder or a same-shape truncation of its last segment.
@@ -217,7 +204,6 @@ def stem_matches_goal(stem: str, goal_name: str) -> bool:
     last_stem, last_goal = stem_parts[-1], goal_parts[-1]
     return len(last_stem) >= 3 and last_goal.startswith(last_stem)
 
-
 def cwd_within(cwd: str, goal: Path) -> bool:
     if not cwd:
         return False
@@ -228,12 +214,10 @@ def cwd_within(cwd: str, goal: Path) -> bool:
         return False
     return resolved_cwd == resolved_goal or resolved_goal in resolved_cwd.parents
 
-
 def unique_name(hits: list[str]) -> str:
     if len(hits) == 1:
         return hits[0]
     return ""
-
 
 def choose_goal_name(name: str, cwd: str, goals: list[dict[str, Any]]) -> str:
     """Bind one agent to one goal without using the folder name as the only key."""
@@ -265,11 +249,9 @@ def choose_goal_name(name: str, cwd: str, goals: list[dict[str, Any]]) -> str:
         return max(prefix_hits, key=len)
     return ""
 
-
 def associate_agent_to_goal(name: str, cwd: str, goals: list[dict[str, Any]]) -> str:
     """Use the supervisor's normal name/cwd association for bridge events."""
     return choose_goal_name(name, cwd, goals)
-
 
 def bind_live_tl(name: str, cwd: str, goals: list[dict[str, Any]]) -> str:
     """Attach a shortened `<stem>-goal-tl-*` agent to the Goal folder it abbreviates."""
@@ -284,7 +266,6 @@ def bind_live_tl(name: str, cwd: str, goals: list[dict[str, Any]]) -> str:
     if chosen:
         return chosen
     return choose_goal_name(name, cwd, goals)
-
 
 def goal_metadata(root: Path) -> list[dict[str, Any]]:
     metadata: list[dict[str, Any]] = []
@@ -316,7 +297,6 @@ def goal_metadata(root: Path) -> list[dict[str, Any]]:
         )
     return metadata
 
-
 def nested_values(payload: dict[str, Any]) -> list[dict[str, Any]]:
     values: list[dict[str, Any]] = []
     pending = [payload]
@@ -329,7 +309,6 @@ def nested_values(payload: dict[str, Any]) -> list[dict[str, Any]]:
                 pending.append(value)
     return values
 
-
 def event_type(event: dict[str, Any]) -> str:
     candidates: list[str] = []
     for payload in nested_values(event):
@@ -341,7 +320,6 @@ def event_type(event: dict[str, Any]) -> str:
         return "pane.agent_status_changed"
     return candidates[0] if candidates else ""
 
-
 def event_value(event: dict[str, Any], *keys: str) -> Any:
     for payload in nested_values(event):
         for key in keys:
@@ -349,7 +327,6 @@ def event_value(event: dict[str, Any], *keys: str) -> Any:
             if value not in (None, ""):
                 return value
     return None
-
 
 def event_agent_record(event: dict[str, Any]) -> dict[str, Any]:
     record: dict[str, Any] = {}
@@ -376,13 +353,11 @@ def event_agent_record(event: dict[str, Any]) -> dict[str, Any]:
     record["pane_id"] = str(record.get("pane_id") or "")
     return record
 
-
 def visible_text(event: dict[str, Any]) -> str:
     value = event_value(event, "visible_text", "visible", "prompt_excerpt", "excerpt")
     if isinstance(value, str):
         return value
     return json.dumps(value, ensure_ascii=False, sort_keys=True) if value is not None else ""
-
 
 def read_visible_from_herdr(agent_name_value: str) -> str:
     if not agent_name_value:
@@ -399,7 +374,6 @@ def read_visible_from_herdr(agent_name_value: str) -> str:
         return ""
     return result.stdout.strip()
 
-
 def coordinator_bot(goal: Path) -> str:
     try:
         text = (goal / "ledger.md").read_text(encoding="utf-8")
@@ -410,10 +384,8 @@ def coordinator_bot(goal: Path) -> str:
         match = re.search(r"coordinator[_ ]bot\s*[:：]\s*([^\s|]+)", text, re.IGNORECASE)
     return match.group(1) if match else "unknown"
 
-
 def compact_timestamp(value: dt.datetime) -> str:
     return value.astimezone(dt.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-
 
 def write_blocked_alert(
     handoff_root: Path,
@@ -459,11 +431,9 @@ def write_blocked_alert(
     )
     return str(destination)
 
-
 def load_json_input(value: str) -> Any:
     path = Path(value).expanduser()
     return json.loads(path.read_text(encoding="utf-8")) if path.is_file() else json.loads(value)
-
 
 def resolve_supervisor_mode(
     explicit_mode: str | None,
@@ -479,11 +449,9 @@ def resolve_supervisor_mode(
         raise ValueError(f"invalid supervisor mode: {value}")
     return value
 
-
 def _alert_target(root: Path, goal_name: str, agent: dict[str, Any], now: dt.datetime) -> str:
     name = re.sub(r"[^A-Za-z0-9._-]+", "-", str(agent.get("name") or "unknown")).strip("-") or "unknown"
     return str(root / goal_name / "alerts" / f"blocked-{name}-{compact_timestamp(now)}.md")
-
 
 def _decorate_anomaly(
     anomaly: dict[str, Any],
@@ -519,7 +487,6 @@ def _decorate_anomaly(
     result.update({"decision": "accept", "would_accept": True})
     return result
 
-
 def _number_from_answer(value: Any) -> float:
     if isinstance(value, (int, float)):
         return float(value)
@@ -528,7 +495,6 @@ def _number_from_answer(value: Any) -> float:
             if isinstance(value.get(key), (int, float)):
                 return float(value[key])
     return 0.0
-
 
 def evaluate_stuck_loop(
     agent_name_value: str,
@@ -579,7 +545,6 @@ def evaluate_stuck_loop(
         }
     return None
 
-
 def blocked_event(event: dict[str, Any]) -> bool:
     statuses = [
         str(payload.get(key)).lower()
@@ -588,7 +553,6 @@ def blocked_event(event: dict[str, Any]) -> bool:
         if payload.get(key) not in (None, "")
     ]
     return event_type(event) == "pane.agent_status_changed" and "blocked" in statuses
-
 
 def notify_bridge(args: argparse.Namespace) -> dict[str, Any]:
     handoff_dir = Path(args.handoff_dir).expanduser() if args.handoff_dir else None
@@ -689,21 +653,35 @@ def notify_bridge(args: argparse.Namespace) -> dict[str, Any]:
         return last_unmatched
     return {"written": False, "mode": mode, "alert_path": "", "status": "", "goal": "", "agent": ""}
 
-
 def _is_goal_handoff_dir(path: Path) -> bool:
     return any((path / name).is_file() for name in ("ledger.md", "spec.md", "queue.json")) or path.parent.name == "handoff"
-
 
 def _resolve_handoff_dir(args: argparse.Namespace) -> Path:
     handoff_dir_raw = getattr(args, "handoff_dir", None)
     if handoff_dir_raw:
-        return Path(str(handoff_dir_raw)).expanduser()
+        target = Path(str(handoff_dir_raw)).expanduser()
+        if not target.is_dir():
+            sys.stderr.write(
+                f"[goal-supervisor] CLI error: invalid handoff directory: {target}\n"
+                "  Fix: pass an existing `--handoff-dir` or a valid `--goal` selector\n"
+                "  Reference: skills/team-lead/references/ledger.md\n"
+            )
+            raise SystemExit(2)
+        return target
     goal_raw = getattr(args, "goal", None)
     if goal_raw:
         goal_str = str(goal_raw).strip()
         if ("/" in goal_str or goal_str.startswith("~")) and Path(goal_str).expanduser().exists():
             return Path(goal_str).expanduser()
-        return Path(getattr(args, "handoff_root", None) or "~/Development/handoff").expanduser() / goal_str
+        target = Path(getattr(args, "handoff_root", None) or "~/Development/handoff").expanduser() / goal_str
+        if not target.is_dir():
+            sys.stderr.write(
+                f"[goal-supervisor] CLI error: invalid goal handoff directory: {target}\n"
+                "  Fix: pass an existing `--handoff-dir` or a valid `--goal` selector\n"
+                "  Reference: skills/team-lead/references/ledger.md\n"
+            )
+            raise SystemExit(2)
+        return target
     root_raw = getattr(args, "handoff_root", None)
     if root_raw and _is_goal_handoff_dir(Path(str(root_raw)).expanduser()):
         return Path(str(root_raw)).expanduser()
@@ -713,7 +691,6 @@ def _resolve_handoff_dir(args: argparse.Namespace) -> Path:
         "  Reference: skills/team-lead/references/ledger.md | skills/team-lead/references/playbook-herdr-sop.md\n"
     )
     raise SystemExit(2)
-
 
 def _resolve_root_and_goal_filter(args: argparse.Namespace) -> tuple[Path, str | None]:
     handoff_dir_raw = getattr(args, "handoff_dir", None)
@@ -731,7 +708,6 @@ def _resolve_root_and_goal_filter(args: argparse.Namespace) -> tuple[Path, str |
             return candidate.parent, candidate.name
         return root, goal_str
     return (root.parent, root.name) if _is_goal_handoff_dir(root) else (root, None)
-
 
 def scan(args: argparse.Namespace) -> dict[str, Any]:
     root, target_goal_id = _resolve_root_and_goal_filter(args)
@@ -895,7 +871,6 @@ def scan(args: argparse.Namespace) -> dict[str, Any]:
                     ))
     return {"mode": mode, "goals": goals, "anomalies": anomalies, "healthy": not anomalies}
 
-
 def check_pins(args: argparse.Namespace) -> dict[str, Any]:
     data = json.loads(Path(args.pins_file).read_text(encoding="utf-8"))
     results = []
@@ -913,7 +888,6 @@ def check_pins(args: argparse.Namespace) -> dict[str, Any]:
             }
         )
     return {"consumers": results, "all_up_to_date": all(item["status"] == "UP_TO_DATE" for item in results)}
-
 
 DEFAULT_OPERATOR_POLICY_TEMPLATE: dict[str, Any] = {
     "schema_version": 1,
@@ -949,10 +923,8 @@ DEFAULT_OPERATOR_POLICY_TEMPLATE: dict[str, Any] = {
 }
 OPERATOR_POLICY_SLOTS = ("communication", "ticket_scope", "delivery_requirements")
 
-
 def _default_operator_policy_path() -> Path:
     return SCRIPT_DIR.parent / "references" / "operator-policy.json"
-
 
 def check_operator_policy_compatibility(
     policy_path: Path | None = None,
@@ -1069,12 +1041,10 @@ def check_operator_policy_compatibility(
         "merged_policy": merged,
     }
 
-
 def check_operator_policy(args: argparse.Namespace) -> dict[str, Any]:
     policy_path = Path(args.policy_file).expanduser() if getattr(args, "policy_file", None) else None
     template = load_json_input(args.template_file) if getattr(args, "template_file", None) else None
     return check_operator_policy_compatibility(policy_path=policy_path, template=template)
-
 
 def _run_telemetry_skill_eval(handoff: Path, worktree_arg: str | None = None) -> dict[str, Any]:
     default_summary: dict[str, Any] = {
@@ -1128,7 +1098,6 @@ def _run_telemetry_skill_eval(handoff: Path, worktree_arg: str | None = None) ->
         pass
     return default_summary
 
-
 def telemetry(args: argparse.Namespace) -> dict[str, Any]:
     handoff = _resolve_handoff_dir(args)
     events = goal_events(handoff / "ledger.md")
@@ -1156,7 +1125,6 @@ def telemetry(args: argparse.Namespace) -> dict[str, Any]:
         destination.parent.mkdir(parents=True, exist_ok=True)
         destination.write_text(json.dumps(result, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     return result
-
 
 def _ledger_attention(goal: Path, now: dt.datetime) -> list[dict[str, Any]]:
     ledger = goal / "ledger.md"
@@ -1190,7 +1158,6 @@ def _ledger_attention(goal: Path, now: dt.datetime) -> list[dict[str, Any]]:
         )
     return [item for item in parsed if not item["event_id"] or item["event_id"] not in closed]
 
-
 def _queue_tasks(goal: Path) -> list[dict[str, Any]]:
     queue = goal / "queue.json"
     if not queue.is_file():
@@ -1202,7 +1169,6 @@ def _queue_tasks(goal: Path) -> list[dict[str, Any]]:
     tasks = payload.get("tasks", payload) if isinstance(payload, dict) else payload
     return [item for item in tasks if isinstance(item, dict)] if isinstance(tasks, list) else []
 
-
 def _attention_item(
     action: str, goal: Path, task_id: str, waits_for: str, summary: str, age_sec: int
 ) -> dict[str, Any]:
@@ -1210,7 +1176,6 @@ def _attention_item(
         "action": action, "goal_id": goal.name, "task_id": task_id, "waits_for": waits_for,
         "summary": summary, "age_sec": max(0, int(age_sec)), "handoff_dir": str(goal),
     }
-
 
 def status(args: argparse.Namespace) -> dict[str, Any]:
     root, target_goal_id = _resolve_root_and_goal_filter(args)
@@ -1322,7 +1287,6 @@ def status(args: argparse.Namespace) -> dict[str, Any]:
         result["goal_id"] = target_goal_id
     return result
 
-
 def observe(args: argparse.Namespace) -> dict[str, Any]:
     goal = _resolve_handoff_dir(args)
     now = parse_time(args.now) if args.now else dt.datetime.now(dt.timezone.utc)
@@ -1363,10 +1327,11 @@ def observe(args: argparse.Namespace) -> dict[str, Any]:
         "anomalies": [item for item in result["anomalies"] if item.get("goal_id") == goal.name],
     }
 
-
 def watch(args: argparse.Namespace) -> dict[str, Any]:
     import time
 
+    if not getattr(args, "handoff_dir", None) and not getattr(args, "goal", None):
+        return watch_root(args)
     handoff = _resolve_handoff_dir(args)
     interval = max(1, int(args.interval))
     max_wait = max(interval, int(args.max_wait))
@@ -1460,6 +1425,17 @@ def watch(args: argparse.Namespace) -> dict[str, Any]:
             return {"goal_id": handoff.name, "reason": "WATCH_SLICE_TIMEOUT", "events": len(events)}
         time.sleep(interval)
 
+def watch_root(args: argparse.Namespace) -> dict[str, Any]:
+    root = Path(getattr(args, "handoff_root", None) or "~/Development/handoff").expanduser()
+    def snapshot() -> tuple[dict[str, Any], dict[str, Any]]:
+        common = argparse.Namespace(
+            handoff_root=str(root), handoff_dir=None, goal=None,
+            herdr_json=args.herdr_json, now=None, mode=getattr(args, "mode", None),
+            write_alerts=getattr(args, "write_alerts", False), transcripts_json=None,
+            jev_response_json=None, max_workers=3, check=False,
+        )
+        return scan(common), status(common)
+    return watch_root_snapshot(root, max(1, int(args.interval)), max(0, int(args.max_wait)), snapshot)
 
 def print_status_human(result: dict[str, Any]) -> None:
     print(f"needs a person ({result['needs_a_person_count']})")
@@ -1485,7 +1461,6 @@ def print_status_human(result: dict[str, Any]) -> None:
         f"  leases    {system['blocked_agents']} blocked · {system['zombie_leases']} zombie · "
         f"{system['orphan_tl_waits']} orphan_tl"
     )
-
 
 class _SelfDisclosingSupervisorParser(SelfDisclosingArgumentParser):
     def error(self, message: str) -> None:
@@ -1599,6 +1574,5 @@ def main(argv: list[str] | None = None) -> None:
     else:
         result = telemetry(args)
     json_output(result, args.json, args.summary)
-
 
 if __name__ == "__main__": main()

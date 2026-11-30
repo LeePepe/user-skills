@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import argparse
 from datetime import datetime
+import json
 from pathlib import Path
+import re
 import subprocess
 import sys
 import time
@@ -105,10 +107,90 @@ def run_diff_stat(target: Path) -> tuple[dict[str, Any] | None, int]:
     }, 0
 
 
+def _json_key_tokens(raw: str) -> list[str | int]:
+    tokens: list[str | int] = []
+    pattern = r"([^\.\[\]]+)|\[(?:'([^']+)'|\"([^\"]+)\"|(\d+))\]"
+    for match in re.finditer(pattern, raw):
+        value = next((item for item in match.groups() if item is not None), "")
+        tokens.append(int(value) if value.isdigit() else value)
+    if not tokens and raw:
+        tokens.append(raw)
+    return tokens
+
+
+def _json_path(value: Any, raw: str) -> tuple[bool, Any]:
+    current = value
+    for token in _json_key_tokens(raw):
+        if isinstance(token, int) and isinstance(current, list) and token < len(current):
+            current = current[token]
+        elif isinstance(token, str) and isinstance(current, dict) and token in current:
+            current = current[token]
+        else:
+            return False, None
+    return True, current
+
+
+def _bounded_json(value: Any, limit: int = 20_000) -> Any:
+    encoded = json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+    if len(encoded.encode("utf-8")) <= limit:
+        return value
+    if isinstance(value, dict):
+        return {key: _bounded_json(item, max(256, limit // max(1, len(value)))) for key, item in list(value.items())[:20]}
+    if isinstance(value, list):
+        return [_bounded_json(item, max(256, limit // max(1, len(value)))) for item in value[:20]]
+    return str(value)[:256] + "..."
+
+
+def run_inspect_json(
+    source: Path,
+    key_paths: list[str],
+    *,
+    summary: bool = False,
+) -> tuple[dict[str, Any] | None, int]:
+    path = source.expanduser()
+    if not path.is_file():
+        return None, _error(f"JSON file does not exist: {path}", "skills/team-lead/references/ledger.md")
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as error:
+        return None, _error(f"invalid JSON file {path}: {error}", "skills/team-lead/references/ledger.md")
+    paths = [item.strip() for raw in key_paths for item in raw.split(",") if item.strip()]
+    facts: list[dict[str, Any]] = []
+    for key_path in paths:
+        found, value = _json_path(payload, key_path)
+        facts.append({
+            "path": key_path, "found": found,
+            "value": _bounded_json(value, 1_024 if summary else 20_000) if found else None,
+        })
+    result: dict[str, Any] = {
+        "ok": True, "gate_tier": "soft_advisory_exit_0", "file": str(path),
+        "found": True if not paths else all(item["found"] for item in facts),
+        "facts": facts, "value": _bounded_json(payload) if not paths else None,
+        "reference": "skills/team-lead/references/ledger.md",
+    }
+    if len(facts) == 1:
+        result["found"] = facts[0]["found"]
+        result["value"] = facts[0]["value"]
+    if summary:
+        result["facts"] = facts[:20]
+        result["value"] = _bounded_json(result.get("value"))
+        while len(json.dumps(result, ensure_ascii=False).encode("utf-8")) > 20_000 and result["facts"]:
+            result["facts"].pop()
+        if len(json.dumps(result, ensure_ascii=False).encode("utf-8")) > 20_000:
+            result["value"] = None
+    return result, 0
+
+
 def add_cli_parsers(sub: Any) -> None:
     p = sub.add_parser("worktree-list", aliases=["worktrees"], help="List git worktrees as soft facts")
     p.add_argument("target", nargs="?", type=Path, default=None)
     p.add_argument("--worktree", "--cwd", "--dir", dest="worktree", type=Path, default=None)
+    p.add_argument("--json", action="store_true", default=True)
+    p = sub.add_parser("inspect-json", aliases=["json-facts"], help="Inspect JSON facts without mutating the source")
+    p.add_argument("file", nargs="?", type=Path, default=None)
+    p.add_argument("--file", "--json-file", dest="json_file", type=Path, default=None)
+    p.add_argument("--key", "--key-path", action="append", default=[])
+    p.add_argument("--summary", action="store_true", default=False)
     p.add_argument("--json", action="store_true", default=True)
     p = sub.add_parser("iso-now", aliases=["timestamp"], help="Emit a local ISO-8601 timestamp and UTC epoch")
     p.add_argument("--json", action="store_true", default=True)
@@ -125,4 +207,9 @@ def run_cli_command(args: argparse.Namespace) -> tuple[dict[str, Any] | None, in
         return run_iso_now()
     if args.command == "diff-stat":
         return run_diff_stat(args.worktree or args.target or Path("."))
+    if args.command in {"inspect-json", "json-facts"}:
+        target = args.json_file or args.file
+        if target is None:
+            return None, _error("a JSON file is required via positional file or --file", "skills/team-lead/references/ledger.md")
+        return run_inspect_json(target, args.key, summary=args.summary)
     return None

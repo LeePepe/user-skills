@@ -951,7 +951,7 @@ print(json.dumps({'number': 7, 'state': 'OPEN', 'mergeStateStatus': 'CLEAN', 'st
         skill_text = (REPO_ROOT / "skills/team-lead/SKILL.md").read_text(encoding="utf-8")
         self.assertTrue(all(anchor in skill_text for anchor in ("spec.md", "design.md", "briefs/")))
         plugin = json.loads((REPO_ROOT / "skills/team-lead/.claude-plugin/plugin.json").read_text(encoding="utf-8"))
-        self.assertEqual(plugin["version"], "1.1.7")
+        self.assertEqual(plugin["version"], "1.1.8")
         cases = json.loads((REPO_ROOT / "skills/team-lead/references/eval-cases.json").read_text(encoding="utf-8"))["active_cases"]
         ev003 = next(case for case in cases if case["id"] == "EV-003")
         self.assertIn("cmd", ev003)
@@ -1548,6 +1548,126 @@ print(json.dumps({'number': 7, 'state': 'OPEN', 'mergeStateStatus': 'CLEAN', 'st
             self.assertEqual(bad.returncode, 2)
             self.assertIn("skills/team-lead/references/bots-and-agents.md", bad.stderr)
             self.assertLessEqual(len(bad.stderr.strip().splitlines()), 3)
+
+    def test_wave4_watch_workflow_json_and_pre_review_cache_replay(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            handoff = root / "handoff"
+            for name in ("g1", "g2"):
+                goal = handoff / name
+                goal.mkdir(parents=True)
+                (goal / "ledger.md").write_text(f"# Goal: {name}\n", encoding="utf-8")
+            agents = root / "agents.json"
+            agents.write_text(json.dumps({"agents": []}), encoding="utf-8")
+            root_watch = subprocess.run(
+                [
+                    sys.executable, str(GOAL_SUPERVISOR), "watch",
+                    "--handoff-root", str(handoff), "--interval", "1", "--max-wait", "0",
+                    "--herdr-json", str(agents), "--json", "--summary",
+                ],
+                cwd=REPO_ROOT, capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(root_watch.returncode, 0, root_watch.stderr)
+            self.assertEqual(json.loads(root_watch.stdout)["goals_count"], 2)
+            invalid_watch = subprocess.run(
+                [
+                    sys.executable, str(GOAL_SUPERVISOR), "watch",
+                    "--handoff-dir", str(root / "missing-goal"), "--max-wait", "0", "--json",
+                ],
+                cwd=REPO_ROOT, capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(invalid_watch.returncode, 2)
+            self.assertIn("Reference:", invalid_watch.stderr)
+            self.assertLessEqual(len(invalid_watch.stderr.strip().splitlines()), 3)
+
+            bin_dir = root / "bin"
+            bin_dir.mkdir()
+            fake_gh = bin_dir / "gh"
+            fake_gh.write_text(
+                """#!/usr/bin/env python3
+import json, sys
+args = sys.argv[1:]
+if args[:2] == ["run", "list"]:
+    print(json.dumps([{"databaseId": 901, "headSha": "abc123", "status": "completed", "createdAt": "2026-12-01T00:00:00Z"}]))
+elif args[:2] == ["run", "view"]:
+    print(json.dumps({"status": "completed", "conclusion": "success", "jobs": [], "headSha": "abc123", "url": "https://github.com/acme/demo/actions/runs/901"}))
+else:
+    print("")
+""",
+                encoding="utf-8",
+            )
+            fake_gh.chmod(0o755)
+            workflow = subprocess.run(
+                [
+                    sys.executable, str(CI_MONITOR), "workflow", "--repo", "acme/demo",
+                    "--workflow", "ci.yml", "--ref", "feat/demo", "--interval", "0",
+                    "--timeout", "0", "--no-cleanup-worktree",
+                ],
+                cwd=REPO_ROOT,
+                env={**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}"},
+                capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(workflow.returncode, 0, workflow.stderr)
+            self.assertEqual(json.loads(workflow.stdout)["status"], "WORKFLOW_SUCCESS")
+
+            inspect = subprocess.run(
+                [
+                    sys.executable, str(FEEDBACK_GUARD), "inspect-json",
+                    "--file", str(REPO_ROOT / "skills/team-lead/references/eval-cases.json"),
+                    "--key", "active_cases[0].id",
+                ],
+                cwd=REPO_ROOT, capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(inspect.returncode, 0, inspect.stderr)
+            self.assertTrue(json.loads(inspect.stdout)["found"])
+            corrupt = root / "broken.json"
+            corrupt.write_text("{", encoding="utf-8")
+            bad_inspect = subprocess.run(
+                [sys.executable, str(FEEDBACK_GUARD), "json-facts", "--file", str(corrupt)],
+                cwd=REPO_ROOT, capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(bad_inspect.returncode, 2)
+            self.assertIn("skills/team-lead/references/ledger.md", bad_inspect.stderr)
+            self.assertLessEqual(len(bad_inspect.stderr.strip().splitlines()), 3)
+
+            wt = root / "repo"
+            wt.mkdir()
+            env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+            subprocess.run(["git", "init", "-q", str(wt)], env=env, check=True)
+            subprocess.run(["git", "-C", str(wt), "config", "user.name", "Bot"], env=env, check=True)
+            subprocess.run(["git", "-C", str(wt), "config", "user.email", "bot@example.com"], env=env, check=True)
+            (wt / "tracked.txt").write_text("clean\n", encoding="utf-8")
+            subprocess.run(["git", "-C", str(wt), "add", "tracked.txt"], env=env, check=True)
+            subprocess.run(["git", "-C", str(wt), "commit", "-qm", "base"], env=env, check=True)
+            sha = subprocess.run(
+                ["git", "-C", str(wt), "rev-parse", "HEAD"], env=env,
+                capture_output=True, text=True, check=True,
+            ).stdout.strip()
+            brief = root / "brief.md"
+            brief.write_text("# Brief\n## Owned Paths\n- tracked.txt\n", encoding="utf-8")
+            receipt = root / "receipt.md"
+            receipt.write_text(
+                f"# R10\n- Commit SHA: {sha}\n- Role / Model: writer / gpt-5.6-luna\n- V5 Verdict: PASS\n",
+                encoding="utf-8",
+            )
+            cache_env = {**env, "FEEDBACK_GUARD_CACHE_PATH": str(root / "feedback-cache.json")}
+            pre_args = [
+                sys.executable, str(FEEDBACK_GUARD), "pre-review-check",
+                "--worktree", str(wt), "--brief", str(brief), "--receipt", str(receipt),
+                "--base-ref", "HEAD",
+            ]
+            first = subprocess.run(pre_args, env=cache_env, capture_output=True, text=True, check=False)
+            self.assertEqual(first.returncode, 0, first.stderr)
+            second = subprocess.run(pre_args, env=cache_env, capture_output=True, text=True, check=False)
+            self.assertEqual(second.returncode, 0, second.stderr)
+            self.assertTrue(json.loads(second.stdout)["cache"]["hit"])
+            (wt / "tracked.txt").write_text("dirty\n", encoding="utf-8")
+            invalidated = subprocess.run(pre_args, env=cache_env, capture_output=True, text=True, check=False)
+            self.assertEqual(invalidated.returncode, 1)
+            self.assertFalse(json.loads(invalidated.stdout).get("cache", {}).get("hit", False))
+            self.assertLessEqual(len(GOAL_SUPERVISOR.read_text(encoding="utf-8").splitlines()), 1604)
+            self.assertLessEqual(len(CI_MONITOR.read_text(encoding="utf-8").splitlines()), 790)
+            self.assertLessEqual(len(FEEDBACK_GUARD.read_text(encoding="utf-8").splitlines()), 1395)
 
 
 if __name__ == "__main__":

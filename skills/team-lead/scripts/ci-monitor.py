@@ -18,7 +18,7 @@ _SCRIPT_DIR = Path(__file__).resolve().parent
 if str(_SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPT_DIR))
 from skill_runtime.cli_contract import SelfDisclosingArgumentParser  # noqa: E402
-
+from ci_monitor_workflow import discover_latest_run  # noqa: E402
 
 FAILED_CONCLUSIONS = {"failure", "timed_out", "action_required"}
 GREEN_CHECKS = {"SUCCESS", "NEUTRAL", "SKIPPED"}
@@ -37,7 +37,6 @@ SUBCOMMAND_ALIASES: dict[str, str] = {
 CHECKS_CACHE_TTL_SECONDS = 15.0
 SUMMARY_MAX_BYTES = 20_000
 
-
 class _SelfDisclosingCIMonitorParser(SelfDisclosingArgumentParser):
     def error(self, message: str) -> None:
         sys.stderr.write(
@@ -47,25 +46,26 @@ class _SelfDisclosingCIMonitorParser(SelfDisclosingArgumentParser):
         )
         raise SystemExit(2)
 
-
-def _fail_self_disclosing(message: str) -> int:
+def _fail_self_disclosing(message: str, *, workflow: bool = False) -> int:
+    fix = (
+        "pass `--run-id <id>`, `--workflow <name> [--ref <branch>]`, or `--trigger`"
+        if workflow else
+        "supply `--pr <num|url> --repo <owner/repo>` or run inside a git worktree with a GitHub `origin`"
+    )
     sys.stderr.write(
         f"[ci-monitor] error: {message}\n"
-        "  Fix: supply `--pr <num|url> --repo <owner/repo>` or run inside a git worktree with a GitHub `origin`\n"
-        "  Reference: skills/team-lead/references/playbook.md | skills/team-lead/references/eval-cases.json | skills/team-lead/references/playbook-retro-loop.md | skills/team-lead/references/runtime-profiles.yaml | skills/team-lead/references/workflow-refine-roadmap.md\n"
+        f"  Fix: {fix}\n"
+        "  Reference: skills/team-lead/references/playbook.md\n"
     )
     print(json.dumps({"status": "ERROR", "error": message}))
     return 2
-
 
 def run_command(command: Sequence[str]) -> str:
     result = subprocess.run(command, check=True, capture_output=True, text=True)
     return result.stdout
 
-
 def _json_command(run: Callable[[Sequence[str]], str], command: Sequence[str]) -> dict[str, Any] | list[Any]:
     return json.loads(run(command))
-
 
 def _atomic_write(path: str, content: str) -> None:
     target = Path(path)
@@ -75,11 +75,9 @@ def _atomic_write(path: str, content: str) -> None:
         temporary = handle.name
     os.replace(temporary, target)
 
-
 def _checks_cache_path() -> Path:
     configured = os.environ.get("CI_MONITOR_CACHE_PATH", "").strip()
     return Path(configured).expanduser() if configured else Path(tempfile.gettempdir()) / "team-lead-ci-monitor-checks.json"
-
 
 def _checks_cache_ttl() -> float:
     raw = os.environ.get("CI_MONITOR_CACHE_TTL", str(CHECKS_CACHE_TTL_SECONDS))
@@ -87,7 +85,6 @@ def _checks_cache_ttl() -> float:
         return max(0.0, float(raw))
     except ValueError:
         return CHECKS_CACHE_TTL_SECONDS
-
 
 def _read_checks_cache(key: str, *, now: float | None = None) -> tuple[dict[str, Any] | None, float | None]:
     path = _checks_cache_path()
@@ -106,7 +103,6 @@ def _read_checks_cache(key: str, *, now: float | None = None) -> tuple[dict[str,
     except (OSError, ValueError, TypeError, json.JSONDecodeError):
         return None, None
 
-
 def _write_checks_cache(key: str, payload: dict[str, Any], *, now: float | None = None) -> None:
     path = _checks_cache_path()
     try:
@@ -121,17 +117,14 @@ def _write_checks_cache(key: str, payload: dict[str, Any], *, now: float | None 
     except OSError:
         pass
 
-
 def _job_id(job: dict[str, Any]) -> str:
     return str(job.get("databaseId") or job.get("id") or "")
-
 
 def _job_failure(jobs: list[dict[str, Any]]) -> dict[str, Any] | None:
     for job in jobs:
         if str(job.get("conclusion") or "").lower() in FAILED_CONCLUSIONS:
             return job
     return None
-
 
 def _job_log(
     repo: str,
@@ -148,7 +141,6 @@ def _job_log(
         return f"Unable to fetch job log: {error}"
     return "\n".join(output.splitlines()[-lines:])
 
-
 def _extract_build_number(logs: str) -> str:
     patterns = (
         r"Latest upload .*? build (\d+)",
@@ -162,7 +154,6 @@ def _extract_build_number(logs: str) -> str:
             return match.group(1)
     return "n/a"
 
-
 def _marker_sha(repo: str, marker_tag: str, run: Callable[[Sequence[str]], str]) -> str:
     try:
         output = run(["git", "ls-remote", f"https://github.com/{repo}.git", f"refs/tags/{marker_tag}"])
@@ -170,7 +161,6 @@ def _marker_sha(repo: str, marker_tag: str, run: Callable[[Sequence[str]], str])
         return "n/a"
     fields = output.strip().split()
     return fields[0] if fields else "n/a"
-
 
 def _receipt(
     path: str,
@@ -205,7 +195,6 @@ def _receipt(
     lines.append("")
     _atomic_write(path, "\n".join(lines))
 
-
 def _notify(agent: str | None, status: str, identifier: str, conclusion: str, receipt: str) -> None:
     if not agent:
         return
@@ -218,7 +207,6 @@ def _notify(agent: str | None, status: str, identifier: str, conclusion: str, re
         )
     except OSError:
         pass
-
 
 def monitor_workflow(
     args: argparse.Namespace,
@@ -247,7 +235,12 @@ def monitor_workflow(
             raise RuntimeError("workflow trigger succeeded but no workflow run was found")
         run_id = str(candidates[0]["databaseId"])
     if not run_id:
-        raise ValueError("--run-id is required unless --trigger is supplied")
+        run_id, discovery_result = discover_latest_run(
+            repo=args.repo, workflow=args.workflow, ref=args.ref, run=run,
+        )
+        if discovery_result is not None:
+            discovery_result["receipt"] = args.receipt
+            return discovery_result, 1
 
     started = now()
     last_view: dict[str, Any] = {}
@@ -308,10 +301,8 @@ def monitor_workflow(
             return result, 1
         sleep(args.interval)
 
-
 def _check_state(check: dict[str, Any]) -> str:
     return str(check.get("conclusion") or check.get("state") or "").upper()
-
 
 def _check_timestamp(check: dict[str, Any]) -> str:
     return str(
@@ -321,7 +312,6 @@ def _check_timestamp(check: dict[str, Any]) -> str:
         or check.get("createdAt")
         or ""
     )
-
 
 def _effective_check_rollup(checks: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
     """Keep the latest named check while preserving unnamed rollup entries."""
@@ -340,7 +330,6 @@ def _effective_check_rollup(checks: Sequence[dict[str, Any]]) -> list[dict[str, 
     selected.extend((len(checks) + index, check) for index, check in enumerate(unnamed))
     return [check for _, check in sorted(selected, key=lambda item: item[0])]
 
-
 def _parse_pr_spec(raw: str | int | None) -> tuple[int | None, str | None]:
     if raw is None:
         return None, None
@@ -357,7 +346,6 @@ def _parse_pr_spec(raw: str | int | None) -> tuple[int | None, str | None]:
         return int(cleaned), None
     raise ValueError(f"invalid pull request identifier: {raw!r} (expected PR number or GitHub pull URL)")
 
-
 def _infer_repo_from_git(worktree: str | None, *, run: Callable[[Sequence[str]], str] = run_command) -> str | None:
     target = str(Path(worktree).expanduser()) if worktree else os.getcwd()
     try:
@@ -366,7 +354,6 @@ def _infer_repo_from_git(worktree: str | None, *, run: Callable[[Sequence[str]],
         return None
     match = GITHUB_REMOTE_RE.search(remote)
     return match.group(1) if match else None
-
 
 def _default_receipt_path(args: argparse.Namespace) -> str:
     explicit = getattr(args, "receipt", None)
@@ -383,7 +370,6 @@ def _default_receipt_path(args: argparse.Namespace) -> str:
     if handoff_dir:
         return str(Path(handoff_dir).expanduser() / "receipts" / f"ci-monitor-pr-{pr_num}.md")
     return str(tmp_root / f"ci-monitor-pr-{pr_num}.md")
-
 
 def _resolve_pr_and_repo(
     args: argparse.Namespace,
@@ -417,7 +403,6 @@ def _resolve_pr_and_repo(
         raise ValueError("--repo <owner>/<repo> is required when repository cannot be inferred from PR URL or git origin")
     args.repo = repo
 
-
 def _resolve_merge_method(args: argparse.Namespace) -> str:
     auto_merge_val = getattr(args, "auto_merge", None)
     if isinstance(auto_merge_val, str) and auto_merge_val in {"squash", "merge", "rebase"}:
@@ -427,13 +412,11 @@ def _resolve_merge_method(args: argparse.Namespace) -> str:
     method = str(getattr(args, "merge_method", None) or "squash").lower()
     return method if method in {"squash", "merge", "rebase"} else "squash"
 
-
 def _should_enable_auto_merge(args: argparse.Namespace) -> bool:
     return bool(
         getattr(args, "enable_auto", False)
         or getattr(args, "auto_merge", None) is not None
     )
-
 
 def _best_effort_enable_auto_merge(
     args: argparse.Namespace,
@@ -457,7 +440,6 @@ def _best_effort_enable_auto_merge(
             run(cmd)
     except Exception:  # noqa: BLE001
         pass
-
 
 def inspect_pr_checks(
     args: argparse.Namespace,
@@ -504,7 +486,6 @@ def inspect_pr_checks(
     if use_cache:
         _write_checks_cache(cache_key, payload)
     return payload, 0
-
 
 def monitor_pr(
     args: argparse.Namespace,
@@ -584,7 +565,6 @@ def monitor_pr(
             return {**fields, "receipt": args.receipt}, 1
         sleep(args.interval)
 
-
 def _maybe_gc(args: argparse.Namespace, view: dict[str, Any]) -> dict[str, Any] | None:
     if getattr(args, "no_cleanup_worktree", False) or os.environ.get("GTT_WORKTREE_GC") == "0":
         return None
@@ -612,7 +592,6 @@ def _maybe_gc(args: argparse.Namespace, view: dict[str, Any]) -> dict[str, Any] 
     except OSError as error:
         return {"ok": False, "error": str(error)}
 
-
 def _summary_result(result: dict[str, Any]) -> dict[str, Any]:
     """Return bounded, facts-only output suitable for logs and agent handoffs."""
     summary: dict[str, Any] = {key: value for key, value in result.items() if key != "checks"}
@@ -638,7 +617,6 @@ def _summary_result(result: dict[str, Any]) -> dict[str, Any]:
     if len(encoded.encode("utf-8")) > SUMMARY_MAX_BYTES:
         return {"summary": True, "status": result.get("status"), "ok": result.get("ok"), "truncated": True}
     return summary
-
 
 def _normalize_argv(argv: Sequence[str] | None) -> list[str]:
     tokens = list(sys.argv[1:] if argv is None else argv)
@@ -699,7 +677,6 @@ def _normalize_argv(argv: Sequence[str] | None) -> list[str]:
         return [canonical, *tokens[:subcmd_index], *tokens[subcmd_index + 1 :]]
     return tokens
 
-
 def _add_common_compat_args(sub: argparse.ArgumentParser, *, default_timeout: float | None = None) -> None:
     sub.add_argument("--json", action="store_true", default=True)
     sub.add_argument("--summary", action="store_true", default=argparse.SUPPRESS, help="Emit bounded compact facts")
@@ -709,7 +686,6 @@ def _add_common_compat_args(sub: argparse.ArgumentParser, *, default_timeout: fl
     sub.add_argument("--no-cleanup-worktree", action="store_true", default=False)
     if default_timeout is not None:
         sub.add_argument("--timeout", "--max-wait", dest="timeout", type=float, default=default_timeout)
-
 
 def _parser() -> argparse.ArgumentParser:
     parser = _SelfDisclosingCIMonitorParser(prog="ci-monitor.py", description=__doc__)
@@ -762,7 +738,6 @@ def _parser() -> argparse.ArgumentParser:
     _add_common_compat_args(checks, default_timeout=60)
     return parser
 
-
 def main(argv: Sequence[str] | None = None) -> int:
     normalized = _normalize_argv(argv)
     args = _parser().parse_args(normalized)
@@ -776,7 +751,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                 inferred = _infer_repo_from_git(getattr(args, "worktree", None))
                 if not inferred:
                     return _fail_self_disclosing(
-                        "--repo <owner>/<repo> is required when repository cannot be inferred from git origin"
+                        "--repo <owner>/<repo> is required when repository cannot be inferred from git origin",
+                        workflow=True,
                     )
                 args.repo = inferred
             if not getattr(args, "receipt", None):
@@ -800,7 +776,6 @@ def main(argv: Sequence[str] | None = None) -> int:
     output = _summary_result(result) if getattr(args, "summary", False) else result
     print(json.dumps(output, sort_keys=True, ensure_ascii=False, separators=(",", ":") if getattr(args, "summary", False) else None))
     return code
-
 
 if __name__ == "__main__":
     raise SystemExit(main())

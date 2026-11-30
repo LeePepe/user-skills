@@ -184,22 +184,23 @@
     },
     {
       "id": "EV-013",
-      "title": "feedback_guard facts-only collectors",
+      "title": "feedback_guard inspect-json facts-only collector",
       "tags": [
         "feedback-guard",
         "facts",
+        "inspect-json",
         "counter-case"
       ],
-      "cmd": "python3 skills/team-lead/scripts/feedback_guard.py iso-now",
+      "cmd": "python3 skills/team-lead/scripts/feedback_guard.py inspect-json --file skills/team-lead/references/eval-cases.json --key schema",
       "expect_exit": 0,
       "expect_stdout_contains": [
-        "local_iso8601",
-        "utc_epoch"
+        "\"found\": true",
+        "\"value\": \"skill-eval-cases/v2\""
       ],
-      "negative_cmd": "python3 skills/team-lead/scripts/feedback_guard.py worktree-list --worktree /nonexistent-team-lead-worktree",
+      "negative_cmd": "python3 skills/team-lead/scripts/feedback_guard.py inspect-json --file /nonexistent-team-lead-json",
       "expect_fail_exit": 2,
       "negative_stderr_contains": [
-        "skills/team-lead/references/bots-and-agents.md"
+        "skills/team-lead/references/ledger.md"
       ],
       "registered_at": "2026-11-29"
     },
