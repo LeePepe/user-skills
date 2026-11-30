@@ -56,50 +56,84 @@ def _placeholder_token(token: str) -> bool:
     )
 
 
-def _argparse_contract(script: Path) -> tuple[set[str], set[str], bool]:
+def _contract_source_trees(script: Path) -> list[tuple[str, ast.Module]]:
+    """Load a facade's local canonical parser without executing imported code.
+
+    ``skill_contract.py`` is a compatibility facade whose argparse definitions
+    live in ``contract_core/core_cli.py``. Following only this package-local
+    import keeps H5 zero-token and hermetic while avoiding false drift reports.
+    """
     try:
         source = script.read_text(encoding="utf-8", errors="replace")
         tree = ast.parse(source, filename=str(script))
     except (OSError, SyntaxError):
+        return []
+    trees = [(source, tree)]
+    seen = {script.resolve()}
+    for node in tree.body:
+        if not isinstance(node, ast.ImportFrom) or not node.module or not node.module.startswith("contract_core."):
+            continue
+        candidate = script.parent.joinpath(*node.module.split(".")).with_suffix(".py")
+        try:
+            candidate = candidate.resolve()
+        except OSError:
+            continue
+        if candidate in seen or not candidate.is_file():
+            continue
+        seen.add(candidate)
+        try:
+            imported = candidate.read_text(encoding="utf-8", errors="replace")
+            trees.append((imported, ast.parse(imported, filename=str(candidate))))
+        except (OSError, SyntaxError):
+            continue
+    return trees
+
+
+def _argparse_contract(script: Path) -> tuple[set[str], set[str], bool]:
+    trees = _contract_source_trees(script)
+    if not trees:
         return {"-h", "--help"}, set(), True
-    if "parse_known_args" in source or "_CANONICAL" in source or re.search(r"\bexec\s*\(", source):
+    if any("parse_known_args" in source or "_CANONICAL" in source or re.search(r"\bexec\s*\(", source)
+           for source, _ in trees):
         return {"-h", "--help"}, set(), True
     flags: set[str] = {"-h", "--help"}
     subcommands: set[str] = set()
     top_constants: dict[str, set[str]] = {}
-    for statement in tree.body:
-        if isinstance(statement, (ast.Assign, ast.AnnAssign)):
-            targets = statement.targets if isinstance(statement, ast.Assign) else [statement.target]
-            for target in targets:
-                if isinstance(target, ast.Name) and target.id.upper() in {"SUBCOMMANDS", "CHOICES"}:
-                    top_constants[target.id] = _literal_strings(statement.value)
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
-            if node.func.attr == "add_argument":
-                option_args = [str(arg.value).strip() for arg in node.args
-                               if isinstance(arg, ast.Constant) and isinstance(arg.value, str)]
-                for value in option_args:
-                    if value.startswith("-"):
-                        flags.add(value.split("=", 1)[0])
-                if not any(value.startswith("-") for value in option_args):
+    for _, tree in trees:
+        for statement in tree.body:
+            if isinstance(statement, (ast.Assign, ast.AnnAssign)):
+                targets = statement.targets if isinstance(statement, ast.Assign) else [statement.target]
+                for target in targets:
+                    if isinstance(target, ast.Name) and target.id.upper() in {"SUBCOMMANDS", "CHOICES"}:
+                        top_constants[target.id] = _literal_strings(statement.value)
+    for _, tree in trees:
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+                if node.func.attr == "add_argument":
+                    option_args = [str(arg.value).strip() for arg in node.args
+                                   if isinstance(arg, ast.Constant) and isinstance(arg.value, str)]
+                    for value in option_args:
+                        if value.startswith("-"):
+                            flags.add(value.split("=", 1)[0])
+                    if not any(value.startswith("-") for value in option_args):
+                        for keyword in node.keywords:
+                            if keyword.arg == "choices":
+                                subcommands.update(_literal_strings(keyword.value))
+                                if isinstance(keyword.value, ast.Name):
+                                    subcommands.update(top_constants.get(keyword.value.id, set()))
+                elif node.func.attr == "add_parser" and node.args:
+                    if isinstance(node.args[0], ast.Constant) and isinstance(node.args[0].value, str):
+                        subcommands.add(node.args[0].value.strip())
                     for keyword in node.keywords:
-                        if keyword.arg == "choices":
+                        if keyword.arg == "aliases":
                             subcommands.update(_literal_strings(keyword.value))
-                            if isinstance(keyword.value, ast.Name):
-                                subcommands.update(top_constants.get(keyword.value.id, set()))
-            elif node.func.attr == "add_parser" and node.args:
-                if isinstance(node.args[0], ast.Constant) and isinstance(node.args[0].value, str):
-                    subcommands.add(node.args[0].value.strip())
-                for keyword in node.keywords:
-                    if keyword.arg == "aliases":
-                        subcommands.update(_literal_strings(keyword.value))
-        elif isinstance(node, ast.For) and isinstance(node.target, ast.Name):
-            values = _literal_strings(node.iter)
-            if values:
-                for child in ast.walk(node):
-                    if isinstance(child, ast.Call) and isinstance(child.func, ast.Attribute) and child.func.attr == "add_parser":
-                        if child.args and isinstance(child.args[0], ast.Name) and child.args[0].id == node.target.id:
-                            subcommands.update(values)
+            elif isinstance(node, ast.For) and isinstance(node.target, ast.Name):
+                values = _literal_strings(node.iter)
+                if values:
+                    for child in ast.walk(node):
+                        if isinstance(child, ast.Call) and isinstance(child.func, ast.Attribute) and child.func.attr == "add_parser":
+                            if child.args and isinstance(child.args[0], ast.Name) and child.args[0].id == node.target.id:
+                                subcommands.update(values)
     subcommands.update(top_constants.get("SUBCOMMANDS", set()))
     subcommands = {value for value in subcommands if not _placeholder_token(value)}
     return flags, subcommands, False
