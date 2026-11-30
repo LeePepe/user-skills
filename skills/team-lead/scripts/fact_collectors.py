@@ -15,7 +15,7 @@ def _error(message: str, reference: str) -> int:
     sys.stderr.write(
         f"[feedback_guard] CLI error: {message}\n"
         "  Fix: check the command arguments and rerun the subcommand with --help.\n"
-        f"  Reference: {reference} | skills/team-lead/references/playbook-retro-loop.md | skills/team-lead/references/runtime-profiles.yaml | skills/team-lead/references/workflow-refine-roadmap.md\n"
+        f"  Reference: {reference} | skills/team-lead/references/playbook-narrative-extract.md | skills/team-lead/references/playbook-retro-loop.md | skills/team-lead/references/runtime-profiles.yaml | skills/team-lead/references/workflow-refine-roadmap.md\n"
     )
     return 2
 

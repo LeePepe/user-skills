@@ -2,7 +2,7 @@
 set -euo pipefail
 die_usage() {
   local msg="$1"
-  printf 'Error: %s\n  Fix: run `skills/team-lead/scripts/herdr-dispatch.sh --help` for required flags and role mappings.\n  Reference: skills/team-lead/references/bots-and-agents.md | skills/team-lead/references/playbook-retro-loop.md | skills/team-lead/references/runtime-profiles.yaml | skills/team-lead/references/workflow-refine-roadmap.md\n' "$msg" >&2
+  printf 'Error: %s\n  Fix: run `skills/team-lead/scripts/herdr-dispatch.sh --help` for required flags and role mappings.\n  Reference: skills/team-lead/references/bots-and-agents.md | skills/team-lead/references/playbook-herdr-sop.md | skills/team-lead/references/playbook-retro-loop.md | skills/team-lead/references/runtime-profiles.yaml | skills/team-lead/references/workflow-refine-roadmap.md\n' "$msg" >&2
   exit 2
 }
 usage() {

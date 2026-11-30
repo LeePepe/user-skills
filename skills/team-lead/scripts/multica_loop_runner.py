@@ -44,6 +44,10 @@ import urllib.request
 SCRIPT_PATH = Path(__file__).resolve()
 TEAM_LEAD_SCRIPTS_DIR = SCRIPT_PATH.parent
 SKILLS_ROOT = SCRIPT_PATH.parents[2]
+if str(TEAM_LEAD_SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(TEAM_LEAD_SCRIPTS_DIR))
+from summary_runtime import emit_json, make_parser  # noqa: E402
+
 ISSUE_BRIEF_SCRIPT_PATH = SKILLS_ROOT / "issue-brief" / "scripts" / "verify_issue_format.py"
 JEV_CLIENT_SCRIPT_PATH = TEAM_LEAD_SCRIPTS_DIR / "jev_client.py"
 
@@ -2293,11 +2297,12 @@ def run_loop(
 
 
 def _build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(
-        prog="multica_loop_runner.py",
-        description="0-Agent Script Precheck + Jev Fast-Thinking -> Wake-on-Actionable Multica Autopilot Hub",
-    )
+    parser = make_parser(prog="multica_loop_runner.py", description="0-Agent Script Precheck + Jev Fast-Thinking -> Wake-on-Actionable Multica Autopilot Hub", prefix="multica_loop_runner", fix="rerun the subcommand with --help and verify loop/URL values.", reference="skills/team-lead/references/playbook-herdr-sop.md | skills/team-lead/references/bots-and-agents.md")
+    parser.add_argument("--summary", "--compact", dest="summary", action="store_true", default=False, help="Emit bounded compact facts")
     sub = parser.add_subparsers(dest="subcommand", required=True)
+
+    def add_common_flags(p: argparse.ArgumentParser) -> None:
+        p.add_argument("--summary", "--compact", dest="summary", action="store_true", default=argparse.SUPPRESS, help="Emit bounded compact facts")
 
     p_vpn = sub.add_parser("verify-vpn", help="Run deterministic LAN + OpenVPN internal gateway Multica probe")
     p_vpn.add_argument("--server-url", default=DEFAULT_SERVER_URL)
@@ -2313,6 +2318,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p_vpn.add_argument("--verification-code", default=DEFAULT_DEV_CODE)
     p_vpn.add_argument("--multica-dir", type=Path, default=None)
     p_vpn.add_argument("--json", action="store_true", default=True)
+    add_common_flags(p_vpn)
 
     p_sync = sub.add_parser("sync-autopilots", help="Register/update canonical loops in Multica Autopilot")
     p_sync.add_argument("--loop", dest="loop_id", default=None, help="Optionally sync only one canonical loop (backwards-compatible selector)")
@@ -2323,6 +2329,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p_sync.add_argument("--timezone", default=DEFAULT_TIMEZONE)
     p_sync.add_argument("--dry-run", action="store_true")
     p_sync.add_argument("--json", action="store_true", default=True)
+    add_common_flags(p_sync)
 
     p_run = sub.add_parser("run-loop", help="Execute Layer-0 precheck -> Layer-1 Jev -> Layer-2 Wake-on-Actionable")
     p_run.add_argument(
@@ -2342,6 +2349,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p_run.add_argument("--workspace-id", default=DEFAULT_WORKSPACE_ID)
     p_run.add_argument("--owner-id", default=DEFAULT_OWNER_ID)
     p_run.add_argument("--json", action="store_true", default=True)
+    add_common_flags(p_run)
 
     return parser
 
@@ -2349,6 +2357,7 @@ def _build_parser() -> argparse.ArgumentParser:
 def main(argv: Sequence[str] | None = None) -> int:
     parser = _build_parser()
     ns = parser.parse_args(sys.argv[1:] if argv is None else argv)
+    ns.summary = bool(getattr(ns, "summary", False))
 
     if ns.subcommand == "verify-vpn":
         report = verify_vpn_access(
@@ -2365,7 +2374,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             verification_code=ns.verification_code,
             multica_dir=ns.multica_dir,
         )
-        print(json.dumps(report, ensure_ascii=False, indent=2))
+        emit_json(report, ns.summary, scalar_keys=("ok", "loop_id", "status", "route", "layer_reached", "watermark", "summary", "cursor"), list_keys=("autopilots", "items", "todos", "candidates"))
         return 0 if report["ok"] else 1
 
     if ns.subcommand == "sync-autopilots":
@@ -2378,11 +2387,14 @@ def main(argv: Sequence[str] | None = None) -> int:
             tz_name=ns.timezone,
             dry_run=ns.dry_run,
         )
-        print(json.dumps(report, ensure_ascii=False, indent=2))
+        emit_json(report, ns.summary, scalar_keys=("ok", "loop_id", "status", "route", "layer_reached", "watermark", "summary", "cursor"), list_keys=("autopilots", "items", "todos", "candidates"))
         return 0 if report["ok"] else 1
 
     if ns.subcommand == "run-loop":
-        target = datetime.now(CST).date() if ns.date == "today" else date.fromisoformat(ns.date)
+        try:
+            target = datetime.now(CST).date() if ns.date == "today" else date.fromisoformat(ns.date)
+        except ValueError as exc:
+            parser.error(f"invalid --date: {exc}")
         report = run_loop(
             ns.loop,
             target_date=target,
@@ -2397,7 +2409,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             workspace_id=ns.workspace_id,
             owner_id=ns.owner_id,
         )
-        print(json.dumps(report, ensure_ascii=False, indent=2))
+        emit_json(report, ns.summary, scalar_keys=("ok", "loop_id", "status", "route", "layer_reached", "watermark", "summary", "cursor"), list_keys=("autopilots", "items", "todos", "candidates"))
         return 0 if report["ok"] else 1
 
     return 2

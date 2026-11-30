@@ -51,6 +51,8 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 GOAL_QUEUE = REPO_ROOT / "skills" / "team-lead" / "scripts" / "goal-queue.py"
 HERDR_DISPATCH = REPO_ROOT / "skills" / "team-lead" / "scripts" / "herdr-dispatch.sh"
 GOAL_SUPERVISOR = REPO_ROOT / "skills" / "team-lead" / "scripts" / "goal-supervisor.py"
+AUTOPILOT_WATCHDOG = REPO_ROOT / "skills" / "team-lead" / "scripts" / "autopilot_watchdog.py"
+MULTICA_LOOP_RUNNER = REPO_ROOT / "skills" / "team-lead" / "scripts" / "multica_loop_runner.py"
 CI_MONITOR = REPO_ROOT / "skills" / "team-lead" / "scripts" / "ci-monitor.py"
 LINEAR_SYNC = REPO_ROOT / "skills" / "team-lead" / "scripts" / "linear-sync.py"
 FEEDBACK_GUARD = REPO_ROOT / "skills" / "team-lead" / "scripts" / "feedback_guard.py"
@@ -404,6 +406,11 @@ else:
             )
             agents_file = Path(tmp) / "agents.json"
             agents_file.write_text(json.dumps({"agents": []}), encoding="utf-8")
+            cache_env = {
+                **os.environ,
+                "GOAL_SUPERVISOR_CACHE_PATH": str(Path(tmp) / "goal-supervisor-cache.json"),
+                "GOAL_SUPERVISOR_CACHE_TTL": "60",
+            }
 
             # Positive 1: `status --check --handoff-dir <goal_clean>` scopes to `clean-goal` and exits 0
             clean_res = subprocess.run(
@@ -419,6 +426,7 @@ else:
                     "--json",
                 ],
                 cwd=REPO_ROOT,
+                env=cache_env,
                 capture_output=True,
                 text=True,
                 check=False,
@@ -428,6 +436,38 @@ else:
             self.assertEqual(clean_payload["goal_id"], "clean-goal")
             self.assertEqual(clean_payload["needs_a_person_count"], 0)
             self.assertTrue(clean_payload["healthy"])
+
+            # Counter-Case: queue.json changes invalidate a live cache entry just like ledger.md changes.
+            (goal_clean / "queue.json").write_text(
+                json.dumps({"tasks": [{"task_id": "T1", "status": "blocked", "note": "stuck"}]}),
+                encoding="utf-8",
+            )
+            queue_changed_res = subprocess.run(
+                [
+                    sys.executable,
+                    str(GOAL_SUPERVISOR),
+                    "status",
+                    "--check",
+                    "--handoff-dir",
+                    str(goal_clean),
+                    "--herdr-json",
+                    str(agents_file),
+                    "--json",
+                ],
+                cwd=REPO_ROOT,
+                env=cache_env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(queue_changed_res.returncode, 1, queue_changed_res.stderr)
+            queue_changed_payload = json.loads(queue_changed_res.stdout)
+            self.assertEqual(queue_changed_payload["needs_a_person_count"], 1)
+            self.assertFalse(queue_changed_payload.get("cache", {}).get("hit", False))
+            (goal_clean / "queue.json").write_text(
+                json.dumps({"tasks": [{"task_id": "T1", "status": "in_progress"}]}),
+                encoding="utf-8",
+            )
 
             # Positive 2: `status --check --handoff-dir <goal_blocked>` scopes to `other-blocked-goal` and exits 1
             blocked_res = subprocess.run(
@@ -911,7 +951,7 @@ print(json.dumps({'number': 7, 'state': 'OPEN', 'mergeStateStatus': 'CLEAN', 'st
         skill_text = (REPO_ROOT / "skills/team-lead/SKILL.md").read_text(encoding="utf-8")
         self.assertTrue(all(anchor in skill_text for anchor in ("spec.md", "design.md", "briefs/")))
         plugin = json.loads((REPO_ROOT / "skills/team-lead/.claude-plugin/plugin.json").read_text(encoding="utf-8"))
-        self.assertEqual(plugin["version"], "1.1.6")
+        self.assertEqual(plugin["version"], "1.1.7")
         cases = json.loads((REPO_ROOT / "skills/team-lead/references/eval-cases.json").read_text(encoding="utf-8"))["active_cases"]
         ev003 = next(case for case in cases if case["id"] == "EV-003")
         self.assertIn("cmd", ev003)
@@ -922,6 +962,85 @@ print(json.dumps({'number': 7, 'state': 'OPEN', 'mergeStateStatus': 'CLEAN', 'st
         negative = subprocess.run(ev003["negative_cmd"], cwd=REPO_ROOT, shell=True, capture_output=True, text=True, check=False)
         self.assertEqual(positive.returncode, 0, positive.stderr)
         self.assertEqual(negative.returncode, 1)
+
+    def test_wave3_summary_cache_and_drawer_counter_case_replay(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            handoff = root / "handoff" / "summary-goal"
+            handoff.mkdir(parents=True)
+            (handoff / "ledger.md").write_text(
+                "# Goal: summary-goal\n- TL: summary-goal-goal-tl-r1\n"
+                "2026-11-30T00:00:00Z | EVT=DISPATCHED | id=E1 | task=T1\n",
+                encoding="utf-8",
+            )
+            agents = root / "agents.json"
+            agents.write_text(json.dumps({"agents": []}), encoding="utf-8")
+            cache = root / "goal-supervisor-cache.json"
+            env = {**os.environ, "GOAL_SUPERVISOR_CACHE_PATH": str(cache), "GOAL_SUPERVISOR_CACHE_TTL": "60"}
+
+            first = subprocess.run(
+                [
+                    sys.executable, str(GOAL_SUPERVISOR), "status", "--summary",
+                    "--handoff-dir", str(handoff), "--herdr-json", str(agents),
+                ],
+                cwd=REPO_ROOT, env=env, capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(first.returncode, 0, first.stderr)
+            first_payload = json.loads(first.stdout)
+            self.assertTrue(first_payload["summary"])
+            self.assertLessEqual(len(first.stdout.encode()), 20_000)
+
+            cached = subprocess.run(
+                [
+                    sys.executable, str(GOAL_SUPERVISOR), "status",
+                    "--handoff-dir", str(handoff), "--herdr-json", str(agents), "--json",
+                ],
+                cwd=REPO_ROOT, env=env, capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(cached.returncode, 0, cached.stderr)
+            self.assertTrue(json.loads(cached.stdout)["cache"]["hit"])
+
+            bypass = subprocess.run(
+                [
+                    sys.executable, str(GOAL_SUPERVISOR), "--no-cache", "status",
+                    "--handoff-dir", str(handoff), "--herdr-json", str(agents), "--json",
+                ],
+                cwd=REPO_ROOT, env=env, capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(bypass.returncode, 0, bypass.stderr)
+            self.assertNotIn("cache", json.loads(bypass.stdout))
+
+            (handoff / "ledger.md").write_text("# Goal: summary-goal\nchanged\n", encoding="utf-8")
+            invalidated = subprocess.run(
+                [
+                    sys.executable, str(GOAL_SUPERVISOR), "status",
+                    "--handoff-dir", str(handoff), "--herdr-json", str(agents), "--json",
+                ],
+                cwd=REPO_ROOT, env=env, capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(invalidated.returncode, 0, invalidated.stderr)
+            self.assertNotIn("cache", json.loads(invalidated.stdout))
+
+            for script, args, reference in (
+                (AUTOPILOT_WATCHDOG, ["check", "--unknown-team-lead-flag"], "playbook-retro-loop.md"),
+                (MULTICA_LOOP_RUNNER, ["verify-vpn", "--unknown-team-lead-flag"], "playbook-herdr-sop.md"),
+            ):
+                bad = subprocess.run(
+                    [sys.executable, str(script), *args],
+                    cwd=REPO_ROOT, capture_output=True, text=True, check=False,
+                )
+                self.assertEqual(bad.returncode, 2, bad.stderr)
+                self.assertIn(f"skills/team-lead/references/{reference}", bad.stderr)
+                self.assertLessEqual(len(bad.stderr.strip().splitlines()), 3)
+
+            for path, drawer in (
+                (REPO_ROOT / "skills/team-lead/scripts/herdr-dispatch.sh", "playbook-herdr-sop.md"),
+                (REPO_ROOT / "skills/team-lead/scripts/goal-supervisor.py", "playbook-herdr-sop.md"),
+                (REPO_ROOT / "skills/team-lead/scripts/multica_loop_runner.py", "playbook-herdr-sop.md"),
+                (REPO_ROOT / "skills/team-lead/scripts/feedback_guard.py", "playbook-narrative-extract.md"),
+                (REPO_ROOT / "skills/team-lead/scripts/fact_collectors.py", "playbook-narrative-extract.md"),
+            ):
+                self.assertIn(drawer, path.read_text(encoding="utf-8"))
 
     def test_linear_sync_positive_and_counter_case_replay(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
