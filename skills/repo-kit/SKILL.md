@@ -22,6 +22,8 @@ description: 用 shared-ci 模板与检查器治理 repo 合同；当任务涉�
 
 `pr-facts`（别名 `pr-status`）只读输出 PR 与检查事实摘要；失败检查默认是 `soft_advisory_exit_0`，`--strict` 才返回非零。
 
+`worktree-facts`（别名 `worktrees`）只读输出 Git worktree 事实；默认软提示并返回 0，`--strict` 仅在存在可清理 worktree 时返回 1。无效仓库返回 2，并指向 `references/repo-bound-skills-and-gates.md`。
+
 ## When-to-Read L1 抽屉 + 必跑 L2 CLI 路由表
 
 | Trigger | Single L1 drawer | Single L2 CLI |

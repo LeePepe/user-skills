@@ -28,6 +28,7 @@ def _load_mod(name: str, path: Path):
 
 
 AUDITOR = _load_mod("test_repo_gate_auditor_mod", AUDITOR_PATH)
+WORKTREE = sys.modules["worktree_facts"]
 SKILL_RETRO = _load_mod("test_repo_kit_skill_retro_mod", SKILL_RETRO_PATH)
 
 
@@ -519,6 +520,77 @@ class RepoKitGateAuditorTests(unittest.TestCase):
             owned_report = AUDITOR.inspect_single_repo(owned, dev_root=root)
             self.assertEqual(owned_report["scope_classification"], "active_engineering")
             self.assertIn("RG-001", owned_report["triggered_rules"])
+
+    def test_scan_repositories_reuses_local_config_and_preserves_scope_classes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            dev_root = Path(tmp) / "dev"
+            dev_root.mkdir()
+            for index in range(25):
+                repo = _init_git_repo(dev_root / f"repo-{index:02d}")
+                owner = "nocoo" if index == 1 else "testowner"
+                (repo / ".git" / "config").write_text(
+                    "[core]\n\trepositoryformatversion = 0\n"
+                    f"[remote \"origin\"]\n\turl = https://github.com/{owner}/repo.git\n"
+                    "[user]\n\tname = testowner\n",
+                    encoding="utf-8",
+                )
+                (repo / ".github" / "workflows").mkdir(parents=True)
+                (repo / ".github" / "workflows" / "ci.yml").write_text("name: CI\n", encoding="utf-8")
+                (repo / "src").mkdir()
+            owned = dev_root / "repo-00"
+            (owned / ".git" / "config").write_text(
+                "[core]\n\trepositoryformatversion = 0\n"
+                "[remote \"origin\"]\n\turl = https://github.com/testowner/repo-00.git\n"
+                "[user]\n\tname = testowner\n",
+                encoding="utf-8",
+            )
+            calls: list[list[str]] = []
+            real_run = AUDITOR.subprocess.run
+            with mock.patch.object(AUDITOR.subprocess, "run", wraps=real_run) as run:
+                report = AUDITOR.scan_repositories(dev_root=dev_root, no_cache=True)
+                calls = [call.args[0] for call in run.call_args_list if call.args]
+            self.assertLessEqual(len(calls), 10)
+            self.assertEqual(report["repos_scanned"], 25)
+            self.assertEqual(
+                AUDITOR.inspect_single_repo(owned, dev_root=dev_root)["scope_classification"],
+                "active_engineering",
+            )
+            self.assertEqual(
+                AUDITOR.inspect_single_repo(dev_root / "repo-01", dev_root=dev_root)["scope_classification"],
+                "exempt_third_party_upstream",
+            )
+            self.assertIn("RG-001", AUDITOR.inspect_single_repo(owned, dev_root=dev_root)["triggered_rules"])
+
+    def test_worktree_facts_positive_alias_and_invalid_counter_case(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = _init_real_git_repo(Path(tmp) / "repo", "https://github.com/testowner/repo.git")
+            porcelain = (
+                f"worktree {repo}\nHEAD {'a' * 40}\nbranch refs/heads/main\n\n"
+                f"worktree {repo / 'linked'}\nHEAD {'b' * 40}\ndetached\nprunable stale\n\n"
+            )
+            completed = subprocess.CompletedProcess(["git"], 0, porcelain, "")
+            with mock.patch.object(WORKTREE.subprocess, "run", return_value=completed):
+                facts = WORKTREE.collect_worktree_facts(repo)
+            self.assertEqual(facts["schema"], "repo-kit-worktree-facts/v1")
+            self.assertEqual(facts["worktrees_count"], 2)
+            self.assertEqual(facts["linked_worktrees_count"], 1)
+            self.assertEqual(facts["prunable_count"], 1)
+            self.assertEqual(facts["detached_count"], 1)
+            self.assertEqual(facts["gate_tier"], "soft_advisory_exit_0")
+
+            proc = subprocess.run(
+                [sys.executable, str(AUDITOR_PATH), "worktrees", "--repo", str(repo), "--json"],
+                cwd=ROOT, capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertEqual(json.loads(proc.stdout)["schema"], "repo-kit-worktree-facts/v1")
+            bad = subprocess.run(
+                [sys.executable, str(AUDITOR_PATH), "worktree-facts", "--repo", str(Path(tmp) / "missing")],
+                cwd=ROOT, capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(bad.returncode, 2)
+            self.assertLessEqual(len(bad.stderr.splitlines()), 3)
+            self.assertIn("skills/repo-kit/references/repo-bound-skills-and-gates.md", bad.stderr)
 
     def test_pr_facts_positive_and_invalid_counter_case(self) -> None:
         gh_payload = {
