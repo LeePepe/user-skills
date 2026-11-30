@@ -406,6 +406,11 @@ else:
             )
             agents_file = Path(tmp) / "agents.json"
             agents_file.write_text(json.dumps({"agents": []}), encoding="utf-8")
+            cache_env = {
+                **os.environ,
+                "GOAL_SUPERVISOR_CACHE_PATH": str(Path(tmp) / "goal-supervisor-cache.json"),
+                "GOAL_SUPERVISOR_CACHE_TTL": "60",
+            }
 
             # Positive 1: `status --check --handoff-dir <goal_clean>` scopes to `clean-goal` and exits 0
             clean_res = subprocess.run(
@@ -421,6 +426,7 @@ else:
                     "--json",
                 ],
                 cwd=REPO_ROOT,
+                env=cache_env,
                 capture_output=True,
                 text=True,
                 check=False,
@@ -430,6 +436,38 @@ else:
             self.assertEqual(clean_payload["goal_id"], "clean-goal")
             self.assertEqual(clean_payload["needs_a_person_count"], 0)
             self.assertTrue(clean_payload["healthy"])
+
+            # Counter-Case: queue.json changes invalidate a live cache entry just like ledger.md changes.
+            (goal_clean / "queue.json").write_text(
+                json.dumps({"tasks": [{"task_id": "T1", "status": "blocked", "note": "stuck"}]}),
+                encoding="utf-8",
+            )
+            queue_changed_res = subprocess.run(
+                [
+                    sys.executable,
+                    str(GOAL_SUPERVISOR),
+                    "status",
+                    "--check",
+                    "--handoff-dir",
+                    str(goal_clean),
+                    "--herdr-json",
+                    str(agents_file),
+                    "--json",
+                ],
+                cwd=REPO_ROOT,
+                env=cache_env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(queue_changed_res.returncode, 1, queue_changed_res.stderr)
+            queue_changed_payload = json.loads(queue_changed_res.stdout)
+            self.assertEqual(queue_changed_payload["needs_a_person_count"], 1)
+            self.assertFalse(queue_changed_payload.get("cache", {}).get("hit", False))
+            (goal_clean / "queue.json").write_text(
+                json.dumps({"tasks": [{"task_id": "T1", "status": "in_progress"}]}),
+                encoding="utf-8",
+            )
 
             # Positive 2: `status --check --handoff-dir <goal_blocked>` scopes to `other-blocked-goal` and exits 1
             blocked_res = subprocess.run(

@@ -33,7 +33,11 @@ def _key(command: str, args: Any) -> str:
 
 def _watermark(args: Any, resolve_root: Callable[[Any], tuple[Path, str | None]]) -> list[list[Any]]:
     root, target = resolve_root(args)
-    paths = [root / target / "ledger.md"] if target else sorted(root.glob("*/ledger.md"))
+    if target:
+        goal = root / target
+        paths = [goal / "ledger.md", goal / "queue.json"]
+    else:
+        paths = sorted(root.glob("*/ledger.md")) + sorted(root.glob("*/queue.json"))
     result: list[list[Any]] = []
     for path in paths:
         try:
