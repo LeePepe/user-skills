@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import re
+import subprocess
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Iterable
@@ -455,3 +456,101 @@ def collect_and_render_buddies_secretary(target: date, linear: Iterable[dict[str
         lines.append("_无_")
     payload = {"target": target.isoformat(), "yesterday": yesterday.isoformat(), "highlights": highlights, "buddies": buddies, "jobs": jobs, "learning": learning, "use_host_sources": bool(use_host_sources)}
     return "\n".join(lines), payload
+
+
+def _buddy_prompt(title: str, markdown: str, linear_issue: dict[str, Any] | None, latest_path: Path) -> str:
+    todo_start = markdown.find("## 🎯 今日 Todo")
+    separator = markdown.find("\n---", todo_start if todo_start >= 0 else 0)
+    todo = markdown[todo_start:separator if separator >= 0 else len(markdown)] if todo_start >= 0 else ""
+    secretary_start = markdown.find("## 🗂️ 每日秘书汇总")
+    secretary = markdown[secretary_start:] if secretary_start >= 0 else ""
+    issue_url = str((linear_issue or {}).get("url") or "").strip()
+    identifier = str((linear_issue or {}).get("identifier") or "").strip()
+    if not issue_url and re.fullmatch(r"TIA-\d+", identifier): issue_url = f"https://linear.app/tianpeili/issue/{identifier}"
+    issue_line = f"\nLinear issue: {issue_url}" if issue_url else ""
+    try:
+        display_path = "~/" + str(latest_path.expanduser().relative_to(Path.home()))
+    except ValueError:
+        display_path = str(latest_path)
+    return (f"请作为 buddies-daily 的每日秘书，展示并播报 {title}，然后待命回答 Owner 的后续问题。"
+            f"\n本地快照：{display_path}{issue_line}\n\n{todo}\n\n{secretary}").strip()
+
+
+def _buddy_process_data(process: Any) -> dict[str, Any]:
+    raw = getattr(process, "stdout", process)
+    try:
+        value = json.loads(raw) if isinstance(raw, str) and raw.strip() else raw
+    except (TypeError, ValueError):
+        value = {}
+    return value if isinstance(value, dict) else {}
+
+
+def _buddy_find(data: Any, keys: tuple[str, ...]) -> Any:
+    if isinstance(data, dict):
+        for key in keys:
+            if key in data and data[key] not in (None, ""):
+                return data[key]
+        for value in data.values():
+            found = _buddy_find(value, keys)
+            if found not in (None, ""):
+                return found
+    elif isinstance(data, list):
+        for value in data:
+            found = _buddy_find(value, keys)
+            if found not in (None, ""):
+                return found
+    return None
+
+
+def _buddy_run(runner: Any, command: list[str]) -> Any:
+    kwargs = {"capture_output": True, "text": True, "check": False, "timeout": 120}
+    try:
+        return runner(command, **kwargs)
+    except TypeError:
+        return runner(command)
+
+
+def publish_buddy_brief(
+    target: date, *, title: str, markdown: str, linear_issue: dict[str, Any] | None = None,
+    space_label: str = "buddies-daily", agent_name: str = "m2-buddies-daily-r1",
+    cwd: Path | None = None, jobs_root: Path | None = None, dispatch_script: Path | None = None,
+    dry_run: bool = False, force: bool = False, runner: Any | None = None,
+) -> dict[str, Any]:
+    dedup_key = f"daily-brief-{target.isoformat()}"
+    base = {"buddy_space": space_label, "buddy_agent": agent_name, "dedup_key": dedup_key}
+    if dry_run:
+        return {"ok": True, "dry_run": True, **base, "created": False}
+    root = (jobs_root or (Path.home() / "Library" / "Application Support" / "AIDash" / "jobs")).expanduser()
+    daily_dir = root / "daily-brief"
+    state_path = daily_dir / "state.json"
+    get_runner = runner or subprocess.run
+    try:
+        get_proc = _buddy_run(get_runner, ["herdr", "agent", "get", agent_name])
+        get_data = _buddy_process_data(get_proc)
+        status = str(_buddy_find(get_data, ("agent_status", "status", "state")) or "").casefold()
+        raw_status = str(getattr(get_proc, "stdout", "")).strip().casefold()
+        alive = getattr(get_proc, "returncode", 0) == 0 and (status in {"working", "idle", "done"} or raw_status in {"working", "idle", "done"})
+        prior = _read_json(state_path)
+        if isinstance(prior, dict) and prior.get("lastDeliveredDate") == target.isoformat() and alive and not force:
+            return {"ok": True, "skipped": "already_delivered", **base}
+        latest_path = daily_dir / "latest-buddy-brief.md"
+        daily_dir.mkdir(parents=True, exist_ok=True)
+        latest_path.write_text(markdown, encoding="utf-8")
+        (daily_dir / "archive" / f"{target.isoformat()}.md").parent.mkdir(parents=True, exist_ok=True)
+        (daily_dir / "archive" / f"{target.isoformat()}.md").write_text(markdown, encoding="utf-8")
+        prompt = _buddy_prompt(title, markdown, linear_issue, latest_path)
+        if alive:
+            proc = _buddy_run(get_runner, ["herdr", "agent", "prompt", agent_name, prompt])
+        else:
+            dispatch = dispatch_script or (Path(__file__).resolve().parents[3] / "team-lead" / "scripts" / "herdr-dispatch.sh")
+            workdir = (cwd or (Path.home() / "Development" / "user-skills")).expanduser()
+            proc = _buddy_run(get_runner, [str(dispatch), "--new-workspace", "--workspace-label", space_label, "--name", agent_name, "--kind", "copilot", "--cwd", str(workdir), "--prompt", prompt, "--", "--model", "gemini-4-argon", "--context", "long_context"])
+        if getattr(proc, "returncode", 0) != 0:
+            return {"ok": False, "error": "Herdr buddy delivery failed", **base}
+        data = _buddy_process_data(proc)
+        state = {"lastResult": "success", "lastDeliveredDate": target.isoformat(), "buddySpace": space_label, "buddyAgent": agent_name,
+                 "paneId": _buddy_find(data, ("paneId", "pane_id")), "workspaceId": _buddy_find(data, ("workspaceId", "workspace_id"))}
+        state_path.write_text(json.dumps(state, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        return {"ok": True, "created": not alive, **base, "pane_id": state["paneId"], "workspace_id": state["workspaceId"], "paneId": state["paneId"], "workspaceId": state["workspaceId"]}
+    except (OSError, ValueError, TypeError):
+        return {"ok": False, "error": "Herdr buddy delivery failed", **base}

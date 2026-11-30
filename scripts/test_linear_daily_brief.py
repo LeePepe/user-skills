@@ -719,6 +719,52 @@ class DailyBriefTests(unittest.TestCase):
                 self.assertFalse(result["ok"]); self.assertIn("publication failed", str(result["warnings"]))
                 self.assertIn("Publication warning", result["markdown"]); self.assertNotIn("secret", json.dumps(result))
 
+    def test_publish_buddy_brief_creates_reuses_and_deduplicates(self):
+        class BuddyRunner:
+            def __init__(self):
+                self.calls = []
+                self.first = True
+
+            def __call__(self, command, **kwargs):
+                self.calls.append(command)
+                if command[:3] == ["herdr", "agent", "get"]:
+                    if self.first:
+                        self.first = False
+                        return subprocess.CompletedProcess(command, 1, "", "missing")
+                    return subprocess.CompletedProcess(command, 0, '{"agent_status":"idle","pane_id":"p1","workspace_id":"w1"}', "")
+                return subprocess.CompletedProcess(command, 0, '{"pane_id":"p2","workspace_id":"w2"}', "")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            jobs = Path(tmp) / "jobs"
+            runner = BuddyRunner()
+            markdown = "## 🎯 今日 Todo\n- [ ] **[1] 选择方案** · `echo ok` · [TIA-1](https://linear.app/tianpeili/issue/TIA-1)\n\n---\n\n## 🗂️ 每日秘书汇总（Cindy's Buddies Daily · 11-30）\n秘书摘要"
+            first = secretary.publish_buddy_brief(TODAY, title=TITLE, markdown=markdown, linear_issue={"url": "https://linear.app/tianpeili/issue/TIA-1"}, jobs_root=jobs, runner=runner)
+            self.assertTrue(first["ok"]); self.assertTrue(first["created"])
+            self.assertEqual(runner.calls[1][0].endswith("herdr-dispatch.sh"), True)
+            self.assertIn("buddies-daily", runner.calls[1]); self.assertIn("https://linear.app/tianpeili/issue/TIA-1", " ".join(runner.calls[1]))
+            self.assertEqual((jobs / "daily-brief/latest-buddy-brief.md").read_text(), markdown)
+            state = json.loads((jobs / "daily-brief/state.json").read_text())
+            self.assertEqual(state["lastDeliveredDate"], TODAY.isoformat())
+            next_day = TODAY + timedelta(days=1)
+            reused = secretary.publish_buddy_brief(next_day, title=TITLE, markdown=markdown, jobs_root=jobs, runner=runner)
+            self.assertTrue(reused["ok"]); self.assertFalse(reused["created"])
+            self.assertEqual(runner.calls[-1][:3], ["herdr", "agent", "prompt"])
+            skipped = secretary.publish_buddy_brief(next_day, title=TITLE, markdown=markdown, jobs_root=jobs, runner=runner)
+            self.assertEqual(skipped["skipped"], "already_delivered")
+            before = len(runner.calls)
+            forced = secretary.publish_buddy_brief(next_day, title=TITLE, markdown=markdown, jobs_root=jobs, runner=runner, force=True)
+            self.assertTrue(forced["ok"]); self.assertGreater(len(runner.calls), before)
+
+    def test_generate_buddy_dry_run_has_no_herdr_calls_or_filesystem_writes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            runner = mock.Mock(side_effect=AssertionError("dry-run must not call Herdr"))
+            result = daily_brief.generate(TODAY, dev_root=root, handoff_root=root, client=FakeClient([issue("TIA-1", priority=1)]), publish_buddy=True, dry_run=True, buddy_runner=runner)
+            self.assertTrue(result["ok"])
+            self.assertEqual(result["buddy_delivery"]["dry_run"], True)
+            self.assertEqual(runner.call_count, 0)
+            self.assertEqual(list(root.rglob("*")), [])
+
     def test_main_missing_credentials_publication_exits_nonzero(self):
         with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {"LINEAR_DAILY_BRIEF_DEV_ROOT": tmp, "LINEAR_DAILY_BRIEF_HANDOFF_ROOT": tmp}), mock.patch.object(daily_brief, "_load_linear_client", return_value=None), contextlib.redirect_stdout(io.StringIO()) as output:
             code = daily_brief.main(["--date", "2026-11-15", "--propose-linear", "--json"])

@@ -10,7 +10,7 @@ from typing import Any, Callable
 SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
-from daily_brief_core.buddies_secretary import collect_and_render_buddies_secretary
+from daily_brief_core.buddies_secretary import collect_and_render_buddies_secretary, publish_buddy_brief
 CST = timezone(timedelta(hours=8))
 OWNER_ID = "0680d5e4-720a-4724-a1d4-b9660c0d1495"
 MULTICA_DEFAULT_SERVER_URL = "http://192.168.31.17:18080"
@@ -26,7 +26,6 @@ LEDGER_TOKENS = ("work", "sapphire", "flightbook", "webiq", "bing", "devsync")
 BLOCKING = {"NEED_GO", "NEED_OWNER_DECISION", "TASK_BLOCKED", "INPUT_BLOCKED", "REVIEW_FAIL"}
 EVENT_RE = re.compile(r"^\s*[-*]\s+(?P<stamp>\S+)\s+\|\s+(?P<body>.*)$")
 EMAIL_ACTION_MARKER_RE = re.compile(r"(?m)^[ \t]*<!--\s*GTT-EMAIL-ACTION:v1\s+(\{[^\n]*?\})\s*-->[ \t]*$")
-
 def _extract_email_action(issue: dict[str, Any]) -> dict[str, Any] | None:
     text = str(issue.get("description") or "")
     if "GTT-EMAIL-ACTION:v1" not in text: return None
@@ -47,10 +46,8 @@ def _extract_email_action(issue: dict[str, Any]) -> dict[str, Any] | None:
                 if url_match: payload[key] = url_match.group(1).strip()
             return payload
     return None
-
 def parse_date(value: str) -> date:
     return datetime.now(CST).date() if value == "today" else date.fromisoformat(value)
-
 def _timestamp(value: str) -> datetime | None:
     if not value: return None
     try:
@@ -58,24 +55,19 @@ def _timestamp(value: str) -> datetime | None:
         if parsed.tzinfo is None: parsed = parsed.replace(tzinfo=CST)
         return parsed.astimezone(CST)
     except (AttributeError, TypeError, ValueError): return None
-
 def _date_in(value: str, target: date) -> bool:
     parsed = _timestamp(value)
     return parsed is not None and parsed.date() == target
-
 def _excluded_text(values: list[str], root_self: bool = False) -> bool:
     text = " ".join(values)
     if root_self and re.search(r"(?<!\w)\[root\](?!\w)", text, re.I): return True
     pattern = r"(?<!\w)(?:" + "|".join(re.escape(x) for x in EXCLUDED_TERMS) + r")(?!\w)"
     return bool(re.search(pattern, text, re.I))
-
 def _scope_complete(issue: Any) -> bool:
     return isinstance(issue, dict) and all(k in issue for k in ("title", "parent", "team", "project"))
-
 def _scope_name(value: Any) -> str:
     if isinstance(value, dict): return str(value.get("name") or value.get("key") or "")
     return str(value or "")
-
 def _scope_lookup(identifier: str, client: Any, cache: dict[str, Any], warnings: list[str]) -> dict[str, Any] | None:
     cached = cache.get(identifier)
     if _scope_complete(cached): return cached
@@ -88,7 +80,6 @@ def _scope_lookup(identifier: str, client: Any, cache: dict[str, Any], warnings:
     except Exception:
         warnings.append("Linear scope lookup unavailable or incomplete; affected items excluded")
         return None
-
 def _excluded_issue(issue: dict[str, Any], client: Any = None, cache: dict[str, Any] | None = None, warnings: list[str] | None = None) -> bool:
     if isinstance(issue, dict) and _extract_email_action(issue) is not None: return False
     cache = {} if cache is None else cache
@@ -120,7 +111,6 @@ def _excluded_issue(issue: dict[str, Any], client: Any = None, cache: dict[str, 
         current = parent
     warnings.append("Linear ancestor scope incomplete; affected items excluded")
     return True
-
 def _issue_is_completed(issue: dict[str, Any], target: date) -> bool:
     state = str((issue.get("state") or {}).get("type") or "").casefold()
     name = str((issue.get("state") or {}).get("name") or "").casefold()
@@ -128,7 +118,6 @@ def _issue_is_completed(issue: dict[str, Any], target: date) -> bool:
     completed = str(issue.get("completedAt") or "")
     if completed: return _date_in(completed, target)
     return (state == "completed" or name == "done") and _date_in(str(issue.get("updatedAt") or ""), target)
-
 def collect_linear(client: Any, target: date, *, scope_cache: dict[str, Any] | None = None) -> tuple[list[dict[str, Any]], list[str]]:
     if client is None: return [], ["Linear source unavailable; no issue data was fabricated"]
     try: issues = client.list_issues("TIA", limit=None)
@@ -141,10 +130,8 @@ def collect_linear(client: Any, target: date, *, scope_cache: dict[str, Any] | N
                 if key: cache[str(key)] = issue
     eligible = [i for i in issues if isinstance(i, dict) and not _excluded_issue(i, client, cache, warnings)]
     return eligible, warnings
-
 def _run(command: list[str], *, timeout: int = 15, runner: Callable[..., Any] = subprocess.check_output) -> str:
     return str(runner(command, text=True, stderr=subprocess.DEVNULL, timeout=timeout))
-
 def collect_git(dev_root: Path, target: date, *, runner: Callable[..., Any] = subprocess.check_output) -> tuple[list[dict[str, str]], list[str]]:
     rows, warnings = [], []
     start, end = f"{target} 00:00 +0800", f"{target + timedelta(days=1)} 00:00 +0800"
@@ -159,10 +146,8 @@ def collect_git(dev_root: Path, target: date, *, runner: Callable[..., Any] = su
             parts = line.split("\t", 3)
             if len(parts) == 4 and _date_in(parts[3], target): rows.append({"repo": name, "sha": parts[1], "subject": parts[2], "timestamp": parts[3]})
     return rows, warnings
-
 def _repo_name(repo: str) -> str:
     return repo.rstrip("/").rsplit("/", 1)[-1]
-
 def collect_prs(repos: tuple[str, ...], target: date, *, runner: Callable[..., Any] = subprocess.check_output) -> tuple[list[dict[str, Any]], list[str]]:
     rows, warnings = [], []
     for repo in repos:
@@ -1163,7 +1148,7 @@ def publish_multica_brief(
         kwargs["runner"] = multica_runner
     return loop_mod.upsert_multica_dual_zone_issue(**kwargs)
 
-def generate(target: date, *, dev_root: Path, handoff_root: Path, client: Any = None, propose_linear: bool = False, publish_multica: bool = False, dry_run: bool = False, parent: str | None = DEFAULT_PARENT, dual_zone: bool = False, multica_server_url: str = MULTICA_DEFAULT_SERVER_URL, multica_workspace_id: str = MULTICA_DEFAULT_WORKSPACE_ID, multica_assignee_id: str = MULTICA_OWNER_ID, multica_status: str = "todo", multica_runner: Callable[..., subprocess.CompletedProcess[str]] | None = None, runner: Callable[..., Any] = subprocess.check_output, jev_runner: Callable[..., Any] | None = None, groomed_top3: list[dict[str, Any]] | None = None, groom_backlog_on_generate: bool = False, patrol_digest: dict[str, dict[str, Any]] | None = None, aidash_jobs_root: Path | None = None, digest_buffer_path: Path | None = None) -> dict[str, Any]:
+def generate(target: date, *, dev_root: Path, handoff_root: Path, client: Any = None, propose_linear: bool = False, publish_multica: bool = False, publish_buddy: bool = False, force_buddy: bool = False, buddy_space: str = "buddies-daily", buddy_agent: str = "m2-buddies-daily-r1", dry_run: bool = False, parent: str | None = DEFAULT_PARENT, dual_zone: bool = False, multica_server_url: str = MULTICA_DEFAULT_SERVER_URL, multica_workspace_id: str = MULTICA_DEFAULT_WORKSPACE_ID, multica_assignee_id: str = MULTICA_OWNER_ID, multica_status: str = "todo", multica_runner: Callable[..., subprocess.CompletedProcess[str]] | None = None, buddy_runner: Callable[..., subprocess.CompletedProcess[str]] | None = None, runner: Callable[..., Any] = subprocess.check_output, jev_runner: Callable[..., Any] | None = None, groomed_top3: list[dict[str, Any]] | None = None, groom_backlog_on_generate: bool = False, patrol_digest: dict[str, dict[str, Any]] | None = None, aidash_jobs_root: Path | None = None, digest_buffer_path: Path | None = None) -> dict[str, Any]:
     yesterday = target - timedelta(days=1); scope_cache: dict[str, Any] = {}
     linear, w1 = collect_linear(client, target, scope_cache=scope_cache)
     commits, w2 = collect_git(dev_root, yesterday, runner=runner)
@@ -1243,8 +1228,16 @@ def generate(target: date, *, dev_root: Path, handoff_root: Path, client: Any = 
             ok = False
             warning = "Multica publication failed; brief was not published to Multica"
             warnings.append(warning)
+    buddy_result = None
+    if publish_buddy:
+        try:
+            buddy_result = publish_buddy_brief(target, title=_brief_title(target), markdown=plan_a_markdown, linear_issue=issue, space_label=buddy_space, agent_name=buddy_agent, dry_run=dry_run, force=force_buddy, runner=buddy_runner)
+            if not dry_run and (not isinstance(buddy_result, dict) or not buddy_result.get("ok")): raise ValueError("Buddy publication not confirmed")
+        except Exception:
+            ok = False; warnings.append("Buddy publication failed; brief was not delivered to buddies-daily")
     payload = {"ok": ok, "date": target.isoformat(), "yesterday": yesterday.isoformat(), "title": _brief_title(target), "dedup_key": f"daily-brief-{target.isoformat()}", "markdown": markdown, "rollup_counts": rollup_counts, "todo_items": todos, "buddies_daily": buddies_daily, "linear_issue": issue, "warnings": sorted(set(warnings))}
     if publish_multica: payload["multica_issue"] = multica_result
+    if publish_buddy: payload["buddy_delivery"] = buddy_result
     if use_dual_zone: payload["plan_a_markdown"] = plan_a_markdown
     elif dual_zone_markdown: payload["dual_zone_markdown"] = dual_zone_markdown
     if archive_result is not None: payload["archive_completed"] = archive_result
@@ -1374,7 +1367,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--date", default="today")
     parser.add_argument("--propose-linear", action="store_true")
     parser.add_argument("--publish-multica", action="store_true", help="Publish Dual-Zone Daily Brief to NAS Multica")
-    parser.add_argument("--target", choices=("linear", "multica", "both"), default=None, help="Target board(s) to publish")
+    parser.add_argument("--publish-buddy", action="store_true", help="Deliver Daily Brief to the dedicated buddies-daily Buddy")
+    parser.add_argument("--target", choices=("linear", "multica", "buddy", "both", "all"), default=None, help="Target board(s) to publish")
+    parser.add_argument("--buddy-space", default="buddies-daily"); parser.add_argument("--buddy-agent", default="m2-buddies-daily-r1")
+    parser.add_argument("--force-buddy", action="store_true", help="Redeliver today's brief to the Buddy")
     parser.add_argument("--multica-server-url", default=MULTICA_DEFAULT_SERVER_URL)
     parser.add_argument("--multica-workspace-id", default=MULTICA_DEFAULT_WORKSPACE_ID)
     parser.add_argument("--multica-assignee-id", default=MULTICA_OWNER_ID)
@@ -1399,8 +1395,7 @@ def main(argv: list[str] | None = None) -> int:
         if errors:
             print("Markdown verification failed: " + "; ".join(errors), file=sys.stderr); return 1
         print("Markdown verification passed"); return 0
-    propose_linear = bool(args.propose_linear or args.target in {"linear", "both"})
-    publish_multica = bool(args.publish_multica or args.target in {"multica", "both"})
+    propose_linear = bool(args.propose_linear or args.target in {"linear", "both", "all"}); publish_multica = bool(args.publish_multica or args.target in {"multica", "both", "all"}); publish_buddy = bool(args.publish_buddy or args.target in {"buddy", "all"})
     dual_zone = bool(args.dual_zone or (publish_multica and not propose_linear))
     try: client = _load_linear_client(dry_run=args.dry_run)
     except Exception: client = None
@@ -1416,6 +1411,7 @@ def main(argv: list[str] | None = None) -> int:
         client=client,
         propose_linear=propose_linear,
         publish_multica=publish_multica,
+        publish_buddy=publish_buddy, force_buddy=args.force_buddy, buddy_space=args.buddy_space, buddy_agent=args.buddy_agent,
         dry_run=args.dry_run,
         parent=args.parent_issue,
         dual_zone=dual_zone,
