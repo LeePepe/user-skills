@@ -248,8 +248,7 @@ def _space(item: dict[str, Any]) -> str:
     workflow = bool(effective_slug.startswith(("us-", "wf", "skill-retro-", "agent-retro-")) or repo == "user-skills" or str(item.get("project") or "").casefold() == "user-skills" or SKILL_ENGINEERING_RE.search(values))
     if not workflow:
         for prefix, canonical_repo, canonical in (("cycling-", "cyclingapp", "CyclingApp"), ("vs-", "vitalstride", "VitalStride"), ("vp-", "voxpocket", "VoxPocket"), ("aidash-", "aidash", "AIDash")):
-            if repo == canonical_repo or re.search(rf"(?<![a-z0-9])(?:{re.escape(prefix)}[a-z0-9-]+|{re.escape(canonical_repo)})(?![a-z0-9])", values):
-                if repo not in SHARED_FOUNDATION_REPOS: return canonical
+            if repo == canonical_repo or re.search(rf"(?<![a-z0-9])(?:{re.escape(prefix)}[a-z0-9-]+|{re.escape(canonical_repo)})(?![a-z0-9])", values): return canonical
         if repo in SHARED_FOUNDATION_REPOS or re.search(r"(?<![a-z0-9])shared-design-system(?![a-z0-9])", values):
             return "shared-design-system" if (repo == "shared-design-system" or "shared-design-system" in values) else repo
     is_genuine_learn = bool(LEARN_BLOG_RE.search(values)) and not workflow

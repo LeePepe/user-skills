@@ -1747,9 +1747,12 @@ class BuddiesSecretaryTests(unittest.TestCase):
         self.assertNotIn("TIA-1153", " ".join(spaces["学习与写博客"]["refs"]))
         self.assertIn("修复 7 项线上 QA 缺陷", spaces["AIDash"]["summary"])
         self.assertIn("完成三阶段 6D 自演进复盘与去重加固", spaces["skills-workflow"]["summary"])
-        # S2 counter-cases: cycling-*/vs-*/vp-* with noncanonical repo and skill-engineering text on shared-foundation/noncanonical repo
+        # S2 counter-cases: cycling-*/vs-*/vp-* with noncanonical & shared-foundation repos, plus skill-engineering text precedence
         self.assertEqual(secretary._space({"goal": "cycling-watch-nav-companion", "repo": "LeePepe/OtherSandbox", "title": "Watch nav"}), "CyclingApp")
         self.assertEqual(secretary._space({"repo": "LeePepe/OtherSandbox", "title": "cyclingApp route preview"}), "CyclingApp")
+        self.assertEqual(secretary._space({"repo": "shared-ci", "title": "cyclingApp route preview"}), "CyclingApp")
+        self.assertEqual(secretary._space({"repo": "shared-design-system", "title": "vitalstride active"}), "VitalStride")
+        self.assertEqual(secretary._space({"repo": "shared-telemetry", "title": "voxpocket hotkey"}), "VoxPocket")
         self.assertEqual(secretary._space({"goal": "vs-qa-fixes", "repo": "LeePepe/OtherSandbox"}), "VitalStride")
         self.assertEqual(secretary._space({"goal": "vp-voice-hotkey", "repo": "LeePepe/OtherSandbox"}), "VoxPocket")
         self.assertEqual(secretary._consolidate_buddy_space(secretary._space({"repo": "shared-ci", "title": "repo-kit RG-001 contract gate"})), "skills-workflow")
