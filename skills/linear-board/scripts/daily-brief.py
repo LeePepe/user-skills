@@ -896,12 +896,12 @@ def render_brief(target: date, linear: list[dict[str, Any]], commits: list[dict[
         _upsert_rollup("commit", _repo_name(commit["repo"]), commit, _code(commit["sha"]), str(commit.get("subject") or ""))
     rollup: list[list[tuple[str, str, str]]] = [[] for _ in LAYERS]
     for rec in rollup_records:
-        # Cap visible refs per row (top 5 core TIA/# links) while dropping bare commit SHA pills when clickable refs exist.
-        clickable = [r for r in rec["refs"] if "](" in r]
+        # Cap visible refs per row (at most 4 core #PR/TIA links, prioritizing PR links before extra TIA mentions).
+        clickable = sorted([r for r in rec["refs"] if "](" in r], key=lambda r: (0 if r.startswith("[#") else 1))
         other = [r for r in rec["refs"] if "](" not in r and not (clickable and re.fullmatch(r"`[0-9a-fA-F]{3,40}`", r))]
         metrics = [r for r in other if r.startswith("`additions=")]
-        extra = ([f"`+{len(clickable) - 5}`"] if len(clickable) > 5 else []) + (metrics[:1] if metrics else ([] if clickable else other[: max(1, 3 - len(clickable[:5]))]))
-        rollup[rec["layer"]].append((rec["project"], " · ".join(r for r in clickable[:5] + extra if r), rec["result"]))
+        extra = ([f"`+{len(clickable) - 4}`"] if len(clickable) > 4 else []) + (metrics[:1] if metrics else ([] if clickable else other[: max(1, 3 - len(clickable[:4]))]))
+        rollup[rec["layer"]].append((rec["project"], " · ".join(r for r in clickable[:4] + extra if r), rec["result"]))
     count = sum(len(rows) for rows in rollup)
     lines += ["", "---", "", f"## 📊 昨日完成 ({yesterday:%m-%d} · {count} 项 · workflow-hub 四大方向)"]
     for index, ((name, translation, _), rows) in enumerate(zip(LAYERS, rollup), 1):

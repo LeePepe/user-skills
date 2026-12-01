@@ -1747,6 +1747,13 @@ class BuddiesSecretaryTests(unittest.TestCase):
         self.assertNotIn("TIA-1153", " ".join(spaces["学习与写博客"]["refs"]))
         self.assertIn("修复 7 项线上 QA 缺陷", spaces["AIDash"]["summary"])
         self.assertIn("完成三阶段 6D 自演进复盘与去重加固", spaces["skills-workflow"]["summary"])
+        # S2 counter-cases: cycling-*/vs-*/vp-* with noncanonical repo and skill-engineering text on shared-foundation/noncanonical repo
+        self.assertEqual(secretary._space({"goal": "cycling-watch-nav-companion", "repo": "LeePepe/OtherSandbox", "title": "Watch nav"}), "CyclingApp")
+        self.assertEqual(secretary._space({"repo": "LeePepe/OtherSandbox", "title": "cyclingApp route preview"}), "CyclingApp")
+        self.assertEqual(secretary._space({"goal": "vs-qa-fixes", "repo": "LeePepe/OtherSandbox"}), "VitalStride")
+        self.assertEqual(secretary._space({"goal": "vp-voice-hotkey", "repo": "LeePepe/OtherSandbox"}), "VoxPocket")
+        self.assertEqual(secretary._consolidate_buddy_space(secretary._space({"repo": "shared-ci", "title": "repo-kit RG-001 contract gate"})), "skills-workflow")
+        self.assertEqual(secretary._consolidate_buddy_space(secretary._space({"repo": "LeePepe/OtherSandbox", "title": "harden apple-qa-explorer learning bridge"})), "skills-workflow")
         # S3: abnormal-only table + all-healthy single-line mode
         self.assertEqual(len(payload["jobs"]), 3)
         self.assertIn("- ✅ **2/3 项正常**（仅列异常/降级项）：", section)
@@ -1757,13 +1764,21 @@ class BuddiesSecretaryTests(unittest.TestCase):
         self.assertEqual(len(all_ok_payload["jobs"]), 2)
         self.assertIn("- ✅ **全部正常（2/2 项通过）**", all_ok_section)
         self.assertNotIn("| 定时任务 |", all_ok_section)
-        # S4: Linear main brief completed table collapses same-layer project items into 1 row per project
+        # S4: Linear main brief completed table collapses same-layer project items into 1 row per project and caps visible clickable refs at <= 4
+        many_skill_prs = prs + [
+            {"repo": "LeePepe/user-skills", "number": num, "title": f"feat: skill improvement {num}", "url": f"https://github.com/LeePepe/user-skills/pull/{num}", "merged_at": "2026-11-28T19:00:00+08:00"}
+            for num in (290, 291, 292, 293, 294)
+        ]
         commits = [{"repo": "CyclingApp", "sha": "deadbee", "subject": "chore: minor tweak"}]
-        markdown, _ = daily_brief.render_brief(self.target, linear_rows, commits, events, [], prs, buddies_section=section)
+        markdown, _ = daily_brief.render_brief(self.target, linear_rows, commits, events, [], many_skill_prs, buddies_section=section)
         self.assertEqual(daily_brief.validate_markdown(markdown), [])
         self.assertEqual(markdown.count("| **CyclingApp** |"), 1)
         self.assertEqual(markdown.count("| **user-skills** |"), 1)
         self.assertNotIn("`deadbee`", markdown)
+        us_row = next(ln for ln in markdown.splitlines() if ln.startswith("| **user-skills** |"))
+        us_ref_cell = us_row.strip("|").split("|")[1].strip()
+        self.assertLessEqual(len(re.findall(r"\]\(", us_ref_cell)), 4)
+        self.assertIn("`+2`", us_ref_cell)
 
 
 if __name__ == "__main__":

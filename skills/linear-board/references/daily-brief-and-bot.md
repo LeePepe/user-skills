@@ -17,7 +17,7 @@ Each Todo is one line, has a visible summary of at most 25 characters, one direc
 
 Learning cards only use `https://leepepe.github.io/learn/<slug>` when `blog_published: true` and any existing local `learn/<slug>/index.html` is verified. Otherwise they link the source or `[Daily Learn YYYY-MM-DD]` issue and remain `待发博客`; no unverified 404 URL is fabricated. Tests that pass a custom `jobs_root` do not touch the live Cindy database unless `cindy_root` is explicitly supplied.
 
-After `---`, the completed heading is `## 📊 昨日完成 (MM-DD · N 项 · workflow-hub 四大方向)`. Completions exclude prior `[Daily Brief]` issues themselves, deduplicate cross-source deliveries (`PR > Linear Issue > Handoff Event > Git Commit`) by shared `TIA-xxx`, `#PR`, commit SHA, `goal`, and per-layer canonical project (`c_proj`) so each project occupies at most 1 row per layer (folding ref-less commit SHAs once clickable PR/TIA refs exist), and humanize machine prefixes into readable summaries (`<= 20` visible characters). Always render these layers in order, with accurate counts:
+After `---`, the completed heading is `## 📊 昨日完成 (MM-DD · N 项 · workflow-hub 四大方向)`. Completions exclude prior `[Daily Brief]` issues themselves, deduplicate cross-source deliveries (`PR > Linear Issue > Handoff Event > Git Commit`) by shared `TIA-xxx`, `#PR`, commit SHA, `goal`, and per-layer canonical project (`c_proj`) so each project occupies at most 1 row per layer (capping visible core `#PR`/`TIA-xxx` links at 4 per row with a `+N` overflow badge and folding ref-less commit SHAs once clickable PR/TIA refs exist), and humanize machine prefixes into readable summaries (`<= 20` visible characters). Always render these layers in order, with accurate counts:
 
 1. Products & Apps
 2. Shared Foundations

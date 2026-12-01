@@ -13,15 +13,11 @@ CINDY_BOT_ID = "bot_1796018800000_buddiesdaily"
 CINDY_SESSION_ID = "68f5d5e2-0600-4b8d-9b88-202611300600"
 CINDY_DELIVERY_INFO = {"bot_id": CINDY_BOT_ID, "canonical_session_id": CINDY_SESSION_ID}
 def _timestamp(value: Any) -> datetime | None:
-    if not value:
-        return None
+    if not value: return None
     try:
         parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
-        if parsed.tzinfo is None:
-            parsed = parsed.replace(tzinfo=CST)
-        return parsed.astimezone(CST)
-    except (TypeError, ValueError):
-        return None
+        return (parsed if parsed.tzinfo else parsed.replace(tzinfo=CST)).astimezone(CST)
+    except (TypeError, ValueError): return None
 def _on_date(value: Any, target: date) -> bool:
     parsed = _timestamp(value)
     return parsed is not None and parsed.date() == target
@@ -31,8 +27,7 @@ def _plain(value: Any) -> str:
     text = re.sub(r"</?[A-Za-z][^>]*>", "", text)
     text = re.sub(r"/(?:Users|home)/[A-Za-z0-9._-]+", "~", text)
     return re.sub(r"\s+", " ", re.sub(r"[*|`]", "", text)).strip()
-def _short(value: Any, limit: int) -> str:
-    return _truncate_boundary(_plain(value), limit)
+def _short(value: Any, limit: int) -> str: return _truncate_boundary(_plain(value), limit)
 def _safe_url(value: Any) -> str:
     text = str(value or "").strip()
     return text if re.match(r"^(?:https?://|file:///)[^\s<>]+$", text) else ""
@@ -44,8 +39,7 @@ def _repo(value: Any) -> str:
     return text.rsplit("/", 1)[-1] if text else ""
 def _issue_url(item: dict[str, Any], identifier: str) -> str:
     url = _safe_url(item.get("url"))
-    if str(item.get("identifier") or "") == identifier and urlsplit(url).hostname == "linear.app":
-        return url
+    if str(item.get("identifier") or "") == identifier and urlsplit(url).hostname == "linear.app": return url
     return f"https://linear.app/tianpeili/issue/{identifier}" if re.fullmatch(r"TIA-\d+", identifier) else ""
 def _reference_links(item: dict[str, Any], issue_urls: dict[str, str] | None = None) -> list[str]:
     issue_urls = issue_urls or {}
@@ -108,41 +102,31 @@ def _close_unmatched_parens(text: str) -> str:
     for open_ch, close_ch in (("(", ")"), ("（", "）")):
         while text.count(open_ch) > text.count(close_ch):
             idx = text.rfind(open_ch)
-            if idx < 0:
-                break
+            if idx < 0: break
             prefix = text[:idx].rstrip(" -·:：,，;")
             text = prefix if prefix else text[:idx] + text[idx + 1:]
     return text.rstrip(" -·:：,，;")
 def _truncate_boundary(text: str, limit: int = 80) -> str:
     text = re.sub(r"\s+", " ", str(text or "")).strip()
-    if len(text) <= limit:
-        return _close_unmatched_parens(text)
-    cut = max(1, limit - 1)
-    prefix = text[:cut].rstrip()
+    if len(text) <= limit: return _close_unmatched_parens(text)
+    cut = max(1, limit - 1); prefix = text[:cut].rstrip()
     if prefix and re.match(r"[A-Za-z0-9]$", prefix):
         boundary = max((prefix.rfind(mark) for mark in " \t，。；：、,.!?！？/()[]{}&"), default=-1)
-        if boundary >= max(1, cut // 2):
-            prefix = prefix[:boundary].rstrip()
+        if boundary >= max(1, cut // 2): prefix = prefix[:boundary].rstrip()
         else:
-            while prefix and re.match(r"[A-Za-z0-9]$", prefix):
-                prefix = prefix[:-1]
+            while prefix and re.match(r"[A-Za-z0-9]$", prefix): prefix = prefix[:-1]
     trimmed = _close_unmatched_parens((prefix or text[:cut]).rstrip(" ，。；：、,.!?！？/()[]{}"))
     return (trimmed or text[:cut]) + "…"
 def _goal_objectives(dev_root: Path | None) -> dict[str, dict[str, Any]]:
     result: dict[str, dict[str, Any]] = {"by_slug": {}, "by_tia": {}, "by_pr": {}}
-    if not dev_root:
-        return result
+    if not dev_root: return result
     handoff = dev_root / "handoff" if dev_root.name != "handoff" else dev_root
-    if not handoff.is_dir():
-        return result
+    if not handoff.is_dir(): return result
     for ledger in handoff.glob("*/ledger.md"):
-        try:
-            text = ledger.read_text(encoding="utf-8")
-        except OSError:
-            continue
+        try: text = ledger.read_text(encoding="utf-8")
+        except OSError: continue
         match = re.search(r"(?m)^\s*-\s*目标[：:]?\s*(.+?)\s*$", text)
-        if not match:
-            continue
+        if not match: continue
         objective = re.split(r"\s*/\s*验收[：:]?", match.group(1), maxsplit=1)[0].strip()
         slug = ledger.parent.name
         repo_match = re.search(r"(?m)^\s*-\s*Repo[：:]\s*([^\s·]+)", text)
@@ -202,50 +186,28 @@ def _humanize_summary(text: str, goal_objective: str = "", limit: int = 80) -> s
     if not re.search(r"[一-龥]", cleaned):
         lowered = cleaned.casefold()
         phrase_rules = (
-            (r"^add clickable links and prevent 404 learning pages$", "新增可点击链接并修复学习页面 404"),
-            (r"^add non-intrusive macos/ios qa explorer skill(?: and| &) my-designer bridge$", "新增非侵入式 macOS/iOS QA 探索技能与 my-designer 桥接"),
-            (r"^add qa runtime introspection hook & menubar ax ids$", "新增 QA runtime introspection hook 与 MenuBar AX ID"),
-            (r"^close (\d+) live qa bugs across (.+)$", r"修复 \1 项线上 QA 缺陷（\2）"),
-            (r"^stage 3 6d retro\s*[—–-]\s*(.+)$", r"完成三阶段 6D 自演进复盘与去重加固"),
-            (r"^publish (\d{4}-\d{2}-\d{2}) learning articles?\s*(?:\([^)]*\))?\s*knowledge-vault$", r"发布 \1 学习文章并沉淀卡片"),
-            (r"^completed 6d m1 skill-retro.*$", "完成 6D 技能自演进深度复盘"),
-            (r"^eliminate goal workbench scroll hitches\s*(?:&|and)\s*tighten focus bucket$", "消除 Goal workbench 滚动卡顿并收紧焦点分桶"),
-            (r"^enforce <=16kb cli/brief output caps & cli compatibility locks$", "收敛 CLI 与简报输出上限（<=16KB）并加固 CLI 兼容锁"),
-            (r"^integrate cindy's buddies daily secretary summary at 06:00 cst$", "集成 06:00 CST Cindy's Buddies 每日秘书汇总"),
-            (r"^6d progressive evolution.*", "升级 6 维渐进式自演进与抽屉路由缓存门禁"),
-            (r"^evolve team-lead.*", "演进 team-lead 波次调度与门禁协同"),
-            (r"^scope (?:repo-kit )?rg-001.*exemptions$", "收敛 RG-001 个人命名空间 Fork 豁免边界"),
-            (r"^calibrate hzn3 targeted-verify & first-fault attribution lock$", "校准 HZN3 靶向验证与首错归因物理锁"),
-            (r"^(?:fix\s+|calibrate\s+)?hzn3\s+targeted[- ]verify.*", "校准 HZN3 靶向验证与首错归因锁"),
-            (r"^cap route/inspect-json output <=16kb.*", "限制 route/inspect-json 输出体积（<=16KB）并升级对抗评测"),
-            (r"^cap my-designer visible.*", "收敛 my-designer 可见抽屉与输出体积"),
-            (r"^skill-retro:\s*harden.*", "加固 skill-retro 自演进输出上限与兼容锁"),
-            (r"^created private leepepe/cyclingapp remote.*", "创建私有远端仓库并推送主分支与 TestFlight 配置"),
-            (r"^primary cyclingapp.*", "完成骑行主页核心交互与组件构建"),
-            (r"^explicit 4[x×]6.*", "规范组件 4×6 网格布局与间距约束"),
-            (r"^persistent trailing.*", "补齐持久右侧操作栏与交互反馈"),
-            (r"^removed aiiconorbview.*", "移除冗余悬浮球组件并收敛导航视觉"),
-            (r"^implemented five tra.*", "实现 5 套训练卡片布局与状态切换"),
-            (r"^full-bleed today her.*", "完成今日骑行全出血头图与路线预览"),
-            (r"^score pill contrast.*", "修复评分胶囊对比度并支持全屏路线地图"),
-            (r"^full-screen route-ma.*", "修复全屏路线地图顶部安全区遮挡与底栏收起"),
-            (r"^live work-status\.json refreshed.*", "刷新 work-status 实时数仓快照并重装本地 AIDash 应用"),
-            (r"^stage 3 deep attribution.*my-designer.*", "完成 my-designer 三阶段深度归因与物理锁加固"),
-            (r"^diagnose[\s\S]*hzn3.*", "诊断并修复 agent-retro HZN3 过早全量验证与返工绕路"),
-            (r"^restore exact _legacy_vault_negation_re.*", "恢复 howto 对 save-tool/vault 旧版否定边界红线校验"),
-            (r"^scope strict-negation preservation.*", "收敛 howto 复合否定与主题规则边界校验"),
-            (r"^adversative.*designtheme.*", "修复 howto 英文转折词与主题规则边界误判"),
-            (r"^/?applications?/aidash\.app rebuilt & reinstalled.*", "完成本地应用重编译安装与验收"),
-            (r"^cap .*output <=16kb.*", "限制审计输出体积（<=16KB）并加固兼容锁"),
-            (r"^rebuilt & reinstalled.*", "完成本地应用重编译安装与验收"),
-            (r"^post_fix_count=\d+.*$", "复盘验证零回退并通过门禁"),
-            (r"^resolve secretary r.*", "修复每日秘书引用与链接渲染"),
-            (r"^(?:新增\s+|add\s+)?buddies daily se.*", "新增每日秘书汇总模块"),
-            (r"^gate qa introspecti.*", "为 QA 自省监听器增加显式开关与鉴权"),
-            (r"^normalize cli tile.*", "规范化 CLI 磁贴状态展示"),
-            (r"^expose introspectio.*", "暴露 QA 自省状态接口与标识"),
-            (r"^satisfy qa introspe.*", "对齐 QA 自省门禁与契约校验"),
-            (r"^preserve full clause subject.*", "保留完整子句主语以修复边界误判"),
+            (r"^add clickable links and prevent 404 learning pages$", "新增可点击链接并修复学习页面 404"), (r"^add non-intrusive macos/ios qa explorer skill(?: and| &) my-designer bridge$", "新增非侵入式 macOS/iOS QA 探索技能与 my-designer 桥接"),
+            (r"^add qa runtime introspection hook & menubar ax ids$", "新增 QA runtime introspection hook 与 MenuBar AX ID"), (r"^close (\d+) live qa bugs across (.+)$", r"修复 \1 项线上 QA 缺陷（\2）"),
+            (r"^stage 3 6d retro\s*[—–-]\s*(.+)$", r"完成三阶段 6D 自演进复盘与去重加固"), (r"^publish (\d{4}-\d{2}-\d{2}) learning articles?\s*(?:\([^)]*\))?\s*knowledge-vault$", r"发布 \1 学习文章并沉淀卡片"),
+            (r"^completed 6d m1 skill-retro.*$", "完成 6D 技能自演进深度复盘"), (r"^eliminate goal workbench scroll hitches\s*(?:&|and)\s*tighten focus bucket$", "消除 Goal workbench 滚动卡顿并收紧焦点分桶"),
+            (r"^enforce <=16kb cli/brief output caps & cli compatibility locks$", "收敛 CLI 与简报输出上限（<=16KB）并加固 CLI 兼容锁"), (r"^integrate cindy's buddies daily secretary summary at 06:00 cst$", "集成 06:00 CST Cindy's Buddies 每日秘书汇总"),
+            (r"^6d progressive evolution.*", "升级 6 维渐进式自演进与抽屉路由缓存门禁"), (r"^evolve team-lead.*", "演进 team-lead 波次调度与门禁协同"),
+            (r"^scope (?:repo-kit )?rg-001.*exemptions$", "收敛 RG-001 个人命名空间 Fork 豁免边界"), (r"^calibrate hzn3 targeted-verify & first-fault attribution lock$", "校准 HZN3 靶向验证与首错归因物理锁"),
+            (r"^(?:fix\s+|calibrate\s+)?hzn3\s+targeted[- ]verify.*", "校准 HZN3 靶向验证与首错归因锁"), (r"^cap route/inspect-json output <=16kb.*", "限制 route/inspect-json 输出体积（<=16KB）并升级对抗评测"),
+            (r"^cap my-designer visible.*", "收敛 my-designer 可见抽屉与输出体积"), (r"^skill-retro:\s*harden.*", "加固 skill-retro 自演进输出上限与兼容锁"),
+            (r"^created private leepepe/cyclingapp remote.*", "创建私有远端仓库并推送主分支与 TestFlight 配置"), (r"^primary cyclingapp.*", "完成骑行主页核心交互与组件构建"),
+            (r"^explicit 4[x×]6.*", "规范组件 4×6 网格布局与间距约束"), (r"^persistent trailing.*", "补齐持久右侧操作栏与交互反馈"),
+            (r"^removed aiiconorbview.*", "移除冗余悬浮球组件并收敛导航视觉"), (r"^implemented five tra.*", "实现 5 套训练卡片布局与状态切换"),
+            (r"^full-bleed today her.*", "完成今日骑行全出血头图与路线预览"), (r"^score pill contrast.*", "修复评分胶囊对比度并支持全屏路线地图"),
+            (r"^full-screen route-ma.*", "修复全屏路线地图顶部安全区遮挡与底栏收起"), (r"^live work-status\.json refreshed.*", "刷新 work-status 实时数仓快照并重装本地 AIDash 应用"),
+            (r"^stage 3 deep attribution.*my-designer.*", "完成 my-designer 三阶段深度归因与物理锁加固"), (r"^diagnose[\s\S]*hzn3.*", "诊断并修复 agent-retro HZN3 过早全量验证与返工绕路"),
+            (r"^restore exact _legacy_vault_negation_re.*", "恢复 howto 对 save-tool/vault 旧版否定边界红线校验"), (r"^scope strict-negation preservation.*", "收敛 howto 复合否定与主题规则边界校验"),
+            (r"^adversative.*designtheme.*", "修复 howto 英文转折词与主题规则边界误判"), (r"^/?applications?/aidash\.app rebuilt & reinstalled.*", "完成本地应用重编译安装与验收"),
+            (r"^cap .*output <=16kb.*", "限制审计输出体积（<=16KB）并加固兼容锁"), (r"^rebuilt & reinstalled.*", "完成本地应用重编译安装与验收"),
+            (r"^post_fix_count=\d+.*$", "复盘验证零回退并通过门禁"), (r"^resolve secretary r.*", "修复每日秘书引用与链接渲染"),
+            (r"^(?:新增\s+|add\s+)?buddies daily se.*", "新增每日秘书汇总模块"), (r"^gate qa introspecti.*", "为 QA 自省监听器增加显式开关与鉴权"),
+            (r"^normalize cli tile.*", "规范化 CLI 磁贴状态展示"), (r"^expose introspectio.*", "暴露 QA 自省状态接口与标识"),
+            (r"^satisfy qa introspe.*", "对齐 QA 自省门禁与契约校验"), (r"^preserve full clause subject.*", "保留完整子句主语以修复边界误判"),
         )
         mapped = next((re.sub(pattern, replacement, cleaned, flags=re.I) for pattern, replacement in phrase_rules if re.match(pattern, lowered)), "")
         if mapped:
@@ -260,121 +222,63 @@ def _humanize_summary(text: str, goal_objective: str = "", limit: int = 80) -> s
     return _truncate_boundary(refined or cleaned, limit)
 
 def _load_map() -> list[dict[str, Any]]:
-    root = Path(__file__).resolve().parents[4]
-    path = root / "skills" / "personal-m2-assistant" / "references" / "m2-domain-map.json"
-    try:
-        payload = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return []
-    return [
-        topic
-        for group in payload.get("groups", [])
-        if isinstance(group, dict)
-        for topic in group.get("topics", [])
-        if isinstance(topic, dict) and str(topic.get("group") or "") != "work-business"
-    ]
+    path = Path(__file__).resolve().parents[4] / "skills/personal-m2-assistant/references/m2-domain-map.json"
+    try: payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError): return []
+    return [t for g in payload.get("groups", []) if isinstance(g, dict) for t in g.get("topics", []) if isinstance(t, dict) and str(t.get("group") or "") != "work-business"]
 _DOMAIN_MAP = _load_map()
-SKILL_ENGINEERING_RE = re.compile(
-    r"(?i)(?<![A-Za-z0-9])(?:"
-    r"us-[a-z0-9-]+|wf\d*[a-z0-9_-]*|user-skills|skills-[a-z0-9-]+|"
-    r"apple-qa-explorer|my-designer|design-studio|skill-retro|agent-retro|retro-loop|"
-    r"team-lead|m2-dispatcher|personal-m2-assistant|linear-board|workflow-hub|"
-    r"howto|repo-kit|skill-contract|code-review|codebase-design|issue-brief|xcode-cli"
-    r")(?![A-Za-z0-9])"
-)
+SKILL_ENGINEERING_RE = re.compile(r"(?i)(?<![A-Za-z0-9])(?:us-[a-z0-9-]+|wf\d*[a-z0-9_-]*|user-skills|skills-[a-z0-9-]+|apple-qa-explorer|my-designer|design-studio|skill-retro|agent-retro|retro-loop|team-lead|m2-dispatcher|personal-m2-assistant|linear-board|workflow-hub|howto|repo-kit|skill-contract|code-review|codebase-design|issue-brief|xcode-cli)(?![A-Za-z0-9])")
 SHARED_FOUNDATION_REPOS = {"shared-design-system", "shared-ci", "shared-telemetry", "raven", "agent-herdr"}
-LEARN_BLOG_RE = re.compile(
-    r"(?i)(?:(?<![A-Za-z0-9])learn-[a-z0-9-]+|\[daily learn\b|(?<![A-Za-z0-9])daily learn\b|"
-    r"knowledge-vault|leepepe\.github\.io/learn|写博客|发博客|技术博客|学习卡片)"
-)
-REFLESS_BASELINE_NOISE_RE = re.compile(
-    r"(?:^完成交付$|本轮开始时的工作区基线|工作区基线|历史日期由健康巡检回读|^基线快照$|^初始基线$)"
-)
+LEARN_BLOG_RE = re.compile(r"(?i)(?:(?<![A-Za-z0-9])learn-[a-z0-9-]+|\[daily learn\b|(?<![A-Za-z0-9])daily learn\b|knowledge-vault|leepepe\.github\.io/learn|写博客|发博客|技术博客|学习卡片)")
+REFLESS_BASELINE_NOISE_RE = re.compile(r"(?:^完成交付$|本轮开始时的工作区基线|工作区基线|历史日期由健康巡检回读|^基线快照$|^初始基线$)")
 def _is_superseded_or_noise(text: str) -> bool:
     return bool(SUPERSEDED_RE.search(str(text or "")))
 def _space(item: dict[str, Any]) -> str:
     values = " ".join(str(item.get(key) or "") for key in ("repo", "project", "goal", "goal_id", "title", "subject", "note", "path", "ref", "pr", "url")).casefold()
     repo = _repo(item.get("repo")).casefold()
-    if WORK_RE.search(values):
-        return ""
+    if WORK_RE.search(values): return ""
     if not repo:
         match = re.search(r"(?:https://github\.com/|\b)([\w.-]+/[\w.-]+)(?:/pull/\d+|#\d+)", values)
-        if match:
-            repo = _repo(match.group(1)).casefold()
+        if match: repo = _repo(match.group(1)).casefold()
     slug = str(item.get("goal") or item.get("goal_id") or "").casefold()
     title_goal = re.search(r"\[goal\]\s*([a-z0-9][a-z0-9_-]*)", str(item.get("title") or "").casefold())
     effective_slug = slug or (title_goal.group(1) if title_goal else "")
-    for prefix, canonical_repo, canonical in (
-        ("cycling-", "cyclingapp", "CyclingApp"),
-        ("vs-", "vitalstride", "VitalStride"),
-        ("vp-", "voxpocket", "VoxPocket"),
-        ("aidash-", "aidash", "AIDash"),
-        ("sds-", "shared-design-system", "shared-design-system"),
-        ("strata-", "shared-design-system", "shared-design-system"),
-    ):
-        if effective_slug.startswith(prefix) or repo == canonical_repo or re.search(r"(?<![a-z0-9])" + re.escape(canonical_repo) + r"(?![a-z0-9])", values):
-            if repo in {"", "personal", canonical_repo}:
-                return canonical
-    if repo in SHARED_FOUNDATION_REPOS and not effective_slug.startswith(("us-", "wf", "skill-retro-", "agent-retro-")):
-        return "shared-design-system" if repo == "shared-design-system" else repo
-    workflow = (
-        effective_slug.startswith(("us-", "wf", "skill-retro-", "agent-retro-"))
-        or repo == "user-skills"
-        or str(item.get("project") or "").casefold() == "user-skills"
-        or (not repo and bool(SKILL_ENGINEERING_RE.search(values)))
-        or (repo in {"", "personal"} and bool(SKILL_ENGINEERING_RE.search(values)))
-    )
+    for prefix, canonical_repo, canonical in (("cycling-", "cyclingapp", "CyclingApp"), ("vs-", "vitalstride", "VitalStride"), ("vp-", "voxpocket", "VoxPocket"), ("aidash-", "aidash", "AIDash"), ("sds-", "shared-design-system", "shared-design-system"), ("strata-", "shared-design-system", "shared-design-system")):
+        if effective_slug.startswith(prefix): return canonical
+    workflow = bool(effective_slug.startswith(("us-", "wf", "skill-retro-", "agent-retro-")) or repo == "user-skills" or str(item.get("project") or "").casefold() == "user-skills" or SKILL_ENGINEERING_RE.search(values))
+    if not workflow:
+        for prefix, canonical_repo, canonical in (("cycling-", "cyclingapp", "CyclingApp"), ("vs-", "vitalstride", "VitalStride"), ("vp-", "voxpocket", "VoxPocket"), ("aidash-", "aidash", "AIDash")):
+            if repo == canonical_repo or re.search(rf"(?<![a-z0-9])(?:{re.escape(prefix)}[a-z0-9-]+|{re.escape(canonical_repo)})(?![a-z0-9])", values):
+                if repo not in SHARED_FOUNDATION_REPOS: return canonical
+        if repo in SHARED_FOUNDATION_REPOS or re.search(r"(?<![a-z0-9])shared-design-system(?![a-z0-9])", values):
+            return "shared-design-system" if (repo == "shared-design-system" or "shared-design-system" in values) else repo
     is_genuine_learn = bool(LEARN_BLOG_RE.search(values)) and not workflow
     best: tuple[int, str] = (0, "")
     for topic in _DOMAIN_MAP:
-        if workflow and topic.get("group") != "user-skills":
-            continue
+        if workflow and topic.get("group") != "user-skills": continue
         space = str(topic.get("space") or "").strip()
-        if not space:
-            continue
-        if space == "学习与写博客" and not is_genuine_learn:
-            continue
-        score = 0
-        target_repo = str(topic.get("target_repo") or "").casefold()
-        if target_repo and (repo == target_repo or re.search(r"(?<![\w])" + re.escape(target_repo) + r"(?![\w])", values)):
-            score += 100
+        if not space or (space == "学习与写博客" and not is_genuine_learn): continue
+        score = 100 if (target_repo := str(topic.get("target_repo") or "").casefold()) and (repo == target_repo or re.search(r"(?<![\w])" + re.escape(target_repo) + r"(?![\w])", values)) else 0
         for token in [topic.get("topic_id"), space, *topic.get("keywords", []), *topic.get("aliases", []), *topic.get("space_aliases", [])]:
-            token = str(token).casefold().strip()
-            if token and re.search(r"(?<![\w])" + re.escape(token) + r"(?![\w])", values):
-                score += 4 if " " in token else 8
-        if score > best[0]:
-            best = (score, space)
-    if best[1]:
-        return best[1]
-    if workflow:
-        return "skills-workflow"
-    if is_genuine_learn:
-        return "学习与写博客"
-    return _summary(_repo(item.get("repo")) or item.get("project") or item.get("goal") or "Personal", 32)
+            tok = str(token).casefold().strip()
+            if tok and re.search(r"(?<![\w])" + re.escape(tok) + r"(?![\w])", values): score += 4 if " " in tok else 8
+        if score > best[0]: best = (score, space)
+    if best[1]: return best[1]
+    if workflow: return "skills-workflow"
+    return "学习与写博客" if is_genuine_learn else _summary(_repo(item.get("repo")) or item.get("project") or item.get("goal") or "Personal", 32)
 def _consolidate_buddy_space(space: str) -> str:
     norm = str(space or "").strip()
-    if norm.casefold().startswith("skills-") or norm.casefold() == "user-skills":
-        return "skills-workflow"
-    return norm
-
+    return "skills-workflow" if norm.casefold().startswith("skills-") or norm.casefold() == "user-skills" else norm
 
 def _is_brief_self_issue(item: dict[str, Any]) -> bool:
-    return bool(
-        re.match(r"\[Daily Brief\b", str(item.get("title") or ""), re.I)
-        or re.search(r"<!--\s*GTT-LINEAR-DEDUP:daily-brief-\d{4}-\d{2}-\d{2}\s*-->", str(item.get("description") or ""))
-    )
-
+    return bool(re.match(r"\[Daily Brief\b", str(item.get("title") or ""), re.I) or re.search(r"<!--\s*GTT-LINEAR-DEDUP:daily-brief-\d{4}-\d{2}-\d{2}\s*-->", str(item.get("description") or "")))
 
 def _is_linear_done(item: dict[str, Any], target: date) -> bool:
-    if _is_brief_self_issue(item):
-        return False
+    if _is_brief_self_issue(item): return False
     state = item.get("state") or {}
-    if str(state.get("type") or state.get("name") or "").casefold() in {"canceled", "cancelled"}:
-        return False
+    if str(state.get("type") or state.get("name") or "").casefold() in {"canceled", "cancelled"}: return False
     completed = item.get("completedAt") or item.get("completed_at")
-    if completed:
-        return _on_date(completed, target)
-    return str(state.get("type") or "").casefold() == "completed" and _on_date(item.get("updatedAt"), target)
+    return _on_date(completed, target) if completed else (str(state.get("type") or "").casefold() == "completed" and _on_date(item.get("updatedAt"), target))
 def _dated_rows(target: date, linear: Iterable[dict[str, Any]], commits: Iterable[dict[str, Any]], events: Iterable[dict[str, Any]], prs: Iterable[dict[str, Any]]) -> list[tuple[int, str, dict[str, Any], str]]:
     rows: list[tuple[int, str, dict[str, Any], str]] = []
     for item in linear:
@@ -445,25 +349,17 @@ def _highlights(target: date, linear: list[dict[str, Any]], commits: list[dict[s
             break
     return chosen
 def _hub_structured_rows(hub: dict[str, Any]) -> list[dict[str, Any]]:
-    description = str(hub.get("description") or "")
-    marker = re.search(r"<!--\s*M2-SYNC-STATE-START\s*-->(.*?)(?:<!--\s*M2-SYNC-STATE-END\s*-->|\Z)", description, re.S)
-    if not marker:
-        return []
-    try:
-        state = json.loads(marker.group(1).strip())
-    except (TypeError, ValueError):
-        return []
+    marker = re.search(r"<!--\s*M2-SYNC-STATE-START\s*-->(.*?)(?:<!--\s*M2-SYNC-STATE-END\s*-->|\Z)", str(hub.get("description") or ""), re.S)
+    if not marker: return []
+    try: state = json.loads(marker.group(1).strip())
+    except (TypeError, ValueError): return []
     rows: list[dict[str, Any]] = []
     for key in ("in_flight", "recent_completed"):
         entries = state.get(key, []) if isinstance(state, dict) else []
-        if not isinstance(entries, list):
-            continue
-        for entry in entries:
-            if not isinstance(entry, dict) or str(entry.get("scope") or "").casefold() == "work":
-                continue
+        for entry in (entries if isinstance(entries, list) else []):
+            if not isinstance(entry, dict) or str(entry.get("scope") or "").casefold() == "work": continue
             summary = _plain(entry.get("summary") or entry.get("title") or "")
-            if not summary or summary.startswith(("{", "[")) or '"label"' in summary or '"workspace_label"' in summary:
-                continue
+            if not summary or summary.startswith(("{", "[")) or '"label"' in summary or '"workspace_label"' in summary: continue
             rows.append({**hub, **entry, "note": summary, "title": summary, "_hub_kind": key})
     return rows
 def _low_signal_summary(text: str) -> bool:
@@ -562,32 +458,22 @@ def _buddy_rows(target: date, linear: list[dict[str, Any]], commits: list[dict[s
         result.append({"space": space, "refs": final_refs, "summary": final_summary})
     return result
 def _read_json(path: Path | None) -> Any:
-    if not path:
-        return None
-    try:
-        return json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
+    if not path: return None
+    try: return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError): return None
 def _status_label(entry: dict[str, Any], job_id: str = "") -> str:
     statuses = {str(entry.get(key) or "").casefold() for key in ("status", "lastResult", "result", "coverage", "coverage_status")}
-    if statuses & {"failed", "failure", "error", "❌ 失败"} or entry.get("ok") is False or entry.get("lastExitCode", 0) not in (None, 0):
-        return "❌ 失败"
+    if statuses & {"failed", "failure", "error", "❌ 失败"} or entry.get("ok") is False or entry.get("lastExitCode", 0) not in (None, 0): return "❌ 失败"
     drift = entry.get("drift") or entry.get("degraded") or entry.get("has_drift")
     if job_id in {"local-herdr-worktree-gc", "autopilot-health-watchdog", "spec-code-drift-patrol"}:
         drift = drift or (entry.get("actionable") and entry.get("items")) or re.search(r"(?:发现 [1-9]\d* 项.*漂移|生命体征未通过|源采集降级)", str(entry.get("summary") or ""))
-    if drift or statuses & {"degraded", "fallback", "warning", "warn", "⚠️ 降级"}:
-        return "⚠️ 降级"
-    return "✅ 成功"
+    return "⚠️ 降级" if (drift or statuses & {"degraded", "fallback", "warning", "warn", "⚠️ 降级"}) else "✅ 成功"
 def _job_summary(entry: dict[str, Any]) -> str:
     duration = f"{entry['durationSec']}s" if entry.get("durationSec") is not None else entry.get("duration") or entry.get("duration_ms") or entry.get("elapsed")
     summary = entry.get("summary") or entry.get("overviewMd") or entry.get("lastSummary") or entry.get("detail") or entry.get("message") or entry.get("title") or entry.get("lastResult") or "完成"
-    prefix = f"{duration} · " if duration is not None else ""
-    return _summary(prefix + _plain(summary), 50)
+    return _summary((f"{duration} · " if duration is not None else "") + _plain(summary), 50)
 def _state_on_date(state: dict[str, Any], target: date) -> bool:
-    source = state.get("sourceAsOf")
-    if source:
-        return _on_date(source, target)
-    return any(_on_date(state.get(key), target) for key in ("lastRunAt", "updatedAt"))
+    return _on_date(state["sourceAsOf"], target) if state.get("sourceAsOf") else any(_on_date(state.get(key), target) for key in ("lastRunAt", "updatedAt"))
 def _jobs(target: date, linear: list[dict[str, Any]], patrol_digest: dict[str, Any] | None, digest_buffer_path: Path | None, aidash_jobs_root: Path | None, use_host_sources: bool) -> list[dict[str, Any]]:
     entries: dict[str, dict[str, Any]] = {}
     if isinstance(patrol_digest, dict):
@@ -742,18 +628,11 @@ def collect_and_render_buddies_secretary(target: date, linear: Iterable[dict[str
     if jobs:
         healthy_count = sum(1 for row in jobs if row["status"] == "✅ 成功")
         abnormal_jobs = [row for row in jobs if row["status"] != "✅ 成功"]
-        if not abnormal_jobs:
-            lines.append(f"- ✅ **全部正常（{healthy_count}/{len(jobs)} 项通过）**")
+        if not abnormal_jobs: lines.append(f"- ✅ **全部正常（{healthy_count}/{len(jobs)} 项通过）**")
         else:
-            lines += [
-                f"- ✅ **{healthy_count}/{len(jobs)} 项正常**（仅列异常/降级项）：",
-                "",
-                "| 定时任务 | 状态 | 耗时 / 摘要 |",
-                "|---|---|---|",
-            ]
+            lines += [f"- ✅ **{healthy_count}/{len(jobs)} 项正常**（仅列异常/降级项）：", "", "| 定时任务 | 状态 | 耗时 / 摘要 |", "|---|---|---|"]
             lines += [f"| `{_plain(row['job'])}` | {row['status']} | {_plain(row['summary'])} |" for row in abnormal_jobs]
-    else:
-        lines.append("_无_")
+    else: lines.append("_无_")
     lines += ["", f"**📚 今日学习链接（{target:%m-%d}）**", ""]
     if learning:
         for row in learning:
@@ -882,15 +761,8 @@ def publish_buddy_brief(
 ) -> dict[str, Any]:
     del title, linear_issue, cwd, dispatch_script, runner
     dedup_key = f"daily-brief-{target.isoformat()}"
-    base = {
-        "buddy_space": space_label,
-        "buddy_agent": agent_name,
-        "dedup_key": dedup_key,
-        "route": "cindy_native_schedule",
-        "herdr_spawn_disabled": True,
-    }
-    if dry_run:
-        return {"ok": True, "dry_run": True, **base, "created": False, **{"cindy_delivered": False, **CINDY_DELIVERY_INFO}}
+    base = {"buddy_space": space_label, "buddy_agent": agent_name, "dedup_key": dedup_key, "route": "cindy_native_schedule", "herdr_spawn_disabled": True}
+    if dry_run: return {"ok": True, "dry_run": True, **base, "created": False, **{"cindy_delivered": False, **CINDY_DELIVERY_INFO}}
     root = (jobs_root or (Path.home() / "Library" / "Application Support" / "AIDash" / "jobs")).expanduser()
     daily_dir = root / "daily-brief"
     state_path = daily_dir / "state.json"
