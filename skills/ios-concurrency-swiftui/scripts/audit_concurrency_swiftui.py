@@ -10,6 +10,7 @@ import sys
 from typing import Any
 
 SKILL_DIR = Path(__file__).resolve().parents[1]
+REFERENCE_DRAWER = "skills/ios-concurrency-swiftui/references/concurrency-and-swiftui-cards.md"
 
 CARDS: tuple[dict[str, Any], ...] = (
     {
@@ -404,15 +405,29 @@ def check_card_coverage() -> dict[str, Any]:
     }
 
 
+class _CLIArgumentParser(argparse.ArgumentParser):
+    def error(self, message: str) -> None:
+        _print_cli_error(message)
+        raise SystemExit(2)
+
+
+def _print_cli_error(message: str) -> None:
+    print(f"error: {message}", file=sys.stderr)
+    print("hint: provide Swift paths positionally, with --path/--paths, or use --snippet.", file=sys.stderr)
+    print(f"see: {REFERENCE_DRAWER}", file=sys.stderr)
+
+
 def _build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description="Audit Swift 6 concurrency, SwiftUI view structure, and native interaction feel.")
+    parser = _CLIArgumentParser(description="Audit Swift 6 concurrency, SwiftUI view structure, and native interaction feel.")
     sub = parser.add_subparsers(dest="command", required=True)
 
     sub.add_parser("list-cards", help="List the 5 mapped TIA-3 cards and deterministic rule IDs.")
     sub.add_parser("check-card-coverage", help="Verify 100%% 5-card coverage across SKILL.md, references/, and script rules.")
 
     audit_p = sub.add_parser("audit-source", help="Run deterministic Swift/SwiftUI checks on files or an inline snippet.")
-    audit_p.add_argument("--path", action="append", default=[], help="Swift file or directory to scan.")
+    audit_p.add_argument("sources", nargs="*", help="Swift files or directories to scan.")
+    audit_p.add_argument("--path", action="append", nargs="*", default=[], help="Swift files or directories to scan.")
+    audit_p.add_argument("--paths", action="append", nargs="*", default=[], help="Alias for --path; may be repeated.")
     audit_p.add_argument("--snippet", default=None, help="Inline Swift snippet to scan.")
     audit_p.add_argument("--strict", action="store_true", help="Exit with code 2 when findings are non-empty.")
     return parser
@@ -432,10 +447,13 @@ def main(argv: list[str] | None = None) -> int:
     targets: list[tuple[str, str]] = []
     if args.snippet is not None:
         targets.append(("<snippet>", args.snippet))
-    for raw in args.path:
+    raw_paths = list(args.sources)
+    raw_paths.extend(raw_path for group in args.path for raw_path in group)
+    raw_paths.extend(raw_path for group in args.paths for raw_path in group)
+    for raw in raw_paths:
         p = Path(raw)
         if not p.exists():
-            print(json.dumps({"ok": False, "error": f"path_not_found:{raw}"}), file=sys.stderr)
+            _print_cli_error(f"source path not found: {raw}")
             return 2
         if p.is_file():
             targets.append((str(p), p.read_text(encoding="utf-8", errors="replace")))
@@ -444,7 +462,7 @@ def main(argv: list[str] | None = None) -> int:
                 targets.append((str(swift_file), swift_file.read_text(encoding="utf-8", errors="replace")))
 
     if not targets:
-        print(json.dumps({"ok": False, "error": "no_source_supplied"}), file=sys.stderr)
+        _print_cli_error("no Swift source supplied")
         return 2
 
     all_findings: list[dict[str, Any]] = []
