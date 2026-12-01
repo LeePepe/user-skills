@@ -141,6 +141,20 @@ UI_SCROLL_PROMPT_CLUTTER_FIX_RULE = (
     "naturally peeks into the bottom of the initial viewport."
 )
 
+UI_CJK_FONT_DESIGN_MISUSE_RE = re.compile(
+    r"\b(?:Text|Label)\s*\(\s*(?:LocalizedStringKey\s*\(\s*)?\"([^\n\"]*[\u4e00-\u9fff][^\n\"]*)\""
+    r"(?:\s*\))?(?:\s*,\s*[^\n()]+)?\s*\)"
+    r"(?:\s*\.\s*(?!font\b|fontDesign\b)[A-Za-z_]\w*\s*\([^\n;{}]*\)){0,3}"
+    r"\s*\.\s*(?:font\s*\([^\n;{}]*\bdesign\s*:\s*\.(monospaced|rounded)\b[^\n;{}]*\)(?:\s*\.\s*monospacedDigit\s*\(\s*\))?"
+    r"|fontDesign\s*\(\s*\.(monospaced|rounded)\s*\))"
+)
+
+UI_CJK_FONT_DESIGN_MISUSE_FIX_RULE = (
+    "Use UI-agnostic semantic typography tokens (StrataTextStyle: .largeTitle, .title, .title2, .title3, .headline, .body, "
+    ".callout, .subheadline, .footnote, .caption, .caption2, .number, or system semantic fonts + .monospacedDigit()) "
+    "instead of applying design: .monospaced or design: .rounded directly to CJK text literals."
+)
+
 
 def _normalize_telemetry_token(raw_token: str) -> str:
     compact = re.sub(r"\s+", "", raw_token).replace("℃", "°C")
@@ -149,18 +163,9 @@ def _normalize_telemetry_token(raw_token: str) -> str:
         return compact.lower()
     num = num_match.group(0)
     lower = compact.lower()
-    if lower.endswith("°c"):
-        return f"{num}°C"
-    if lower.endswith("°f"):
-        return f"{num}°F"
-    if lower.endswith("km/h"):
-        return f"{num}km/h"
-    if lower.endswith("mph"):
-        return f"{num}mph"
-    if lower.endswith("m/s"):
-        return f"{num}m/s"
-    if lower.endswith("km"):
-        return f"{num}km"
+    for suffix, unit in (("°c", "°C"), ("°f", "°F"), ("km/h", "km/h"), ("mph", "mph"), ("m/s", "m/s"), ("km", "km")):
+        if lower.endswith(suffix):
+            return f"{num}{unit}"
     if lower.endswith(("h", "hr", "hrs", "小时")):
         return f"{num}h"
     for label in ("恢复", "湿度", "降水", "血氧", "电量"):
@@ -621,30 +626,60 @@ def _audit_cross_layer_metric_echo(
     return []
 
 
-def _detect_scroll_prompt_spec_gaps(
-    content: str,
-    source: str,
-    build_guidance_fn,
-    spec_gap_warning_fn,
+def _audit_cjk_font_design_misuse(
+    no_prev_text: str, full_text: str, is_waived, path: str, ref_appearance: str,
 ) -> list[dict[str, Any]]:
-    warnings: list[dict[str, Any]] = []
-    for raw_line in content.splitlines():
-        if "design-contract-allow" in raw_line:
+    findings: list[dict[str, Any]] = []
+    n = len(no_prev_text)
+    font_design_mod_re = re.compile(
+        r"\.\s*font\s*\([^\n;{}]*\bdesign\s*:\s*\.(monospaced|rounded)\b|\.\s*fontDesign\s*\(\s*\.(monospaced|rounded)\b"
+    )
+    for m in re.finditer(r"(?<!\.)\b(?:Text|Label)\b", no_prev_text):
+        start, cursor = m.start(), m.end()
+        while cursor < n and no_prev_text[cursor].isspace():
+            cursor += 1
+        if cursor >= n or no_prev_text[cursor] != "(":
             continue
-        match = SPEC_SCROLL_PROMPT_PROPOSAL_RE.search(raw_line)
-        if match and not SPEC_SCROLL_PROMPT_NEGATION_RE.search(raw_line):
+        arg_end = _balanced_delim_end_local(no_prev_text, cursor, "(", ")")
+        arg_slice = no_prev_text[cursor + 1 : max(cursor + 1, arg_end - 1)]
+        m_str = re.match(r'\s*(?:LocalizedStringKey\s*\(\s*)?"([^"\n\\]*(?:\\.[^"\n\\]*)*)"', arg_slice)
+        if not m_str or not re.search(r"[\u4e00-\u9fff]", m_str.group(1)):
+            continue
+        cursor = arg_end
+        while cursor < n:
+            mm = re.match(r"\s*\.\s*([A-Za-z_]\w*)", no_prev_text[cursor:])
+            if not mm:
+                break
+            cursor += mm.end()
+            ws = cursor
+            while ws < n and no_prev_text[ws] in " \t":
+                ws += 1
+            if ws < n and no_prev_text[ws] == "(":
+                cursor = _balanced_delim_end_local(no_prev_text, ws, "(", ")")
+        if not font_design_mod_re.search(no_prev_text[arg_end:cursor]) or is_waived(start, cursor):
+            continue
+        findings.append({
+            "case_id": "UI_CJK_FONT_DESIGN_MISUSE",
+            "title": "CJK Copy Styled with .monospaced or .rounded Font Design Instead of UI-Agnostic Semantic Typography Token",
+            "file": path,
+            "line": full_text.count("\n", 0, start) + 1,
+            "match": no_prev_text[start:cursor].replace("\n", " ")[:240],
+            "reference_drawer": ref_appearance,
+            "fix_rule": UI_CJK_FONT_DESIGN_MISUSE_FIX_RULE,
+        })
+    return findings
+
+
+def _detect_scroll_prompt_spec_gaps(content: str, source: str, build_guidance_fn, spec_gap_warning_fn) -> list[dict[str, Any]]:
+    for raw_line in content.splitlines():
+        if "design-contract-allow" not in raw_line and SPEC_SCROLL_PROMPT_PROPOSAL_RE.search(raw_line) and not SPEC_SCROLL_PROMPT_NEGATION_RE.search(raw_line):
             _, scroll_guidance = build_guidance_fn(["interaction", "breathing"])
-            warnings.append(
-                spec_gap_warning_fn(
-                    "SPEC_GAP_INSTRUCTIONAL_SCROLL_PROMPT",
-                    "spatial_signifiers",
-                    source,
-                    "handoff proposes instructional scroll/expand prompt copy ('下拉查看...' / '向上滑动查看...' / '点击卡片展开...'); size L1 Hero to 55%–60% of the viewport and rely on L2 Card Peek spatial signifiers instead",
-                    guidance=scroll_guidance,
-                )
-            )
-            break
-    return warnings
+            return [spec_gap_warning_fn(
+                "SPEC_GAP_INSTRUCTIONAL_SCROLL_PROMPT", "spatial_signifiers", source,
+                "handoff proposes instructional scroll/expand prompt copy ('下拉查看...' / '向上滑动查看...' / '点击卡片展开...'); size L1 Hero to 55%–60% of the viewport and rely on L2 Card Peek spatial signifiers instead",
+                guidance=scroll_guidance,
+            )]
+    return []
 
 
 SPEC_GAP_GUIDANCE = [
@@ -653,21 +688,8 @@ SPEC_GAP_GUIDANCE = [
 ]
 
 
-def _spec_gap_warning(
-    code: str,
-    category: str,
-    source: str,
-    message: str,
-    guidance: list[str] | None = None,
-) -> dict[str, Any]:
-    return {
-        "code": code,
-        "category": category,
-        "tag": "[SPEC_GAP]",
-        "file": source,
-        "message": message,
-        "guidance": list(guidance if guidance is not None else SPEC_GAP_GUIDANCE),
-    }
+def _spec_gap_warning(code: str, category: str, source: str, message: str, guidance: list[str] | None = None) -> dict[str, Any]:
+    return {"code": code, "category": category, "tag": "[SPEC_GAP]", "file": source, "message": message, "guidance": list(guidance if guidance is not None else SPEC_GAP_GUIDANCE)}
 
 
 def _has_deprecated_test_evidence(content: str) -> bool:

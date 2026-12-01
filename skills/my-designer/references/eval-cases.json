@@ -1,7 +1,7 @@
 {
   "schema": "skill-eval-cases/v1",
   "version": 1,
-  "updated": "2026-11-28",
+  "updated": "2026-12-01",
   "trigger_evals": [
     {
       "query": "progressive-disclosure product design UI modernization and post-implementation Visual Traceback for desktop mobile and web",
@@ -432,7 +432,11 @@
       },
       "file": "references/appearance-ledger.md",
       "must_contain": [
-        "OS-Native Dynamic Appearance Rule"
+        "OS-Native Dynamic Appearance Rule",
+        "UI-Agnostic Token Vocabulary vs. Repo-Local Card Master",
+        "Tonal Vitality Without Rainbow Noise",
+        "Tonal Surface & Graphic Hierarchy",
+        "UI_CJK_FONT_DESIGN_MISUSE"
       ],
       "negative_cmd": "python3 -c \"import json, subprocess, sys, tempfile; from pathlib import Path; d=Path(tempfile.mkdtemp()); bad_spec=d/'bad-design.md'; bad_spec.write_text('Desktop NavigationSplitView; mobile NavigationStack.\\nStates: empty, loading, error.\\nDeprecated Test Clauses: N/A.\\nAdd an in-app light/dark theme toggle in the toolbar.\\n'); r1=subprocess.run([sys.executable,'skills/my-designer/scripts/verify_design_cases.py','audit-code','--platform','mobile','--snippet','struct BadShell: View { var body: some View { ContentView().designTheme(theme).environment(\\\\.theme, Theme(isDark: true)) } }'],capture_output=True,text=True); r2=subprocess.run([sys.executable,'skills/my-designer/scripts/verify_design_cases.py','audit-spec','--strict-spec-gaps',str(bad_spec)],capture_output=True,text=True); assert r1.returncode==1 and 'UI_CUSTOM_THEME_PLUMBING' in r1.stdout and 'appearance-ledger.md' in r1.stdout, r1.stdout; assert r2.returncode==1 and 'SPEC_GAP_CUSTOM_THEME_TOGGLE' in r2.stdout and 'appearance-ledger.md' in r2.stdout, r2.stdout; print(r1.stdout); print(r2.stdout); raise SystemExit(1)\"",
       "expect_fail_exit": 1,
@@ -445,7 +449,7 @@
     },
     {
       "id": "EV-021",
-      "title": "Visual Semiotics (Bertin/Tufte/Few/Norman/Shneiderman) & 5 Native Fidelity Gates (Center Collapse, Spec ID Leak, Duplicate Map/CTA, Rainbow Numerals, Mini Spaghetti Chart)",
+      "title": "Visual Semiotics (Bertin/Tufte/Few/Norman/Shneiderman), Tonal Surface Hierarchy, UI-Agnostic Typography & Native Fidelity Gates (UI_CJK_FONT_DESIGN_MISUSE, Spec ID Leak, Duplicate Map/CTA, Rainbow Numerals, Mini Spaghetti Chart)",
       "platforms": [
         "desktop",
         "mobile"
@@ -465,11 +469,15 @@
         "visual-semiotics",
         "data-ink",
         "bullet-graph",
-        "small-multiples"
+        "small-multiples",
+        "semantic-tokens",
+        "card-scaffold",
+        "counter-case",
+        "valve-1"
       ],
-      "forbidden_regex": "\\b(?:Text|Label)\\s*\\(\\s*\"[^\\n\"]*(?:\\b[A-D]\\d{1,2}(?:\\s*[左中右上下底顶]?卡)?\\s*[·:：]|已选原子\\s*[:：]?|模式\\s*[A-D]\\s*[·:：]|\\[\\s*\\d+\\s*/\\s*\\d+\\s*格\\s*\\]|\\bPreset\\s*\\d+\\b)[^\\n\"]*\"",
-      "bad_snippet": "VStack {\n    Text(\"A5 · 今日黄金骑行时间窗\")\n    Text(\"已选原子: A1 A4 [24/24格]\")\n}",
-      "good_snippet": "VStack {\n    Text(\"今日黄金骑行时间窗\")\n    Text(\"14:00 - 16:30\")\n}",
+      "forbidden_regex": "(?:\\b(?:Text|Label)\\s*\\(\\s*\\\"[^\\n\\\"]*(?:\\b[A-D]\\d{1,2}(?:\\s*[左中右上下底顶]?卡)?\\s*[·:：]|已选原子\\s*[:：]?|模式\\s*[A-D]\\s*[·:：]|\\[\\s*\\d+\\s*/\\s*\\d+\\s*格\\s*\\]|\\bPreset\\s*\\d+\\b)[^\\n\\\"]*\\\"|\\b(?:Text|Label)\\s*\\(\\s*\\\"[^\\n\\\"]*[\\u4e00-\\u9fff][^\\n\\\"]*\\\"\\s*\\)\\s*\\.\\s*font\\s*\\([^\\n;{}]*\\bdesign\\s*:\\s*\\.(?:monospaced|rounded)\\b)",
+      "bad_snippet": "CyclingCardScaffold(title: \"今日黄金骑行时间窗\", icon: \"sun.max.fill\", iconTint: CyclingTokens.domainSunWindow) {\n    Text(\"A5 · 今日黄金骑行时间窗\").font(.system(size: 13, weight: .semibold, design: .monospaced))\n    Text(\"已选原子: A1 A4 [24/24格]\").font(.system(size: 12, weight: .bold, design: .rounded).monospacedDigit())\n}",
+      "good_snippet": "CyclingCardScaffold(title: \"今日黄金骑行时间窗\", icon: \"sun.max.fill\", iconTint: CyclingTokens.domainSunWindow) {\n    Text(\"今日黄金骑行时间窗\").strataTextStyle(.footnote, weight: .medium)\n    Text(\"14:00 - 16:30\").strataTextStyle(.title2, weight: .semibold, monospacedDigits: true)\n}",
       "file": "skills/my-designer/references/breathing-and-clarity.md",
       "must_contain": [
         "Jacques Bertin",
@@ -477,9 +485,25 @@
         "Stephen Few",
         "Don Norman",
         "Ben Shneiderman",
-        "Synchronized Small Multiples"
+        "Synchronized Small Multiples",
+        "Tonal Surface & Graphic Hierarchy",
+        "UI-Agnostic Token Vocabulary vs. Repo-Local Card Master",
+        "UI_CJK_FONT_DESIGN_MISUSE"
       ],
-      "registered_at": "2026-11-28"
+      "registered_at": "2026-12-01",
+      "cmd": "python3 skills/my-designer/scripts/verify_design_cases.py audit-code --platform mobile --snippet 'struct CleanCardMasterView: View { var body: some View { CyclingCardScaffold(title: \"今日黄金骑行时间窗\", icon: \"sun.max.fill\", iconTint: .orange, statusText: \"最佳时段\", primaryReadout: \"14:00 - 16:30\") { Text(\"19°C\").font(.title2.monospacedDigit()) } } }'",
+      "expect_exit": 0,
+      "expect_json_subset": {
+        "ok": true
+      },
+      "negative_cmd": "python3 skills/my-designer/scripts/verify_design_cases.py audit-code --platform mobile --snippet 'struct BadCJKTypographyView: View { var body: some View { VStack { Text(\"A5 · 今日黄金骑行时间窗\").font(.system(size: 13, weight: .semibold, design: .monospaced)); Text(\"综合 86 分\").font(.system(size: 14, weight: .bold, design: .rounded).monospacedDigit()) } } }'",
+      "expect_fail_exit": 1,
+      "negative_stdout_contains": [
+        "UI_CJK_FONT_DESIGN_MISUSE",
+        "UI_SPEC_ID_DEBUG_LEAK",
+        "appearance-ledger.md",
+        "breathing-and-clarity.md"
+      ]
     },
     {
       "id": "EV-022",

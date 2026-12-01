@@ -150,7 +150,7 @@ DRAWER_GUIDANCE: dict[str, tuple[str, str]] = {
     ),
     "appearance": (
         "skills/my-designer/references/appearance-ledger.md",
-        "Track native OS light/dark appearance automatically via semantic VS-*/CL-* and Tier 2 Product Persona tokens; forbid custom in-app theme switchers and manual .designTheme / Theme(isDark:) plumbing.",
+        "Track native OS light/dark appearance via semantic VS-*/CL-* tokens, use UI-agnostic semantic typography tokens (largeTitle..caption2/number + .monospacedDigit()) in shared-design-system vs. repo-local <App>CardScaffold, and apply Tonal Surface & Graphic Hierarchy (tinted icon badges + tonal data-graphic gradients + semantic status pills without rainbow text).",
     ),
     "architecture": (
         "skills/my-designer/references/design-flow-architecture.md",
@@ -165,6 +165,8 @@ def _drawer_keys_for_case(case_id: str, dimensions: list[str] | None = None) -> 
     keys: list[str] = []
     if cid in {"DC-020", "UI_CUSTOM_THEME_PLUMBING", "SPEC_GAP_CUSTOM_THEME_TOGGLE"}:
         keys.append("appearance")
+    if cid in {"UI_CJK_FONT_DESIGN_MISUSE", "UI_TYPOGRAPHY_TOKEN_DRIFT"}:
+        keys.extend(["appearance", "breathing"])
     if cid in {"UI_CROSS_LAYER_METRIC_ECHO", "UI_SCROLL_PROMPT_CLUTTER", "SPEC_GAP_INSTRUCTIONAL_SCROLL_PROMPT"}:
         keys.extend(["interaction", "breathing"])
     if cid in {"UI_FAKE_SCROLL_CLIP_CONTAINER", "UI_BLIND_OUTER_FRAME_HIT_TARGET"} and "interaction" not in keys:
@@ -460,6 +462,8 @@ from .semiotics_gates import (
     SPEC_SCROLL_PROMPT_PROPOSAL_RE,
     UI_CHART_SERIES_LITERAL_RE,
     UI_CHART_Y_METRIC_LABEL_RE,
+    UI_CJK_FONT_DESIGN_MISUSE_FIX_RULE,
+    UI_CJK_FONT_DESIGN_MISUSE_RE,
     UI_CROSS_LAYER_METRIC_ECHO_FIX_RULE,
     UI_FOREGROUND_SERIES_BY_RE,
     UI_GENERIC_BUTTON_LABEL_RE,
@@ -473,6 +477,7 @@ from .semiotics_gates import (
     UI_SCROLL_PROMPT_CLUTTER_FIX_RULE,
     UI_SCROLL_PROMPT_CLUTTER_RE,
     UI_SPEC_ID_DEBUG_LEAK_RE,
+    _audit_cjk_font_design_misuse,
     _audit_cross_layer_metric_echo,
     _detect_scroll_prompt_spec_gaps,
     _extract_swift_button_calls,
@@ -516,6 +521,7 @@ def _audit_visual_semiotics_swift_gates(text: str, masked: str, lines: list[str]
     findings: list[dict[str, Any]] = []
     ref_breathing = DRAWER_GUIDANCE["breathing"][0]
     ref_interaction = DRAWER_GUIDANCE["interaction"][0]
+    ref_appearance = DRAWER_GUIDANCE["appearance"][0]
 
     def _is_waived(start_idx: int, end_idx: int) -> bool:
         s_line = text.count("\n", 0, start_idx) + 1
@@ -705,6 +711,11 @@ def _audit_visual_semiotics_swift_gates(text: str, masked: str, lines: list[str]
     # 5. Bug 6: Cross-Layer Telemetry Metric Duplication Across L1 Hero and L2 Tiles (UI_CROSS_LAYER_METRIC_ECHO)
     findings.extend(
         _audit_cross_layer_metric_echo(no_prev_text, text, _is_waived, path, ref_interaction, view_scopes=scopes)
+    )
+
+    # 6. Bug 7: CJK Font Design Misuse & UI-Agnostic Typography Token Drift (UI_CJK_FONT_DESIGN_MISUSE)
+    findings.extend(
+        _audit_cjk_font_design_misuse(no_prev_text, text, _is_waived, path, ref_appearance)
     )
 
     return findings
