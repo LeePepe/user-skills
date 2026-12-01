@@ -184,6 +184,37 @@ class M2RouterHandoffRagTests(unittest.TestCase):
         self.assertTrue(hint.startswith("upstream-wave1-schema-v2 | "))
         self.assertIn("[handoff:aidash-token-roi-card]", hint)
 
+    def test_plan_skips_unrelated_handoff_rag_noise_and_respects_detailed_hint(self) -> None:
+        unrelated = self.handoff_root / "worktree-branch-gc"
+        unrelated.mkdir(parents=True, exist_ok=True)
+        (unrelated / "spec.md").write_text(
+            "# Spec: Git Worktree & Branch GC\n"
+            "- Summary: update branch cleanup and worktree pruning.\n",
+            encoding="utf-8",
+        )
+        detailed_hint = (
+            "Earlier OneAuth supervision session tracked PR 5678217 (ADO Story 11119065 / Task 11465846; "
+            "canonical history BingApp/tianpli/ios-china-login-oneauth-sdk-upgrade.md). "
+            "Verify exact merged PR and usable version before upgrading."
+        )
+        plan = self.router.build_plan(
+            "新的任务：oneauth的PR合并了，尝试更新bing的",
+            [],
+            targets_json=[
+                {
+                    "topic_id": "sapphire-china-bugs",
+                    "target_repo": "bing-growth-sapphire-app",
+                    "sub_prompt": "确认已合并的 OneAuth PR 并尝试 update OneAuth SDK",
+                    "rag_context_hint": detailed_hint,
+                    "wave_order": 1,
+                }
+            ],
+            transport="stdout",
+        )
+        target = plan["targets"][0]
+        self.assertEqual(target["rag_hits"], [])
+        self.assertEqual(target["rag_context_hint"], detailed_hint)
+
     def test_plan_degrades_gracefully_when_handoff_root_empty_or_missing(self) -> None:
         missing_root = self.test_root / "nonexistent-handoff"
         plan = self.router.build_plan(

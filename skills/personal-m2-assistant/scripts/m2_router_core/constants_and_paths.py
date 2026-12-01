@@ -267,10 +267,16 @@ def is_exploratory_discussion_message(message: Any) -> bool:
     return bool(_EXPLORATORY_DISCUSSION_RE.search(extract_dispatched_instruction(message)))
 
 def _apply_phase0_discussion_lock(target: dict[str, Any], message: str) -> None:
-    """Keep exploratory requests raw and prevent M3 from choosing a delivery posture."""
+    """Keep exploratory requests in Phase-0 posture while preserving explicit target sub_prompt."""
     target["phase0_discussion_only"] = True
     target["m2_action"] = "PHASE0_DISCUSSION_ONLY"
-    target["sub_prompt"] = strip_herdr_origin_comments(message)
+    raw_msg = strip_herdr_origin_comments(message)
+    current = strip_herdr_origin_comments(merge_target_prompt(target, message))
+    stripped_msg = re.sub(r"^(?:先|首先|first|initially)\s*", "", raw_msg, flags=re.I)
+    if not current or current == stripped_msg:
+        target["sub_prompt"] = raw_msg
+    else:
+        target["sub_prompt"] = current
     target.pop("hot_append", None)
     target.pop("hot_append_assumption", None)
 
