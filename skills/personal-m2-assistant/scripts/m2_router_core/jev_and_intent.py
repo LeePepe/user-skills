@@ -73,8 +73,21 @@ def _score(message: str, session: dict[str, Any]) -> float:
     words = re.findall(r"[a-z0-9_-]{2,}|[\u4e00-\u9fff]{2,}", message.lower())
     return sum(1.0 for word in set(words) if word in haystack)
 
+_EXPLICIT_NEW_M2_RE = re.compile(
+    r"(?:(?:新建|新开|另开|单开|创建|派发新的)\s*(?:一个\s*)?(?:m2|agent|session|会话)|(?:新的任务|新的讨论)\s*[:：]|单开一个|create\s+(?:a\s+)?new\s+(?:m2|agent|session))",
+    re.I,
+)
+
+def _is_explicit_new_m2_request(message: str, target: dict[str, Any] | None = None) -> bool:
+    if isinstance(target, dict):
+        if _text(target.get("m2_status")).upper() == "NEW_M2" or bool(target.get("force_new_m2")):
+            return True
+        if _EXPLICIT_NEW_M2_RE.search(_text(target.get("sub_prompt"))):
+            return True
+    return bool(_EXPLICIT_NEW_M2_RE.search(_text(message)))
+
 def _route_from_message(message: str, sessions: list[dict[str, Any]]) -> str:
-    if re.search(r"(?:新建|新开|另开|创建)\s*(?:一个\s*)?(?:m2|session|会话)|create\s+(?:a\s+)?new\s+m2", message, re.I):
+    if _is_explicit_new_m2_request(message):
         return "CREATE_NEW_M2"
     if re.search(r"跨\s*(?:m2|session|会话)|多个\s*(?:m2|session|会话)|同时|分别|同步到|转发给|加到|先让|再让|first|then|after that", message, re.I):
         return "ROUTE_CROSS_SESSION"
@@ -248,8 +261,9 @@ def _extract_jev_plan(
         resolve_target_space(target, topic, workspaces, domain_map)
         if isinstance(target.get("proposed_domain"), dict):
             target["proposed_domain"]["space"] = _text(target["proposed_domain"].get("space")) or target["target_repo"]
-        match = _target_session(target, topic, sessions, domain_map)
         session_id = _text(target.get("session_id") or target.get("sessionId"))
+        force_new = _is_explicit_new_m2_request(message, target) and not session_id
+        match = None if force_new else _target_session(target, topic, sessions, domain_map)
         if match:
             explicit_target_transport = _text(target.get("transport"))
             target.update({
@@ -363,7 +377,8 @@ def _request_magpie(message: str, sessions: list[dict[str, Any]], *, base_url: s
         request_input["recent_session_context"] = recent_contexts
     system = (
         "You are the unified M2 ingress semantic decomposer. Return only strict JSON, with no markdown or prose. "
-        "Rewrite each target's sub_prompt as a complete executable instruction for that M2. "
+        "Rewrite each target's sub_prompt in Chinese as a clear, self-contained instruction for that specific M2 (including when the user asks for Phase-0 discussion or multi-agent exploration: give each target its own scoped discussion sub_prompt rather than repeating the whole multi-target message). "
+        "Populate rag_context_hint with concise verified factual pointers only (2-4 lines: relevant issue/PR/build IDs, verified file paths, or cross-window upstream conclusions); never stuff long roleplay essays, unverified guessed paths, or repetitive negative prohibitions into rag_context_hint. "
         "When binding an existing session (EXISTING_M2) that includes recent_session_context "
         "(recent user.message and assistant.message turns 2, 3 from direct sub-pane chat), "
         "you MUST generate an incremental sub_prompt (step 4) that continues directly on top of the latest turns in recent_session_context, "
@@ -371,6 +386,7 @@ def _request_magpie(message: str, sessions: list[dict[str, Any]], *, base_url: s
         "M3 only routes and forwards the user's follow-up instruction by business topic faithfully to the target M2: "
         "NEVER pre-package or rewrite a follow-up instruction as a Hot-Append merged into the current Goal or split Goals at the M3 layer; "
         "leave Goal boundary judgment (same-page tweak Hot-Append vs. splitting a distinct new Feature into a separate second Goal handoff/<goal-2>/spec.md + separate TL/Task/PR) strictly to the receiving M2-Dispatcher. "
+        "When the user explicitly requests a new task/discussion/M2 (e.g. '新的任务：', '新的讨论：', '单开一个'), use an empty session_id so a fresh M2 is created. "
         "Bind session_id only when it matches an active session; otherwise use an empty string. "
         "Use route ROUTE_SINGLE, ROUTE_CROSS_SESSION, or CREATE_NEW_M2. "
         "Return {route, reason, targets:[{target_repo, session_id, sub_prompt, wave_order, rag_context_hint}]}."

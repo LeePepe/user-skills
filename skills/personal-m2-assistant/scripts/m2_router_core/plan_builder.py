@@ -113,6 +113,40 @@ def query_handoff_rag(
     return payload
 
 
+def _hit_matches_target_scope(
+    hit: dict[str, Any],
+    *,
+    topic_part: str,
+    repo_part: str,
+    prompt_part: str,
+) -> bool:
+    haystack = " ".join([
+        _text(hit.get("doc_id")),
+        _text(hit.get("goal_id")),
+        _text(hit.get("title")),
+        _text(hit.get("snippet")),
+        _text(hit.get("path")),
+        " ".join(str(t) for t in (hit.get("tags") or [])),
+        " ".join(str(p) for p in (hit.get("owned_paths") or [])),
+    ]).casefold()
+    anchors: list[str] = []
+    if repo_part:
+        anchors.append(repo_part.casefold())
+        anchors.extend(tok for tok in re.split(r"[^a-z0-9]+", repo_part.casefold()) if len(tok) >= 4 and tok not in {"apps", "repo", "main"})
+    if topic_part and topic_part != NEW_UNMAPPED_DOMAIN and not topic_part.startswith("new-topic-"):
+        anchors.append(topic_part.casefold())
+        anchors.extend(tok for tok in re.split(r"[^a-z0-9]+", topic_part.casefold()) if len(tok) >= 4 and tok not in {"skills", "work", "personal"})
+    specific_tokens = [
+        tok.casefold()
+        for tok in re.findall(r"[A-Za-z0-9_./-]{4,}", prompt_part)
+        if tok.casefold() not in {"http", "https", "true", "false", "none", "null", "main", "update", "with", "from"}
+    ]
+    anchors.extend(specific_tokens)
+    if not anchors:
+        return True
+    return any(anchor in haystack for anchor in anchors)
+
+
 def enrich_targets_with_handoff_rag(
     targets: list[dict[str, Any]],
     *,
@@ -153,14 +187,21 @@ def enrich_targets_with_handoff_rag(
             use_jev=bool(use_jev),
             jev_fn=jev_fn,
         )
-        hits = [_compact_rag_hit(h) for h in (res.get("hits") or []) if isinstance(h, dict)]
+        raw_hits = [_compact_rag_hit(h) for h in (res.get("hits") or []) if isinstance(h, dict)]
+        hits = [
+            h for h in raw_hits
+            if _hit_matches_target_scope(h, topic_part=topic_part, repo_part=repo_part, prompt_part=prompt_part)
+        ]
         target["rag_hits"] = hits
+        existing = _text(target.get("rag_context_hint"))
+        if existing:
+            target["rag_context_hint"] = _cap_utf8_bytes(redact_text(existing), MAX_COMBINED_RAG_HINT_BYTES)
         rag_hint = format_rag_context_hint(hits)
         if rag_hint:
             existing = _text(target.get("rag_context_hint"))
             if not existing:
                 target["rag_context_hint"] = rag_hint
-            elif rag_hint not in existing:
+            elif len(existing.encode("utf-8")) <= 160 and rag_hint not in existing:
                 target["rag_context_hint"] = _cap_utf8_bytes(
                     redact_text(f"{existing} | {rag_hint}"),
                     MAX_COMBINED_RAG_HINT_BYTES,

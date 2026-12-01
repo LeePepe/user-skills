@@ -10,6 +10,10 @@ description: 个人跨 M2 唯一入口：将自然语言拆解到业务话题 M2
 
 - `/personal-m2-assistant <跨 M2 指令>` 与 `/m2 <跨 M2 指令>`（由 [`skill-slash-expander.ts`](../m2-dispatcher/scripts/skill-slash-expander.ts) 展开）。
 - **M3 只管按业务话题直接转发，绝不预设 `Hot-Append` 或越权替 M2 拆 Goal**。是否同页面微调走 `Hot-Append`，还是独立新 Feature（新建 `handoff/<goal-2>/spec.md` + 独立 TL/Task/PR），完全由 `M2-Dispatcher` 判定。
+- **M3 负责补全 Context 与改写 `sub_prompt`**：
+  - `sub_prompt`（`[Dispatched instruction]`）：将 Owner 简短/多目标口语拆解并改写为针对该 M2 的清晰、自包含中文指令（无论执行还是 Phase 0 讨论，均保留目标专属 `sub_prompt`，不将未拆分的总 `message` 混发给多个 Agent）。
+  - `rag_context_hint`（`[RAG/context hint]`）：只补充已核实的短事实指针（2~5 行：关联单据/PR/Build 号、真实存在的路径、跨窗前置结论），禁写未经核实的猜测路径或长篇英文禁令说教。
+- 当消息含“新的任务：”“新的讨论：”“单开一个 M2/Agent”等显式新开意图且未指定复用 `session_id` 时，强制走 `NEW_M2`，不误绑同业务域的旧长会话。
 - 业务话题与仓库映射唯一事实源是 [`m2-domain-map.json`](references/m2-domain-map.json)；`space`/`space_aliases` 是 Herdr Space 路由事实源。
 - `--plan` 默认从 Linear `TIA-463` 快照读取 `spaces`/`agents`（`discovery.source="issue_cache"`），只有 `--live-herdr` 才实时扫描 Herdr；`agent_status=done` 可复用，`exited/stopped` 等终止状态不可复用。
 
@@ -18,7 +22,7 @@ description: 个人跨 M2 唯一入口：将自然语言拆解到业务话题 M2
 1. `--plan` 只读发现、Jev/Falcon、Magpie 与缓存，不创建会话、关闭窗格或投递消息；默认展开所有 `~` 路径。
 2. 计划输出 `plan.json`、`preview_markdown` 与终端 `preview_text`，同步 Linear Team TIA；使用 `ask_user` 请求 Owner 确认或修改。
 3. 仅 Owner 明确批准后运行 `--apply --plan-file <plan.json> --approve`；缺少 `--approve` 必须 fail-closed。
-4. 当消息包含“先讨论”“讨论一下”“先聊聊”“看看有哪些”“先调研”“不改代码”等探索意图时，`--plan` 设置 `phase0_discussion_only=true`，`sub_prompt` 原样转发，不预锁架构、指标层级或 `Hot-Append`。函数 `is_exploratory_discussion_message` 是确定性入口；“请直接修改代码”不匹配。
+4. 当消息包含“先讨论”“讨论一下”“先聊聊”“看看有哪些”“先调研”“不改代码”等探索意图时，`--plan` 设置 `phase0_discussion_only=true`，保留 M3 针对各目标拆解改写后的 `sub_prompt`（无专属 `sub_prompt` 时回退原消息），不预锁架构、指标层级或 `Hot-Append`。函数 `is_exploratory_discussion_message` 是确定性入口；“请直接修改代码”不匹配。
 5. 派发后可生成 `post_apply_sync_task`，用 `--sync-herdr-to-issue` 更新 `TIA-463`；每个目标独立 `watchdog_tasks` / `watchdog_copilot_cli` / `--watch-target`，结果写入 `target_issue_writes`，累计码可达 `A2BCD`。安全 Allow 仅在合法 `apply_receipt`、目标匹配且命中只读安全基线时自动处理：`Allow path access`、`Curate Memory`、`Confirm folder trust`；业务决策永远交还 Owner。
 
 ## Grok Bot quota protection
