@@ -40,7 +40,7 @@ def _link(label: Any, url: Any) -> str:
     destination = _safe_url(url)
     return f"[{_plain(label)}]({destination})" if destination else ""
 def _repo(value: Any) -> str:
-    text = str(value or "").rstrip("/")
+    text = re.split(r"\s+", str(value or "").strip(), maxsplit=1)[0].rstrip("/")
     return text.rsplit("/", 1)[-1] if text else ""
 def _issue_url(item: dict[str, Any], identifier: str) -> str:
     url = _safe_url(item.get("url"))
@@ -205,6 +205,10 @@ def _humanize_summary(text: str, goal_objective: str = "", limit: int = 80) -> s
             (r"^add clickable links and prevent 404 learning pages$", "新增可点击链接并修复学习页面 404"),
             (r"^add non-intrusive macos/ios qa explorer skill(?: and| &) my-designer bridge$", "新增非侵入式 macOS/iOS QA 探索技能与 my-designer 桥接"),
             (r"^add qa runtime introspection hook & menubar ax ids$", "新增 QA runtime introspection hook 与 MenuBar AX ID"),
+            (r"^close (\d+) live qa bugs across (.+)$", r"修复 \1 项线上 QA 缺陷（\2）"),
+            (r"^stage 3 6d retro\s*[—–-]\s*(.+)$", r"完成三阶段 6D 自演进复盘与去重加固"),
+            (r"^publish (\d{4}-\d{2}-\d{2}) learning articles?\s*(?:\([^)]*\))?\s*knowledge-vault$", r"发布 \1 学习文章并沉淀卡片"),
+            (r"^completed 6d m1 skill-retro.*$", "完成 6D 技能自演进深度复盘"),
             (r"^eliminate goal workbench scroll hitches\s*(?:&|and)\s*tighten focus bucket$", "消除 Goal workbench 滚动卡顿并收紧焦点分桶"),
             (r"^enforce <=16kb cli/brief output caps & cli compatibility locks$", "收敛 CLI 与简报输出上限（<=16KB）并加固 CLI 兼容锁"),
             (r"^integrate cindy's buddies daily secretary summary at 06:00 cst$", "集成 06:00 CST Cindy's Buddies 每日秘书汇总"),
@@ -243,12 +247,12 @@ def _humanize_summary(text: str, goal_objective: str = "", limit: int = 80) -> s
             (r"^satisfy qa introspe.*", "对齐 QA 自省门禁与契约校验"),
             (r"^preserve full clause subject.*", "保留完整子句主语以修复边界误判"),
         )
-        mapped = next((replacement for pattern, replacement in phrase_rules if re.match(pattern, lowered)), "")
+        mapped = next((re.sub(pattern, replacement, cleaned, flags=re.I) for pattern, replacement in phrase_rules if re.match(pattern, lowered)), "")
         if mapped:
             return _truncate_boundary(mapped, limit)
     had_machine_prefix = cleaned != raw
     if had_machine_prefix and re.search(r"[A-Za-z]{3,}", cleaned) and not re.search(r"[一-龥]", cleaned):
-        replacements = ((r"(?<![/.-])\badd\b(?![/.-])", "新增"), (r"(?<![/.-])\bfix(?:es|ed)?\b(?![/.-])", "修复"), (r"(?<![/.-])\bremove\b(?![/.-])", "移除"), (r"(?<![/.-])\beliminate\b(?![/.-])", "消除"), (r"(?<![/.-])\bintegrat(?:e|es|ed)\b(?![/.-])", "集成"), (r"(?<![/.-])\benforce\b(?![/.-])", "强化"), (r"(?<![/.-])\bpreserve\b(?![/.-])", "保留"), (r"(?<![/.-])\bimprove\b(?![/.-])", "改进"), (r"(?<![/.-])\bprevent\b(?![/.-])", "防止"), (r"(?<![/.-])\bensure\b(?![/.-])", "确保"), (r"(?<![/.-])\bpublish(?:ed)?\b(?![/.-])", "发布"), (r"(?<![/.-])\bupdate\b(?![/.-])", "更新"), (r"(?<![/.-])\bcreate(?:d)?\b(?![/.-])", "创建"))
+        replacements = ((r"(?<![/.-])\badd\b(?![/.-])", "新增"), (r"(?<![/.-])\bfix(?:es|ed)?\b(?![/.-])", "修复"), (r"(?<![/.-])\bclose(?:s|d)?\b(?![/.-])", "修复"), (r"(?<![/.-])\bremove\b(?![/.-])", "移除"), (r"(?<![/.-])\beliminate\b(?![/.-])", "消除"), (r"(?<![/.-])\bintegrat(?:e|es|ed)\b(?![/.-])", "集成"), (r"(?<![/.-])\benforce\b(?![/.-])", "强化"), (r"(?<![/.-])\bpreserve\b(?![/.-])", "保留"), (r"(?<![/.-])\bimprove\b(?![/.-])", "改进"), (r"(?<![/.-])\bprevent\b(?![/.-])", "防止"), (r"(?<![/.-])\bensure\b(?![/.-])", "确保"), (r"(?<![/.-])\bpublish(?:ed)?\b(?![/.-])", "发布"), (r"(?<![/.-])\bupdate\b(?![/.-])", "更新"), (r"(?<![/.-])\bcreate(?:d)?\b(?![/.-])", "创建"))
         for pattern, replacement in replacements: cleaned = re.sub(pattern, replacement, cleaned, flags=re.I)
         cleaned = re.sub(r"\b(?:the|a|an|to|for|with|and|from|on|in|of)\b", "", cleaned, flags=re.I)
         cleaned = re.sub(r"\s+", " ", cleaned).strip()
@@ -270,6 +274,22 @@ def _load_map() -> list[dict[str, Any]]:
         if isinstance(topic, dict) and str(topic.get("group") or "") != "work-business"
     ]
 _DOMAIN_MAP = _load_map()
+SKILL_ENGINEERING_RE = re.compile(
+    r"(?i)(?<![A-Za-z0-9])(?:"
+    r"us-[a-z0-9-]+|wf\d*[a-z0-9_-]*|user-skills|skills-[a-z0-9-]+|"
+    r"apple-qa-explorer|my-designer|design-studio|skill-retro|agent-retro|retro-loop|"
+    r"team-lead|m2-dispatcher|personal-m2-assistant|linear-board|workflow-hub|"
+    r"howto|repo-kit|skill-contract|code-review|codebase-design|issue-brief|xcode-cli"
+    r")(?![A-Za-z0-9])"
+)
+SHARED_FOUNDATION_REPOS = {"shared-design-system", "shared-ci", "shared-telemetry", "raven", "agent-herdr"}
+LEARN_BLOG_RE = re.compile(
+    r"(?i)(?:(?<![A-Za-z0-9])learn-[a-z0-9-]+|\[daily learn\b|(?<![A-Za-z0-9])daily learn\b|"
+    r"knowledge-vault|leepepe\.github\.io/learn|写博客|发博客|技术博客|学习卡片)"
+)
+REFLESS_BASELINE_NOISE_RE = re.compile(
+    r"(?:^完成交付$|本轮开始时的工作区基线|工作区基线|历史日期由健康巡检回读|^基线快照$|^初始基线$)"
+)
 def _is_superseded_or_noise(text: str) -> bool:
     return bool(SUPERSEDED_RE.search(str(text or "")))
 def _space(item: dict[str, Any]) -> str:
@@ -282,16 +302,37 @@ def _space(item: dict[str, Any]) -> str:
         if match:
             repo = _repo(match.group(1)).casefold()
     slug = str(item.get("goal") or item.get("goal_id") or "").casefold()
-    workflow = slug.startswith(("us-", "wf")) or repo == "user-skills"
-    for prefix, canonical in (("vs-", "VitalStride"), ("cycling-", "CyclingApp"), ("vp-", "VoxPocket"), ("aidash-", "AIDash"), ("sds-", "shared-design-system"), ("strata-", "shared-design-system")):
-        if slug.startswith(prefix) and not repo:
-            return canonical
+    title_goal = re.search(r"\[goal\]\s*([a-z0-9][a-z0-9_-]*)", str(item.get("title") or "").casefold())
+    effective_slug = slug or (title_goal.group(1) if title_goal else "")
+    for prefix, canonical_repo, canonical in (
+        ("cycling-", "cyclingapp", "CyclingApp"),
+        ("vs-", "vitalstride", "VitalStride"),
+        ("vp-", "voxpocket", "VoxPocket"),
+        ("aidash-", "aidash", "AIDash"),
+        ("sds-", "shared-design-system", "shared-design-system"),
+        ("strata-", "shared-design-system", "shared-design-system"),
+    ):
+        if effective_slug.startswith(prefix) or repo == canonical_repo or re.search(r"(?<![a-z0-9])" + re.escape(canonical_repo) + r"(?![a-z0-9])", values):
+            if repo in {"", "personal", canonical_repo}:
+                return canonical
+    if repo in SHARED_FOUNDATION_REPOS and not effective_slug.startswith(("us-", "wf", "skill-retro-", "agent-retro-")):
+        return "shared-design-system" if repo == "shared-design-system" else repo
+    workflow = (
+        effective_slug.startswith(("us-", "wf", "skill-retro-", "agent-retro-"))
+        or repo == "user-skills"
+        or str(item.get("project") or "").casefold() == "user-skills"
+        or (not repo and bool(SKILL_ENGINEERING_RE.search(values)))
+        or (repo in {"", "personal"} and bool(SKILL_ENGINEERING_RE.search(values)))
+    )
+    is_genuine_learn = bool(LEARN_BLOG_RE.search(values)) and not workflow
     best: tuple[int, str] = (0, "")
     for topic in _DOMAIN_MAP:
         if workflow and topic.get("group") != "user-skills":
             continue
         space = str(topic.get("space") or "").strip()
         if not space:
+            continue
+        if space == "学习与写博客" and not is_genuine_learn:
             continue
         score = 0
         target_repo = str(topic.get("target_repo") or "").casefold()
@@ -305,8 +346,10 @@ def _space(item: dict[str, Any]) -> str:
             best = (score, space)
     if best[1]:
         return best[1]
-    if workflow or "user-skills" in values:
+    if workflow:
         return "skills-workflow"
+    if is_genuine_learn:
+        return "学习与写博客"
     return _summary(_repo(item.get("repo")) or item.get("project") or item.get("goal") or "Personal", 32)
 def _consolidate_buddy_space(space: str) -> str:
     norm = str(space or "").strip()
@@ -442,7 +485,7 @@ def _buddy_rows(target: date, linear: list[dict[str, Any]], commits: list[dict[s
                 item_tier = 12
             else:
                 item_tier = tier
-            candidates.append((item_tier, {**item, "_buddy_text": text, "_is_active_source": is_active_source}))
+            candidates.append((item_tier, {**item, "_buddy_text": text, "_is_pr_source": is_pr_source, "_is_active_source": is_active_source}))
     add((item for item in linear if _is_linear_done(item, yesterday)), 30)
     add((item for item in prs if not item.get("merged_at") or _on_date(item.get("merged_at"), yesterday)), 45, is_pr_source=True)
     for item in events:
@@ -478,7 +521,7 @@ def _buddy_rows(target: date, linear: list[dict[str, Any]], commits: list[dict[s
             ref_tier = tier - 10 if re.match(r"^\[[0-9a-f]{7,40}\]\(", ref) else tier
             row["refs"].append((ref_tier, ref))
         objective = _objective_for(item, goal_objectives, linear_titles)
-        summary = _humanize_summary(text, objective)
+        summary = _humanize_summary(text, objective, limit=60)
         summary_tier = 12 if _low_signal_summary(summary) else tier
         row["summaries"].append((summary_tier, summary))
         if slug and text == slug:
@@ -492,23 +535,29 @@ def _buddy_rows(target: date, linear: list[dict[str, Any]], commits: list[dict[s
         if substantive:
             summaries = [value for value in summaries if value[0] >= 15]
             refs = [value for value in refs if value[0] >= 15]
-        informative = [value for value in summaries if value[1] not in row["slugs"] and value[1] != "完成交付"]
+        informative = [
+            value for value in summaries
+            if value[1] not in row["slugs"] and not REFLESS_BASELINE_NOISE_RE.search(value[1])
+        ]
         summary_values = informative or [value for value in summaries if value[1] not in row["slugs"]] or summaries
+        summary_values.sort(key=lambda value: (-value[0], value[1].casefold()))
         selected: list[str] = []
         for _, value in summary_values:
             value = value.strip(" .。;；,，-")
             if not value or value in selected or value.casefold() in {item.casefold() for item in selected}:
                 continue
+            if any(value.casefold() in existing.casefold() or existing.casefold() in value.casefold() for existing in selected):
+                continue
             candidate = "；".join([*selected, value])
-            if len(candidate) > 80:
+            if len(candidate) > 55 and selected:
                 break
-            selected.append(value)
+            selected.append(_truncate_boundary(value, 55))
             if len(selected) >= 2:
                 break
         final_refs = list(dict.fromkeys(value for _, value in refs))[:4]
-        final_summary = _truncate_boundary("；".join(selected) or "完成交付", 80)
-        # Drop empty-shell Buddy rows that carry neither refs nor concrete summary
-        if not final_refs and final_summary == "完成交付":
+        final_summary = _truncate_boundary("；".join(selected) or "完成交付", 55)
+        # Drop empty-shell or ref-less baseline noise rows that carry no concrete delivery ticket/PR
+        if not final_refs and REFLESS_BASELINE_NOISE_RE.search(final_summary):
             continue
         result.append({"space": space, "refs": final_refs, "summary": final_summary})
     return result
@@ -683,17 +732,7 @@ def collect_and_render_buddies_secretary(target: date, linear: Iterable[dict[str
     jobs = _jobs(target, linear_rows, patrol_digest, digest_buffer_path, aidash_jobs_root, bool(use_host_sources))
     if learning and not any(row["job"] == "daily-learning" for row in jobs):
         jobs.append({"job": "daily-learning", "status": "✅ 成功", "summary": f"历史学习输出回读：{len(learning)} 项"})
-    has_any_routine_completion = bool(_dated_rows(yesterday, linear_rows, commit_rows, event_rows, pr_rows))
-    lines = [f"## 🗂️ 每日秘书汇总（Cindy's Buddies Daily · {target:%m-%d}）", "", f"**🌟 昨日/今晨亮点（按需精选 · {yesterday:%m-%d}）**", ""]
-    if highlights:
-        for item in highlights:
-            refs = " / ".join(item["refs"]) or "—"
-            lines.append(f"- **[{_plain(item['space'])}]** {_plain(item['summary'])}（{refs}）")
-    elif has_any_routine_completion:
-        lines.append("- _今日以常规迭代与巡检为主，无重大里程碑亮点_")
-    else:
-        lines.append("- _无_")
-    lines += ["", f"**🤖 各 Buddy 工作日报（{yesterday:%m-%d}）**", ""]
+    lines = [f"## 🗂️ 每日秘书汇总（Cindy's Buddies Daily · {target:%m-%d}）", "", f"**🤖 各 Buddy 工作日报（{yesterday:%m-%d}）**", ""]
     if buddies:
         lines += ["| Buddy / Space | 关联单据 / PR | 工作进展与产出 |", "|---|---|---|"]
         lines += [f"| `{_plain(row['space'])}` | {' / '.join(row['refs']) or '—'} | {_plain(row['summary'])} |" for row in buddies]
@@ -701,8 +740,18 @@ def collect_and_render_buddies_secretary(target: date, linear: Iterable[dict[str
         lines.append("_无_")
     lines += ["", f"**⏱️ 本机定时任务体检（{target:%m-%d} 00:00–06:00 CST）**", ""]
     if jobs:
-        lines += ["| 定时任务 | 状态 | 耗时 / 摘要 |", "|---|---|---|"]
-        lines += [f"| `{_plain(row['job'])}` | {row['status']} | {_plain(row['summary'])} |" for row in jobs]
+        healthy_count = sum(1 for row in jobs if row["status"] == "✅ 成功")
+        abnormal_jobs = [row for row in jobs if row["status"] != "✅ 成功"]
+        if not abnormal_jobs:
+            lines.append(f"- ✅ **全部正常（{healthy_count}/{len(jobs)} 项通过）**")
+        else:
+            lines += [
+                f"- ✅ **{healthy_count}/{len(jobs)} 项正常**（仅列异常/降级项）：",
+                "",
+                "| 定时任务 | 状态 | 耗时 / 摘要 |",
+                "|---|---|---|",
+            ]
+            lines += [f"| `{_plain(row['job'])}` | {row['status']} | {_plain(row['summary'])} |" for row in abnormal_jobs]
     else:
         lines.append("_无_")
     lines += ["", f"**📚 今日学习链接（{target:%m-%d}）**", ""]

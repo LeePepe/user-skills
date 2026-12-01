@@ -148,7 +148,7 @@ def collect_git(dev_root: Path, target: date, *, runner: Callable[..., Any] = su
             if len(parts) == 4 and _date_in(parts[3], target): rows.append({"repo": name, "sha": parts[1], "subject": parts[2], "timestamp": parts[3]})
     return rows, warnings
 def _repo_name(repo: str) -> str:
-    return repo.rstrip("/").rsplit("/", 1)[-1]
+    return re.split(r"\s+", str(repo or "").strip(), maxsplit=1)[0].rstrip("/").rsplit("/", 1)[-1]
 def collect_prs(repos: tuple[str, ...], target: date, *, runner: Callable[..., Any] = subprocess.check_output) -> tuple[list[dict[str, Any]], list[str]]:
     rows, warnings = [], []
     for repo in repos:
@@ -387,13 +387,15 @@ def _has_reference_link(text: str, reference: str) -> bool:
 def _layer(project: str, item: dict[str, Any]) -> int:
     def match(text: str, tokens: tuple[str, ...]) -> bool:
         return any(re.search(r"(?<![a-z0-9])" + re.escape(token) + r"(?![a-z0-9])", text.casefold()) for token in tokens)
-    # A concrete product/foundation/knowledge destination outranks incidental title mentions.
+    # A concrete product/foundation/engineering/knowledge destination outranks incidental title mentions.
     destination = " ".join((project, str(item.get("repo") or ""), str(item.get("project") or "")))
+    slug = str(item.get("goal") or project or "").casefold()
+    if re.search(r"(?<![a-z0-9])user-skills(?![a-z0-9])", destination.casefold()) or slug.startswith(("us-", "wf", "skill-retro-", "agent-retro-")):
+        return 2
     for index in (0, 1, 3):
         if match(destination, LAYERS[index][2]): return index
-    slug = str(item.get("goal") or project or "").casefold()
     if slug.startswith(("vs-", "cycling-", "vp-")): return 0
-    if slug.startswith("sds-"): return 1
+    if slug.startswith(("sds-", "strata-")): return 1
     context = " ".join(str(item.get(key) or "") for key in ("goal", "title", "subject", "note"))
     for index in (3, 0, 1, 2):
         if match(context, LAYERS[index][2]): return index
@@ -402,8 +404,8 @@ def _layer(project: str, item: dict[str, Any]) -> int:
 
 def _reference_context(item: dict[str, Any], project: str = "") -> str:
     text = " ".join(str(item.get(key) or "") for key in ("url", "ref", "pr", "note", "title", "subject"))
-    repo = str(item.get("repo") or "")
-    if repo and not repo.startswith("/") and repo.count("/") == 1: return repo
+    repo = re.split(r"\s+", str(item.get("repo") or "").strip(), maxsplit=1)[0]
+    if repo and not repo.startswith(("/", "file://")) and repo.count("/") == 1: return repo
     known = PERSONAL_REPOS + ("VitalStride", "CyclingApp", "WebIQSearch", "Nas", "NasControl", "shared-ci", "shared-telemetry", "raven", "agent-herdr")
     if repo and _repo_name(repo).casefold() in {token.casefold() for token in known}: return f"LeePepe/{_repo_name(repo)}"
     match = PR_URL_RE.search(text)
@@ -667,10 +669,12 @@ def _annotate_groomed_entry(entry: dict[str, Any], groomed: dict[str, Any], rank
     if not raw_summary.startswith("Top3 "): entry["summary"] = f"Top3 {raw_summary}".strip()
 
 def _canonical_rollup_project(project: str, item: dict[str, Any], repo: str) -> str:
-    if repo: return _repo_name(repo).casefold()
     slug = str(item.get("goal") or project or "").strip().casefold()
-    for prefix, mapped in (("vs-", "vitalstride"), ("cycling-", "cyclingapp"), ("vp-", "voxpocket"), ("sds-", "shared-design-system"), ("aidash-", "aidash"), ("us-", "user-skills"), ("skill-retro-", "user-skills"), ("agent-retro-", "user-skills"), ("wf", "user-skills")):
-        if slug.startswith(prefix): return mapped
+    for prefix, mapped in (("vs-", "vitalstride"), ("cycling-", "cyclingapp"), ("vp-", "voxpocket"), ("sds-", "shared-design-system"), ("strata-", "shared-design-system"), ("aidash-", "aidash"), ("us-", "user-skills"), ("skill-retro-", "user-skills"), ("agent-retro-", "user-skills"), ("wf", "user-skills"), ("learn-", "leepepe.github.io")):
+        if slug.startswith(prefix):
+            if not repo or repo.startswith("file://") or _repo_name(repo).casefold() in {mapped, "personal"}:
+                return mapped
+    if repo and not repo.startswith("file://"): return _repo_name(repo).casefold()
     return _repo_name(project).casefold() or "personal"
 
 def _rollup_identities(project: str, item: dict[str, Any], repo: str) -> tuple[set[str], set[str], set[str], str]:
@@ -806,13 +810,11 @@ def render_brief(target: date, linear: list[dict[str, Any]], commits: list[dict[
     rollup_records: list[dict[str, Any]] = []
 
     def _find_matching_record(layer_idx: int, c_proj: str, tias: set[str], pr_keys: set[str], shas: set[str], goal_key: str, *, match_goal: bool) -> dict[str, Any] | None:
-        def same_scope(r: dict[str, Any]) -> bool:
-            return r["layer"] == layer_idx and (r["c_proj"] == c_proj or "personal" in {r["c_proj"], c_proj})
-        for pred in (lambda r: same_scope(r) and bool(pr_keys and (r["prs"] & pr_keys)), lambda r: same_scope(r) and bool(tias and (r["tias"] & tias)),
-                     lambda r: same_scope(r) and bool(shas and (r["shas"] & shas)), lambda r: same_scope(r) and bool(match_goal and goal_key and r["goal"] == goal_key)):
-            found = next((rec for rec in rollup_records if pred(rec)), None)
-            if found is not None: return found
-        return None
+        same_scope = lambda r: r["layer"] == layer_idx and (r["c_proj"] == c_proj or "personal" in {r["c_proj"], c_proj})
+        preds = (lambda r: same_scope(r) and bool(pr_keys and (r["prs"] & pr_keys)), lambda r: same_scope(r) and bool(tias and (r["tias"] & tias)),
+                 lambda r: same_scope(r) and bool(shas and (r["shas"] & shas)), lambda r: same_scope(r) and bool(match_goal and goal_key and r["goal"] == goal_key),
+                 lambda r: r["layer"] == layer_idx and c_proj not in {"personal", "agent workflow", "handoff", "unknown"} and r["c_proj"] == c_proj)
+        return next((rec for pred in preds for rec in rollup_records if pred(rec)), None)
 
     def _upsert_rollup(source_kind: str, project: str, item: dict[str, Any], primary: str, raw_result: Any, extra_refs: list[str] | None = None) -> None:
         repo = _reference_context(item, project)
@@ -841,7 +843,9 @@ def render_brief(target: date, linear: list[dict[str, Any]], commits: list[dict[
             match_rec["tias"].update(tias); match_rec["prs"].update(pr_keys); match_rec["shas"].update(shas)
             match_rec["goal"] = match_rec["goal"] or goal_key
             if match_rec["c_proj"] == "personal" and c_proj != "personal": match_rec["c_proj"] = c_proj
-            if match_rec["result"] in {"完成交付", "完成", "PR"} and result_str not in {"完成交付", "完成", "PR"}: match_rec["result"] = result_str
+            canonical_names = {"voxpocket": "VoxPocket", "aidash": "AIDash", "financial": "Financial", "vitalstride": "VitalStride", "cyclingapp": "CyclingApp", "shared-design-system": "shared-design-system", "shared-ci": "shared-ci", "user-skills": "user-skills", "leepepe.github.io": "leepepe.github.io"}
+            if c_proj in canonical_names and match_rec["project"].casefold() not in canonical_names: match_rec["project"] = canonical_names[c_proj]
+            if (match_rec["result"] in {"完成交付", "完成", "PR"} and result_str not in {"完成交付", "完成", "PR"}) or (source_kind == "linear" and re.search(r"[一-龥]", result_str) and not re.search(r"[一-龥]", match_rec["result"])): match_rec["result"] = result_str
             return
         rollup_records.append({"layer": layer_idx, "c_proj": c_proj, "project": _linked_text(project, issue_urls, repo), "refs": refs or ([primary] if primary else ["—"]),
                                "result": result_str, "tias": set(tias), "prs": set(pr_keys), "shas": set(shas), "goal": goal_key, "source": source_kind})
@@ -889,18 +893,15 @@ def render_brief(target: date, linear: list[dict[str, Any]], commits: list[dict[
         result = event.get("note") or event.get("title") or event.get("EVT", "完成")
         _upsert_rollup("event", event.get("goal", "Handoff"), event, link, result)
     for commit in commits:
-        subject = str(commit.get("subject") or "")
-        if re.match(r"(?i)^Merge\s+(?:pull\s+request\s+#\d+|branch\s+)", subject):
-            # Merge commits whose PR is already present merge into the PR record; standalone merge commits still dedupe via PR#
-            pass
-        _upsert_rollup("commit", _repo_name(commit["repo"]), commit, _code(commit["sha"]), subject)
+        _upsert_rollup("commit", _repo_name(commit["repo"]), commit, _code(commit["sha"]), str(commit.get("subject") or ""))
     rollup: list[list[tuple[str, str, str]]] = [[] for _ in LAYERS]
     for rec in rollup_records:
-        # Cap visible refs per row while keeping all clickable TIA/# links first so validate_markdown stays happy
-        clickable_refs = [r for r in rec["refs"] if "](" in r]
-        other_refs = [r for r in rec["refs"] if "](" not in r]
-        ordered_refs = clickable_refs + other_refs[: max(1, 3 - len(clickable_refs))]
-        rollup[rec["layer"]].append((rec["project"], " · ".join(r for r in ordered_refs if r), rec["result"]))
+        # Cap visible refs per row (top 5 core TIA/# links) while dropping bare commit SHA pills when clickable refs exist.
+        clickable = [r for r in rec["refs"] if "](" in r]
+        other = [r for r in rec["refs"] if "](" not in r and not (clickable and re.fullmatch(r"`[0-9a-fA-F]{3,40}`", r))]
+        metrics = [r for r in other if r.startswith("`additions=")]
+        extra = ([f"`+{len(clickable) - 5}`"] if len(clickable) > 5 else []) + (metrics[:1] if metrics else ([] if clickable else other[: max(1, 3 - len(clickable[:5]))]))
+        rollup[rec["layer"]].append((rec["project"], " · ".join(r for r in clickable[:5] + extra if r), rec["result"]))
     count = sum(len(rows) for rows in rollup)
     lines += ["", "---", "", f"## 📊 昨日完成 ({yesterday:%m-%d} · {count} 项 · workflow-hub 四大方向)"]
     for index, ((name, translation, _), rows) in enumerate(zip(LAYERS, rollup), 1):
@@ -1303,7 +1304,7 @@ def validate_markdown(markdown: str) -> list[str]:
     elif completed_match and lines.index(secretary_match.group(0)) < lines.index(completed_match.group(0)): errors.append("secretary section must follow completed section")
     else:
         section_lines = lines[lines.index(secretary_match.group(0)) + 1:]
-        prefixes = ("**🌟 昨日/今晨亮点", "**🤖 各 Buddy 工作日报", "**⏱️ 本机定时任务体检", "**📚 今日学习链接")
+        prefixes = ("**🤖 各 Buddy 工作日报", "**⏱️ 本机定时任务体检", "**📚 今日学习链接")
         positions = [next((index for index, line in enumerate(section_lines) if line.startswith(prefix)), None) for prefix in prefixes]
         for prefix, position in zip(prefixes, positions):
             if position is None: errors.append(f"secretary subsection missing: {prefix.lstrip('*')}")
