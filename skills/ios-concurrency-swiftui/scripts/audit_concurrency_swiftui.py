@@ -50,10 +50,48 @@ CARDS: tuple[dict[str, Any], ...] = (
         "slug": "apple-design-and-game-feel",
         "concept_path": "knowledge-vault/concepts/apple-design-and-game-feel.md",
         "origin": "claude-code-apple-skills",
-        "focus": "Native timing, velocity-preserving springs, haptics alignment, Liquid Glass restraint, accessibilityReduceMotion",
-        "rules": ["CS-009", "CS-010"],
+        "focus": "Native timing, #if DEBUG In-App Fine-Tuning Drawer (Expose -> Tune -> Save -> Lock in), Direct Manipulation gestures, velocity-preserving springs, Liquid Glass restraint, accessibilityReduceMotion",
+        "rules": ["CS-009", "CS-010", "CS-011"],
     },
 )
+
+PATTERNS: dict[str, dict[str, Any]] = {
+    "in-app-tune": {
+        "pattern": "in-app-tune",
+        "card_slug": "apple-design-and-game-feel",
+        "rule_id": "CS-011",
+        "workflow": ["Expose", "Tune", "Save", "Lock in"],
+        "compile_guard": "#if DEBUG",
+        "store_contract": "@Observable @MainActor final class DebugTuningStore",
+        "tunable_tokens": [
+            "typographyScale",
+            "spacing",
+            "cornerRadius",
+            "springResponse",
+            "springDampingFraction",
+            "staggerMs (60-80ms)",
+            "microDurationMs (150-200ms)",
+            "revealDurationMs (500-700ms)",
+            "hapticIntensity",
+        ],
+        "release_lock_in": "enum DesignTokens static constants with zero Release debug chrome",
+    },
+    "direct-manipulation": {
+        "pattern": "direct-manipulation",
+        "card_slug": "apple-design-and-game-feel",
+        "principle": "Put interaction in the object; keep unselected state quiet without detached bottom control bars",
+        "gestures": [
+            "TapGesture selection toggles active handles",
+            "@GestureState + DragGesture(minimumDistance: 2) for 120Hz translation",
+            "Simultaneous/sequenced MagnifyGesture + RotateGesture or corner-handle vector drag",
+        ],
+        "settle_and_a11y": [
+            ".spring(response:dampingFraction:) velocity handoff",
+            "@Environment(\\.accessibilityReduceMotion) fallback",
+            "accessibilityAdjustableAction / accessibilityAction VoiceOver parity",
+        ],
+    },
+}
 
 
 def _strip_swift_comments(source: str) -> str:
@@ -350,6 +388,26 @@ def audit_swift_source(source: str, label: str = "<snippet>") -> list[dict[str, 
             "Restrict Liquid Glass / material chrome to a single floating navigation or toolbar layer above solid content.",
         )
 
+    debug_depth = 0
+    debug_tune_re = re.compile(r"\b(?:DebugTuningStore|DebugTuningDrawer|InAppTuningDrawer)\b")
+    for idx, line in enumerate(lines, start=1):
+        stripped = line.strip()
+        if re.match(r"^#if\s+.*\bDEBUG\b", stripped):
+            debug_depth += 1
+            continue
+        if stripped.startswith("#endif") and debug_depth > 0:
+            debug_depth -= 1
+            continue
+        if debug_depth == 0 and debug_tune_re.search(line):
+            add(
+                "CS-011",
+                "apple-design-and-game-feel",
+                "high",
+                idx,
+                "In-App Fine-Tuning store or drawer exposed outside #if DEBUG compilation guard",
+                "Wrap `DebugTuningStore`/`DebugTuningDrawer` (`Expose -> Tune -> Save -> Lock in`) in `#if DEBUG ... #endif` and lock settled tokens into `DesignTokens` for Release.",
+            )
+
     return findings
 
 
@@ -364,6 +422,7 @@ RULE_PROBES: dict[str, str] = {
     "CS-008": "struct V: View { var body: some View { let vm = FeedViewModel(); Text(\"\\(vm)\") } }",
     "CS-009": "struct V: View { var body: some View { Text(\"x\").animation(.spring(duration: 0.2), value: 1) } }",
     "CS-010": "struct V: View { var body: some View { VStack { Text(\"a\").glassEffect()\nText(\"b\").ultraThinMaterial\nText(\"c\").regularMaterial } } }",
+    "CS-011": "@Observable @MainActor final class DebugTuningStore { var springResponse = 0.32 }",
 }
 
 
@@ -424,6 +483,14 @@ def _build_parser() -> argparse.ArgumentParser:
     sub.add_parser("list-cards", help="List the 5 mapped TIA-3 cards and deterministic rule IDs.")
     sub.add_parser("check-card-coverage", help="Verify 100%% 5-card coverage across SKILL.md, references/, and script rules.")
 
+    pattern_p = sub.add_parser("inspect-pattern", help="Inspect canonical Saber SwiftUI interaction patterns.")
+    pattern_p.add_argument(
+        "--pattern",
+        choices=sorted(PATTERNS.keys()),
+        required=True,
+        help="Pattern slug to inspect (in-app-tune or direct-manipulation).",
+    )
+
     audit_p = sub.add_parser("audit-source", help="Run deterministic Swift/SwiftUI checks on files or an inline snippet.")
     audit_p.add_argument("sources", nargs="*", help="Swift files or directories to scan.")
     audit_p.add_argument("--path", action="append", nargs="*", default=[], help="Swift files or directories to scan.")
@@ -443,6 +510,11 @@ def main(argv: list[str] | None = None) -> int:
         report = check_card_coverage()
         print(json.dumps(report, indent=2))
         return 0 if report["ok"] else 2
+
+    if args.command == "inspect-pattern":
+        spec = PATTERNS[args.pattern]
+        print(json.dumps({"ok": True, "skill": "ios-concurrency-swiftui", **spec}, indent=2))
+        return 0
 
     targets: list[tuple[str, str]] = []
     if args.snippet is not None:

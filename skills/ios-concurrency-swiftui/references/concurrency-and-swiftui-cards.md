@@ -67,13 +67,24 @@ Distilled reference drawer for [`SKILL.md`](../SKILL.md). Every rule maps 1-to-1
 ---
 
 ## Card 5: `knowledge-vault/concepts/apple-design-and-game-feel.md`
-- **Source Lineage**: `claude-code-apple-skills/skills/design/game-feel`, `design/animation-patterns`, `design/liquid-glass`.
-- **Essence**: Native Apple feel comes from feedback timing and restraint—touch down, state transition, haptic pulse, and material hierarchy must express one coherent physical event.
+- **Source Lineage**: `claude-code-apple-skills/skills/design/game-feel`, `design/animation-patterns`, `design/liquid-glass` + Saber *Speak Design* & *Building and shipping beautiful iOS apps*.
+- **Essence**: Native Apple feel comes from feedback timing, tactile direct manipulation, and restraint—touch down, state transition, haptic pulse, and material hierarchy must express one coherent physical event, tuned live on 120Hz hardware and locked into zero-overhead Release constants.
 - **Pain-Point FAQs**:
-  - *When should feedback be 0ms instant?* High-frequency or chained actions where decorative motion blocks input or communicates no spatial continuity.
-  - *Why do springs snap on gesture interruption?* Starting a fresh static curve discards gesture velocity; hand off live value/velocity into interactive spring APIs.
-  - *When does Liquid Glass look muddy?* Nested glass-on-glass layers, poor background contrast, or applying `.glassEffect` on dense content surfaces instead of floating navigation/toolbar chrome.
+  - *When should feedback be 0ms instant vs animated?* High-frequency or chained actions use `0ms`; micro transitions target `150–200ms`, spatial reveals `500–700ms`, and list/grid cascade stagger `60–80ms` (`<=2` signature motions per screen).
+  - *Why do springs snap on gesture interruption?* Starting a fresh static curve discards gesture velocity; hand off live value/velocity into `.spring(response:dampingFraction:)` or `.interactiveSpring`.
+  - *When does Liquid Glass look muddy?* Nested glass-on-glass layers (`CS-010`), poor background contrast, or applying `.glassEffect` on dense content surfaces instead of a single floating navigation/toolbar chrome layer.
+- **`#if DEBUG` In-App Fine-Tuning Drawer (`Expose -> Tune -> Save -> Lock in`)**:
+  - Isolate live parameter tuning inside `@Observable @MainActor final class DebugTuningStore` and `DebugTuningDrawer` strictly behind `#if DEBUG` (unguarded `DebugTuningStore`/`DebugTuningDrawer` in production paths triggers `CS-011`).
+  - **1. Expose**: Bind view modifiers to tunable tokens for typography scale, spacing, corner radius, `.spring(response:dampingFraction:)`, stagger `60–80ms`, micro `150–200ms`, reveal `500–700ms`, and `.sensoryFeedback` / audio intensity.
+  - **2. Tune**: Adjust sliders/steppers live on a 120Hz ProMotion device while toggling `@Environment(\.accessibilityReduceMotion)` (`CS-009` instant/crossfade fallback).
+  - **3. Save**: Export settled values as a JSON/Clipboard token snapshot from the debug sheet.
+  - **4. Lock in**: Promote settled snapshot values into static `enum DesignTokens` constants so Release builds compile zero debug chrome or runtime slider overhead.
+- **Direct Manipulation Gesture Composition (`Tap Selection + Drag + Corner Scale/Rotate`)**:
+  - **Put interaction in the object**: Keep unselected canvas items visually quiet (zero persistent handles, bounding boxes, or detached bottom control bars).
+  - **Tap Selection**: `TapGesture` toggles selection state (`selectedID`) and reveals corner scale/rotate handles on the active object only.
+  - **120Hz Translation**: Combine `@GestureState` transient offset with `DragGesture(minimumDistance: 2)` so live dragging stays allocation-free at 120Hz without fighting parent `ScrollView` axes, committing final position on `.onEnded` with a velocity-preserving `.spring(response:dampingFraction:)`.
+  - **Corner Scale/Rotate & Accessibility Parity**: Compose `.simultaneously(with:)` / `.sequenced(before:)` `MagnifyGesture` + `RotateGesture` (or corner-handle drag vector math) clamped to safe bounds, and pair every direct-manipulation surface with `.accessibilityAdjustableAction`, `.accessibilityAction(named:)`, and `@Environment(\.accessibilityReduceMotion)` parity for VoiceOver and Switch Control.
 - **Immediate Checklist**:
-  1. Define feedback intent and completion beat before choosing duration, spring bounce, or sensory haptic feedback.
-  2. Write state-transition tests for gesture interruption, cancellation, and rapid re-triggering.
-  3. Gate non-essential motion with `@Environment(\.accessibilityReduceMotion)` and verify HIG contrast + VoiceOver readability.
+  1. Define feedback intent (`0ms` instant vs `150–200ms` micro vs `500–700ms` reveal, `60–80ms` stagger) before choosing spring bounce or `.sensoryFeedback`.
+  2. Put manipulation directly on the object (`Tap Selection + Drag + Corner Scale/Rotate`) with quiet unselected states and VoiceOver action parity.
+  3. Gate `DebugTuningStore` / `DebugTuningDrawer` behind `#if DEBUG` (`Expose -> Tune -> Save -> Lock in`) and verify `accessibilityReduceMotion` + single-layer Liquid Glass contrast.
