@@ -365,20 +365,24 @@ def _extract_m3_board_in_flight(linear: Iterable[dict[str, Any]] | None) -> tupl
         if dedup_key in seen: return
         seen.add(dedup_key)
         rows.append({"host": host_clean, "topic_id": topic_clean, "session_id": session_clean, "issue": ident, "stage_summary": stage})
+    has_structured_in_flight = False
     if state is not None:
         devices = state.get("devices")
         if isinstance(devices, dict):
+            has_structured_in_flight = True
             for host, shard in devices.items():
                 if not isinstance(shard, dict): continue
                 for entry in (shard.get("in_flight") if isinstance(shard.get("in_flight"), list) else []):
                     if isinstance(entry, dict):
                         append_row(str(host), str(entry.get("topic_id") or entry.get("slot_id") or ""), str(entry.get("session_id") or entry.get("target") or ""),
                                    str(entry.get("issue") or ""), str(entry.get("summary") or entry.get("m1_stage_summary") or entry.get("title") or ""), str(entry.get("scope") or ""))
-        for entry in (state.get("in_flight") if isinstance(state.get("in_flight"), list) else []):
-            if isinstance(entry, dict):
-                append_row(str(entry.get("host") or ""), str(entry.get("topic_id") or entry.get("slot_id") or ""), str(entry.get("session_id") or entry.get("target") or ""),
-                           str(entry.get("issue") or ""), str(entry.get("summary") or entry.get("m1_stage_summary") or entry.get("title") or ""), str(entry.get("scope") or ""))
-    if not rows:
+        if isinstance(state.get("in_flight"), list):
+            has_structured_in_flight = True
+            for entry in state["in_flight"]:
+                if isinstance(entry, dict):
+                    append_row(str(entry.get("host") or ""), str(entry.get("topic_id") or entry.get("slot_id") or ""), str(entry.get("session_id") or entry.get("target") or ""),
+                               str(entry.get("issue") or ""), str(entry.get("summary") or entry.get("m1_stage_summary") or entry.get("title") or ""), str(entry.get("scope") or ""))
+    if not has_structured_in_flight:
         in_sec = False
         for raw_line in desc.split("<details>", 1)[0].splitlines():
             stripped = raw_line.strip()
@@ -414,7 +418,7 @@ def _hub_structured_rows(hub: dict[str, Any]) -> list[dict[str, Any]]:
                 row_ident = ident if has_own_tia else hub_ident
                 row_url = (f"https://linear.app/tianpeili/issue/{ident}" if has_own_tia and ident != hub_ident else str(hub.get("url") or ""))
                 merged = {k: v for k, v in entry.items() if k not in {"description"}}
-                merged.update({"identifier": row_ident, "url": row_url, "project": entry.get("target_repo") or entry.get("topic_id") or "", "repo": entry.get("target_repo") or "", "note": summary, "title": summary, "_hub_kind": key})
+                merged.update({"identifier": row_ident, "url": row_url, "project": entry.get("target_repo") or entry.get("topic_id") or "", "repo": entry.get("target_repo") or "", "note": summary, "title": summary, "_hub_kind": key, "_skip_hub_objective": not has_own_tia or ident == hub_ident})
                 if host and not merged.get("host"): merged["host"] = host
                 rows.append(merged)
     return rows
@@ -459,7 +463,7 @@ def _buddy_rows(target: date, linear: list[dict[str, Any]], commits: list[dict[s
         text, slug = str(item.get("_buddy_text") or "完成交付"), str(item.get("goal") or item.get("goal_id") or "")
         for ref in _refs(item, issue_urls):
             row["refs"].append((tier - 10 if re.match(r"^\[[0-9a-f]{7,40}\]\(", ref) else tier, ref))
-        summary = _humanize_summary(text, _objective_for(item, goal_objectives, linear_titles), limit=60)
+        summary = _humanize_summary(text, "" if item.get("_skip_hub_objective") else _objective_for(item, goal_objectives, linear_titles), limit=60)
         row["summaries"].append((12 if _low_signal_summary(summary) else tier, summary))
         if slug and text == slug: row["slugs"].add(summary)
     result = []
@@ -596,6 +600,7 @@ def collect_and_render_buddies_secretary(target: date, linear: Iterable[dict[str
     goal_objectives = _goal_objectives(dev_root)
     linear_titles = {}
     for item in linear_rows:
+        if _is_m3_hub_issue(item) or re.match(r"^\s*\[(?:Epic|Root|M2-Sync)\]", str(item.get("title") or ""), re.I): continue
         identifier = str(item.get("identifier") or "")
         title = re.sub(r"^\s*\[(?:Goal|Epic)\]\s*[A-Za-z0-9_-]+\s*:\s*", "", str(item.get("title") or "")).strip()
         if re.search(r"[一-龥]", title) and re.fullmatch(r"TIA-\d+", identifier):

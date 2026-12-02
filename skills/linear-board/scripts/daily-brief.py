@@ -756,6 +756,7 @@ def render_brief(target: date, linear: list[dict[str, Any]], commits: list[dict[
             repo = _reference_context(bound or {"title": topic}, ((bound or {}).get("project") or {}).get("name") or topic)
             parts = ([_item(_issue_context(bound), "Linear TIA")] if bound else []) + [_item(f"{topic or ref} [{m3_item['host'] or 'M3'}] {m3_item['stage_summary']} {target_url}".strip(), "M3 TIA-463")]
             if key in entries:
+                if entries[key]["group"] != "needs": entries[key]["group"] = "active"
                 entries[key]["parts"].extend(parts)
                 if stage_label and stage_label not in entries[key]["stages"]: entries[key]["stages"].append(stage_label)
                 if topic: entries[key]["topics"].append(topic.casefold())

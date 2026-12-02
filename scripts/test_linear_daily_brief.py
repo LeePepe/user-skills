@@ -1842,12 +1842,12 @@ class BuddiesSecretaryTests(unittest.TestCase):
                     "updated_at": "2026-11-29T05:50:00+08:00",
                     "in_flight": [
                         {
-                            "slot_id": "skills-design",
-                            "topic_id": "skills-design",
-                            "session_id": "user-skills",
-                            "pane_id": "",
+                            "slot_id": "voxpocket",
+                            "topic_id": "voxpocket",
+                            "session_id": "m2-voxpocket-r1",
+                            "pane_id": "wVP:p1",
                             "issue": "",
-                            "summary": "收敛 my-designer 视觉门禁",
+                            "summary": "收敛语音转写热键延迟",
                             "scope": "non-work",
                         },
                         {
@@ -1873,7 +1873,7 @@ class BuddiesSecretaryTests(unittest.TestCase):
         hub_issue = issue("TIA-463", "[M2-Sync] 跨设备总账本", "In Progress", "started", description=hub_desc)
         bound_vs = issue("TIA-1168", "[Goal] vs-workout-bar: 运动底栏与心率实时联动", "In Progress", "started", project={"name": "VitalStride"})
         bound_saber = issue("TIA-1167", "[Goal] saber-design-skills-v1: Saber 设计体系沉淀", "In Review", "started", project={"name": "user-skills"})
-        bound_learn = issue("TIA-1164", "[Goal] learn-swift-6: Swift 6 并发隔离实践", "In Progress", "started", project={"name": "Personal"})
+        bound_learn = issue("TIA-1164", "[Goal] learn-swift-6: Swift 6 并发隔离实践", "Todo", "unstarted", priority=1, project={"name": "Personal"})
         stale_linear_1 = issue("TIA-1004", "[Goal] mydes-vis-261126", "In Progress", "started", project={"name": "user-skills"})
         stale_linear_2 = issue("TIA-974", "[Goal] pr-auto-review", "In Review", "started", project={"name": "user-skills"})
         needs_issue = issue("TIA-1150", "确认 VitalStride 配色方案", "In Review", "started", labels={"nodes": [{"name": "Needs Decision"}]})
@@ -1888,6 +1888,9 @@ class BuddiesSecretaryTests(unittest.TestCase):
         buddy_spaces = {row["space"]: row for row in sec_payload["buddies"]}
         self.assertIn("AIDash", buddy_spaces)
         self.assertIn("VitalStride", buddy_spaces)
+        self.assertIn("VoxPocket", buddy_spaces)
+        self.assertEqual(buddy_spaces["VoxPocket"]["summary"], "收敛语音转写热键延迟")
+        self.assertNotIn("跨设备总账本", section)
         self.assertNotIn("检查通知开关", section)
         self.assertNotIn("Work completed", section)
 
@@ -1896,8 +1899,10 @@ class BuddiesSecretaryTests(unittest.TestCase):
 
         needs_todos = [row for row in todos if row["group"] == "needs"]
         active_todos = [row for row in todos if row["group"] == "active"]
+        planned_todos = [row for row in todos if row["group"] == "planned"]
         self.assertEqual(len(needs_todos), 2)
         self.assertEqual(len(active_todos), 4)
+        self.assertEqual(len(planned_todos), 0)
 
         todo_section = markdown.split("---", 1)[0]
         self.assertNotIn("TIA-1004", todo_section)
@@ -1915,7 +1920,7 @@ class BuddiesSecretaryTests(unittest.TestCase):
         self.assertTrue(any("TIA-463" in ref for ref in active_refs))
         self.assertIn("`leedeMac-Mini · TK1 (in_progress) 运动底栏`", todo_section)
         self.assertIn("`leedeMac-Mini · T1 (in_review)`", todo_section)
-        self.assertIn("`MacBook-Pro · 收敛 my-designer 视觉门禁`", todo_section)
+        self.assertIn("`MacBook-Pro · 收敛语音转写热键延迟`", todo_section)
 
         sec_md = secretary.build_secretary_markdown(
             daily_brief._brief_title(self.target),
@@ -1958,6 +1963,19 @@ class BuddiesSecretaryTests(unittest.TestCase):
         self.assertIn("`MacBook-Pro · T1 (in_review)`", todo_section)
         self.assertNotIn("TIA-801", todo_section)
         self.assertNotIn("TIA-1005", todo_section)
+
+        # Authoritative empty structured JSON must NOT resurrect stale section-2.2 table rows
+        empty_json_with_stale_table = (
+            table_only_desc
+            + "\n<details>\n<!-- M2-SYNC-STATE-START -->\n```json\n"
+            + json.dumps({"schema": "m2-cross-device-sync/v1", "devices": {"leedeMac-Mini": {"in_flight": []}, "MacBook-Pro": {"in_flight": []}}})
+            + "\n```\n<!-- M2-SYNC-STATE-END -->\n</details>\n"
+        )
+        empty_hub = issue("TIA-463", "[M2-Sync] 跨设备总账本", "In Progress", "started", description=empty_json_with_stale_table)
+        empty_md, empty_todos = daily_brief.render_brief(self.target, [empty_hub, cycling_issue, stale_issue], [], [], [])
+        self.assertEqual(daily_brief.validate_markdown(empty_md), [])
+        self.assertEqual([row for row in empty_todos if row["group"] == "active"], [])
+        self.assertNotIn("TIA-1171", empty_md.split("---", 1)[0])
 
 
 if __name__ == "__main__":
