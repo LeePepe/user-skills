@@ -1,6 +1,6 @@
-# Bot 与 CLI agent：分工与生命周期
+# Bot 与 CLI agent 生命周期
 
-角色权限以 [SKILL.md](../SKILL.md) 为准；个人规则见 [operator-policy.json](../../team-lead/references/operator-policy.json)，模型参数见 [runtime-profiles.yaml](runtime-profiles.yaml)，台账见 [ledger.md](ledger.md)，CLI 配方见 [dispatch-recipes.json](../../team-lead/references/dispatch-recipes.json)，M2↔TL 生命周期见 [m2-dispatcher](../../m2-dispatcher/SKILL.md)。
+角色权限见 [SKILL.md](../SKILL.md)；个人规则见 [operator-policy.json](../../team-lead/references/operator-policy.json)，模型参数见 [runtime-profiles.yaml](runtime-profiles.yaml)，台账见 [ledger.md](ledger.md)，M2↔TL 见 [m2-dispatcher](../../m2-dispatcher/SKILL.md)。
 
 ## 两层与 Linear 绑定
 
@@ -13,7 +13,7 @@
 
 ## 双阶段与双入口衔接（Phase 0 共创设计 → Phase 1 自治执行）
 
-Phase 0 仅探查、对齐并冻结 `spec.md`，不创建业务 Worktree/派 Writer。Owner GO 后，`M2-Dispatcher` 只写文档（`spec.md`／`design.md` 与 handoff），**只启 M1**（`herdr-dispatch.sh --new-workspace --role team_lead --name <goal>-goal-tl-r1`），后续修改与冲突由 M1 负责。同步宿主运行 `goal-supervisor.py watch --interval 15 --max-wait 600 --json`。子会话导出 `HERDR_SPAWN_ORIGIN`、`HERDR_AGENT_ROLE`、`HERDR_PARENT_PANE`；提示词含 herdr-origin:v1。
+Phase 0 仅对齐并冻结 `spec.md`，不建业务 Worktree/派 Writer。Owner GO 后，`M2-Dispatcher` 只写 `spec.md`／`design.md` 与 handoff，**只启 M1**（`herdr-dispatch.sh --new-workspace --role team_lead --name <goal>-goal-tl-r1`）；修改／冲突归 M1。同步宿主跑 `goal-supervisor.py watch --interval 15 --max-wait 600 --json`。子会话导出 `HERDR_SPAWN_ORIGIN`、`HERDR_AGENT_ROLE`、`HERDR_PARENT_PANE`；prompt 含 herdr-origin:v1。
 
 **Single-Steering per Goal rule:** M2 只开一个 `<goal>-goal-tl-r1`，已存在则复用／唤醒。当前 TL 为唯一主控，never spawns a second `Steering` 或独立 `Planner`；选用 `herdr-dispatch.sh` 或原生子任务时**必须保证 `background` 模式**并释放 Turn，仅派叶子 `Writer`／`Reviewer`，高噪声探查可派只读 `Explorer`。
 <a id="design-routing-machine-split"></a>
@@ -21,13 +21,19 @@ Phase 0 仅探查、对齐并冻结 `spec.md`，不创建业务 Worktree/派 Wri
 
 ### Multi-Goal Lease Watchdog and Contract Telemetry
 
-跨 Goal 监督使用 `goal-supervisor.py scan`，按角色 TTL 检测 `BLOCKED_AGENT`、`ZOMBIE_LEASE` 与 `ORPHAN_TL_WAIT`；`check-pins` 与 `telemetry --write` 负责 upstream drift 和合同遥测。等待子 Agent 只用 30–60s 有界轮询（如 `herdr agent wait <name> --timeout 60000`），并以 `ledger.md`、agent 状态和 `receipts/` 对账。监督关联同时考虑 `-goal-tl-` 短名、台账身份和 Goal handoff cwd（如 `good-des-*`／`gd-e1-*` → `good-designer`）；`/Applications/Xcode.app` 与 `/Volumes/SSD` 必须在 allowlist。
+`goal-supervisor.py scan` 按 TTL 检测 `BLOCKED_AGENT`、`ZOMBIE_LEASE`、`ORPHAN_TL_WAIT`；`check-pins`／`telemetry --write` 查 drift／遥测。等待仅用 30–60s slices（`herdr agent wait <name> --timeout 60000`），以 ledger／agent／R10 对账。关联 `-goal-tl-`、台账身份及 handoff cwd（`good-des-*`／`gd-e1-*` → `good-designer`）；allowlist 须含 `/Applications/Xcode.app`、`/Volumes/SSD`。
 
 **Blocked notify bridge**：主触发是 `pane.agent_status_changed` 且 `status=blocked`，巡逻保底是 `goal-supervisor.py scan --write-alerts` 的 `BLOCKED_AGENT`；两者写入 `handoff/<goal_folder>/alerts/blocked-<agent>-<ts>.md`。`ledger.md` 的 `协调者 bot` MUST 在巡逻或入站信号时读取 alert、检查 visible prompt，并作 Tier A/A′ 决定或 Tier B `NEED_GO`。**通知桥 ≠ 解卡**：桥只通知，严禁 auto-Enter 或把 `blocked` 当作完成。**GOAL_DONE 关窗与 blocked alerts 两条独立**。
 
 ### UI 设计与技术栈 Skill 挂载（Steering / Designer / Writer）
 
-Phase 0 UI/UX 由 `Steering` 加载 `my-designer`（`L0 -> L1 -> L2`）写 `design.md`／`spec.md`，核对 `Package.resolved` 与 `shared-design-system` upstream primitives。仅 UI Demo 探索派 `--role designer` 到 `magpie/group/designer`，独立产 10 个 Prompt（`v01..v10`／`app01..app04`）；Designer 不接管 Spec 或生产实现。`Writer` 经 `group/coding` 实现 HTML/CSS/JS 原型与生产代码，跑 `shared-ci/scripts/context/design_contract.py`，将 ImageRenderer／Playwright 实图写 R10。跨厂商 `Reviewer` 做 **Visual Traceback**：保留 `sips -g pixelWidth`、zero numeric truncation `…` 与 `followed the brief verbatim` V2 P1 门禁。`[IMPL_BUG]` 退 Writer；`[SPEC_GAP]` 先由 Steering 修 `design.md` 重签 `spec_sha`。无私有符号的通用案例才可 `skill_contract.py sink-rule`／`register-case --id auto`。
+`Steering` 加载 `my-designer`（`L0 -> L1 -> L2`）写 `design.md`／`spec.md`，核对 `Package.resolved` 与 `shared-design-system` upstream primitives。`Writer` 按 Designer Prompt 实现，跑 `shared-ci/scripts/context/design_contract.py`，ImageRenderer／Playwright 实图入 R10。**Visual Traceback** 保留 `sips -g pixelWidth`、zero numeric truncation `…` 与 `followed the brief verbatim` V2 P1 门禁。`[IMPL_BUG]` 退 Writer；`[SPEC_GAP]` 由 Steering 修 `design.md` 重签 `spec_sha`。无私有符号的通用案例才可 `skill_contract.py sink-rule`／`register-case --id auto`。
+
+**Fresh Eyes 独立核验**：`herdr-dispatch.sh --role fresh_eyes`（别名 `fresh-eyes` / `design_reviewer` / `designer_cross_reviewer`）固定 Codex Astra `gpt-6-astra`，不经 reviewing 组漂移。不可用时 TL 记原因，以 `--kind copilot` 重派 xAI `grok-4.7`；均异于 Google Primary Designer。`--exclude-vendor` 命中厂商则拒绝；禁原会话自审。
+- **Discoverability**：逐控件核对 Default/Active/Disabled signifiers，零弱化／隐藏操作。
+- **Pose change through movement**：多阶段物理运动须改变姿态／状态，并验证 `prefers-reduced-motion` 替代路径。
+- **8-Symptom Diagnostic Menu / Speak Design**：Generic → 换主字体；Cluttered → 删一组控件；Boring → 主对象姿态变化；Cheap → 统一材质；Too slow/floaty → 缩短过渡；Chaotic motion → 删竞争动画；Hard to read → 提高正文对比；Bad on phone → 固定宽改自适应。须给证据、单变量处方与复验条件，禁空泛赞美；数值偏离仅 advisory。
+R10 标识 `Astra` / `Fresh Eyes` 及实际模型；Phase 1 仍需 PNG、空白检查与 Visual Traceback，兼容 `magpie/group/designer` 回执。
 
 - **Spec-First Requirement Change Rule（规格先行）**：需求／UI 变更以 `spec.md`／`design.md` 为上游，测试是派生物。`Steering`／`Explorer` 产带 `file:line` 的 **Obsolete Test Manifest** 与 **Deprecated Test Clauses to Remove/Rewrite**；`Code Writer` 先迁授权断言再实现，`Code/UI Reviewer` 护非废弃回归测试。
 
@@ -47,11 +53,11 @@ Phase 0 UI/UX 由 `Steering` 加载 `my-designer`（`L0 -> L1 -> L2`）写 `desi
 ### 会话粘性、上下文污染度阈值与原生 Goal 引擎挂载
 
 - **Sticky TL & Context-Noise Threshold**：活动 ledger 下追问继承合同。`≤8` 文件由 Steering 直读；跨仓／全量盘点／长日志 `>8` 文件派只读 `Explorer`（`<15` 行摘要＋R10）。代码修改由 M1 以 `background` 派 `Writer`（`≤3` 文件收尾由 `agent-retro` 软巡检）。
-- **Native Goal Continuation Binding**：`ledger.md`、brief 与 Git 为唯一事实源，客户端 Goal／Todo 仅作投影。验收＋R10 后 complete；阻塞／V3 两轮失败标 `blocked`。
+- **Native Goal Continuation Binding**：ledger／brief／Git 为事实源，Goal／Todo 仅投影；验收＋R10 后 complete，阻塞／V3 两轮失败标 `blocked`。
 
 ## 每个 Goal 的责任线、Skill 路由与网关角色
 
-台账文件头写明 **Owner、协调者 bot、TL（herdr 名 + 模型）、机器、合同 SHA**，信号按 `写者/Reviewer/Explorer → TL → 协调者 bot → Owner` 传递。Owner 是危险操作及明确 hold 例外的唯一放行人；普通 PR 合并与发布在 required checks 与独立审查通过后按 auto-merge 流程合并，由 `ci-monitor.py` 读回。下属遵循 **1-Hop Flat Tree**（`You Do Not Dispatch Subagents`）。
+台账头写 **Owner、协调者 bot、TL（herdr 名 + 模型）、机器、合同 SHA**。信号：`写者/Reviewer/Explorer → TL → 协调者 bot → Owner`；危险操作／hold 仅 Owner 放行。普通 PR 经 required checks＋独立审查后 auto-merge，`ci-monitor.py` 读回。下属守 **1-Hop Flat Tree**（`You Do Not Dispatch Subagents`）。
 
 | 任务技术栈 | Required Skills |
 |---|---|
@@ -65,7 +71,8 @@ Phase 0 UI/UX 由 `Steering` 加载 `my-designer`（`L0 -> L1 -> L2`）写 `desi
 | 角色 | 逻辑组 / 档位 | 谁开 | 生命周期 |
 |---|---|---|---|
 | Steering / Team lead (`team_lead`) | `group/steering` (`strong`: `gemini-4-carbon`/`gemini-4-argon`/`gpt-6.1-sol`) | Owner / 协调者 bot | 整个 Goal（探查、规划、Spec/Design、`≤3` 文件收尾、冲突判定与 `EVT=RULING`） |
-| Designer (`designer`) | `group/designer` (`mid`; `gemini-4-argon` + `grok-4.7`) | Steering | 仅 UI Demo 阶段独立产出 10 个原型 Prompt；不改 Spec/Design 或生产代码 |
+| Primary Designer (`designer`) | `group/designer` (`mid`; Gemini 4 `gemini-4-argon` / `gemini-4-neon`) | Steering | 仅 UI Demo 阶段独立产出 10 个原型 Prompt；不改 Spec/Design 或生产代码 |
+| Fresh Eyes Design Cross-Reviewer (`fresh_eyes`) | Astra `gpt-6-astra`（Codex direct）；xAI 回退见上 | Steering | Phase 0 Spec / Phase 1 Visual Traceback；仅审查、写 R10 |
 | 写者（`writer`） / 升档写者（`writer_escalated`） | `group/coding` (`worker`: `gpt-5.6-luna`/`mai-code-2`/`mai-code-2-flash`) / `group/coding-escalated` (`mid`: `gpt-6.1-sol`) | Steering | 按 Designer Prompt 实现 HTML 原型与生产代码（`writer_escalated` 仅限 V3 第 2 轮） |
 | 代码 Reviewer (`code_reviewer`) | `group/reviewing` (`mid`: `gemini-4-argon`/`gpt-6.1-sol`，**与写者不同家**） | Steering | Goal 收口单次审查（若仓库 CI 已有 `codex-review-target` 则直接复用） |
 | Explorer（可选） | `group/coding` (`worker`) | Steering | 仅 `>8` 文件高噪声跨仓搜索时按需启动 |
@@ -73,17 +80,7 @@ Phase 0 UI/UX 由 `Steering` 加载 `my-designer`（`L0 -> L1 -> L2`）写 `desi
 
 ## 生命周期（herdr 7-Step 要点，完整命令见 [dispatch-recipes.json](../../team-lead/references/dispatch-recipes.json)）
 
-```sh
-set -euo pipefail
-SPLIT_JSON="$(herdr pane split --pane "$HERDR_PANE_ID" --direction right --cwd "$TASK_WORKTREE" --no-focus)"
-NEW_PANE_ID="$(printf '%s' "$SPLIT_JSON" | jq -er '.result.pane.pane_id')" && test -n "$NEW_PANE_ID"
-skills/team-lead/scripts/herdr-dispatch.sh --name "merge-tk1a-writer-r1" --kind copilot --cwd "$TASK_WORKTREE" --direction right \
-  --prompt "Read briefs/<task>.md; implement only Owned Paths; write R10 receipt to <receipt-path> and return <15 lines." --wait --timeout 600000 -- --model gpt-5.6-luna --reasoning-effort high --context long_context
-herdr pane close "$NEW_PANE_ID"
-git -C "$MAIN_REPO" worktree remove "$TASK_WORKTREE" && git -C "$MAIN_REPO" worktree prune && git -C "$MAIN_REPO" branch -D "$TASK_BRANCH"
-```
-
-1. **优先调用 [`scripts/herdr-dispatch.sh`](../scripts/herdr-dispatch.sh)**：校验 `--name`、`NEW_PANE_ID`；分屏必传 `--direction right|down`，禁裸 `--current`。自动注入信任路径、去重 `--add-dir`（Parent ≥ Child），处理 `agent_pane_busy` 与 5s stall。`--` 后仅传 `[AGENT_ARG]...`，不重复传 CLI 二进制名。
+1. **优先调用 [`scripts/herdr-dispatch.sh`](../scripts/herdr-dispatch.sh)**：校验 `--name`、`NEW_PANE_ID`；分屏如 `herdr pane split --pane "$HERDR_PANE_ID" --direction right --cwd "$TASK_WORKTREE" --no-focus`，禁裸 `--current`。自动注入信任路径、去重 `--add-dir`（Parent ≥ Child），处理 `agent_pane_busy` 与 5s stall。`--` 后仅传 `[AGENT_ARG]...`，不重复传 CLI 二进制名。
 2. **5s Foreground-to-Background Rule**：Prompt 仅传 brief／R10 路径；`>5s` 编译／全量测试走异步或短时间片，Writer 禁 `gh run watch`／`sleep >= 30`。同 PR／Owned Paths 追问经 `goal-queue.py steer` 直达 Writer；超界用 `set-status --status handback` 退 TL。CI 默认走 Layer 0（0 Token），后台 `ci-monitor.py workflow|pr`，仅失败诊断回退 `pr_monitor`。required job 失败即 Fail-Fast，进行中 Run 读取 job logs 而非 `gh run view --log-failed`。
 3. **Tier A/A′ 解卡与 R10 对账**：`working` 读 visible 40 行，`idle`／`done` 读 recent-unwrapped 80 行。`blocked` 立即核对 visible：Tier A 仅临时目录／`/Volumes/SSD`／`extra_add_dirs`；Tier A′ 仅命令白名单允许 Enter 并记 `EVT=UNBLOCK`。敏感／破坏性操作 hold，记 `EVT=NEED_GO`／`NEED_OWNER_DECISION`；禁 `--yolo`。完成以磁盘 R10 与 Git SHA 为准。
-4. **结束与 UI 门禁**：R10／`DONE` 后关 pane；Worktree 与 GOAL_DONE 关窗独立验收，禁 `herdr server stop`。UI 内环跑 `shared-ci/scripts/context/design_contract.py`（`--audit-code`、`--audit-l10n`、`--check-edge-clipping`、`--audit-geometry`），不走 `xcode-cli`。
+4. **结束与 UI 门禁**：R10／`DONE` 后 `herdr pane close "$NEW_PANE_ID"`；Worktree 与 GOAL_DONE 关窗独立验收，禁 `herdr server stop`。UI 内环跑 `shared-ci/scripts/context/design_contract.py`（`--audit-code`、`--audit-l10n`、`--check-edge-clipping`、`--audit-geometry`），不走 `xcode-cli`。

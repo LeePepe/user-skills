@@ -37,6 +37,7 @@ Verifies:
 from __future__ import annotations
 
 import hashlib
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -60,6 +61,22 @@ GIT_GC = REPO_ROOT / "skills" / "team-lead" / "scripts" / "git-gc.py"
 
 
 class TeamLeadRetroReplayTests(unittest.TestCase):
+    def test_fresh_eyes_visual_traceback_receipts_preserve_ui_evidence_gates(self) -> None:
+        spec = importlib.util.spec_from_file_location("ui_closeout_guard", HERDR_DISPATCH.with_name("ui_closeout_guard.py"))
+        guard = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(guard)
+        evidence = "Snapshots: snapshots/screen.png\nWhitespace: check-whitespace-ratio PASS\n"
+        for reviewer in ("magpie/group/designer", "Astra", "gpt-6-astra", "Fresh Eyes", "fresh_eyes", "fresh-eyes"):
+            with self.subTest(reviewer=reviewer):
+                receipt = evidence + f"Visual Traceback: {reviewer} review PASS — 0 [IMPL_BUG]\n"
+                self.assertTrue(guard.inspect_ui_receipt_evidence(receipt)["ok"])
+                self.assertFalse(guard.inspect_ui_receipt_evidence(receipt.replace("snapshots/screen.png", ""))["ok"])
+                self.assertFalse(guard.inspect_ui_receipt_evidence(receipt.replace("check-whitespace-ratio PASS", ""))["ok"])
+                self.assertFalse(guard.inspect_ui_receipt_evidence(receipt.replace("0 [IMPL_BUG]", "[IMPL_BUG] broken"))["ok"])
+        for text in ("Astra review PASS", "Fresh Eyes review PASS", "Visual Traceback: astral PASS",
+                     "Visual Traceback: refresh_eyesight PASS"):
+            self.assertFalse(guard.inspect_ui_receipt_evidence(evidence + text)["ok"])
+
     def test_goal_queue_positive_and_counter_case_replay(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             handoff_dir = Path(tmp) / "handoff" / "demo-goal"
