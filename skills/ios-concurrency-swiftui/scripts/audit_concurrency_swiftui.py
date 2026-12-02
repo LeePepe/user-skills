@@ -168,6 +168,56 @@ def _extract_body_blocks(masked: str) -> list[tuple[int, str]]:
     return blocks
 
 
+def _is_debug_only_condition(cond: str) -> bool:
+    """Return True iff the Swift `#if`/`#elseif` condition unconditionally requires `DEBUG`."""
+    expr = cond.strip()
+    if not expr or "||" in expr or re.search(r"!\s*\(*\s*\bDEBUG\b", expr):
+        return False
+
+    def _strip_outer_parens(text: str) -> str:
+        s = text.strip()
+        while s.startswith("(") and s.endswith(")"):
+            depth = 0
+            balanced = True
+            for idx, ch in enumerate(s):
+                if ch == "(":
+                    depth += 1
+                elif ch == ")":
+                    depth -= 1
+                    if depth == 0 and idx < len(s) - 1:
+                        balanced = False
+                        break
+            if balanced and depth == 0:
+                s = s[1:-1].strip()
+            else:
+                break
+        return s
+
+    expr = _strip_outer_parens(expr)
+    clauses: list[str] = []
+    depth = 0
+    start = 0
+    idx = 0
+    while idx < len(expr):
+        ch = expr[idx]
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            if depth == 0:
+                return False
+            depth -= 1
+        elif depth == 0 and expr[idx : idx + 2] == "&&":
+            clauses.append(expr[start:idx])
+            idx += 2
+            start = idx
+            continue
+        idx += 1
+    if depth != 0:
+        return False
+    clauses.append(expr[start:])
+    return any(_strip_outer_parens(clause) == "DEBUG" for clause in clauses)
+
+
 def _strip_nonisolated_subblocks(block: str) -> str:
     """Blank out `nonisolated` methods/computed properties inside an `@MainActor` type while preserving line count."""
     chars = list(block)
@@ -388,17 +438,37 @@ def audit_swift_source(source: str, label: str = "<snippet>") -> list[dict[str, 
             "Restrict Liquid Glass / material chrome to a single floating navigation or toolbar layer above solid content.",
         )
 
-    debug_depth = 0
+    cond_stack: list[list[bool]] = []  # [active_branch_is_debug_only, any_prior_branch_was_negated_debug]
     debug_tune_re = re.compile(r"\b(?:DebugTuningStore|DebugTuningDrawer|InAppTuningDrawer)\b")
     for idx, line in enumerate(lines, start=1):
         stripped = line.strip()
-        if re.match(r"^#if\s+.*\bDEBUG\b", stripped):
-            debug_depth += 1
+        if_match = re.match(r"^#if\b(.*)$", stripped)
+        if if_match is not None:
+            cond = if_match.group(1)
+            cond_stack.append([_is_debug_only_condition(cond), bool(re.search(r"!\s*\(*\s*\bDEBUG\b", cond))])
             continue
-        if stripped.startswith("#endif") and debug_depth > 0:
-            debug_depth -= 1
+        elseif_match = re.match(r"^#elseif\b(.*)$", stripped)
+        if elseif_match is not None:
+            cond = elseif_match.group(1)
+            if cond_stack:
+                prior_negated = cond_stack[-1][1]
+                cond_stack[-1][0] = _is_debug_only_condition(cond) and not prior_negated
+                cond_stack[-1][1] = prior_negated or bool(re.search(r"!\s*\(*\s*\bDEBUG\b", cond))
+            else:
+                cond_stack.append([False, True])
             continue
-        if debug_depth == 0 and debug_tune_re.search(line):
+        if re.match(r"^#else\b", stripped):
+            if cond_stack:
+                cond_stack[-1][0] = False
+            else:
+                cond_stack.append([False, True])
+            continue
+        if re.match(r"^#endif\b", stripped):
+            if cond_stack:
+                cond_stack.pop()
+            continue
+        is_debug_protected = any(frame[0] for frame in cond_stack)
+        if not is_debug_protected and debug_tune_re.search(line):
             add(
                 "CS-011",
                 "apple-design-and-game-feel",
