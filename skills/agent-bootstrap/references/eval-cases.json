@@ -1,0 +1,114 @@
+{
+  "schema": "skill-eval-cases/v2",
+  "skill": "agent-bootstrap",
+  "updated": "2026-12-02",
+  "trigger_evals": [
+    {
+      "query": "bootstrap a new agent or ADE with ~/.agents canonical hub, skills, shared repos, and personal vault",
+      "should_trigger": true,
+      "near_miss_skill": ""
+    },
+    {
+      "query": "verify ~/.agents/AGENT_PROFILE.md and heal skill symlinks across Claude Code, Codex, and Copilot",
+      "should_trigger": true,
+      "near_miss_skill": ""
+    },
+    {
+      "query": "save this GitHub CLI repository to collected-tools for later",
+      "should_trigger": false,
+      "near_miss_skill": "save-tool"
+    },
+    {
+      "query": "design a native SwiftUI view with Liquid Glass navigation",
+      "should_trigger": false,
+      "near_miss_skill": "my-designer"
+    }
+  ],
+  "active_cases": [
+    {
+      "id": "EV-001",
+      "title": "bootstrap_hub.py exposes verify and mount CLI subcommands",
+      "tags": [
+        "cli",
+        "bootstrap"
+      ],
+      "cmd": "python3 skills/agent-bootstrap/scripts/bootstrap_hub.py --help",
+      "expect_exit": 0,
+      "expect_stdout_contains": [
+        "verify",
+        "mount"
+      ],
+      "registered_at": "2026-12-02"
+    },
+    {
+      "id": "EV-002",
+      "title": "agent-bootstrap SKILL.md documents the 3-tier asset boundary and 5-category vault map",
+      "tags": [
+        "contract",
+        "topology"
+      ],
+      "file": "skills/agent-bootstrap/SKILL.md",
+      "cmd": "python3 skills/agent-bootstrap/scripts/bootstrap_hub.py verify --json",
+      "expect_exit": 0,
+      "must_contain": [
+        "AGENT_PROFILE.md",
+        "~/.agents/skills",
+        "~/.agents/shared",
+        "~/.agents/vault",
+        "taste/",
+        "materials/",
+        "knowledge/",
+        "tools/",
+        "archive/",
+        "[eval-cases.json](references/eval-cases.json)"
+      ],
+      "must_not_contain": [
+        "../goal-target-task/"
+      ],
+      "registered_at": "2026-12-02"
+    },
+    {
+      "id": "EV-003",
+      "title": "bootstrap_hub.py mounts and verifies an isolated temporary ~/.agents hub",
+      "tags": [
+        "mount",
+        "positive"
+      ],
+      "cmd": "python3 -c \"import json, subprocess, sys, tempfile; from pathlib import Path; tmp = Path(tempfile.mkdtemp()); res = subprocess.run([sys.executable, 'skills/agent-bootstrap/scripts/bootstrap_hub.py', 'mount', '--home-dir', str(tmp / 'home'), '--dev-dir', str(tmp / 'dev'), '--user-skills-root', '.', '--personal-vault-root', str(tmp / 'personal'), '--json'], capture_output=True, text=True, check=True); data = json.loads(res.stdout); assert data['ok'] and data['profile_within_50_lines'] and data['vault_linked'] and len(data['shared_links']) == 4\"",
+      "expect_exit": 0,
+      "registered_at": "2026-12-02"
+    },
+    {
+      "id": "EV-004",
+      "title": "Counter-case: verify --require-mounted fails with exit 1 when ~/.agents is unmounted",
+      "tags": [
+        "counter-case",
+        "negative",
+        "verify"
+      ],
+      "negative_cmd": "python3 skills/agent-bootstrap/scripts/bootstrap_hub.py verify --home-dir /tmp/nonexistent-agent-bootstrap-home-xyz --require-mounted --json",
+      "expect_fail_exit": 1,
+      "negative_stdout_contains": [
+        "\"ok\": false",
+        "AGENT_PROFILE.md missing"
+      ],
+      "registered_at": "2026-12-02"
+    },
+    {
+      "id": "EV-005",
+      "title": "Counter-case: bootstrap_hub.py self-disclosing parser rejects unknown flags with exit 2",
+      "tags": [
+        "counter-case",
+        "negative",
+        "cli"
+      ],
+      "negative_cmd": "python3 skills/agent-bootstrap/scripts/bootstrap_hub.py --definitely-unknown-flag",
+      "expect_fail_exit": 2,
+      "negative_stderr_contains": [
+        "skills/agent-bootstrap/SKILL.md",
+        "skills/agent-bootstrap/references/eval-cases.json"
+      ],
+      "registered_at": "2026-12-02"
+    }
+  ]
+}

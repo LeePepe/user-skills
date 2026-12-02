@@ -412,16 +412,31 @@ def _scan_collected_tools_candidates(
             uri = match.group(0) if match else ""
         if uri:
             uri_paths[_normalize_source_uri(uri)] = note
-    for repo in sorted((collected_dir / "repos").glob("*")):
-        readme = next((p for p in (repo / "README.md", repo / "readme.md") if p.is_file()), None)
-        if not readme or not readme.read_text(encoding="utf-8").strip():
+    for rdir in (collected_dir / "repos", DEFAULT_VENDOR_REPOS_DIR):
+        if not rdir.is_dir():
             continue
-        source_paths[repo.name] = readme
-        config = repo / ".git" / "config"
-        if config.is_file():
-            match = re.search(r"(?m)^\s*url\s*=\s*(\S+)", config.read_text(encoding="utf-8"))
-            if match:
-                uri_paths[_normalize_source_uri(match.group(1))] = readme
+        for repo in sorted(rdir.glob("*")):
+            readme = next((p for p in (repo / "README.md", repo / "readme.md") if p.is_file()), None)
+            if not readme or not readme.read_text(encoding="utf-8").strip():
+                continue
+            source_paths.setdefault(repo.name, readme)
+            config = repo / ".git" / "config"
+            if config.is_file():
+                match = re.search(r"(?m)^\s*url\s*=\s*(\S+)", config.read_text(encoding="utf-8"))
+                if match:
+                    uri_paths.setdefault(_normalize_source_uri(match.group(1)), readme)
+    manifest_path = collected_dir / "repos-manifest.json"
+    if manifest_path.is_file():
+        try:
+            mdoc = json.loads(manifest_path.read_text(encoding="utf-8"))
+            for item in (mdoc.get("repos", []) if isinstance(mdoc, dict) else []):
+                if isinstance(item, dict) and item.get("name"):
+                    rname = str(item["name"])
+                    source_paths.setdefault(rname, manifest_path)
+                    if item.get("remote_url"):
+                        uri_paths.setdefault(_normalize_source_uri(str(item["remote_url"])), manifest_path)
+        except (OSError, json.JSONDecodeError):
+            pass
     candidates: list[dict[str, Any]] = []
     topic_aliases = _topic_alias_map(entries)
     for key, item in entries.items():

@@ -18,11 +18,11 @@
 
 | 类别 | 技能目录 | 内容职责 |
 |---|---|---|
-| `workflow` | `workflow-hub`、`aidash-metrics`、`linear-board`、`personal-m2-assistant`、`m2-dispatcher`、`team-lead`、`retro-loop`、`story-craft` | 开放能力图谱、AIDash 指标证据门禁、Linear 看板同步、跨 M2 唯一入口、M2↔M1 生命周期编排、Goal→Task 执行、双路复盘与叙事产出 |
+| `workflow` | `workflow-hub`、`aidash-metrics`、`linear-board`、`personal-m2-assistant`、`m2-dispatcher`、`team-lead`、`retro-loop`、`story-craft`、`howto`、`grilling`、`grill-me` | 开放能力图谱、AIDash 指标证据门禁、Linear 看板同步、跨 M2 唯一入口、M2↔M1 生命周期编排、Goal→Task 执行、双路复盘与叙事产出、How-To 流程梳理与前沿决策树深挖访谈 |
 | `design` | `my-designer`、`design-studio` | 双入口设计流（纯 UX/视觉/分类学规范与 `design.md`/`spec.md` 产出，严禁混入编译器/Xcode 构建配置或具体代码实现；代码与构建一律归属 `xcode-cli`、`ios-*`、`team-lead` 等 Worker 技能） |
-| `repo` | `code-review`、`xcode-cli`、`repo-kit`、`codebase-design` | 双轴代码审查、Apple 构建测试路由、仓库合同初始化、深模块设计与领域建模（含 `CONTEXT.md` 与 ADR） |
-| `research` | `deep-research`、`knowledge-digest`、`layered-data-warehouse` | 多源交叉核查调研、知识拆解沉淀与分层数仓蓝图设计 |
-| `meta` | `skill-contract`、`skill-retro`、`agent-retro`、`save-tool` | 渐进式披露技能包四阀门审计、技能渐进式自演进与多智能体轨迹首错归因 |
+| `repo` | `code-review`、`xcode-cli`、`repo-kit`、`codebase-design`、`layered-data-warehouse`、`apple-qa-explorer` | 双轴代码审查、Apple 构建测试路由、仓库合同初始化、深模块设计与领域建模（含 `CONTEXT.md` 与 ADR）、分层数仓蓝图设计与 Apple 原生 QA 探查 |
+| `research` | `deep-research`、`knowledge-digest`、`asset-screener`、`portfolio-advisor` | 多源交叉核查调研、知识拆解沉淀、客观标的筛选与持仓调仓分析 |
+| `meta` | `agent-bootstrap`、`skill-contract`、`skill-retro`、`agent-retro`、`save-tool` | `~/.agents` 跨 Agent 唯一标准中枢自挂载、渐进式披露技能包四阀门审计、技能渐进式自演进、多智能体轨迹首错归因与工具资料沉淀 |
 
 ## 验证门禁
 

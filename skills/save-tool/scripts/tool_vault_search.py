@@ -26,9 +26,7 @@ from skill_runtime import (  # noqa: E402
 )
 
 REFERENCE = "skills/save-tool/SKILL.md"
-DEFAULT_COLLECTED_TOOLS_DIR = Path(
-    os.environ.get("COLLECTED_TOOLS_DIR", str(Path.home() / "Development" / "Personal" / "collected-tools"))
-).expanduser()
+DEFAULT_COLLECTED_TOOLS_DIR = (Path(os.environ["COLLECTED_TOOLS_DIR"]).expanduser() if os.environ.get("COLLECTED_TOOLS_DIR", "").strip() else next((p for p in (Path.home() / ".agents/vault/tools", Path.home() / "Development/Personal/tools") if p.is_dir()), Path.home() / "Development/Personal/collected-tools"))
 _FORBIDDEN_DESIGN_PARTS = frozenset({"design-studio", "design-vault"})
 
 

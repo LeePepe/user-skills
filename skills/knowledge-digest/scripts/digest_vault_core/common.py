@@ -43,8 +43,39 @@ from skill_runtime.fs_guard import _SF_DATALESS as RUNTIME_SF_DATALESS
 SKILL_DIR = Path(__file__).resolve().parents[2]
 SKILLS_ROOT = SKILL_DIR.parent
 SF_DATALESS = RUNTIME_SF_DATALESS
-DEFAULT_VAULT_DIR = Path.home() / "Development" / "Personal" / "knowledge-vault"
-DEFAULT_COLLECTED_TOOLS_DIR = Path.home() / "Development" / "Personal" / "collected-tools"
+
+
+def _resolve_default_knowledge_vault_dir() -> Path:
+    env_val = os.environ.get("KNOWLEDGE_VAULT_DIR", "").strip()
+    if env_val:
+        return Path(env_val).expanduser()
+    for candidate in (
+        Path.home() / ".agents" / "vault" / "knowledge",
+        Path.home() / "Development" / "Personal" / "knowledge",
+        Path.home() / "Development" / "Personal" / "knowledge-vault",
+    ):
+        if candidate.is_dir():
+            return candidate
+    return Path.home() / "Development" / "Personal" / "knowledge-vault"
+
+
+def _resolve_default_collected_tools_dir() -> Path:
+    env_val = os.environ.get("COLLECTED_TOOLS_DIR", "").strip()
+    if env_val:
+        return Path(env_val).expanduser()
+    for candidate in (
+        Path.home() / ".agents" / "vault" / "tools",
+        Path.home() / "Development" / "Personal" / "tools",
+        Path.home() / "Development" / "Personal" / "collected-tools",
+    ):
+        if candidate.is_dir():
+            return candidate
+    return Path.home() / "Development" / "Personal" / "collected-tools"
+
+
+DEFAULT_VAULT_DIR = _resolve_default_knowledge_vault_dir()
+DEFAULT_COLLECTED_TOOLS_DIR = _resolve_default_collected_tools_dir()
+DEFAULT_VENDOR_REPOS_DIR = Path("/Volumes/SSD/Development/vendor-cache/collected-tools-repos")
 DEFAULT_BLOG_REPO = Path.home() / "Development" / "leepepe.github.io"
 DEFAULT_PROPOSALS_PATH = (
     Path.home() / "Development" / "AIDash" / "aidata" / "L5_apps" / "digest" / "state" / "proposals.jsonl"

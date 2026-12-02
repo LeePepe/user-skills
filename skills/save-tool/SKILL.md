@@ -17,9 +17,9 @@ Turn a pasted message (a video script, tweet, list of links, or "check out these
 
 ## The Stockpile Folder
 
-`${COLLECTED_TOOLS_DIR:-~/Development/Personal/collected-tools}/`
+`${COLLECTED_TOOLS_DIR:-~/.agents/vault/tools}/` (`~/Development/Personal/tools/`, compatibility symlink `~/Development/Personal/collected-tools/`)
 
-- `README.md` — the index table (`file | kind | one-line summary`) plus usage policy.
+- `README.md` — the index table (`file | kind | one-line summary`) plus usage policy, and `repos-manifest.json` recording remotes & SHAs of third-party repos cached at `/Volumes/SSD/Development/vendor-cache/collected-tools-repos/`.
 - One `.md` file per distinct tool/skill/repo (kebab-case filename), or one grouped `.md` file for a themed set of similar links.
 - Memory holds at most one pointer note (`collected-tools-folder`), never one memory entry per tool.
 

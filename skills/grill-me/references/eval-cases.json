@@ -1,0 +1,83 @@
+{
+  "schema": "skill-eval-cases/v2",
+  "skill": "grill-me",
+  "updated": "2026-12-02",
+  "trigger_evals": [
+    {
+      "query": "/grill-me sharpen this plan or design through a relentless interview",
+      "should_trigger": true,
+      "near_miss_skill": ""
+    },
+    {
+      "query": "grill me on the trade-offs of this consolidation plan",
+      "should_trigger": true,
+      "near_miss_skill": ""
+    },
+    {
+      "query": "save this GitHub CLI tool link to collected-tools",
+      "should_trigger": false,
+      "near_miss_skill": "save-tool"
+    }
+  ],
+  "active_cases": [
+    {
+      "id": "EV-001",
+      "title": "grill-me SKILL.md delegates to grilling and links eval-cases.json",
+      "tags": [
+        "contract",
+        "delegation"
+      ],
+      "file": "skills/grill-me/SKILL.md",
+      "cmd": "python3 skills/skill-contract/scripts/skill_contract.py audit --skill grill-me --strict",
+      "expect_exit": 0,
+      "must_contain": [
+        "grilling",
+        "[eval-cases.json](references/eval-cases.json)"
+      ],
+      "must_not_contain": [
+        "../goal-target-task/"
+      ],
+      "registered_at": "2026-12-02"
+    },
+    {
+      "id": "EV-002",
+      "title": "grill-me and grilling coexist in skills/",
+      "tags": [
+        "contract",
+        "routing"
+      ],
+      "cmd": "python3 -c \"from pathlib import Path; assert Path('skills/grill-me/SKILL.md').is_file() and Path('skills/grilling/SKILL.md').is_file()\"",
+      "expect_exit": 0,
+      "registered_at": "2026-12-02"
+    },
+    {
+      "id": "EV-003",
+      "title": "skill_contract audit passes strictly on grill-me",
+      "tags": [
+        "audit",
+        "positive"
+      ],
+      "cmd": "python3 skills/skill-contract/scripts/skill_contract.py audit --skill grill-me --strict",
+      "expect_exit": 0,
+      "expect_stdout_contains": [
+        "\"ok\": true"
+      ],
+      "registered_at": "2026-12-02"
+    },
+    {
+      "id": "EV-004",
+      "title": "Counter-case: skill_contract parser rejects unknown flags on grill-me audit with exit 2",
+      "tags": [
+        "counter-case",
+        "negative",
+        "cli"
+      ],
+      "negative_cmd": "python3 skills/skill-contract/scripts/skill_contract.py audit --skill grill-me --unknown-flag",
+      "expect_fail_exit": 2,
+      "negative_stderr_contains": [
+        "skills/skill-contract/references/valves-and-metabolism.md"
+      ],
+      "registered_at": "2026-12-02"
+    }
+  ]
+}

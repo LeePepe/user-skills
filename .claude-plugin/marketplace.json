@@ -142,6 +142,54 @@
       "description": "Create and audit progressive-disclosure skills with four valves."
     },
     {
+      "name": "agent-bootstrap",
+      "source": "./skills/agent-bootstrap",
+      "category": "meta",
+      "description": "Self-mounting guide and canonical asset catalog for any new Agent or ADE (Cindy, Claude Code, Codex, Copilot, Cursor). Mounts ~/.agents/{AGENT_PROFILE.md,skills,shared,vault} and routes across 3-tier assets (Global Taste vs Repo-Local Project Taste vs On-Demand Vault). Not for product implementation."
+    },
+    {
+      "name": "save-tool",
+      "source": "./skills/save-tool",
+      "category": "meta",
+      "description": "Use when users share skills, tools, repositories, or links to save for later, or query collected tools. Extract, deduplicate, file topic notes, and search collected-tools via Hybrid RAG. Does not install or run tools."
+    },
+    {
+      "name": "knowledge-digest",
+      "source": "./skills/knowledge-digest",
+      "category": "research",
+      "description": "面向日常学习、知识获取与好内容拆解沉淀的通用技能。当用户想快速搞懂一个知识/概念/原理、拆解一段优质科普/技术视频脚本或文章、或说「帮我讲懂 / 了解一下 / 拆解这篇内容 / 沉淀这个知识点 / knowledge digest」时使用。内置双通道自适应信息获取与「极简 TL;DR + FAQ + 立即可用清单」输出。"
+    },
+    {
+      "name": "layered-data-warehouse",
+      "source": "./skills/layered-data-warehouse",
+      "category": "repo",
+      "description": "Use to design or refine a project data warehouse from real models and pipelines using ODS/DWD/DIM/DWS/ADS or bronze/silver/gold layers, with metrics, lineage, SCD, incremental idempotence, red lines, gaps, and rollout phases."
+    },
+    {
+      "name": "grilling",
+      "source": "./skills/grilling",
+      "category": "workflow",
+      "description": "Grill the user relentlessly about a plan, decision, or idea through a frontier-first design tree interview. Use when the user wants to stress-test their thinking or uses any 'grill' trigger phrases."
+    },
+    {
+      "name": "grill-me",
+      "source": "./skills/grill-me",
+      "category": "workflow",
+      "description": "A relentless interview to sharpen a plan or design through frontier-first questioning (delegates to grilling)."
+    },
+    {
+      "name": "howto",
+      "source": "./skills/howto",
+      "category": "workflow",
+      "description": "梳理、细化、复盘、串联或新增个人与工作 How-To 流程的统一入口（如 how to fix bug / bug list、check teams、check/classify email、build feature、make a skill、给 AIDash 新增 AI metrics 并扩展 aidata L1–L5、用 Jev / Falcon / System One 写题与排障，或任务节点拆解与断链诊断）。复用 workflow-hub 图谱，保持 M2 全局五元组并将细节调查交由 M1。"
+    },
+    {
+      "name": "apple-qa-explorer",
+      "source": "./skills/apple-qa-explorer",
+      "category": "repo",
+      "description": "Drive macOS apps and iOS simulators non-intrusively via AXUIElement, ScreenCaptureKit, simctl, and runtime introspection; detect cross-surface, performance, behavior-state, interaction-loop, and UI defects (QA-001..QA-008). Not for SwiftData schema modeling or App Store privacy manifests."
+    },
+    {
       "name": "skill-retro",
       "source": "./skills/skill-retro",
       "category": "meta",
