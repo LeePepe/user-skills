@@ -468,5 +468,124 @@ class MyDesignerRetroTests(unittest.TestCase):
         self.assertEqual(json.loads(output.getvalue())["platform"], "mobile")
 
 
+    def test_saber_9row_recipe_6dim_dual_track_8symptom_menu_and_3layer_funnel(self) -> None:
+        # 1. Route & Flow-Map expose 9-Row Recipe + 3-Layer Progressive Prototype Funnel + --skip-layer2-native-demo
+        route_default = _run("route", "--platform", "mobile", "--persona", "default", "--full")
+        self.assertEqual(route_default.returncode, 0, route_default.stderr)
+        route_payload = _json_result(route_default)
+        t3 = route_payload["three_tier_spectrum"]["tier_3_exploration_quota"]
+        recipe = t3["saber_nine_row_recipe"]
+        self.assertEqual(
+            recipe["rows"],
+            ["WHAT", "STYLE", "LAYOUT", "TYPE", "COLOR", "SURFACE", "MOTION", "INTERACTION", "CONSTRAINTS"],
+        )
+        self.assertIn("Ref A", recipe["ref_ab_conflict_check"]["ref_a"])
+        self.assertIn("Preserve", recipe["preserve_contract"])
+        self.assertIn("Expose -> Tune -> Save -> Lock in", recipe["in_app_tunable_tokens"])
+        funnel_default = t3["three_layer_prototype_funnel"]
+        self.assertFalse(funnel_default["skip_layer2_native_demo"])
+        self.assertEqual(funnel_default["layers"]["layer_2_ios_native_preview"]["status"], "required")
+
+        route_skip = _run("route", "--platform", "mobile", "--skip-layer2-native-demo", "--full")
+        self.assertEqual(route_skip.returncode, 0, route_skip.stderr)
+        funnel_skip = _json_result(route_skip)["three_tier_spectrum"]["tier_3_exploration_quota"]["three_layer_prototype_funnel"]
+        self.assertTrue(funnel_skip["skip_layer2_native_demo"])
+        self.assertEqual(funnel_skip["layers"]["layer_2_ios_native_preview"]["status"], "bypassed")
+
+        fmap_skip = _run("flow-map", "--skip-layer2-native-demo")
+        self.assertEqual(fmap_skip.returncode, 0, fmap_skip.stderr)
+        self.assertTrue(_json_result(fmap_skip)["entry_b_design"]["three_layer_prototype_funnel"]["skip_layer2_native_demo"])
+
+        # 2. 8-Symptom Diagnostic Menu via lookup-defect / --lookup-defect
+        symptoms = {
+            "generic": "SYMPTOM-GENERIC",
+            "cluttered": "SYMPTOM-CLUTTERED",
+            "boring": "SYMPTOM-BORING",
+            "cheap": "SYMPTOM-CHEAP",
+            "too slow": "SYMPTOM-TOO-SLOW",
+            "chaotic motion": "SYMPTOM-CHAOTIC-MOTION",
+            "hard to read": "SYMPTOM-HARD-TO-READ",
+            "bad on phone": "SYMPTOM-BAD-ON-PHONE",
+        }
+        for query, expected_id in symptoms.items():
+            with self.subTest(symptom=query):
+                res = _run("--lookup-defect", query)
+                self.assertEqual(res.returncode, 0, res.stderr)
+                payload = _json_result(res)
+                self.assertGreaterEqual(payload["count"], 1)
+                top = payload["matches"][0]
+                self.assertEqual(top["id"], expected_id)
+                self.assertTrue(top.get("single_variable_lever"))
+                self.assertIn("Change one variable:", top.get("fix_rule", ""))
+
+        # 3. 6-Dimension Dual-Track Verification (Hard Structural Gate vs Soft Ratio Advisory)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            # Case A: Valid Saber 9-Row spec with Soft Ratio Advisories -> exits 0 with soft_advisory_exit_0
+            soft_only_spec = root / "saber-soft.md"
+            soft_only_spec.write_text(
+                "# Design Spec · Saber 9-Row Recipe\n"
+                "Desktop NavigationSplitView; mobile NavigationStack.\n"
+                "States: empty, loading, error.\n"
+                "Deprecated Test Clauses: N/A.\n"
+                "- **WHAT**: Single primary P0 readiness verdict per viewport.\n"
+                "- **STYLE**: Named style: Swiss Editorial Grid. Ref A: Braun ET66 calculator (composition); Ref B: Kinfolk print issue (surface/color). Conflict check: Ref B warm paper tint never overrides Ref A grid geometry. Also compared against a direct competitor app.\n"
+                "- **LAYOUT**: 12pt grid rhythm and single-column mobile stack.\n"
+                "- **TYPE**: Headline / Body / Label hierarchy with zero truncation and zero AABB overlap. Type scale: 1.33, measure 82ch, line-height: 1.75.\n"
+                "- **COLOR**: Canvas / Structure / Single Accent roles with WCAG AA (>=4.5:1 body, >=3:1 large text). Measured ratio 70:25:5.\n"
+                "- **SURFACE**: Solid content cards (Z=0), functional-only Liquid Glass bar.\n"
+                "- **MOTION**: Spring pose change on expand with prefers-reduced-motion fallback; micro timing: 260ms, reveal timing: 820ms, stagger timing: 110ms, 3 signature motions.\n"
+                "- **INTERACTION**: Direct Manipulation on object (plus a detached bottom control bar for legacy tools); Default / Active / Disabled states; In-App Tunable Tokens (Expose -> Tune -> Save -> Lock in) with damping: 0.35 outside Speak Design recommended range.\n"
+                "- **CONSTRAINTS**: Preserve: keep top header height (52pt), card padding (16pt), and scroll offset untouched.\n",
+                encoding="utf-8",
+            )
+            res_soft = _run("audit-spec", "--saber-gates", "--skip-layer2-native-demo", str(soft_only_spec))
+            self.assertEqual(res_soft.returncode, 0, res_soft.stdout + res_soft.stderr)
+            soft_payload = _json_result(res_soft)
+            self.assertTrue(soft_payload["ok"])
+            dual = soft_payload["saber_dual_track"]
+            self.assertTrue(dual["saber_mode_active"])
+            self.assertTrue(dual["skip_layer2_native_demo"])
+            self.assertEqual(dual["gate_tier"], "soft_advisory_exit_0")
+            self.assertEqual(dual["hard_violations"], [])
+            soft_codes = {a["code"] for a in dual["soft_advisories"]}
+            self.assertEqual(
+                soft_codes,
+                {
+                    "SABER_SOFT_COLOR_RATIO_DEVIATION",
+                    "SABER_SOFT_COMPETITOR_APP_REFERENCE",
+                    "SABER_SOFT_TYPOGRAPHY_RATIO_DEVIATION",
+                    "SABER_SOFT_MOTION_TIMING_DEVIATION",
+                    "SABER_SOFT_DETACHED_CONTROL_BAR",
+                    "SABER_SOFT_TOKEN_DEFAULT_RANGE_DEVIATION",
+                },
+            )
+            self.assertTrue(all(a["tier"] == "soft_advisory_exit_0" for a in dual["soft_advisories"]))
+
+            # Case B: Hard Structural Violations (Brutalist + Glassmorphic + Y2K mashup, full-screen linear easing, missing Preserve/WCAG/Tokens) -> exits 1
+            hard_fail_spec = root / "saber-hard-fail.md"
+            hard_fail_spec.write_text(
+                "# Design Spec · 9-Row Recipe\n"
+                "- **WHAT**: Dashboard.\n"
+                "- **STYLE**: Brutalist + Glassmorphic + Y2K mashup with Ref A and Ref B.\n"
+                "- **MOTION**: Use full-screen mechanical linear easing for page transition.\n"
+                "Local refinement of the card header.\n",
+                encoding="utf-8",
+            )
+            res_hard = _run("audit-spec", str(hard_fail_spec))
+            self.assertEqual(res_hard.returncode, 1, res_hard.stdout)
+            hard_payload = _json_result(res_hard)
+            self.assertFalse(hard_payload["ok"])
+            hard_codes = {v["code"] for v in hard_payload["saber_dual_track"]["hard_violations"]}
+            self.assertIn("SABER_HARD_STYLE_MASHUP_CONFLICT", hard_codes)
+            self.assertIn("SABER_HARD_FULLSCREEN_LINEAR_EASING", hard_codes)
+            self.assertIn("SABER_HARD_COLOR_ROLES_OR_WCAG_MISSING", hard_codes)
+            self.assertIn("SABER_HARD_STYLE_OR_REF_CONFLICT_CHECK_MISSING", hard_codes)
+            self.assertIn("SABER_HARD_TYPOGRAPHY_HIERARCHY_MISSING", hard_codes)
+            self.assertIn("SABER_HARD_MOTION_CONTRACT_MISSING", hard_codes)
+            self.assertIn("SABER_HARD_PRESERVE_OR_DISCOVERABILITY_MISSING", hard_codes)
+            self.assertIn("SABER_HARD_IN_APP_TUNABLE_TOKENS_MISSING", hard_codes)
+
+
 if __name__ == "__main__":
     unittest.main()

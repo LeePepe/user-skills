@@ -8,9 +8,9 @@ Use the smallest drawer that answers the question. Plan A covers Apple HIG/nativ
 | interaction / glass / expand (`DC-011`/`DC-012`/`DC-016`) | `interaction-layering.md` | `verify_design_cases.py audit-code --platform <p> <path...>` |
 | persona / OS appearance / `VS-*` & `CL-*` (`DC-020`) | `appearance-ledger.md` | `verify_design_cases.py route --platform <p> --persona <compact\|default\|breathing>` |
 | breathing / density / clutter (`DC-014`) | `breathing-and-clarity.md` | `verify_design_cases.py check-whitespace-ratio --persona <p> <png_or_dir>` |
-| subtractive modernization (`DC-015`) | `modernization-dimensions.md` | `verify_design_cases.py audit-spec <design.md...>` |
-| Visual Traceback `[IMPL_BUG]`/`[SPEC_GAP]` & `2+1+1` | `design-flow-architecture.md` | `verify_design_cases.py flow-map` |
-| defect / eval gates | `eval-cases.json` | `verify_design_cases.py --lookup-defect <keyword>` |
+| subtractive modernization (`DC-015`) | `modernization-dimensions.md` | `verify_design_cases.py audit-spec [--saber-gates] <design.md...>` |
+| Visual Traceback `[IMPL_BUG]`/`[SPEC_GAP]`, `2+1+1` & 3-Layer Funnel | `design-flow-architecture.md` | `verify_design_cases.py flow-map [--skip-layer2-native-demo]` |
+| defect / 8-Symptom Menu / eval gates | `eval-cases.json` | `verify_design_cases.py --lookup-defect <keyword>` |
 | JSON artifact facts (read-only, soft advisory) | `routing-index.md` | `verify_design_cases.py inspect-json <path>` or `--inspect-json <path>` |
 | standalone geometry / PNG / traceback | `navigation-evidence-contract.md` | `design_evidence.py --self-check` / `--audit-geometry <json>` / `--check-whitespace <png_or_dir>` / `--verify-traceback <file>` |
 | rendered pixel defect gate | `navigation-evidence-contract.md` | `verify_design_cases.py vision-audit --dir <screenshots> --platform <desktop\|mobile\|web> --out <receipt>` plus direct before/after PNG inspection |
