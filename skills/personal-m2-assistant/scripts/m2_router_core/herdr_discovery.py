@@ -105,6 +105,19 @@ def _records(payload: Any) -> list[dict[str, Any]]:
     result = payload.get("result")
     return _records(result) if result is not None else []
 
+_DEVICE_FIELDS = ("host", "hostname", "local_hostname", "device", "device_name", "machine")
+
+
+def _record_is_remote(record: dict[str, Any], host: str) -> bool:
+    if not isinstance(record, dict) or not host:
+        return False
+    local = host.casefold()
+    return any(
+        _text(record.get(field)).strip().casefold() not in {"", local}
+        for field in _DEVICE_FIELDS
+    )
+
+
 def _workspace_inventory(payload: Any) -> list[dict[str, Any]] | None:
     """Distinguish a valid, possibly empty inventory from non-workspace output."""
     if isinstance(payload, dict):
@@ -313,9 +326,11 @@ def discover_from_issue_cache(
     devices_map = hub_state.get("devices") if isinstance(hub_state.get("devices"), dict) else {}
     host_shard: dict[str, Any] = {}
     for dev_key, dev_val in devices_map.items():
-        if isinstance(dev_val, dict) and str(dev_key).casefold() == host.casefold():
+        if isinstance(dev_val, dict) and str(dev_key).casefold() == host.casefold() and not _record_is_remote(dev_val, host):
             host_shard = dict(dev_val)
             break
+    local_state_allowed = not _record_is_remote(local_sup_state, host)
+    local_state = local_sup_state if local_state_allowed else {}
 
     has_cached_local = bool(
         host_shard.get("spaces")
@@ -323,10 +338,10 @@ def discover_from_issue_cache(
         or host_shard.get("agents")
         or host_shard.get("sessions")
         or host_shard.get("in_flight")
-        or local_sup_state.get("spaces")
-        or local_sup_state.get("workspaces")
-        or local_sup_state.get("agents")
-        or local_sup_state.get("slots")
+        or local_state.get("spaces")
+        or local_state.get("workspaces")
+        or local_state.get("agents")
+        or local_state.get("slots")
     )
     can_fetch_linear = bool(
         not no_sync_linear
@@ -354,7 +369,7 @@ def discover_from_issue_cache(
                     _save_cross_device_cache(cache_path, hub_state)
                     devices_map = hub_state.get("devices") if isinstance(hub_state.get("devices"), dict) else {}
                     for dev_key, dev_val in devices_map.items():
-                        if isinstance(dev_val, dict) and str(dev_key).casefold() == host.casefold():
+                        if isinstance(dev_val, dict) and str(dev_key).casefold() == host.casefold() and not _record_is_remote(dev_val, host):
                             host_shard = dict(dev_val)
                             break
         except (OSError, subprocess.SubprocessError) as error:
@@ -364,8 +379,8 @@ def discover_from_issue_cache(
     for sp_list in (
         host_shard.get("spaces"),
         host_shard.get("workspaces"),
-        local_sup_state.get("spaces"),
-        local_sup_state.get("workspaces"),
+        local_state.get("spaces"),
+        local_state.get("workspaces"),
     ):
         if isinstance(sp_list, list):
             for sp in _workspace_records(sp_list):
@@ -388,13 +403,13 @@ def discover_from_issue_cache(
 
     candidate_lists: list[tuple[str, list[Any]]] = [
         ("in_flight", list(host_shard.get("in_flight") or [])),
-        ("slots", list(local_sup_state.get("slots") or [])),
-        ("sup_agents", list(local_sup_state.get("agents") or local_sup_state.get("sessions") or [])),
+        ("slots", list(local_state.get("slots") or [])),
+        ("sup_agents", list(local_state.get("agents") or local_state.get("sessions") or [])),
         ("shard_agents", list(host_shard.get("agents") or host_shard.get("sessions") or [])),
     ]
     for source_kind, items in candidate_lists:
         for raw_item in items:
-            if not isinstance(raw_item, dict):
+            if not isinstance(raw_item, dict) or _record_is_remote(raw_item, host):
                 continue
             if _text(raw_item.get("method")).lower() == "stdout":
                 continue

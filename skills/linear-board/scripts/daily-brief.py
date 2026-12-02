@@ -531,6 +531,8 @@ def _probability(value: Any, key: str) -> float | None:
     if isinstance(value, bool): return None
     try: score = float(value)
     except (ValueError, TypeError, OverflowError): return None
+    if key == "score" and 1.0 < score <= 3.0:
+        score = round(score / 3.0, 6)
     return score if math.isfinite(score) and 0 <= score <= 1 else None
 
 def _next_hop_decision(item: dict[str, Any], jev_runner: Callable[..., Any] | None) -> tuple[str, float, str] | None:
@@ -548,7 +550,7 @@ def _next_hop_decision(item: dict[str, Any], jev_runner: Callable[..., Any] | No
             "live_e2e_verify": "A delivered app, bridge, scheduled job needs live readback.",
             "story_or_retro": "A completed milestone has reusable narrative evidence."}},
         "next_hop_kind_match": {"type": "noul", "instructions": "Does this completion match a supplied follow-up category?"},
-        "next_hop_priority": {"type": "score", "instructions": "Score observable follow-up urgency from 0.0 (none) to 1.0 (highest)."},
+        "next_hop_priority": {"type": "score", "criteria": ["none", "low", "medium", "high"], "instructions": "Score observable follow-up urgency from 0.0 (none) to 1.0 (highest)."},
     }
     try:
         runner = jev_runner if jev_runner is not None else _load_jev_runner()

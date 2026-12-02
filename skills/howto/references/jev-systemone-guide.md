@@ -19,6 +19,16 @@
 | `my-designer` / `design-studio` | 同名键 | `my-designer` → `team-lead` |
 | `shared-ci` / `retro-loop` | 同名键 | `shared-ci` → `team-lead` |
 
+首次安装或补齐本机 Falcon 来源时，运行：
+
+```bash
+python3 skills/team-lead/scripts/jev_client.py --sync-source-keys
+```
+
+该命令幂等注册以下 10 个独立 Skill Source（并保留已有旧键）：
+`personal-m2-assistant`、`m2-dispatcher`、`team-lead`、`linear-board`、`design-studio`、`knowledge-digest`、`retro-loop`、`skill-retro`、`howto`、`codebase-design`。
+每个来源的摘要写入 Falcon `source_keys`，明文只写入 `~/.config/falcon/source-keys.json`，权限强制为 `0600`；角色名中的下划线会归一化为连字符。
+
 ## §2 四种题型与写题黄金法则
 
 核心原则：**“Judgments from Jev, decisions in code”**——Jev 只回答可观察的客观事实判断，最终分支动作写在 Python 代码真值表（Truth Table）里。
@@ -91,7 +101,7 @@ python3 ~/Development/user-skills/skills/team-lead/scripts/jev_client.py \
 ## §5 Skill 标准化接入 Jev 四件套与 Falcon Star 样本回流（TK-07）
 
 1. **零拷贝客户端**：直接复用 `skills/team-lead/scripts/jev_client.py` 的 `jev_decide()`，不复制 HTTP、鉴权或 fallback 实现。
-2. **注册来源**：在本机 `~/.config/falcon/source-keys.json` 登记角色 key；客户端的 `ROLE_SOURCE_KEY_FALLBACKS` 负责旧键兼容，文件权限保持 `0600`。
+2. **注册来源**：运行 `python3 skills/team-lead/scripts/jev_client.py --sync-source-keys` 幂等补齐 10 个独立 Skill Source 与 Key；客户端的 `ROLE_SOURCE_KEY_FALLBACKS` 负责旧键兼容（含下划线角色别名），文件权限保持 `0600`。可用 `--falcon-db` 与 `--falcon-config-dir` 指向隔离单测路径。
 3. **离线自测**：用同一份 state/questions 运行 truth table，并以 `--mock-jev-json` 注入答案，覆盖确定性 fallback、阈值与 Null Case。
 4. **Star 回流**：在 Falcon UI 用 `⌘Return` 审阅并点 **Star**；随后执行 `python3 skills/skill-contract/scripts/skill_contract.py sync-jev-stars --skill <name>`，将黄金样本幂等写入该 Skill 的 `references/eval-cases.json`。
 

@@ -101,17 +101,43 @@ def _evaluate_m2_context_continuity(
     if isinstance(mock_jev, dict):
         semantic = _decision_answers(mock_jev)
     relevant = any(key in semantic for key in ("is_same_goal_continuation", "prior_context_value", "prior_context_value_match"))
+    old_goal_id = _text(session.get("goal_id"))
+    if not old_goal_id:
+        evidence_match = re.search(r"(?:ledger|active_or_reopened):([^\s/]+)", completion_evidence)
+        old_goal_id = evidence_match.group(1) if evidence_match else ""
+    recent_context = target.get("recent_session_context") if isinstance(target.get("recent_session_context"), dict) else session.get("recent_session_context")
+    if isinstance(recent_context, dict):
+        recent_session_context = {
+            key: recent_context[key]
+            for key in ("summary", "turns", "last_session_activity_at")
+            if key in recent_context and recent_context[key]
+        }
+        if isinstance(recent_session_context.get("summary"), str):
+            recent_session_context["summary"] = recent_session_context["summary"][:800]
+        if isinstance(recent_session_context.get("turns"), list):
+            recent_session_context["turns"] = [str(turn)[:400] for turn in recent_session_context["turns"][-4:]]
+    else:
+        recent_session_context = {}
     if not relevant and mock_jev is None:
         try:
             jev_path = ROUTER_FILE.resolve().parents[2] / "team-lead" / "scripts" / "jev_client.py"
             spec = importlib.util.spec_from_file_location("m2_router_continuity_jev", jev_path)
             module = importlib.util.module_from_spec(spec); assert spec and spec.loader; spec.loader.exec_module(module)
             questions = {
-                "is_same_goal_continuation": {"type": "noul", "instructions": "Is this a direct continuation, follow-up, or feedback?"},
-                "prior_context_value": {"type": "choice", "criteria": {"essential":"essential", "helpful":"helpful", "noise_or_irrelevant":"noise_or_irrelevant"}, "instructions": "How valuable is old context?"},
-                "prior_context_value_match": {"type": "noul", "instructions": "Is prior context essential or helpful?"},
+                "is_same_goal_continuation": {"type": "noul", "instructions": "Only a direct follow-up, acceptance feedback, or rework of the completed old Goal itself is continuation; an independent new feature or bug fix in the same repo or topic_id is unrelated."},
+                "prior_context_value": {"type": "choice", "criteria": {"essential":"essential", "helpful":"helpful", "noise_or_irrelevant":"noise_or_irrelevant"}, "instructions": "Classify the old context for this request. Only direct work on the completed old Goal can be essential/helpful; an independent same-repo or same-topic request is noise_or_irrelevant."},
+                "prior_context_value_match": {"type": "noul", "instructions": "Does the prior_context_value classification match the request? For an independent new task, a value below 0.50 means no conflict."},
             }
-            result = module.jev_decide({"old_title": session.get("title", ""), "old_summary": session.get("summary", ""), "new_message": message, "topic_id": target.get("topic_id", "")}, questions, agent_role="personal-m2-assistant", timeout_sec=1.5)
+            result = module.jev_decide({
+                "old_goal_id": old_goal_id,
+                "old_title": session.get("title", ""),
+                "old_summary": session.get("summary", ""),
+                "new_message": message,
+                "topic_id": target.get("topic_id", ""),
+                "completion_evidence": completion_evidence,
+                "recent_session_context": recent_session_context,
+                "sub_prompt": target.get("sub_prompt") or message,
+            }, questions, agent_role="personal-m2-assistant", timeout_sec=1.5)
             semantic = _decision_answers(result) if isinstance(result, dict) else {}
         except (OSError, ImportError, TypeError, AssertionError):
             semantic = {}
@@ -128,12 +154,19 @@ def _evaluate_m2_context_continuity(
         if isinstance(match, bool):
             match_conflict = match
         elif isinstance(match, (int, float)) and not isinstance(match, bool):
-            match_conflict = not (0 <= float(match) < 0.35)
+            threshold = 0.50 if value == "noise_or_irrelevant" and same_score is not None and same_score < 0.50 else 0.35
+            match_conflict = not (0 <= float(match) < threshold)
         elif _text(match).casefold() in {"true", "yes", "essential", "helpful"}:
             match_conflict = True
-        elif _text(match) and _text(match).casefold() not in {"false", "no", "noise_or_irrelevant"}:
-            match_conflict = True
-    unrelated = bool(valid and same_score < 0.35 and value == "noise_or_irrelevant" and not match_conflict and not _has_active_visible_tail(visible_text) and not _gc_protected(session))
+        elif _text(match).casefold() not in {"", "false", "no", "noise_or_irrelevant"}:
+            try:
+                numeric_match = float(_text(match))
+            except (TypeError, ValueError):
+                match_conflict = True
+            else:
+                threshold = 0.50 if value == "noise_or_irrelevant" and same_score is not None and same_score < 0.50 else 0.35
+                match_conflict = not (0 <= numeric_match < threshold)
+    unrelated = bool(valid and same_score < 0.50 and value == "noise_or_irrelevant" and not match_conflict and not _has_active_visible_tail(visible_text) and not _gc_protected(session))
     replace = bool(old_done and unrelated)
     return {
         "m2_action": "REPLACE_STALE_M2" if replace else "REUSE_EXISTING_M2",

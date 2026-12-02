@@ -4,6 +4,21 @@ from ._imports import *
 
 from .constants_and_paths import _run_command, strip_herdr_origin_comments
 
+_DEVICE_FIELDS = ("host", "hostname", "local_hostname", "device", "device_name", "machine")
+
+
+def _slot_is_remote(slot: dict[str, Any], local_hostname: str | None = None) -> bool:
+    host = _text(local_hostname or _resolve_local_hostname())
+    if not host:
+        return False
+    local = host.casefold()
+    return any(_text(slot.get(key)).casefold() not in {"", local} for key in _DEVICE_FIELDS)
+
+
+def _slot_is_ghost(slot: dict[str, Any]) -> bool:
+    return not _text(slot.get("pane_id")) and _text(slot.get("transport")).casefold() not in {"stdout", "dsh"}
+
+
 def _has_active_visible_tail(visible_text: str, *, max_lines: int = 8) -> bool:
     text = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", visible_text)
     raw_lines = text.splitlines()
@@ -313,14 +328,18 @@ def _discover_and_enrich_global_m2_slots(
     handoff_root: str | Path | None = None, protected_slots: Iterable[str] = (),
     visible_by_ref: dict[str, str] | None = None,
     allow_quiescent_settle: bool = False,
+    local_hostname: str | None = None,
     settled_slot_ids_out: list[str] | None = None,
 ) -> dict[str, Any]:
     slots = state.setdefault("slots", [])
+    slots[:] = [slot for slot in slots if isinstance(slot, dict) and not _slot_is_ghost(slot) and not _slot_is_remote(slot, local_hostname)]
     records = list(agent_records)
     scan_default = runner is _run_command and bool(records)
     protected = set(protected_slots)
     visible_cache = dict(visible_by_ref or {})
     for live in records:
+        if _slot_is_remote(live, local_hostname):
+            continue
         name = _text(live.get("name") or live.get("herdr_target") or live.get("id"))
         pane = _text(live.get("pane_id") or live.get("paneId"))
         if not _looks_like_m2(live, "herdr") or _herdr_background(live):
@@ -378,6 +397,9 @@ def _discover_and_enrich_global_m2_slots(
                 slot["raw_status"] = "working" if active and status not in {"blocked", "needs_input"} else status
                 slot["status"] = slot["raw_status"]
                 slot["needs_owner_attention"] = status in {"blocked", "needs_input"}
+                if status not in {"blocked", "needs_input"}:
+                    slot["needs_owner_attention"] = False
+                    slot["blocked_reason"] = ""
                 slot["quiescent"] = False
                 slot["seen_working"] = active or status in {"working", "running"}
             elif allow_quiescent_settle and status in {"idle", "done"} and not is_new:
@@ -403,10 +425,14 @@ def _discover_and_enrich_global_m2_slots(
         state["slots"] = [
             slot for slot in slots
             if (
-                any(_text(slot.get(key)) in protected for key in ("slot_id", "pane_id", "target"))
-                or slot.get("retained")
-                or _text(slot.get("transport")).lower() in {"stdout", "dsh"}
-                or any(_text(slot.get(key)) in live_refs for key in ("pane_id", "target", "run_label"))
+                not _slot_is_ghost(slot)
+                and not _slot_is_remote(slot, local_hostname)
+                and (
+                    any(_text(slot.get(key)) in protected for key in ("slot_id", "pane_id", "target"))
+                    or slot.get("retained")
+                    or _text(slot.get("transport")).lower() in {"stdout", "dsh"}
+                    or any(_text(slot.get(key)) in live_refs for key in ("pane_id", "target", "run_label"))
+                )
             )
         ]
         slots = state["slots"]
@@ -418,8 +444,15 @@ def _compute_board_rollup(
     ledger: dict[str, Any],
     *,
     just_settled_slots: Iterable[str] = (),
+    local_hostname: str | None = None,
 ) -> dict[str, Any]:
     slots = [dict(s) for s in (ledger.get("slots") or []) if isinstance(s, dict)]
+    slots = [slot for slot in slots if not _slot_is_ghost(slot) and not _slot_is_remote(slot, local_hostname)]
+    for slot in slots:
+        status = _text(slot.get("status") or slot.get("raw_status")).casefold()
+        if status in {"working", "running", "idle", "done"}:
+            slot["needs_owner_attention"] = False
+            slot["blocked_reason"] = ""
     settled_set = {s.casefold() for s in just_settled_slots if _text(s)}
     live_spaces = ledger.get("spaces") if isinstance(ledger.get("spaces"), list) else ledger.get("workspaces")
     if isinstance(live_spaces, list) and live_spaces:

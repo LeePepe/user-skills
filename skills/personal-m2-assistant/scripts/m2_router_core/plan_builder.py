@@ -568,6 +568,8 @@ def build_plan(
                 visible_text=_text(matched.get("visible") or matched.get("visible_text")),
             )
             target.update({"m2_action": continuity["m2_action"]})
+            if continuity["m2_action"] == "REPLACE_STALE_M2":
+                target["m2_status"] = continuity.get("m2_status", "NEW_M2")
             target["context_eviction"] = continuity
             if continuity["m2_action"] == "REPLACE_STALE_M2":
                 candidate = {"session_id": matched.get("session_id", ""), "pane_id": matched.get("pane_id", ""), "title": matched.get("title", ""), "status": matched.get("status", "idle"), "target_repo": matched.get("target_repo", ""), "topic_id": target.get("topic_id", ""), "reason": "context_eviction", "eviction_reason": continuity["eviction_reason"], "old_goal_done": True, "is_same_goal_continuation": continuity["is_same_goal_continuation"], "prior_context_value": continuity["prior_context_value"]}
