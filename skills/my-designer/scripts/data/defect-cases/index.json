@@ -1,7 +1,7 @@
 {
   "schema": "apple-design-defect-cases/v1",
   "version": 3,
-  "updated": "2026-11-28",
+  "updated": "2026-12-02",
   "baseline_mode": "plan-a-apple-hig",
   "description": "Plan A (Apple HIG 5 Lenses + Native Code Audit) is the default baseline. Plan C defect cases are registered here when real visual, spatial, or interaction-layering defects are encountered in practice.",
   "active_cases": [
@@ -330,30 +330,29 @@
       "registered_at": "2026-11-27"
     },
     {
-      "id": "DC-021",
-      "title": "Spec Identifier/Debug Chrome Leak (Including Indirect User-Facing Titles), Fake Clip Scroll, Cross-Layer Metric Echoing, Duplicate Map/Primary CTA, Rainbow Cockpit Numerals & Mini Spaghetti Chart Collapse",
+      "id": "DC-022",
+      "slug": "hover-modality-and-emil-motion-choreography",
+      "title": "Pointer Hover Polluting Touch Surfaces & Balloon/Slow Motion Choreography Slop (UI_HOVER_POLLUTES_TOUCH / UI_MOTION_CHOREOGRAPHY_SLOP)",
       "platforms": [
-        "desktop",
-        "mobile"
+        "mobile",
+        "web"
       ],
       "dimensions": [
-        "typography-copy",
-        "visual-style",
-        "chart-dataviz",
-        "layout-navigation"
+        "motion-interaction",
+        "component"
       ],
       "containers": [
         "NavigationStack",
-        "NavigationSplitView",
         "ScrollView",
-        "LazyVGrid"
+        "WebViewport",
+        "Sheet"
       ],
-      "match_raw_strings": true,
-      "symptom": "Rendering internal spec IDs or debug chrome directly in UI, including case/return strings inside user-facing title, displayName, label, subtitle, headerTitle, cardTitle, navigationTitle, badgeText, or summaryTitle properties; fake GeometryReader + .clipped() scroll containers; bottom dock overlays without safe-area clearance; direct Text(\"A1 · 今日骑行\")/Text(\"Preset 1\") literals; or >=3 \"查看详情\" pills. The case also covers cross-layer metric echoes, duplicate maps/primary CTAs, rainbow cockpit numerals, and multi-unit curves collapsed into a <80pt chart.",
-      "fix_rule": "Encode state and hierarchy via Visual Semiotics & Three-Layer Orthogonal Information Allocation (L1 Hero Verdict -> L2 Metric Tiles -> L3 Expanded Detail): strip internal spec IDs/debug tags from direct literals and indirect user-facing string properties (UI_SPEC_ID_DEBUG_LEAK), replace fake GeometryReader + .clipped() scroll wrappers and bottom dock overlays with ScrollView/safeAreaInset(edge: .bottom), keep L1 Hero restricted to composite score + verdict + dimension weights while assigning concrete metrics exclusively to L2 Bento tiles (UI_CROSS_LAYER_METRIC_ECHO), keep <=1 Map canvas and 1 primary CTA per viewport (UI_DUPLICATE_MAP_OR_PRIMARY_CTA), keep >=24pt cockpit numerals monochrome .primary (UI_COCKPIT_RAINBOW_NUMERAL_NOISE), and split multi-unit <80pt charts into single-series sparkline rows (UI_MINI_SPAGHETTI_CHART_COLLAPSE).",
-      "bad_snippet": "VStack {\n    Text(\"A1 · 今日黄金骑行时间窗\")\n    Text(\"已选原子: A1 A4 [24/24格]\")\n}",
-      "good_snippet": "VStack {\n    Text(\"今日黄金骑行时间窗\")\n    Text(\"14:00 - 16:30 · 适宜出发\")\n}",
-      "registered_at": "2026-11-28"
+      "symptom": "Mobile views attach unguarded .onHover modifiers to reveal or animate primary touch controls, Web stylesheets apply :hover transforms/opacity reveals without @media (hover: hover) and (pointer: fine), or overlays pop from scale(0..0.89), fly >=40px, or dismiss in >=300ms.",
+      "fix_rule": "Split Touch / Keyboard / Pointer modalities (guard pointer hover under #if os(macOS) or @media (hover: hover) and (pointer: fine)), enforce 0ms for >20/day high-frequency switches, 0.95-0.97 scale floor (0.96 -> 1.0), Exit = 70%-80% Enter (<300ms), and 4-8px translate + 2-4px blur.",
+      "forbidden_regex": "(?:\\.\\s*onHover\\s*(?:\\(|\\{)|\\bscale\\s*\\(\\s*0(?:\\.[0-8]\\d*)?\\s*\\))",
+      "bad_snippet": "struct ActionCardView: View {\n    @State private var isHovered = false\n    var body: some View {\n        Button(\"Open Drawer\") { openDrawer() }\n            .scaleEffect(isHovered ? 1.02 : 1.0)\n            .onHover { hovering in isHovered = hovering }\n    }\n}",
+      "good_snippet": "struct ActionCardView: View {\n    @State private var isPressed = false\n    var body: some View {\n        Button(\"Open Drawer\") { openDrawer() }\n            .scaleEffect(isPressed ? 0.96 : 1.0)\n    }\n}",
+      "registered_at": "2026-12-02"
     }
   ],
   "archived_templates": [
@@ -549,6 +548,32 @@
       "bad_snippet": "ContentView()\n    .sheet(isPresented: $showA) { SheetA() }\n    .sheet(isPresented: $showB) { SheetB() }",
       "good_snippet": "ContentView()\n    .sheet(item: $activeSheet) { sheet in SheetView(sheet: sheet) }",
       "registered_at": "2026-11-15"
+    },
+    {
+      "id": "DC-021",
+      "title": "Spec Identifier/Debug Chrome Leak (Including Indirect User-Facing Titles), Fake Clip Scroll, Cross-Layer Metric Echoing, Duplicate Map/Primary CTA, Rainbow Cockpit Numerals & Mini Spaghetti Chart Collapse",
+      "platforms": [
+        "desktop",
+        "mobile"
+      ],
+      "dimensions": [
+        "typography-copy",
+        "visual-style",
+        "chart-dataviz",
+        "layout-navigation"
+      ],
+      "containers": [
+        "NavigationStack",
+        "NavigationSplitView",
+        "ScrollView",
+        "LazyVGrid"
+      ],
+      "match_raw_strings": true,
+      "symptom": "Rendering internal spec IDs or debug chrome directly in UI, including case/return strings inside user-facing title, displayName, label, subtitle, headerTitle, cardTitle, navigationTitle, badgeText, or summaryTitle properties; fake GeometryReader + .clipped() scroll containers; bottom dock overlays without safe-area clearance; direct Text(\"A1 · 今日骑行\")/Text(\"Preset 1\") literals; or >=3 \"查看详情\" pills. The case also covers cross-layer metric echoes, duplicate maps/primary CTAs, rainbow cockpit numerals, and multi-unit curves collapsed into a <80pt chart.",
+      "fix_rule": "Encode state and hierarchy via Visual Semiotics & Three-Layer Orthogonal Information Allocation (L1 Hero Verdict -> L2 Metric Tiles -> L3 Expanded Detail): strip internal spec IDs/debug tags from direct literals and indirect user-facing string properties (UI_SPEC_ID_DEBUG_LEAK), replace fake GeometryReader + .clipped() scroll wrappers and bottom dock overlays with ScrollView/safeAreaInset(edge: .bottom), keep L1 Hero restricted to composite score + verdict + dimension weights while assigning concrete metrics exclusively to L2 Bento tiles (UI_CROSS_LAYER_METRIC_ECHO), keep <=1 Map canvas and 1 primary CTA per viewport (UI_DUPLICATE_MAP_OR_PRIMARY_CTA), keep >=24pt cockpit numerals monochrome .primary (UI_COCKPIT_RAINBOW_NUMERAL_NOISE), and split multi-unit <80pt charts into single-series sparkline rows (UI_MINI_SPAGHETTI_CHART_COLLAPSE).",
+      "bad_snippet": "VStack {\n    Text(\"A1 · 今日黄金骑行时间窗\")\n    Text(\"已选原子: A1 A4 [24/24格]\")\n}",
+      "good_snippet": "VStack {\n    Text(\"今日黄金骑行时间窗\")\n    Text(\"14:00 - 16:30 · 适宜出发\")\n}",
+      "registered_at": "2026-11-28"
     }
   ]
 }

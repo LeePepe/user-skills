@@ -262,6 +262,8 @@ def build_parser(*, flag_targets: bool = False) -> argparse.ArgumentParser:
     vision.add_argument("--dir", dest="directories", action="append", default=None, metavar="PNG_DIR")
     vision.add_argument("--image", dest="images", action="append", default=None, metavar="PNG")
     vision.add_argument("--platform", "--surface", choices=["desktop", "macos", "mobile", "ios", "web"], default="mobile")
+    vision.add_argument("--platforms", dest="platforms", action="append", default=None, metavar="CSV", help="Cross-platform Worst-of-Platforms list (e.g. mobile,desktop)")
+    vision.add_argument("--platform-dir", dest="platform_dirs", action="append", default=None, metavar="PLATFORM=DIR", help="Per-platform screenshot directory for Worst-of-Platforms")
     vision.add_argument("--out", default=None, metavar="REPORT_JSON")
     vision.add_argument("--mock-response", default=None, metavar="JSON_FILE")
     vision.add_argument("--provider", choices=["auto", "openai", "magpie"], default="auto")

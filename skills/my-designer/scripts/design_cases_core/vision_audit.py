@@ -11,21 +11,36 @@ import urllib.error
 import urllib.request
 import zlib
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any, Iterable, Mapping
 
 from design_evidence import _decode_png
 
 
 VISION_AUDIT_SCHEMA = "my-designer/vision-audit-v1"
+ZERO_SCORE_VETO_SIGNATURES = (
+    "blank_screen",
+    "target_screen_not_opened",
+    "system_permission_alert_occlusion",
+    "safe_area_text_clipping",
+)
+_VETO_SIGNATURE_ALIASES = {
+    "blank_viewport_center_collapse": "blank_screen",
+    "wrong_target_screen": "target_screen_not_opened",
+    "target_screen_not_reached": "target_screen_not_opened",
+    "system_permission_occlusion": "system_permission_alert_occlusion",
+    "permission_alert_occlusion": "system_permission_alert_occlusion",
+    "safe_area_edge_clipping": "safe_area_text_clipping",
+}
 _ALLOWED_PLATFORMS = {"desktop", "mobile", "web"}
 _ALLOWED_PROVIDERS = {"auto", "openai", "magpie"}
 _ALLOWED_SEVERITIES = {"P0", "P1", "P2"}
-_ALLOWED_CATEGORIES = {"alignment", "overlap", "clipping", "proportion", "ghosting"}
+_ALLOWED_CATEGORIES = {"alignment", "overlap", "clipping", "proportion", "ghosting", *ZERO_SCORE_VETO_SIGNATURES}
+_ALLOWED_RESPONSE_KEYS = {"pass", "defects", "score", "zero_score_vetoes", "failure_signatures"}
 _MAGPIE_ENDPOINT = "http://127.0.0.1:3425/v1/chat/completions"
 
 
 def _error_result(image: str, *errors: str) -> dict[str, Any]:
-    return {"image": image, "valid": False, "pass": False, "defects": [], "errors": list(errors)}
+    return {"image": image, "valid": False, "pass": False, "score": 0, "defects": [], "errors": list(errors)}
 
 
 def _non_empty(value: Any) -> bool:
@@ -36,17 +51,58 @@ def _non_empty(value: Any) -> bool:
     return value is not None
 
 
+def _normalize_veto_token(raw: Any) -> str | None:
+    if not isinstance(raw, str):
+        return None
+    token = raw.strip().lower()
+    token = _VETO_SIGNATURE_ALIASES.get(token, token)
+    return token if token in ZERO_SCORE_VETO_SIGNATURES else None
+
+
+def aggregate_worst_of_platforms(platform_scores: dict[str, int | float]) -> dict[str, Any]:
+    """Compute Worst-of-Platforms score (`overall_score = min(platform_scores)`), never arithmetic mean."""
+    if not platform_scores:
+        raise ValueError("platform_scores must be non-empty")
+    normalized = {str(k): int(round(float(v))) for k, v in platform_scores.items()}
+    worst_platform = min(normalized, key=lambda key: normalized[key])
+    overall_score = normalized[worst_platform]
+    return {
+        "aggregation": "worst_of_platforms",
+        "overall_score": overall_score,
+        "worst_platform": worst_platform,
+        "platform_scores": normalized,
+        "pass": overall_score > 0 and all(score >= 70 for score in normalized.values()),
+    }
+
+
 def validate_vision_response(payload: Any) -> tuple[bool, list[str], dict[str, Any] | None]:
-    """Validate one provider response without allowing malformed data to pass."""
+    """Validate one provider response without allowing malformed data or zero-score vetoes to pass."""
     errors: list[str] = []
     if not isinstance(payload, dict):
         return False, ["response must be a JSON object"], None
-    if set(payload) != {"pass", "defects"}:
-        errors.append("response must contain exactly pass and defects")
+    keys = set(payload)
+    if not {"pass", "defects"}.issubset(keys) or not keys.issubset(_ALLOWED_RESPONSE_KEYS):
+        errors.append("response must contain exactly pass and defects (plus optional score and zero_score_vetoes)")
     if type(payload.get("pass")) is not bool:
         errors.append("response.pass must be a strict boolean")
     if type(payload.get("defects")) is not list:
         errors.append("response.defects must be a strict list")
+    raw_score = payload.get("score")
+    if raw_score is not None and (isinstance(raw_score, bool) or not isinstance(raw_score, (int, float)) or not (0 <= float(raw_score) <= 100)):
+        errors.append("response.score must be a number in [0, 100]")
+    vetoes: list[str] = []
+    for veto_key in ("zero_score_vetoes", "failure_signatures"):
+        if veto_key in payload:
+            raw_list = payload.get(veto_key)
+            if type(raw_list) is not list:
+                errors.append(f"response.{veto_key} must be a strict list")
+            else:
+                for idx, item in enumerate(raw_list, 1):
+                    canon = _normalize_veto_token(item)
+                    if canon is None:
+                        errors.append(f"response.{veto_key}[{idx}] must be one of {', '.join(ZERO_SCORE_VETO_SIGNATURES)}")
+                    elif canon not in vetoes:
+                        vetoes.append(canon)
     if errors:
         return False, errors, None
 
@@ -56,24 +112,53 @@ def validate_vision_response(payload: Any) -> tuple[bool, list[str], dict[str, A
             errors.append(f"defects[{index}] must be an object")
             continue
         severity = defect.get("severity")
-        category = defect.get("category")
+        raw_cat = defect.get("category")
+        canon_veto = _normalize_veto_token(raw_cat) or _normalize_veto_token(defect.get("signature"))
+        category = canon_veto or raw_cat
         description = defect.get("description")
         evidence = defect.get("evidence")
         if severity not in _ALLOWED_SEVERITIES:
             errors.append(f"defects[{index}].severity must be one of P0, P1, P2")
         if category not in _ALLOWED_CATEGORIES:
             errors.append(
-                f"defects[{index}].category must be one of alignment, overlap, clipping, proportion, ghosting"
+                f"defects[{index}].category must be one of alignment, overlap, clipping, proportion, ghosting, "
+                + ", ".join(ZERO_SCORE_VETO_SIGNATURES)
             )
         if not isinstance(description, str) or not description.strip():
             errors.append(f"defects[{index}].description must be non-empty")
         if not _non_empty(evidence):
             errors.append(f"defects[{index}].evidence must be present and non-empty")
-        defects.append(defect)
+        item = dict(defect)
+        if canon_veto:
+            item["category"] = canon_veto
+            item["severity"] = "P0"
+            if canon_veto not in vetoes:
+                vetoes.append(canon_veto)
+        defects.append(item)
 
     if errors:
         return False, errors, None
-    normalized = {"pass": payload["pass"], "defects": defects}
+    for sig in vetoes:
+        if not any(d.get("category") == sig for d in defects):
+            defects.append({
+                "severity": "P0",
+                "category": sig,
+                "description": f"Zero-score veto signature triggered: {sig}",
+                "evidence": f"zero_score_vetoes:{sig}",
+            })
+    has_blocking = any(d.get("severity") in {"P0", "P1"} for d in defects)
+    effective_pass = bool(payload["pass"]) and not vetoes and not has_blocking
+    if vetoes:
+        score = 0
+    elif raw_score is not None:
+        score = 0 if (payload["pass"] is False and float(raw_score) == 0) else int(round(float(raw_score)))
+    else:
+        score = 100 if effective_pass else (0 if any(d.get("severity") == "P0" for d in defects) else 40)
+    normalized: dict[str, Any] = {"pass": effective_pass, "defects": defects}
+    if raw_score is not None or vetoes:
+        normalized["score"] = score
+    if vetoes:
+        normalized["zero_score_vetoes"] = vetoes
     return True, [], normalized
 
 
@@ -168,10 +253,12 @@ def _is_png(path: Path, platform: str) -> tuple[bool, str | None]:
 
 def _prompt(platform: str) -> str:
     return (
-        "Audit this UI screenshot for pixel-visible defects. Return JSON only with exactly top-level "
-        "pass (boolean) and defects (array). Each defect must contain severity (P0/P1/P2), category "
-        "(alignment/overlap/clipping/proportion/ghosting), a non-empty description, and concrete evidence. "
-        f"Platform: {platform}. P0/P1 are blocking; P2 is a warning."
+        "Audit this UI screenshot for pixel-visible defects and the 4 Zero-Score Veto Signatures "
+        "(blank_screen, target_screen_not_opened, system_permission_alert_occlusion, safe_area_text_clipping -> "
+        "immediate score 0 and pass=false). Return JSON only with pass (boolean), defects (array), and optional "
+        "score (0..100) + zero_score_vetoes (array). Each defect must contain severity (P0/P1/P2), category "
+        "(alignment/overlap/clipping/proportion/ghosting or one of the 4 veto signatures), a non-empty description, "
+        f"and concrete evidence. Platform: {platform}. P0/P1 are blocking; P2 is a warning."
     )
 
 
@@ -275,7 +362,9 @@ def _load_mock(path: str) -> Any:
         raise ValueError(f"mock response is not valid JSON: {error}") from error
 
 
-def _mock_for_image(mock: Any, index: int, count: int) -> Any:
+def _mock_for_image(mock: Any, index: int, count: int, platform: str | None = None) -> Any:
+    if isinstance(mock, dict) and platform and platform in mock and isinstance(mock[platform], (dict, list)):
+        mock = mock[platform]
     if isinstance(mock, list):
         if len(mock) != count:
             return {"_error": f"mock response list length {len(mock)} does not match image count {count}"}
@@ -338,16 +427,96 @@ def _bounded_stdout_receipt(receipt: dict[str, Any], max_bytes: int = 16000) -> 
     return bounded
 
 
+def _result_score(result: Mapping[str, Any]) -> int:
+    if result.get("valid") is not True or result.get("zero_score_vetoes"):
+        return 0
+    if isinstance(result.get("score"), (int, float)) and not isinstance(result.get("score"), bool):
+        return int(round(float(result["score"])))
+    if result.get("pass") is False or any(
+        isinstance(d, dict) and d.get("severity") == "P0" for d in result.get("defects", [])
+    ):
+        return 0
+    if any(isinstance(d, dict) and d.get("severity") == "P1" for d in result.get("defects", [])):
+        return 40
+    return 100
+
+
 def run_vision_audit(
     *,
     directories: Iterable[str] = (),
     images: Iterable[str] = (),
     platform: str = "mobile",
+    platforms: Iterable[str] = (),
+    platform_dirs: Iterable[str] = (),
     provider: str = "auto",
     mock_response: str | None = None,
 ) -> dict[str, Any]:
     """Audit PNGs and return the stable receipt consumed by downstream gates."""
-    platform = {"ios": "mobile", "macos": "desktop"}.get(platform.lower(), platform.lower())
+    norm_plat = lambda p: {"ios": "mobile", "macos": "desktop", "ipados": "mobile"}.get(p.strip().lower(), p.strip().lower())
+    explicit_pairs: list[tuple[str, str]] = []
+    for raw_pair in platform_dirs:
+        if "=" not in str(raw_pair):
+            raise ValueError(f"invalid --platform-dir '{raw_pair}': expected <platform>=<dir>")
+        p_raw, d_raw = str(raw_pair).split("=", 1)
+        explicit_pairs.append((norm_plat(p_raw), d_raw.strip()))
+    requested_platforms = [norm_plat(p) for chunk in platforms for p in str(chunk).split(",") if p.strip()]
+    if explicit_pairs or len(requested_platforms) > 1:
+        dir_map: dict[str, list[str]] = {}
+        for p_key, d_val in explicit_pairs:
+            if p_key not in _ALLOWED_PLATFORMS:
+                raise ValueError(f"unsupported platform: {p_key}")
+            dir_map.setdefault(p_key, []).append(d_val)
+        for p_key in requested_platforms:
+            if p_key not in _ALLOWED_PLATFORMS:
+                raise ValueError(f"unsupported platform: {p_key}")
+            if p_key not in dir_map:
+                matched_dirs: list[str] = []
+                for base in directories:
+                    sub = Path(base).expanduser() / p_key
+                    if sub.is_dir():
+                        matched_dirs.append(str(sub))
+                dir_map[p_key] = matched_dirs or list(directories)
+        platform_receipts: dict[str, dict[str, Any]] = {}
+        platform_scores: dict[str, int] = {}
+        all_results: list[dict[str, Any]] = []
+        all_errors: list[str] = []
+        total_checked = 0
+        total_blocking = 0
+        for p_key, p_dirs in dir_map.items():
+            sub_rec = run_vision_audit(
+                directories=p_dirs,
+                images=images if not p_dirs else (),
+                platform=p_key,
+                provider=provider,
+                mock_response=mock_response,
+            )
+            platform_receipts[p_key] = sub_rec
+            platform_scores[p_key] = int(sub_rec.get("overall_score", 0 if not sub_rec["pass"] else 100))
+            total_checked += int(sub_rec.get("checked_count", 0))
+            total_blocking += int(sub_rec.get("blocking_defect_count", 0))
+            all_results.extend(sub_rec.get("results", []))
+            all_errors.extend(sub_rec.get("errors", []))
+        worst = aggregate_worst_of_platforms(platform_scores)
+        passed = bool(total_checked) and not all_errors and all(r["pass"] is True for r in platform_receipts.values()) and worst["overall_score"] > 0
+        multi_receipt: dict[str, Any] = {
+            "schema": VISION_AUDIT_SCHEMA,
+            "platform": "multi",
+            "platforms": list(dir_map.keys()),
+            "aggregation": "worst_of_platforms",
+            "overall_score": worst["overall_score"],
+            "worst_platform": worst["worst_platform"],
+            "platform_scores": worst["platform_scores"],
+            "checked_count": total_checked,
+            "pass": passed,
+            "blocking_defect_count": total_blocking,
+            "results": all_results,
+            "platform_receipts": platform_receipts,
+        }
+        if all_errors:
+            multi_receipt["errors"] = all_errors
+        return multi_receipt
+
+    platform = norm_plat(requested_platforms[0] if requested_platforms else platform)
     if platform not in _ALLOWED_PLATFORMS:
         raise ValueError(f"unsupported platform: {platform}")
     paths, input_errors = discover_pngs(directories, images)
@@ -377,7 +546,7 @@ def run_vision_audit(
             results.append(_error_result(str(path), provider_error))
             continue
         try:
-            response = _mock_for_image(mock, index, len(paths)) if mock_response else _request_provider(path, platform, provider)
+            response = _mock_for_image(mock, index, len(paths), platform=platform) if mock_response else _request_provider(path, platform, provider)
             if isinstance(response, dict) and "_error" in response:
                 raise ValueError(str(response["_error"]))
             valid, errors, normalized = validate_vision_response(response)
@@ -397,7 +566,14 @@ def run_vision_audit(
     )
     if input_errors:
         blocking = max(1, blocking)
-    passed = bool(paths) and not input_errors and all(
+    vetoes_triggered = sorted({
+        sig
+        for result in results
+        for sig in (result.get("zero_score_vetoes") or [])
+        if isinstance(sig, str)
+    })
+    overall_score = 0 if (not paths or input_errors or vetoes_triggered) else min(_result_score(r) for r in results)
+    passed = bool(paths) and not input_errors and not vetoes_triggered and overall_score > 0 and all(
         result.get("valid") is True
         and result.get("pass") is True
         and not any(defect.get("severity") in {"P0", "P1"} for defect in result.get("defects", []) if isinstance(defect, dict))
@@ -408,9 +584,12 @@ def run_vision_audit(
         "platform": platform,
         "checked_count": len(paths),
         "pass": passed,
+        "overall_score": overall_score,
         "blocking_defect_count": blocking,
         "results": results,
     }
+    if vetoes_triggered:
+        receipt["zero_score_vetoes"] = vetoes_triggered
     if input_errors:
         receipt["errors"] = input_errors
     return receipt
@@ -422,6 +601,8 @@ def command_vision_audit(args: Any) -> int:
             directories=getattr(args, "directories", None) or (),
             images=getattr(args, "images", None) or (),
             platform=getattr(args, "platform", None) or "mobile",
+            platforms=getattr(args, "platforms", None) or (),
+            platform_dirs=getattr(args, "platform_dirs", None) or (),
             provider=getattr(args, "provider", None) or "auto",
             mock_response=getattr(args, "mock_response", None),
         )

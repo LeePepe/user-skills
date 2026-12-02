@@ -171,13 +171,13 @@ def _drawer_keys_for_case(case_id: str, dimensions: list[str] | None = None) -> 
         keys.extend(["interaction", "breathing"])
     if cid in {"UI_FAKE_SCROLL_CLIP_CONTAINER", "UI_BLIND_OUTER_FRAME_HIT_TARGET"} and "interaction" not in keys:
         keys.append("interaction")
-    if cid in {"DC-004", "DC-010", "DC-011", "DC-012", "DC-016", "UI_EXPAND_STATE_MUTATION", "UI_HEADER_INTERLEAVED_INSERTION", "UI_UNCLIPPED_PANEL_OVERLAP"} and "interaction" not in keys:
+    if cid in {"DC-004", "DC-010", "DC-011", "DC-012", "DC-016", "DC-022", "UI_HOVER_POLLUTES_TOUCH", "UI_MOTION_CHOREOGRAPHY_SLOP", "SPEC_GAP_MOTION_CONTRACT_COLUMNS", "SPEC_GAP_HIGH_FREQ_OR_BALLOON_MOTION", "UI_EXPAND_STATE_MUTATION", "UI_HEADER_INTERLEAVED_INSERTION", "UI_UNCLIPPED_PANEL_OVERLAP"} and "interaction" not in keys:
         keys.append("interaction")
-    if cid in {"DC-001", "DC-002", "DC-007", "DC-009", "DC-014", "DC-021", "UI_INSTRUCTIONAL_CLUTTER", "UI_SPEC_ID_DEBUG_LEAK", "UI_DUPLICATE_MAP_OR_PRIMARY_CTA", "UI_COCKPIT_RAINBOW_NUMERAL_NOISE", "UI_MINI_SPAGHETTI_CHART_COLLAPSE"} and "breathing" not in keys:
+    if cid in {"DC-001", "DC-002", "DC-007", "DC-009", "DC-014", "DC-021", "SPEC_GAP_FALSE_FRIENDS_SLOP", "UI_INSTRUCTIONAL_CLUTTER", "UI_SPEC_ID_DEBUG_LEAK", "UI_DUPLICATE_MAP_OR_PRIMARY_CTA", "UI_COCKPIT_RAINBOW_NUMERAL_NOISE", "UI_MINI_SPAGHETTI_CHART_COLLAPSE"} and "breathing" not in keys:
         keys.append("breathing")
     if cid in {"DC-003", "DC-005", "DC-008", "DC-013", "DC-018", "UI_HARDCODED_PREVIEW_DEVICE_FRAME", "VISUAL_HORIZONTAL_VIEWPORT_GUTTER"}:
         keys.append("navigation")
-    if cid == "DC-015" or cid.startswith("SUBTRACTIVE_"):
+    if cid in {"DC-015", "SPEC_GAP_SWR_SPINNER_WIPE"} or cid.startswith("SUBTRACTIVE_"):
         keys.append("modernization")
     if not keys:
         if dims & {"motion-interaction", "glass-material"}:
@@ -264,8 +264,9 @@ _FALLBACK_TAXONOMY = {
         {"id": "layout-navigation", "hig_routes": ["layout.md"], "apple_native_primitives": ["NavigationStack", "NavigationSplitView"]},
         {"id": "component", "hig_routes": ["accessibility.md"], "apple_native_primitives": ["Button", "Toggle"]},
         {"id": "glass-material", "hig_routes": ["materials.md"], "apple_native_primitives": ["glassEffect"]},
+        {"id": "motion-interaction", "hig_routes": ["motion.md"], "apple_native_primitives": ["spring", "accessibilityReduceMotion"]},
         *[{"id": dim, "hig_routes": [], "apple_native_primitives": []} for dim in
-          ("visual-style", "color-palette", "chart-dataviz", "motion-interaction", "typography-copy")],
+          ("visual-style", "color-palette", "chart-dataviz", "typography-copy")],
     ],
     "jev_verification_gates": {
         "mobile": {"q_mobile_native_evidence": "Verify native NavigationStack/TabView, >=44pt targets, solid content and functional-only glass."},

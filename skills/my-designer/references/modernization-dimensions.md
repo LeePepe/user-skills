@@ -6,10 +6,19 @@ Modernization is subtractive as well as additive. The deliverable is product cod
 |---|---|
 | hierarchy | Is the first task visible without explanation? |
 | navigation | Is the return path native and stable? |
-| state | Are loading, empty, error, retry, and success explicit? |
-| density | Does spacing protect the P0 and numeric content? |
-| platform | Does desktop differ from mobile where conventions require it? |
-| accessibility | Do contrast, Dynamic Type, keyboard, and Reduce Motion pass? |
+| state | Are `Loading != Empty != Error != Stale-While-Revalidate` separated so refresh keeps cached data visible without full-screen spinner wipe? |
+| density | Does 3-tier Gestalt spacing (`8pt < 12~16pt < 24~32pt`) and `393pt` anti-nested-card grouping protect P0 and numeric content? |
+| platform | Does desktop (`NavigationSplitView`/TopBar) differ from mobile (`NavigationStack` large/inline title + sheet grabber/detents, dynamic safe-area insets, `0ms` instant list render, row highlight vs `scale(0.96)` squish)? |
+| accessibility | Do contrast, Dynamic Type, `Touch / Keyboard / Pointer` parity (`DC-022`), and Reduce Motion (3-column spec + non-motion cues) pass? |
+
+## 4-State Async Continuity (`Loading != Empty != Error != Stale-While-Revalidate`) & Web-to-Native Modernization
+
+1. **Strict 4-State UX Contract (`SPEC_GAP_STATE_COVERAGE` / `SPEC_GAP_SWR_SPINNER_WIPE`)**:
+   - **Initial `Loading`**: skeleton or calm inline progress only when zero cached items exist.
+   - **True `Empty`**: `ContentUnavailableView` / clear empty state with primary creation or filter-reset action—never flashed transiently before data arrives.
+   - **Actionable `Error`**: inline recovery banner or retry action preserving user input and prior context.
+   - **`Stale-While-Revalidate` (Background / Pull-to-Refresh)**: keep existing cached content visible and interactive during refresh with a non-blocking subtle indicator; **strictly forbid wiping populated lists to flash a centered full-screen spinner or empty view** (`Spinner Blink` anti-pattern).
+2. **Web-to-Native False-Friends Subtractive Modernization**: During UI redesigns, strip Web DOM carryovers—replace custom top `HStack` headers with native `NavigationStack` large/inline titles, replace `X`-button-only modals with native sheet grabbers + `.presentationDetents`, unbox nested `393pt` cards-in-cards into Inset Grouped Lists or luminance + hairline dividers, replace uniform `16pt`-everything padding with `8pt` intra-item `< 12~16pt` intra-group `< 24~32pt` inter-section Gestalt rhythm, replace full-row `scale(0.96)` squish and `delay(i * 0.1s)` stagger waterfalls with native row highlight and instant list render, and replace hardcoded `50pt`/`34pt` magic offsets with dynamic safe-area insets (full matrix in `references/breathing-and-clarity.md`).
 
 ## Replace Meta-Labels with Visual Semiotics (Show, Don't Tell)
 
