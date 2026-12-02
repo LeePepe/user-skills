@@ -29,8 +29,31 @@ DIGEST_VAULT_PATH = SCRIPT_DIR / "digest_vault.py"
 JEV_CLIENT_PATH = REPO_ROOT / "skills" / "team-lead" / "scripts" / "jev_client.py"
 JEV_HELPER_PATH = REPO_ROOT / "skills" / "deep-research" / "scripts" / "jev_research_helper.py"
 CST = timezone(timedelta(hours=8))
-DEFAULT_VAULT_DIR = Path.home() / "Development" / "Personal" / "knowledge-vault"
-DEFAULT_COLLECTED_TOOLS_DIR = Path.home() / "Development" / "Personal" / "collected-tools"
+DEFAULT_VAULT_DIR = next(
+    (
+        p
+        for p in (
+            Path.home() / ".agents" / "vault" / "knowledge",
+            Path.home() / "Development" / "Personal" / "knowledge",
+            Path.home() / "Development" / "Personal" / "knowledge-vault",
+        )
+        if p.is_dir()
+    ),
+    Path.home() / "Development" / "Personal" / "knowledge-vault",
+)
+DEFAULT_COLLECTED_TOOLS_DIR = next(
+    (
+        p
+        for p in (
+            Path.home() / ".agents" / "vault" / "tools",
+            Path.home() / "Development" / "Personal" / "tools",
+            Path.home() / "Development" / "Personal" / "collected-tools",
+        )
+        if p.is_dir()
+    ),
+    Path.home() / "Development" / "Personal" / "collected-tools",
+)
+DEFAULT_VENDOR_REPOS_DIR = Path("/Volumes/SSD/Development/vendor-cache/collected-tools-repos")
 DEFAULT_RADAR_PATH = Path.home() / "Development" / "AIDash" / "aidata" / "L1_collect" / "raw" / "github_repo"
 _DIGEST_VAULT_MODULE: Any | None = None
 REFERENCE = "skills/knowledge-digest/references/templates.md"
@@ -190,14 +213,22 @@ def _iter_source_files(collected_dir: Path) -> list[tuple[Path, str, str]]:
     if not collected_dir.is_dir():
         return []
     results: list[tuple[Path, str, str]] = []
+    seen_slugs: set[str] = set()
     for path in sorted(collected_dir.glob("*.md")):
         if path.name.lower() == "readme.md":
             continue
+        seen_slugs.add(path.stem)
         results.append((path, path.stem, path.read_text(encoding="utf-8", errors="replace")))
-    for repo in sorted((collected_dir / "repos").glob("*")):
-        readme = next((p for p in (repo / "README.md", repo / "readme.md") if p.is_file()), None)
-        if readme:
-            results.append((readme, repo.name, readme.read_text(encoding="utf-8", errors="replace")))
+    for rdir in (collected_dir / "repos", DEFAULT_VENDOR_REPOS_DIR):
+        if not rdir.is_dir():
+            continue
+        for repo in sorted(rdir.glob("*")):
+            if repo.name in seen_slugs:
+                continue
+            readme = next((p for p in (repo / "README.md", repo / "readme.md") if p.is_file()), None)
+            if readme:
+                seen_slugs.add(repo.name)
+                results.append((readme, repo.name, readme.read_text(encoding="utf-8", errors="replace")))
     return results
 
 

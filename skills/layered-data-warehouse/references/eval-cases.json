@@ -1,0 +1,88 @@
+{
+  "schema": "skill-eval-cases/v2",
+  "skill": "layered-data-warehouse",
+  "updated": "2026-12-02",
+  "trigger_evals": [
+    {
+      "query": "design or refine a project data warehouse from real models using ODS/DWD/DIM/DWS/ADS or bronze/silver/gold layers",
+      "should_trigger": true,
+      "near_miss_skill": ""
+    },
+    {
+      "query": "audit existing L1-L5 data warehouse grain, SCD, incremental idempotence, and SSOT red lines",
+      "should_trigger": true,
+      "near_miss_skill": ""
+    },
+    {
+      "query": "design a SwiftUI Liquid Glass view with PreviewHostKit",
+      "should_trigger": false,
+      "near_miss_skill": "my-designer"
+    }
+  ],
+  "active_cases": [
+    {
+      "id": "EV-001",
+      "title": "SKILL.md enforces discovery-first, honest grain, SSOT, and reference drawer routing",
+      "tags": [
+        "contract",
+        "warehouse"
+      ],
+      "file": "skills/layered-data-warehouse/SKILL.md",
+      "cmd": "python3 skills/skill-contract/scripts/skill_contract.py audit --skill layered-data-warehouse --strict",
+      "expect_exit": 0,
+      "must_contain": [
+        "references/layering-model.md",
+        "references/discovery-playbook.md",
+        "references/blueprint-template.md",
+        "references/eval-cases.md",
+        "[eval-cases.json](references/eval-cases.json)",
+        "ODS/DWD/DIM/DWS/ADS",
+        "SSOT"
+      ],
+      "must_not_contain": [
+        "../goal-target-task/"
+      ],
+      "registered_at": "2026-12-02"
+    },
+    {
+      "id": "EV-002",
+      "title": "blueprint-template.md preserves the five mandatory sections within Valve 3 code-fence limits",
+      "tags": [
+        "template",
+        "budget"
+      ],
+      "cmd": "python3 -c \"from pathlib import Path; text = Path('skills/layered-data-warehouse/references/blueprint-template.md').read_text(); assert all(s in text for s in ('分层映射', '指标口径登记', 'Gap 分析', 'Red-lines', '分阶段 refine 计划'))\"",
+      "expect_exit": 0,
+      "registered_at": "2026-12-02"
+    },
+    {
+      "id": "EV-003",
+      "title": "skill_contract audit passes strictly on layered-data-warehouse",
+      "tags": [
+        "audit",
+        "positive"
+      ],
+      "cmd": "python3 skills/skill-contract/scripts/skill_contract.py audit --skill layered-data-warehouse --strict",
+      "expect_exit": 0,
+      "expect_stdout_contains": [
+        "\"ok\": true"
+      ],
+      "registered_at": "2026-12-02"
+    },
+    {
+      "id": "EV-004",
+      "title": "Counter-case: skill_contract parser rejects unknown flags with exit 2",
+      "tags": [
+        "counter-case",
+        "negative",
+        "cli"
+      ],
+      "negative_cmd": "python3 skills/skill-contract/scripts/skill_contract.py audit --skill layered-data-warehouse --unknown-flag",
+      "expect_fail_exit": 2,
+      "negative_stderr_contains": [
+        "skills/skill-contract/references/valves-and-metabolism.md"
+      ],
+      "registered_at": "2026-12-02"
+    }
+  ]
+}

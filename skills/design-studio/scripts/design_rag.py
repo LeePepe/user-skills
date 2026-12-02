@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 import sys
 from typing import Any
@@ -25,6 +26,20 @@ from skill_runtime.hybrid_rag import (  # noqa: E402
 
 DESIGN_CORPUS_SCOPE = "design-vault"
 _FORBIDDEN_VAULT_TOKENS = frozenset({"knowledge-vault", "knowledge-digest", "collected-tools", "handoff"})
+
+
+def resolve_default_design_vault_dir(fallback: Path | None = None) -> Path:
+    fb = fallback or (SCRIPTS_DIR / "data" / "vault")
+    env_val = os.environ.get("DESIGN_VAULT_DIR", "").strip()
+    if env_val:
+        return Path(env_val).expanduser()
+    for candidate in (
+        Path.home() / ".agents" / "vault" / "materials" / "ui-vault",
+        Path.home() / "Development" / "Personal" / "materials" / "ui-vault",
+    ):
+        if (candidate / "desktop-macos.json").is_file():
+            return candidate
+    return fb
 
 
 def _validate_design_vault_target(vault_dir: Path, corpus_scope: str) -> Path:
@@ -359,7 +374,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--self-check", action="store_true", help="Run fast design-vault RAG self-check")
     ap.add_argument("--json", action="store_true", help="Emit JSON output")
     ap.parse_args(sys.argv[1:] if argv is None else argv)
-    vault_dir = SCRIPTS_DIR / "data" / "vault"
+    vault_dir = resolve_default_design_vault_dir(SCRIPTS_DIR / "data" / "vault")
     res = run_design_vault_rag("palette", vault_dir=vault_dir, dim_prefixes={}, top_k=2)
     print(json.dumps({"ok": bool(res.get("ok")), "module": "design_rag", "hit_count": res.get("hit_count", 0)}, ensure_ascii=False))
     return 0

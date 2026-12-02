@@ -55,6 +55,10 @@ Product Delivery/Release，以及 `retro-loop` + `story-craft` 等能力节点�
 
 [`codebase-design`](./skills/codebase-design/SKILL.md) 提供深模块、接口、接缝和适配器的设计词汇与方法，并整合领域建模（梳理 Ubiquitous Language、按需维护 `CONTEXT.md` 和架构决策记录 ADR）。
 
+[`layered-data-warehouse`](./skills/layered-data-warehouse/SKILL.md) 基于真实数据模型（ORM/DDL/DB）与既有派生服务产出 ODS/DWD/DIM/DWS/ADS（含 Medallion / dbt 映射）分层数仓蓝图、指标口径登记、SCD/幂等策略、SSOT 红线与分阶段演进计划。
+
+[`agent-bootstrap`](./skills/agent-bootstrap/SKILL.md) 提供 `~/.agents/`（`AGENT_PROFILE.md`、`skills/`、`shared/`、`vault/`）唯一跨 Agent 标准中枢自挂载指南与三层资产（L1 公共引擎、L2 随仓项目品味、L3 个人五分类私有 Vault）路由规则；[`save-tool`](./skills/save-tool/SKILL.md) 与 [`knowledge-digest`](./skills/knowledge-digest/SKILL.md) 分别管理 `~/.agents/vault/tools/` 与 `~/.agents/vault/knowledge/` 的沉淀与 Hybrid RAG 检索；[`grilling`](./skills/grilling/SKILL.md)（及 [`grill-me`](./skills/grill-me/SKILL.md)）提供基于决策树前沿（frontier）的多轮方案深挖访谈。
+
 [`my-designer`](./skills/my-designer/SKILL.md) 是双入口设计流的 **Entry B（Product Design, Modernization & Post-Impl Visual Traceback）**：采用渐进式披露（`L0 -> L1 -> L2`）、三端平台防火墙、Plan A 五大透镜、6 维存量界面现代化改版（`No Code Demo`）与 Plan C 缺陷演进机制，产出 `design.md`/`spec.md` 并在实现后结合真实截图执行 `[IMPL_BUG]` vs `[SPEC_GAP]` 视觉回溯；底层 `references/` 与 `scripts/` 与 `design-studio` 100% 软链互通。
 
 [`design-studio`](./skills/design-studio/SKILL.md) 是双入口设计流的 **Entry A（Ingest, Stockpile & Video）**：专管外部设计/交互/动效灵感、截图色板测量（`--measure-palette`）、交互模式（`IP-*/MP-*`）与共性缺陷卡（`DC-*`）分类入库至共享 JSON 抽屉，并在 `--surface-mode video` 时按需披露 Remotion 与 FFmpeg 视频流水线。

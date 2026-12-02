@@ -40,7 +40,7 @@ user-invocable: true
 3. Action checklist: no more than three immediately usable actions.
 4. For Channel B, add hook → concept → scale → visualization → misconception → action narrative notes.
 
-Store concepts in `concepts/`, craft in `craft/`, raw material in `raw/`, and update `index.md` under `~/Development/Personal/knowledge-vault/`. `discover-topics` remains candidate-only; it reads `topic-ledger.json` and keeps `design-studio` ingestion isolated; Owner approval is required before archive, publish, or any design-data promotion. Keep design ingestion isolated and do not auto-sync it.
+Store concepts in `concepts/`, craft in `craft/`, raw material in `raw/`, and update `index.md` under `~/.agents/vault/knowledge/` (or `~/Development/Personal/knowledge/`, compatibility symlink `~/Development/Personal/knowledge-vault/`). `discover-topics` remains candidate-only; it reads `topic-ledger.json` and keeps `design-studio` ingestion isolated; Owner approval is required before archive, publish, or any design-data promotion. Keep design ingestion isolated and do not auto-sync it.
 
 ```bash
 python3 skills/knowledge-digest/scripts/digest_vault.py search --query "<question>" --top-k 5 --json

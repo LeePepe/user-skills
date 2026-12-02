@@ -1,0 +1,54 @@
+---
+name: agent-bootstrap
+description: "Self-mounting guide and canonical asset catalog for any new Agent or ADE (Cindy, Claude Code, Codex, Copilot, Cursor). Mounts ~/.agents/{AGENT_PROFILE.md,skills,shared,vault} and routes across 3-tier assets (Global Taste vs Repo-Local Project Taste vs On-Demand Vault). Not for product implementation."
+user-invocable: true
+---
+
+# Agent Bootstrap — Cross-Agent Canonical Hub (`~/.agents/`)
+
+Use this skill when onboarding or verifying any Agent / ADE (`Cindy`, `Claude Code`, `Codex`, `Copilot CLI`, `Cursor`, etc.) so it mounts the canonical hub at `~/.agents/` and follows the **Three-Tier Asset Boundary** without duplicating skills or mixing personal vaults into public repos.
+
+## When-to-Read L1 Drawer & Mandatory L2 CLI Routing
+
+| Trigger | Single L1 drawer | Single L2 CLI |
+|---|---|---|
+| verify or mount `~/.agents/` hub | `SKILL.md` (`## Canonical Topology & Self-Mounting Protocol`) | `python3 skills/agent-bootstrap/scripts/bootstrap_hub.py verify --json` |
+| heal host symlinks (`~/.agents`, `~/.copilot`, `~/.codex`, `~/.claude`) | `SKILL.md` (`## Host ADE Mounting Matrix`) | `python3 skills/agent-bootstrap/scripts/bootstrap_hub.py mount --json` |
+| regression evaluation | `[eval-cases.json](references/eval-cases.json)` (Script-Only Regression Drawer: run via `skill_contract.py eval`, do not view) | `python3 skills/skill-contract/scripts/skill_contract.py eval --skill agent-bootstrap --strict` |
+
+## 1. Three-Tier Asset Boundary
+
+| Tier | Canonical Location | Scope & Ownership | Routing Rule |
+|---|---|---|---|
+| **L1 · Public / Shared Engine** | `~/.agents/skills/` -> `~/Development/user-skills/skills/*`<br>`~/.agents/shared/` -> `~/Development/shared-{ci,design-system,swift-kits,telemetry}` | Pure skill contracts, methodologies, schemas (`taxonomy-v2.json`, `catalog.json`), and shared kits/CI. (`shared-design-tokens` is retired.) | Load by skill trigger; never store personal taste history or private vault notes inside `user-skills`. |
+| **L2 · Project-Scoped Layer** | `<repo>/docs/`, `<repo>/handoff/`, `<repo>/tech-context.md`, `<repo>/AGENTS.md` | Project-specific design taste, UI contracts, and selection receipts traveling with the business repo's Git history. | **Repo-Local Project Taste overrides general defaults** for that project's surfaces and components. |
+| **L3 · Personal Private Vault** | `~/.agents/vault/` -> `~/Development/Personal` (`LeePepe/personal-vault` private repo) | 5 categories: `taste/`, `materials/`, `knowledge/`, `tools/`, `archive/` (+ `scripts/`). | Read on demand by category; never preload all vault files into context. |
+
+## 2. Canonical Topology (`~/.agents/`) & 5-Category Vault Map
+
+- `~/.agents/AGENT_PROFILE.md` (`<50` lines): Global entry point loaded or linked by agents (`~/.claude/CLAUDE.md -> ~/.agents/AGENT_PROFILE.md`).
+- `~/.agents/skills/<skill>`: 33 symlinks pointing **100% to `~/Development/user-skills/skills/<skill>`** (zero broken links, zero legacy `~/Development/Skills` or `collected-tools/repos` skill links).
+- `~/.agents/shared/{shared-ci,shared-design-system,shared-swift-kits,shared-telemetry}`: 4 symlinks to `~/Development/shared-*`.
+- `~/.agents/vault` -> `~/Development/Personal` (`LeePepe/personal-vault`):
+  1. `taste/`: **Global** aesthetic principles (`global/taste-principles.md`, `global/typography-density.md`) and `inbox/` for unassigned selection receipts (`preview-selection*.json`).
+  2. `materials/`: **Optional reference material library** (`materials/ui-vault/{desktop-macos,mobile-ios,web}.json` — 8D inspiration cards queried via `design_catalog.py --rag-query`, not mandatory rules).
+  3. `knowledge/`: Personal knowledge cards (`concepts/`, `craft/`, `thoughts/`, `raw/`, `index.md`, `topic-ledger.json`, `nasm-24-syllabus.json`; compatibility symlink `knowledge-vault -> knowledge`).
+  4. `tools/`: Stockpiled tool notes (`README.md`, `*.md`) and `repos-manifest.json` (recording remotes & SHAs of third-party repos cached at `/Volumes/SSD/Development/vendor-cache/collected-tools-repos/`; compatibility symlink `collected-tools -> tools`).
+  5. `archive/`: Text-only Goal handoff archive (`<project>/<goal-id>/{spec.md,design.md,ledger.md,preview-selection*.json}`) extracted via `scripts/archive_handoffs.py`.
+
+## 3. Host ADE Self-Mounting Matrix & Routing Precedence
+
+1. **Inspect Host Config Directory**:
+   - **Claude Code / Cindy**: Link `~/.claude/CLAUDE.md -> ~/.agents/AGENT_PROFILE.md` and `~/.claude/skills/<skill> -> ~/Development/user-skills/skills/<skill>`.
+   - **Copilot CLI**: Link `~/.copilot/skills/<skill> -> ~/Development/user-skills/skills/<skill>`.
+   - **Codex CLI**: Link `~/.codex/skills/<skill> -> ~/Development/user-skills/skills/<skill>` (preserving `.system`).
+   - **Any New Agent / ADE**: Point its skill discovery directory to `~/.agents/skills/` and its global profile to `~/.agents/AGENT_PROFILE.md`.
+2. **Taste & Knowledge Precedence**:
+   - **Step 1 (Repo-Local L2)**: Check `<repo>/AGENTS.md`, `<repo>/tech-context.md`, and active `design.md`/`spec.md` first.
+   - **Step 2 (Global Taste L3)**: Read `~/.agents/vault/taste/global/` when designing or reviewing UI/UX.
+   - **Step 3 (On-Demand Materials / Knowledge / Tools L3)**: Query `~/.agents/vault/materials/ui-vault` via `design-studio`, `~/.agents/vault/knowledge` via `knowledge-digest`, or `~/.agents/vault/tools` via `save-tool` (Hybrid RAG `<=12KB` stdout, strict `VaultIsolationError` across scopes).
+
+```bash
+python3 skills/agent-bootstrap/scripts/bootstrap_hub.py verify --json
+python3 skills/agent-bootstrap/scripts/bootstrap_hub.py mount --json
+```
