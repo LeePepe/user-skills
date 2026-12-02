@@ -127,6 +127,11 @@ def command_route(args: argparse.Namespace) -> int:
             for p in dim.get("apple_native_primitives", []):
                 if p not in native_primitives:
                     native_primitives.append(p)
+    if args.platform in ("desktop", "mobile") and (not dims or "motion-interaction" in dims):
+        if "motion.md" not in hig_files:
+            hig_files.append("motion.md")
+        if "motion.md" not in distilled_base and "motion.md" not in on_demand_external:
+            on_demand_external.append("motion.md")
 
     active_plan_c = match_active_cases(cases_doc, args.platform, dims, args.container)
     layering_dims = {"layout-navigation", "component", "chart-dataviz", "motion-interaction"}
@@ -244,6 +249,7 @@ def command_route(args: argparse.Namespace) -> int:
                 ],
             },
             "emilkowalski-skills_native": {
+                "distilled_drawer": "skills/my-designer/references/interaction-layering.md",
                 "files": [
                     f"{ext_root}/emilkowalski-skills/skills/apple-design/SKILL.md",
                     f"{ext_root}/emilkowalski-skills/skills/mobile-native/SKILL.md",
@@ -252,6 +258,11 @@ def command_route(args: argparse.Namespace) -> int:
                 ],
             },
             "expo-skills_anti_slop_only": {
+                "distilled_drawers": [
+                    "skills/my-designer/references/breathing-and-clarity.md",
+                    "skills/my-designer/references/modernization-dimensions.md",
+                    "skills/my-designer/references/navigation-evidence-contract.md",
+                ],
                 "files": [
                     f"{ext_root}/expo-skills/plugins/expo/skills/expo-design-system/references/native-slop.md",
                     f"{ext_root}/expo-skills/.claude/skills/expo-skill-eval/references/design-rubric.md",
@@ -464,6 +475,7 @@ def command_route(args: argparse.Namespace) -> int:
                 "focused_files": taste_focused,
             },
             "emilkowalski": {
+                "distilled_drawer": "skills/my-designer/references/interaction-layering.md",
                 "root": emil_root,
                 "focused_files": emil_focused,
             },

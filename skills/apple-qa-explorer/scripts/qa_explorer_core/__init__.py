@@ -21,14 +21,23 @@ from .perf_behavior_interaction import (
     audit_perf_metrics,
 )
 from .rules_and_types import RULES, load_json_source
-from .state_auditor import audit_runtime_state, normalize_runtime_state
+from .state_auditor import (
+    AGENTIC_8_ACTIONS,
+    audit_agentic_step_protocol,
+    audit_runtime_state,
+    compute_worst_of_platforms,
+    normalize_runtime_state,
+)
 
 __all__ = [
+    "AGENTIC_8_ACTIONS",
     "RULES",
+    "audit_agentic_step_protocol",
     "audit_behavior_state_machine",
     "audit_interaction_closed_loop",
     "audit_perf_metrics",
     "audit_runtime_state",
+    "compute_worst_of_platforms",
     "normalize_runtime_state",
     "capture_simulator_screenshot",
     "default_screenshots_path",

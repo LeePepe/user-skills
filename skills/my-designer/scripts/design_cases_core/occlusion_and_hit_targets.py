@@ -186,6 +186,19 @@ def scan_swift_defects(source: str, path: str, *, platform: str = "mobile") -> l
     property_source = _STRING_LITERAL_RE.sub(
         lambda match: "".join("\n" if char == "\n" else " " for char in match.group(0)), scan_source
     )
+    if normalized_platform in {"mobile", "ios", "ipados"}:
+        for hover_m in re.finditer(r"\.\s*onHover\s*(?:\(|\{)", property_source):
+            if _is_macos_only_context(property_source, hover_m.start()):
+                continue
+            line = _line(source, hover_m.start())
+            key = ("DC-022", line)
+            if key not in seen:
+                seen.add(key)
+                findings.append(_finding(
+                    "DC-022", "Unguarded Pointer .onHover Motion or Affordance Polluting Touch Surfaces (UI_HOVER_POLLUTES_TOUCH)", path, line,
+                    scan_source[hover_m.start():min(len(scan_source), hover_m.start() + 140)],
+                    "Split Touch / Keyboard / Pointer modalities: remove unguarded .onHover on mobile touch surfaces (or guard desktop-only pointer effects under #if os(macOS)) and expose touch-first primary state.",
+                ))
     for prop in USER_FACING_PROPERTY_RE.finditer(property_source):
         start, end = _property_window(scan_source, prop.start(), prop.end())
         window = scan_source[start:end]

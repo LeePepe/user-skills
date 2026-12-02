@@ -232,20 +232,21 @@ def _discover_skill_inventory(skills_root: Path | None=None, dev_root: Path | No
         if _probe_readable_dir(fallback_dir):
             search_dirs.append((fallback_dir, False, 'user-skills'))
     repo_names = ['AIDash', 'Financial', 'VitalStride', 'VoxPocket']
-    if _probe_readable_dir(d_root):
-        for child in _safe_iterdir(d_root):
-            if not _safe_is_dir(child) or child.name in {'user-skills', 'worktrees', 'handoff'} or child.name.startswith('.'):
-                continue
-            if child.name not in repo_names and (_safe_is_dir(child / '.agents' / 'skills') or _safe_is_dir(child / '.claude' / 'skills')):
-                repo_names.append(child.name)
-    for repo_name in repo_names:
-        repo_path = d_root / repo_name
-        candidates = [repo_path / '.agents' / 'skills', repo_path / '.claude' / 'skills']
-        if repo_name in {'AIDash', 'Financial', 'VitalStride', 'VoxPocket'}:
-            candidates.append(repo_path / 'skills')
-        for rel in candidates:
-            if _probe_readable_dir(rel):
-                search_dirs.append((rel, True, repo_name))
+    if not skill_filter or not _safe_is_dir(root / _norm_skill(skill_filter)):
+        if _probe_readable_dir(d_root):
+            for child in _safe_iterdir(d_root, sort_entries=False):
+                if not _safe_is_dir(child) or child.name in {'user-skills', 'worktrees', 'handoff'} or child.name.startswith('.'):
+                    continue
+                if child.name not in repo_names and (_safe_is_dir(child / '.agents' / 'skills') or _safe_is_dir(child / '.claude' / 'skills')):
+                    repo_names.append(child.name)
+        for repo_name in repo_names:
+            repo_path = d_root / repo_name
+            candidates = [repo_path / '.agents' / 'skills', repo_path / '.claude' / 'skills']
+            if repo_name in {'AIDash', 'Financial', 'VitalStride', 'VoxPocket'}:
+                candidates.append(repo_path / 'skills')
+            for rel in candidates:
+                if _probe_readable_dir(rel):
+                    search_dirs.append((rel, True, repo_name))
     inventory: dict[str, dict[str, Any]] = {}
     for base_dir, repo_bound, repo_name in search_dirs:
         if not _probe_readable_dir(base_dir):
@@ -351,23 +352,26 @@ def _discover_skill_inventory(skills_root: Path | None=None, dev_root: Path | No
             pkg_last_epoch = ver_info['last_modified_epoch']
             sc_candidates: list[tuple[Path, str]] = []
             if scripts_dir.is_dir():
-                for sp in sorted(scripts_dir.rglob('*')):
-                    if not (sp.is_file() or sp.is_symlink()):
-                        continue
-                    rel_sc = f'scripts/{sp.relative_to(scripts_dir).as_posix()}'
-                    if not _is_valid_skill_script_rel_path(rel_sc):
-                        continue
-                    try:
-                        sc_bytes_len = len(sp.read_bytes())
-                    except OSError:
-                        continue
-                    total_scripts_bytes += sc_bytes_len
-                    if sp.parent == scripts_dir:
-                        scripts.append(sp.name)
-                    script_entries.append(rel_sc)
-                    with contextlib.suppress(OSError):
-                        script_realpaths[rel_sc] = str(sp.resolve())
-                    sc_candidates.append((sp, rel_sc))
+                for dirpath, dirnames, filenames in os.walk(scripts_dir, followlinks=False):
+                    dirnames[:] = [d for d in dirnames if d != '__pycache__' and not d.startswith('.')]
+                    for fname in sorted(filenames):
+                        sp = Path(dirpath) / fname
+                        if not (sp.is_file() or sp.is_symlink()):
+                            continue
+                        rel_sc = f'scripts/{sp.relative_to(scripts_dir).as_posix()}'
+                        if not _is_valid_skill_script_rel_path(rel_sc):
+                            continue
+                        try:
+                            sc_bytes_len = sp.stat().st_size
+                        except OSError:
+                            continue
+                        total_scripts_bytes += sc_bytes_len
+                        if sp.parent == scripts_dir:
+                            scripts.append(sp.name)
+                        script_entries.append(rel_sc)
+                        with contextlib.suppress(OSError):
+                            script_realpaths[rel_sc] = str(sp.resolve())
+                        sc_candidates.append((sp, rel_sc))
                 use_pkg_epoch = len(sc_candidates) > 1 and pkg_last_epoch is not None
                 for sp, rel_sc in sc_candidates:
                     sc_epoch = pkg_last_epoch if use_pkg_epoch else _git_last_modified_epoch(sp, fallback_mtime=False)

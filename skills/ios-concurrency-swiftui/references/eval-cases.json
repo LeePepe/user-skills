@@ -115,6 +115,237 @@
     },
     {
       "id": "EV-005",
+      "title": "CS-011 executable shared-token adversarial twin",
+      "tags": [
+        "cli",
+        "shared-token-twin",
+        "CS-011"
+      ],
+      "bad_snippet": "struct V: View { @State private var value = CGRect.zero; var body: some View { Text(\"x\").onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { value = $0 } } }",
+      "good_snippet": "struct V: View { @State private var value = false; var body: some View { Text(\"x\").onGeometryChange(for: Bool.self) { $0.size.height > 100 } action: { value = $0 } } }",
+      "cmd": [
+        "python3",
+        "skills/ios-concurrency-swiftui/scripts/audit_concurrency_swiftui.py",
+        "verify-view-contract",
+        "--snippet",
+        "struct V: View { @State private var value = false; var body: some View { Text(\"x\").onGeometryChange(for: Bool.self) { $0.size.height > 100 } action: { value = $0 } } }",
+        "--strict"
+      ],
+      "expect_exit": 0,
+      "expect_json_subset": {
+        "ok": true,
+        "finding_count": 0
+      },
+      "negative_cmd": [
+        "python3",
+        "skills/ios-concurrency-swiftui/scripts/audit_concurrency_swiftui.py",
+        "verify-view-contract",
+        "--snippet",
+        "struct V: View { @State private var value = CGRect.zero; var body: some View { Text(\"x\").onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { value = $0 } } }",
+        "--strict"
+      ],
+      "expect_fail_exit": 2,
+      "negative_stderr_contains": [
+        "CS-011"
+      ]
+    },
+    {
+      "id": "EV-006",
+      "title": "CS-012 executable shared-token adversarial twin",
+      "tags": [
+        "cli",
+        "shared-token-twin",
+        "CS-012"
+      ],
+      "bad_snippet": "let stream = AsyncStream<Int> { continuation in continuation.yield(1) }",
+      "good_snippet": "let stream = AsyncStream<Int>(bufferingPolicy: .bufferingNewest(1)) { continuation in continuation.yield(1) }",
+      "cmd": [
+        "python3",
+        "skills/ios-concurrency-swiftui/scripts/audit_concurrency_swiftui.py",
+        "check-stream-contract",
+        "--snippet",
+        "let stream = AsyncStream<Int>(bufferingPolicy: .bufferingNewest(1)) { continuation in continuation.yield(1) }",
+        "--strict"
+      ],
+      "expect_exit": 0,
+      "expect_json_subset": {
+        "ok": true,
+        "finding_count": 0
+      },
+      "negative_cmd": [
+        "python3",
+        "skills/ios-concurrency-swiftui/scripts/audit_concurrency_swiftui.py",
+        "check-stream-contract",
+        "--snippet",
+        "let stream = AsyncStream<Int> { continuation in continuation.yield(1) }",
+        "--strict"
+      ],
+      "expect_fail_exit": 2,
+      "negative_stderr_contains": [
+        "CS-012"
+      ]
+    },
+    {
+      "id": "EV-007",
+      "title": "CS-013 executable shared-token adversarial twin",
+      "tags": [
+        "cli",
+        "shared-token-twin",
+        "CS-013"
+      ],
+      "bad_snippet": "nonisolated func decode(data: Data) async throws -> DTO { try JSONDecoder().decode(DTO.self, from: data) }",
+      "good_snippet": "@concurrent func decode(data: Data) async throws -> DTO { try JSONDecoder().decode(DTO.self, from: data) }",
+      "cmd": [
+        "python3",
+        "skills/ios-concurrency-swiftui/scripts/audit_concurrency_swiftui.py",
+        "verify-swift62-migration",
+        "--snippet",
+        "@concurrent func decode(data: Data) async throws -> DTO { try JSONDecoder().decode(DTO.self, from: data) }",
+        "--strict"
+      ],
+      "expect_exit": 0,
+      "expect_json_subset": {
+        "ok": true,
+        "finding_count": 0
+      },
+      "negative_cmd": [
+        "python3",
+        "skills/ios-concurrency-swiftui/scripts/audit_concurrency_swiftui.py",
+        "verify-swift62-migration",
+        "--snippet",
+        "nonisolated func decode(data: Data) async throws -> DTO { try JSONDecoder().decode(DTO.self, from: data) }",
+        "--strict"
+      ],
+      "expect_fail_exit": 2,
+      "negative_stderr_contains": [
+        "CS-013"
+      ]
+    },
+    {
+      "id": "EV-008",
+      "title": "CS-014 executable shared-token adversarial twin",
+      "tags": [
+        "cli",
+        "shared-token-twin",
+        "CS-014"
+      ],
+      "bad_snippet": "withTaskGroup(of: Int.self) { group in return await group.next() }",
+      "good_snippet": "withTaskGroup(of: Int.self) { group in defer { group.cancelAll() }; return await group.next() }",
+      "cmd": [
+        "python3",
+        "skills/ios-concurrency-swiftui/scripts/audit_concurrency_swiftui.py",
+        "audit-source",
+        "--snippet",
+        "withTaskGroup(of: Int.self) { group in defer { group.cancelAll() }; return await group.next() }",
+        "--strict"
+      ],
+      "expect_exit": 0,
+      "expect_json_subset": {
+        "ok": true,
+        "finding_count": 0
+      },
+      "negative_cmd": [
+        "python3",
+        "skills/ios-concurrency-swiftui/scripts/audit_concurrency_swiftui.py",
+        "audit-source",
+        "--snippet",
+        "withTaskGroup(of: Int.self) { group in return await group.next() }",
+        "--strict"
+      ],
+      "expect_fail_exit": 2,
+      "negative_stderr_contains": [
+        "CS-014"
+      ]
+    },
+    {
+      "id": "EV-009",
+      "title": "CS-015 executable shared-token adversarial twin",
+      "tags": [
+        "cli",
+        "shared-token-twin",
+        "CS-015"
+      ],
+      "bad_snippet": "@Environment(\\.accessibilityReduceMotion) var reduceMotion\nText(\"x\").phaseAnimator([], trigger: state) { content, phase in content.opacity(phase.opacity) }",
+      "good_snippet": "@Environment(\\.accessibilityReduceMotion) var reduceMotion\nText(\"x\").phaseAnimator(Phase.allCases, trigger: state) { content, phase in content.opacity(phase.opacity) }",
+      "cmd": [
+        "python3",
+        "skills/ios-concurrency-swiftui/scripts/audit_concurrency_swiftui.py",
+        "check-interaction-contract",
+        "--snippet",
+        "@Environment(\\.accessibilityReduceMotion) var reduceMotion\nText(\"x\").phaseAnimator(Phase.allCases, trigger: state) { content, phase in content.opacity(phase.opacity) }",
+        "--strict"
+      ],
+      "expect_exit": 0,
+      "expect_json_subset": {
+        "ok": true,
+        "finding_count": 0
+      },
+      "negative_cmd": [
+        "python3",
+        "skills/ios-concurrency-swiftui/scripts/audit_concurrency_swiftui.py",
+        "check-interaction-contract",
+        "--snippet",
+        "@Environment(\\.accessibilityReduceMotion) var reduceMotion\nText(\"x\").phaseAnimator([], trigger: state) { content, phase in content.opacity(phase.opacity) }",
+        "--strict"
+      ],
+      "expect_fail_exit": 2,
+      "negative_stderr_contains": [
+        "CS-015"
+      ]
+    },
+    {
+      "id": "EV-010",
+      "title": "CS-016 executable shared-token adversarial twin",
+      "tags": [
+        "cli",
+        "shared-token-twin",
+        "CS-016"
+      ],
+      "bad_snippet": "List(items) { item in Row(item).scaleEffect(0.96) }",
+      "good_snippet": "List(items) { item in Row(item).listRowBackground(highlight) }",
+      "cmd": [
+        "python3",
+        "skills/ios-concurrency-swiftui/scripts/audit_concurrency_swiftui.py",
+        "check-interaction-contract",
+        "--snippet",
+        "List(items) { item in Row(item).listRowBackground(highlight) }",
+        "--strict"
+      ],
+      "expect_exit": 0,
+      "expect_json_subset": {
+        "ok": true,
+        "finding_count": 0
+      },
+      "negative_cmd": [
+        "python3",
+        "skills/ios-concurrency-swiftui/scripts/audit_concurrency_swiftui.py",
+        "check-interaction-contract",
+        "--snippet",
+        "List(items) { item in Row(item).scaleEffect(0.96) }",
+        "--strict"
+      ],
+      "expect_fail_exit": 2,
+      "negative_stderr_contains": [
+        "CS-016"
+      ]
+    },
+    {
+      "id": "EV-011",
+      "title": "Full absorbed source, lexical boundaries and evidence regression suite",
+      "cmd": [
+        "python3",
+        "skills/ios-concurrency-swiftui/tests/test_extended_contracts.py"
+      ],
+      "expect_exit": 0,
+      "tags": [
+        "cli",
+        "unit-tests",
+        "adversarial-twins",
+        "evidence"
+      ]
+    },
+    {
+      "id": "EV-012",
       "title": "Enforce #if DEBUG compilation guard on DebugTuningStore/DebugTuningDrawer (CS-011) across nested and release branches",
       "tags": [
         "saber-patterns",

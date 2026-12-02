@@ -89,7 +89,7 @@ def _compute_pkg_version_fingerprint(pkg_dir: Path) -> dict[str, Any]:
     if git_root is not None and pkg_dir.is_dir():
         clean_env = {k: v for k, v in os.environ.items() if not k.startswith('GIT_')}
         with contextlib.suppress(OSError, subprocess.SubprocessError):
-            log_p = subprocess.run(['git', '--no-optional-locks', 'log', '--format=%ct', '--', rel_path], cwd=git_root, env=clean_env, capture_output=True, text=True, timeout=2.5, check=False)
+            log_p = subprocess.run(['git', '--no-optional-locks', 'log', '-n', '25', '--format=%ct', '--', rel_path], cwd=git_root, env=clean_env, capture_output=True, text=True, timeout=2.5, check=False)
             if log_p.returncode == 0:
                 epochs = [ln.strip() for ln in log_p.stdout.splitlines() if ln.strip().isdigit()]
                 commit_count = len(epochs)
@@ -286,19 +286,17 @@ def _parse_copilot_sessions(sessions_dir: Path | None, *, window_start: datetime
     if not _probe_readable_dir(sessions_dir):
         return observations
     candidate_files: list[tuple[float, int, Path]] = []
+    window_start_epoch = window_start.timestamp()
     with contextlib.suppress(OSError):
-        for child in _safe_iterdir(sessions_dir, sort_entries=False):
-            if not _safe_is_dir(child) or child.name.startswith('.'):
-                continue
-            ev_file = child / 'events.jsonl'
-            if not _safe_is_file(ev_file):
-                continue
-            with contextlib.suppress(OSError):
-                st = ev_file.stat()
-                mtime = st.st_mtime
-                mtime_dt = datetime.fromtimestamp(mtime, tz=timezone.utc).astimezone(CST)
-                if mtime_dt >= window_start:
-                    candidate_files.append((mtime, int(st.st_size or 0), ev_file))
+        with os.scandir(sessions_dir) as it:
+            for entry in it:
+                if entry.name.startswith('.') or not entry.is_dir(follow_symlinks=False):
+                    continue
+                ev_path_str = os.path.join(entry.path, 'events.jsonl')
+                with contextlib.suppress(OSError):
+                    st = os.stat(ev_path_str, follow_symlinks=False)
+                    if st.st_mtime >= window_start_epoch and not (getattr(st, 'st_flags', 0) & SF_DATALESS):
+                        candidate_files.append((st.st_mtime, int(st.st_size or 0), Path(ev_path_str)))
     candidate_files.sort(key=lambda item: -item[0])
     relevant_tokens = ('"session.start"', '"user.message"', '"skill.invoked"', '"tool.execution_start"', '"tool.execution_complete"')
     for mtime, file_size, ev_file in candidate_files if max_sessions is None else candidate_files[:max(0, int(max_sessions))]:

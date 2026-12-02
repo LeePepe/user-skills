@@ -365,21 +365,24 @@ def internal_reality_check(skill_dir: Path | str, *, skills_root: Path | str | N
 
     scripts_dir = pkg / 'scripts'
     if _probe_readable_dir(scripts_dir):
-        for py_p in _safe_glob(scripts_dir, '*.py', recursive=True):
-            if py_p.is_symlink() or not _safe_is_file(py_p) or '__pycache__' in py_p.parts:
-                continue
-            if py_p.name.startswith('test_') or py_p.name.endswith('_test.py'):
-                continue
-            raw_py_txt = _safe_read_text(py_p)
-            if 'scripts/' not in raw_py_txt or '.py' not in raw_py_txt:
-                continue
-            rel_py = py_p.relative_to(pkg).as_posix()
-            py_lines: list[str] = []
-            for lit in _extract_python_string_literals(py_p):
-                if 'scripts/' in lit and '.py' in lit:
-                    py_lines.extend(lit.splitlines())
-            if py_lines:
-                scan_sources.append((rel_py, True, py_lines))
+        for dirpath, dirnames, filenames in os.walk(scripts_dir):
+            dirnames[:] = [d for d in dirnames if d != '__pycache__' and not d.startswith('.')]
+            for fname in filenames:
+                if not fname.endswith('.py') or fname.startswith('test_') or fname.endswith('_test.py'):
+                    continue
+                py_p = Path(dirpath) / fname
+                if py_p.is_symlink() or not _safe_is_file(py_p):
+                    continue
+                raw_py_txt = _safe_read_text(py_p)
+                if 'scripts/' not in raw_py_txt or '.py' not in raw_py_txt:
+                    continue
+                rel_py = py_p.relative_to(pkg).as_posix()
+                py_lines: list[str] = []
+                for lit in _extract_python_string_literals(py_p):
+                    if 'scripts/' in lit and '.py' in lit:
+                        py_lines.extend(lit.splitlines())
+                if py_lines:
+                    scan_sources.append((rel_py, True, py_lines))
 
     for rel_src, is_py_source, source_lines in scan_sources:
         for raw_line in source_lines:
@@ -467,14 +470,14 @@ def _harvest_cross_session_taste_and_eval(handoff_root: Path | None) -> dict[str
     if not _probe_readable_dir(handoff_root):
         return summary
     notes_counter: dict[str, dict[str, Any]] = {}
-    for goal_dir in _safe_iterdir(handoff_root):
-        if not _safe_is_dir(goal_dir) or goal_dir.name.startswith('_'):
+    for goal_dir in _safe_iterdir(handoff_root, sort_entries=False):
+        if goal_dir.name.startswith('_'):
             continue
         receipts_dir = goal_dir / 'receipts'
-        if not _probe_readable_dir(receipts_dir):
+        if not receipts_dir.is_dir():
             continue
-        for sel_file in _safe_iterdir(receipts_dir):
-            if not _safe_is_file(sel_file) or not _SELECTION_FILE_RE.match(sel_file.name):
+        for sel_file in _safe_iterdir(receipts_dir, sort_entries=False):
+            if not _SELECTION_FILE_RE.match(sel_file.name) or not sel_file.is_file():
                 continue
             raw_sel = _safe_read_text(sel_file)
             if not raw_sel:

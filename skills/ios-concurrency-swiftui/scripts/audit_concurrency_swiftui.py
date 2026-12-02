@@ -10,6 +10,12 @@ import sys
 from typing import Any
 
 SKILL_DIR = Path(__file__).resolve().parents[1]
+# Direct file loading (including importlib-based legacy tests) must find sibling helpers.
+if str(SKILL_DIR / "scripts") not in sys.path:
+    sys.path.insert(0, str(SKILL_DIR / "scripts"))
+from contract_evidence import verify_evidence
+from source_contracts import audit_contracts
+
 REFERENCE_DRAWER = "skills/ios-concurrency-swiftui/references/concurrency-and-swiftui-cards.md"
 
 CARDS: tuple[dict[str, Any], ...] = (
@@ -304,6 +310,7 @@ def audit_swift_source(source: str, label: str = "<snippet>") -> list[dict[str, 
                 "file": label,
                 "line": line_no,
                 "rule_id": rule_id,
+                "diagnostic_key": f"{card_slug}:{rule_id}",
                 "card_slug": card_slug,
                 "severity": severity,
                 "title": title,
@@ -478,6 +485,7 @@ def audit_swift_source(source: str, label: str = "<snippet>") -> list[dict[str, 
                 "Wrap `DebugTuningStore`/`DebugTuningDrawer` (`Expose -> Tune -> Save -> Lock in`) in `#if DEBUG ... #endif` and lock settled tokens into `DesignTokens` for Release.",
             )
 
+    findings.extend(audit_contracts(source, label))
     return findings
 
 
@@ -496,6 +504,37 @@ RULE_PROBES: dict[str, str] = {
 }
 
 
+LEGACY_RULE_PROBES = RULE_PROBES.copy()
+
+RULE_PROBES.update({
+    "CS-011": 'struct V: View { @State private var rect = CGRect.zero; var body: some View { Text("x").onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { rect = $0 } } }',
+    "CS-012": 'let stream = AsyncStream<Int> { continuation in continuation.yield(1) }',
+    "CS-013": 'nonisolated func decode(data: Data) async throws -> DTO { try JSONDecoder().decode(DTO.self, from: data) }',
+    "CS-014": 'func race() async { await withTaskGroup(of: Int.self) { group in return await group.next() } }',
+    "CS-015": 'PhaseAnimator(phases: [], trigger: state) { content, phase in content }',
+    "CS-016": 'Text("x").padding(.top, 50)',
+})
+
+# Preserve the original five-card public catalog; absorbed contracts are extensions.
+EXTENSIONS = (
+    ("apple-motion-reduced-motion-contracts", "motion-animator-and-native-gates.md", "CS-009"),
+    ("emil-spring-choreography-and-interruptibility", "motion-animator-and-native-gates.md", "CS-009"),
+    ("apple-swiftui-geometry-change-threshold-contract", "geometry-and-view-contract.md", "CS-011"),
+    ("asyncstream-backpressure-lifecycle-contract", "asyncstream-backpressure-lifecycle.md", "CS-012"),
+    ("swift-62-concurrency-isolation-contract", "swift-62-isolation-contract.md", "CS-013"),
+    ("swift-taskgroup-cancellation-structured-concurrency", "taskgroup-cancellation-contract.md", "CS-014"),
+    ("swiftui-keyframe-phase-animator-contract", "motion-animator-and-native-gates.md", "CS-015"),
+    ("expo-visual-grader-and-web-to-native-false-friends", "motion-animator-and-native-gates.md", "CS-016"),
+)
+
+CONTRACT_COMMANDS = {
+    "check-interaction-contract": {"CS-009", "CS-010", "CS-015", "CS-016"},
+    "check-stream-contract": {"CS-012"},
+    "verify-swift62-migration": {"CS-001", "CS-002", "CS-013", "CS-014"},
+    "verify-view-contract": {"CS-005", "CS-006", "CS-007", "CS-008", "CS-011", "CS-016"},
+}
+
+
 def check_card_coverage() -> dict[str, Any]:
     skill_md = (SKILL_DIR / "SKILL.md").read_text(encoding="utf-8")
     ref_md = (SKILL_DIR / "references" / "concurrency-and-swiftui-cards.md").read_text(encoding="utf-8")
@@ -507,7 +546,7 @@ def check_card_coverage() -> dict[str, Any]:
         in_skill = f"{slug}.md" in skill_md
         in_ref = card["concept_path"] in ref_md
         live_rules = all(
-            rule in {item["rule_id"] for item in audit_swift_source(RULE_PROBES.get(rule, ""))}
+            rule in {item["rule_id"] for item in audit_swift_source(LEGACY_RULE_PROBES.get(rule, "")) if item["card_slug"] == slug}
             for rule in card["rules"]
         )
         ok = in_skill and in_ref and live_rules
@@ -524,9 +563,19 @@ def check_card_coverage() -> dict[str, Any]:
                 "covered": ok,
             }
         )
+    extensions = []
+    for slug, drawer, rule in EXTENSIONS:
+        text = (SKILL_DIR / "references" / drawer).read_text(encoding="utf-8")
+        live = rule in {item["rule_id"] for item in audit_swift_source(RULE_PROBES[rule])}
+        ok = slug + ".md" in text and drawer in skill_md and live and rule in text
+        extensions.append({"slug": slug, "drawer": drawer, "rule": rule, "covered": ok})
+        if not ok:
+            missing.append(slug)
     return {
         "ok": len(missing) == 0,
         "skill": "ios-concurrency-swiftui",
+        "extensions": extensions,
+        "covered_extensions": sum(item["covered"] for item in extensions),
         "expected_cards": len(CARDS),
         "covered_cards": sum(1 for item in covered if item["covered"]),
         "missing_cards": missing,
@@ -561,12 +610,15 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Pattern slug to inspect (in-app-tune or direct-manipulation).",
     )
 
-    audit_p = sub.add_parser("audit-source", help="Run deterministic Swift/SwiftUI checks on files or an inline snippet.")
-    audit_p.add_argument("sources", nargs="*", help="Swift files or directories to scan.")
-    audit_p.add_argument("--path", action="append", nargs="*", default=[], help="Swift files or directories to scan.")
-    audit_p.add_argument("--paths", action="append", nargs="*", default=[], help="Alias for --path; may be repeated.")
-    audit_p.add_argument("--snippet", default=None, help="Inline Swift snippet to scan.")
-    audit_p.add_argument("--strict", action="store_true", help="Exit with code 2 when findings are non-empty.")
+    for command in ("audit-source", *CONTRACT_COMMANDS):
+        audit_p = sub.add_parser(command, help="Run bounded Swift source checks" + (" and optional recorded evidence validation." if command.startswith("verify-") else "."))
+        audit_p.add_argument("sources", nargs="*", help="Swift files or directories to scan.")
+        audit_p.add_argument("--path", action="append", nargs="*", default=[], help="Swift files or directories to scan.")
+        audit_p.add_argument("--paths", action="append", nargs="*", default=[], help="Alias for --path; may be repeated.")
+        audit_p.add_argument("--snippet", default=None, help="Inline Swift snippet to scan.")
+        audit_p.add_argument("--strict", action="store_true", help="Exit with code 2 when findings are non-empty.")
+        if command.startswith("verify-"):
+            audit_p.add_argument("--evidence", help="Recorded JSON acceptance evidence; source-only checks do not prove runtime behavior.")
     return parser
 
 
@@ -603,18 +655,37 @@ def main(argv: list[str] | None = None) -> int:
             for swift_file in sorted(p.rglob("*.swift")):
                 targets.append((str(swift_file), swift_file.read_text(encoding="utf-8", errors="replace")))
 
-    if not targets:
+    evidence_path = getattr(args, "evidence", None)
+    if not targets and not evidence_path:
         _print_cli_error("no Swift source supplied")
         return 2
 
     all_findings: list[dict[str, Any]] = []
+    selected = CONTRACT_COMMANDS.get(args.command)
     for label, content in targets:
-        all_findings.extend(audit_swift_source(content, label=label))
+        all_findings.extend(item for item in audit_swift_source(content, label=label)
+                            if selected is None or item["rule_id"] in selected)
+    evidence_errors = []
+    if evidence_path:
+        try:
+            evidence = json.loads(Path(evidence_path).read_text(encoding="utf-8"))
+            evidence_errors = verify_evidence(evidence, args.command)
+        except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+            _print_cli_error(f"cannot read evidence: {exc}")
+            return 2
+        for error in evidence_errors:
+            all_findings.append({"file": evidence_path, "line": 1,
+                                 "rule_id": "CS-013" if args.command == "verify-swift62-migration" else "CS-006",
+                                 "card_slug": "swift-62-concurrency-isolation-contract" if args.command == "verify-swift62-migration" else "swiftui-architecture-and-performance",
+                                 "severity": "high", "title": error,
+                                 "remediation": "Record concrete acceptance evidence; see the matching L1 drawer schema."})
 
     payload = {
         "ok": len(all_findings) == 0,
         "skill": "ios-concurrency-swiftui",
         "files_scanned": len(targets),
+        "evidence_checked": evidence_path is not None,
+        "evidence_errors": evidence_errors,
         "finding_count": len(all_findings),
         "findings": all_findings,
     }

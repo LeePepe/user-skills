@@ -22,6 +22,7 @@ from .shared import (
     _load_json, _mask_swift, _normalize_platform, _resolve_persona_whitespace, _spec_gap_warning,
 )
 from .semiotics_gates import _strip_swift_comments_preserve_strings
+from .motion_gates import audit_web_motion_and_hover_gates, detect_motion_and_false_friend_spec_gaps
 from .occlusion_and_hit_targets import scan_swift_defects
 from .saber_gates import build_audit_spec_saber_summary, lookup_saber_symptoms
 
@@ -120,8 +121,7 @@ def _dc012_spans(masked: str, regex_pattern: str) -> list[tuple[int, int]]:
         while cursor < len(masked) and masked[cursor].isspace():
             cursor += 1
         if cursor < len(masked) and masked[cursor] == '(':
-            depth = 1
-            cursor += 1
+            depth, cursor = 1, cursor + 1
             while cursor < len(masked) and depth > 0:
                 depth += masked[cursor] == '('
                 depth -= masked[cursor] == ')'
@@ -138,8 +138,7 @@ def _dc012_spans(masked: str, regex_pattern: str) -> list[tuple[int, int]]:
             block_end = _balanced_brace_end(masked, label_open)
             label_body = masked[label_open + 1:max(label_open + 1, block_end - 1)]
         else:
-            block_end = first_end
-            label_body = first_body
+            block_end, label_body = first_end, first_body
         tail = masked[block_end:min(len(masked), block_end + 220)]
         has_nested_btn = bool(re.search(r'\bButton\s*(?:\(|\{)', label_body))
         has_locked_drawer = bool(
@@ -151,9 +150,8 @@ def _dc012_spans(masked: str, regex_pattern: str) -> list[tuple[int, int]]:
             spans.append((btn.start(), min(len(masked), block_end + 60)))
     deduped: list[tuple[int, int]] = []
     for start, end in sorted(spans):
-        if deduped and start < deduped[-1][1]:
-            continue
-        deduped.append((start, end))
+        if not (deduped and start < deduped[-1][1]):
+            deduped.append((start, end))
     return deduped
 
 
@@ -165,8 +163,7 @@ def _audit_xcode_preview_single_viewport(masked: str, regex_pattern: str | None 
         while cursor < len(masked) and masked[cursor].isspace():
             cursor += 1
         if cursor < len(masked) and masked[cursor] == '(':
-            depth = 1
-            cursor += 1
+            depth, cursor = 1, cursor + 1
             while cursor < len(masked) and depth > 0:
                 depth += masked[cursor] == '('
                 depth -= masked[cursor] == ')'
@@ -176,8 +173,7 @@ def _audit_xcode_preview_single_viewport(masked: str, regex_pattern: str | None 
         if cursor >= len(masked) or masked[cursor] != '{':
             continue
         block_end = _balanced_brace_end(masked, cursor)
-        body = masked[cursor + 1:max(cursor + 1, block_end - 1)]
-        if host_re.search(body):
+        if host_re.search(masked[cursor + 1:max(cursor + 1, block_end - 1)]):
             spans.append((preview.start(), block_end))
     if not spans and regex_pattern:
         spans.extend((m.start(), m.end()) for m in re.finditer(regex_pattern, masked))
@@ -229,7 +225,7 @@ def command_audit_code(args: argparse.Namespace) -> int:
             + "Read `skills/my-designer/references/routing-index.md` for accepted subcommand/--flag forms.\n"
         )
         return 2
-    allowed_suffixes = {'.swift', '.html', '.htm', '.tsx', '.jsx'} if args.platform == 'web' else {'.swift'}
+    allowed_suffixes = {'.swift', '.html', '.htm', '.css', '.tsx', '.jsx'} if args.platform == 'web' else {'.swift'}
     if getattr(args, 'snippet', None):
         files = [target_roots[0] if target_roots else Path('<snippet>.swift')]
     else:
@@ -260,7 +256,7 @@ def command_audit_code(args: argparse.Namespace) -> int:
         if not args.snippet and path.suffix.lower() not in allowed_suffixes:
             continue
         text = args.snippet if args.snippet else path.read_text(encoding='utf-8', errors='ignore')
-        is_swift = bool(args.snippet or path.suffix.lower() == '.swift')
+        is_swift = bool(path.suffix.lower() == '.swift' or (args.snippet and (args.platform != 'web' or re.search(r'\bstruct\s+\w+\s*:\s*View\b|\b(?:VStack|HStack|ZStack|Text|Label)\s*\(', text))))
         masked = _mask_swift(text) if is_swift else text
         comment_free = _strip_swift_comments_preserve_strings(text) if is_swift else text
         lines = text.splitlines()
@@ -289,6 +285,8 @@ def command_audit_code(args: argparse.Namespace) -> int:
                     spans = _dc012_spans(masked, case['forbidden_regex'])
                 elif cid == 'DC-018':
                     spans = _audit_xcode_preview_single_viewport(masked, case.get('forbidden_regex'))
+                elif cid == 'DC-022':
+                    continue
                 else:
                     spans = [(m.start(), m.end()) for m in re.finditer(pattern_or_re, target_text)]
             except re.error as error:
@@ -394,7 +392,7 @@ def command_audit_code(args: argparse.Namespace) -> int:
                 'reference_drawer': DRAWER_GUIDANCE['appearance'][0],
                 'fix_rule': 'Track native OS light/dark appearance automatically via dynamic semantic tokens; remove .designTheme(...) and .environment(\\.theme, Theme(isDark: ...)) plumbing.',
             })
-        if args.snippet or path.suffix.lower() == '.swift':
+        if is_swift:
             semiotic_findings = _audit_visual_semiotics_swift_gates(text, masked, lines, str(path))
             for sf in semiotic_findings:
                 if sf.get('case_id') == 'UI_SPEC_ID_DEBUG_LEAK':
@@ -414,6 +412,10 @@ def command_audit_code(args: argparse.Namespace) -> int:
                     continue
                 drawer_keys.extend(_drawer_keys_for_case(sf['case_id']))
                 findings.append(sf)
+        if args.platform == 'web' and (args.snippet or path.suffix.lower() != '.swift'):
+            for wf in audit_web_motion_and_hover_gates(text, lines, str(path), DRAWER_GUIDANCE['interaction'][0]):
+                drawer_keys.extend(_drawer_keys_for_case(wf['case_id']))
+                findings.append(wf)
     spec_errors: list[dict[str, Any]] = []
     raw_spec_files = getattr(args, 'spec_files_list', None) or ([args.spec_file] if getattr(args, 'spec_file', None) else [])
     for sf in raw_spec_files:
@@ -473,10 +475,7 @@ def command_check_whitespace_ratio(args: argparse.Namespace) -> int:
             + "Read `skills/my-designer/references/routing-index.md` for accepted subcommand/--flag forms.\n"
         )
         return 2
-    persona_name, max_dead, min_breath, profile = _resolve_persona_whitespace(
-        getattr(args, 'persona', None),
-        getattr(args, 'max_dead_space', None),
-    )
+    persona_name, max_dead, min_breath, profile = _resolve_persona_whitespace(getattr(args, 'persona', None), getattr(args, 'max_dead_space', None))
     errors: list[str] = []
     metrics: list[dict[str, Any]] = []
     advisories: list[str] = []
@@ -675,9 +674,8 @@ def detect_spec_gap_warnings(content: str, source: str = "<spec>") -> list[dict[
                 guidance=app_guidance + list(SPEC_GAP_GUIDANCE[:1]),
             ))
             break
-    warnings.extend(
-        _detect_scroll_prompt_spec_gaps(content, source, _build_self_disclosing_guidance, _spec_gap_warning)
-    )
+    warnings.extend(_detect_scroll_prompt_spec_gaps(content, source, _build_self_disclosing_guidance, _spec_gap_warning))
+    warnings.extend(detect_motion_and_false_friend_spec_gaps(content, source, _build_self_disclosing_guidance, _spec_gap_warning))
     return warnings
 
 
@@ -724,12 +722,15 @@ def command_audit_spec(args: argparse.Namespace) -> int:
     if findings or spec_gap_warnings or errors:
         has_theme_gap = any(w.get("code") == "SPEC_GAP_CUSTOM_THEME_TOGGLE" for w in spec_gap_warnings)
         has_scroll_gap = any(w.get("code") == "SPEC_GAP_INSTRUCTIONAL_SCROLL_PROMPT" for w in spec_gap_warnings)
+        has_motion_gap = any(str(w.get("code", "")).startswith(("SPEC_GAP_MOTION_", "SPEC_GAP_LOOP_", "SPEC_GAP_HIGH_FREQ_")) for w in spec_gap_warnings)
+        has_swr_gap = any(w.get("code") == "SPEC_GAP_SWR_SPINNER_WIPE" for w in spec_gap_warnings)
         ref_drawers = saber_drawers + [d for d in ("skills/my-designer/references/modernization-dimensions.md", "skills/my-designer/references/navigation-evidence-contract.md") if d not in saber_drawers]
         guidance_lines = list(SPEC_GAP_GUIDANCE)
-        if has_scroll_gap:
-            scroll_drawers, scroll_guidance = _build_self_disclosing_guidance(["interaction", "breathing"])
-            ref_drawers = scroll_drawers + [d for d in ref_drawers if d not in scroll_drawers]
-            guidance_lines = scroll_guidance + [g for g in guidance_lines if g not in scroll_guidance]
+        if has_scroll_gap or has_motion_gap or has_swr_gap:
+            extra_keys = ["interaction", "breathing"] if (has_scroll_gap or has_swr_gap) else ["interaction"]
+            m_drawers, m_guidance = _build_self_disclosing_guidance(extra_keys)
+            ref_drawers = m_drawers + [d for d in ref_drawers if d not in m_drawers]
+            guidance_lines = m_guidance + [g for g in guidance_lines if g not in m_guidance]
         if has_theme_gap:
             ref_drawers.insert(0, DRAWER_GUIDANCE["appearance"][0])
             _, app_guidance = _build_self_disclosing_guidance(["appearance"])

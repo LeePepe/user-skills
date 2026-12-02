@@ -1,7 +1,7 @@
-"""Deterministic QA-001 through QA-004 runtime-state auditing."""
+"""Deterministic QA-001 through QA-005 runtime-state, console-log veto, and agentic protocol auditing."""
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 import copy
 import re
 from typing import Any
@@ -10,6 +10,175 @@ from .rules_and_types import (
     FORMAT_SPECIFIER_RE, IGNORED_TEXT_KEYS, NAN_OR_RAW_VALUE_RE, RAW_L10N_KEY_RE,
     TERMINAL_GOAL_STATES, as_float, as_int, compact_token_variants, finding, iter_text_leaves,
 )
+
+AGENTIC_8_ACTIONS = frozenset({
+    "capture_screen",
+    "tap_element",
+    "fill_field",
+    "swipe",
+    "assert_visible",
+    "assert_not_visible",
+    "record_soft_assertion",
+    "complete_step",
+})
+COMPRESSED_AX_NODE_RE = re.compile(r"@e\d+\s+\[[A-Za-z0-9_.-]+\]\s+'[^']*'")
+LOG_CONSTRAINT_VETO_RE = re.compile(
+    r"(?:UIViewAlertForUnsatisfiableConstraints|Unable to simultaneously satisfy constraints|Layout Constraint Violation)",
+    re.IGNORECASE,
+)
+LOG_EXCEPTION_VETO_RE = re.compile(
+    r"(?:Terminating app due to uncaught exception|Uncaught exception|Fatal error:|fatalError\()",
+    re.IGNORECASE,
+)
+LOG_MISSING_ASSET_VETO_RE = re.compile(
+    r"(?:CUICatalog:\s*Invalid asset name|No image named|No symbol named|missing asset)",
+    re.IGNORECASE,
+)
+
+
+def _iter_log_lines(value: Any) -> list[str]:
+    if isinstance(value, str):
+        return [line.strip() for line in value.splitlines() if line.strip()]
+    if isinstance(value, Sequence) and not isinstance(value, (bytes, bytearray)):
+        lines: list[str] = []
+        for item in value:
+            if isinstance(item, Mapping):
+                msg = item.get("message") or item.get("line") or item.get("text")
+                if isinstance(msg, str) and msg.strip():
+                    lines.append(msg.strip())
+            else:
+                lines.extend(_iter_log_lines(item))
+        return lines
+    return []
+
+
+def compute_worst_of_platforms(state: Mapping[str, Any]) -> dict[str, Any] | None:
+    """Aggregate multi-platform scores using min(platform_scores) (worst_of_platforms)."""
+    raw = state.get("platformScores") or state.get("platform_scores")
+    scores: dict[str, float] = {}
+    if isinstance(raw, Mapping):
+        for platform, val in raw.items():
+            num = as_float(val.get("score") if isinstance(val, Mapping) else val)
+            if num is not None:
+                scores[str(platform)] = num
+    elif isinstance(raw, Sequence) and not isinstance(raw, (str, bytes, bytearray)):
+        for idx, item in enumerate(raw):
+            if isinstance(item, Mapping):
+                plat = str(item.get("platform") or f"platform_{idx}")
+                num = as_float(item.get("score"))
+                if num is not None:
+                    scores[plat] = num
+    if not scores:
+        return None
+    worst_platform = min(scores, key=lambda key: scores[key])
+    worst_score = scores[worst_platform]
+    avg_score = round(sum(scores.values()) / len(scores), 4)
+    reported = as_float(state.get("reportedOverallScore") if "reportedOverallScore" in state else state.get("overallScore"))
+    return {
+        "aggregation": "worst_of_platforms",
+        "platform_scores": scores,
+        "worst_platform": worst_platform,
+        "overall_score": worst_score,
+        "arithmetic_mean": avg_score,
+        "reported_overall_score": reported,
+    }
+
+
+def audit_agentic_step_protocol(state: Mapping[str, Any]) -> tuple[list[dict[str, Any]], dict[str, Any] | None]:
+    """Validate Compressed Accessibility Tree 8-action protocol, 1-Verify-1-Assertion, and fatal zeroing."""
+    steps_raw = state.get("agenticSteps") or state.get("iosAgenticSteps")
+    if not isinstance(steps_raw, Sequence) or isinstance(steps_raw, (str, bytes, bytearray)):
+        return [], None
+    findings: list[dict[str, Any]] = []
+    step_summaries: list[dict[str, Any]] = []
+    any_fatal_failed = False
+
+    for idx, step in enumerate(steps_raw):
+        if not isinstance(step, Mapping):
+            continue
+        surface = f"agenticSteps[{idx}]"
+        tree = step.get("compressedTree") or step.get("accessibilityTree")
+        if isinstance(tree, Sequence) and not isinstance(tree, (str, bytes, bytearray)):
+            invalid_nodes = [str(n) for n in tree if not COMPRESSED_AX_NODE_RE.search(str(n))]
+            if invalid_nodes:
+                any_fatal_failed = True
+                findings.append(finding(
+                    "QA-008", "INTERACTION_CLOSED_LOOP_FAILURE", "[INTERACTION_BUG]", surface,
+                    "Compressed Accessibility Tree node violates @eN [role] 'label' format",
+                    f"{surface} contains malformed node(s): {invalid_nodes[:2]!r}.",
+                    "Emit capture_screen nodes in canonical '@eN [role] \\'label\\'' format before driving actions.",
+                    evidence={"surface": surface, "invalidNodes": invalid_nodes[:3]},
+                ))
+        actions = step.get("actions") if isinstance(step.get("actions"), Sequence) else []
+        completed = bool(step.get("completed", False))
+        for act in actions:
+            act_name = str(act.get("action") or act.get("type") or act.get("cmd") if isinstance(act, Mapping) else act).split(":", 1)[0].strip()
+            if act_name == "complete_step":
+                completed = True
+            if act_name and act_name not in AGENTIC_8_ACTIONS:
+                any_fatal_failed = True
+                findings.append(finding(
+                    "QA-008", "INTERACTION_CLOSED_LOOP_FAILURE", "[INTERACTION_BUG]", surface,
+                    f"Unsupported agentic primitive {act_name!r} outside the 8-action vocabulary",
+                    f"{surface} invoked {act_name!r}; allowed primitives are {sorted(AGENTIC_8_ACTIONS)}.",
+                    "Use only capture_screen, tap_element, fill_field, swipe, assert_visible, assert_not_visible, record_soft_assertion, and complete_step.",
+                    evidence={"action": act_name, "allowed": sorted(AGENTIC_8_ACTIONS)},
+                ))
+        verify_lines = step.get("verifyLines") if isinstance(step.get("verifyLines"), Sequence) else step.get("verify_lines")
+        assertions = step.get("assertions") if isinstance(step.get("assertions"), Sequence) else []
+        step_fatal = False
+        if isinstance(verify_lines, Sequence) and not isinstance(verify_lines, (str, bytes, bytearray)):
+            if len(assertions) != len(verify_lines):
+                step_fatal = True
+                findings.append(finding(
+                    "QA-008", "INTERACTION_CLOSED_LOOP_FAILURE", "[INTERACTION_BUG]", surface,
+                    "1-Verify-1-Assertion cardinality violation in agentic step",
+                    f"{surface} recorded {len(assertions)} assertion(s) for {len(verify_lines)} Verify line(s).",
+                    "Map every Verify: line to exactly 1 assertion (1 Verify = 1 Assertion) without splitting or dropping checks.",
+                    evidence={"verifyCount": len(verify_lines), "assertionCount": len(assertions)},
+                ))
+        for a_idx, assertion in enumerate(assertions):
+            if not isinstance(assertion, Mapping):
+                continue
+            sev = str(assertion.get("severity") or "hard").lower()
+            v_line = str(verify_lines[a_idx]) if isinstance(verify_lines, Sequence) and a_idx < len(verify_lines) else ""
+            fatal = bool(assertion.get("fatal", "(non-fatal)" not in v_line.lower() and sev != "soft_advisory"))
+            passed = bool(assertion.get("passed", True))
+            if sev == "soft" and (not str(assertion.get("evidence") or "").strip() or not str(assertion.get("why_soft") or "").strip()):
+                step_fatal = True
+                findings.append(finding(
+                    "QA-008", "INTERACTION_CLOSED_LOOP_FAILURE", "[INTERACTION_BUG]", surface,
+                    "Soft assertion missing Compressed Accessibility Tree evidence or why_soft",
+                    f"{surface}.assertions[{a_idx}] is soft but omits non-empty 'evidence' or 'why_soft'.",
+                    "Provide compressed accessibility tree text evidence and why_soft on every record_soft_assertion call.",
+                    evidence={"assertionIndex": a_idx, "assertion": dict(assertion)},
+                ))
+            if not passed and fatal:
+                step_fatal = True
+                findings.append(finding(
+                    "QA-008", "INTERACTION_CLOSED_LOOP_FAILURE", "[INTERACTION_BUG]", surface,
+                    "Fatal agentic assertion failed (step score zeroed)",
+                    f"{surface}.assertions[{a_idx}] ({assertion.get('check') or assertion.get('type') or 'assertion'}) failed with fatal=True.",
+                    "Fix the underlying UI/navigation defect so fatal assert_visible / assert_not_visible / soft checks pass.",
+                    evidence={"assertionIndex": a_idx, "fatalFailed": True, "overallScore": 0},
+                ))
+        if actions and not completed:
+            step_fatal = True
+            findings.append(finding(
+                "QA-008", "INTERACTION_CLOSED_LOOP_FAILURE", "[INTERACTION_BUG]", surface,
+                "Agentic step did not call complete_step (timeout zeroing)",
+                f"{surface} finished without complete_step; uncompleted steps earn 0 points.",
+                "Always terminate each agentic flow step with complete_step before step timeout.",
+                evidence={"completed": False, "overallScore": 0},
+            ))
+        pts = as_float(step.get("points")) or 1.0
+        earned = 0.0 if step_fatal else pts
+        if step_fatal:
+            any_fatal_failed = True
+        step_summaries.append({"step": idx, "completed": completed, "fatal_failed": step_fatal, "earned_points": earned})
+
+    total_earned = 0.0 if any_fatal_failed else sum(item["earned_points"] for item in step_summaries)
+    return findings, {"steps": step_summaries, "fatal_failed": any_fatal_failed, "overall_score": total_earned}
 
 def normalize_runtime_state(state: Mapping[str, Any]) -> dict[str, Any]:
     """Adapt flat qa-runtime-state/v1 snapshots without mutating their source keys."""
@@ -274,5 +443,54 @@ def audit_runtime_state(state: Mapping[str, Any]) -> list[dict[str, Any]]:
             findings.append(finding("QA-004", "DEAD_INTERACTION_OR_FORMAT_LEAK", "[FUNC_BUG]", f"interactionLog[{idx}]", f"Dead interaction: {act_name} on {target} produced zero state change",
                                      f"Action {act_name!r} targeting {target!r} left state unchanged (before={item.get('before')!r}, after={item.get('after')!r}).",
                                      "Wire control action/notification observer to mutate store state or disable inert controls.", evidence=dict(item)))
+
+    log_lines: list[str] = []
+    for log_key in ("runtimeLogs", "consoleLogs", "consoleErrors"):
+        log_lines.extend(_iter_log_lines(state.get(log_key)))
+    veto_specs = (
+        ("constraint_violation", LOG_CONSTRAINT_VETO_RE, "Runtime console log × screenshot cross-veto: layout constraint violation",
+         "Resolve conflicting Auto Layout / SwiftUI frame constraints so runtime logs emit zero UnsatisfiableConstraints warnings."),
+        ("uncaught_exception", LOG_EXCEPTION_VETO_RE, "Runtime console log × screenshot cross-veto: uncaught exception or fatalError",
+         "Eliminate uncaught runtime exceptions and fatalError paths before accepting visual screenshot evidence."),
+        ("missing_asset", LOG_MISSING_ASSET_VETO_RE, "Runtime console log × screenshot cross-veto: missing image or SF Symbol asset",
+         "Bundle the referenced asset catalog image or valid SF Symbol name so CUICatalog / missing-asset warnings are zero."),
+    )
+    seen_vetoes: set[str] = set()
+    for line in log_lines:
+        for category, pattern, title, remediation in veto_specs:
+            match = pattern.search(line)
+            if match and category not in seen_vetoes:
+                seen_vetoes.add(category)
+                findings.append(finding(
+                    "QA-005", "UI_DESIGNER_BRIDGE_DEFECT", "[UI_DEFECT]", "runtimeLogs", title,
+                    f"log_screenshot_veto ({category}): runtime console log matched {match.group(0)!r} in {line[:180]!r}.",
+                    remediation,
+                    evidence={"veto": "log_screenshot_veto", "category": category, "matched": match.group(0), "logLine": line[:200]},
+                ))
+
+    worst_summary = compute_worst_of_platforms(state)
+    if worst_summary is not None:
+        worst_score = worst_summary["overall_score"]
+        reported = worst_summary["reported_overall_score"]
+        min_pass = as_float(state.get("minPlatformScore"))
+        if reported is not None and reported > worst_score + 1e-6:
+            findings.append(finding(
+                "QA-005", "UI_DESIGNER_BRIDGE_DEFECT", "[UI_DEFECT]", "platformScores",
+                "Cross-platform score violates worst_of_platforms (min) aggregation",
+                f"reportedOverallScore={reported:g} exceeds worst_of_platforms min={worst_score:g} on {worst_summary['worst_platform']!r} (mean={worst_summary['arithmetic_mean']:g}).",
+                "Aggregate multi-platform QA scores as min(platform_scores) (worst_of_platforms); never average iPhone, iPad, and Mac scores to hide a broken target.",
+                evidence=worst_summary,
+            ))
+        elif min_pass is not None and worst_score < min_pass:
+            findings.append(finding(
+                "QA-005", "UI_DESIGNER_BRIDGE_DEFECT", "[UI_DEFECT]", "platformScores",
+                f"Worst platform {worst_summary['worst_platform']!r} score {worst_score:g} is below minimum {min_pass:g}",
+                f"worst_of_platforms score={worst_score:g} on {worst_summary['worst_platform']!r} fails minPlatformScore={min_pass:g}.",
+                "Fix the lowest-scoring platform target before passing cross-platform QA.",
+                evidence={**worst_summary, "minPlatformScore": min_pass},
+            ))
+
+    agentic_findings, _ = audit_agentic_step_protocol(state)
+    findings.extend(agentic_findings)
 
     return findings

@@ -9,7 +9,7 @@ Distilled reference drawer for [`SKILL.md`](../SKILL.md). Every rule maps 1-to-1
 - **Essence**: Swift 6 strict concurrency turns cross-task value transfer, isolation domains, and UI main-thread boundaries into compile-time contracts.
 - **Pain-Point FAQs**:
   - *Why can code that compiles in Swift 5 still crash?* Syntax checks do not prove access order on shared mutable state; Swift 6 surfaces cross-actor transfers at compile time.
-  - *Is `@MainActor` universal glue?* No. Wrap only UI state and UI entry points; keep network, parsing, and disk work in dedicated actors or background tasks.
+  - *Is `@MainActor` universal glue?* No. Own UI state there; keep costly parsing/disk work in a deliberately isolated pipeline. Swift 6.2 `nonisolated async` under `NonisolatedNonsendingByDefault` inherits caller isolation, not a background guarantee: use the [Swift 6.2 contract](swift-62-isolation-contract.md). Older Swift 6.0 generic-executor advice must stay version/feature-scoped.
   - *How to handle non-`Sendable` third-party types?* Convert to immutable value DTOs at the boundary; use `@unchecked Sendable` only with documented lock/queue proof (`// SAFETY:`) and tests.
 - **Immediate Checklist**:
   1. Enable Swift 6 complete concurrency checking (`-strict-concurrency=complete`) and resolve every isolation/`Sendable` warning.
@@ -85,6 +85,16 @@ Distilled reference drawer for [`SKILL.md`](../SKILL.md). Every rule maps 1-to-1
   - **120Hz Translation**: Combine `@GestureState` transient offset with `DragGesture(minimumDistance: 2)` so live dragging stays allocation-free at 120Hz without fighting parent `ScrollView` axes, committing final position on `.onEnded` with a velocity-preserving `.spring(response:dampingFraction:)`.
   - **Corner Scale/Rotate & Accessibility Parity**: Compose `.simultaneously(with:)` / `.sequenced(before:)` `MagnifyGesture` + `RotateGesture` (or corner-handle drag vector math) clamped to safe bounds, and pair every direct-manipulation surface with `.accessibilityAdjustableAction`, `.accessibilityAction(named:)`, and `@Environment(\.accessibilityReduceMotion)` parity for VoiceOver and Switch Control.
 - **Immediate Checklist**:
-  1. Define feedback intent (`0ms` instant vs `150–200ms` micro vs `500–700ms` reveal, `60–80ms` stagger) before choosing spring bounce or `.sensoryFeedback`.
+  1. Define feedback intent and semantic sound/haptic/spring completion beat (`0ms` instant vs `150–200ms` micro vs `500–700ms` reveal, `60–80ms` stagger) before choosing spring bounce or `.sensoryFeedback`.
   2. Put manipulation directly on the object (`Tap Selection + Drag + Corner Scale/Rotate`) with quiet unselected states and VoiceOver action parity.
   3. Gate `DebugTuningStore` / `DebugTuningDrawer` behind `#if DEBUG` (`Expose -> Tune -> Save -> Lock in`) and verify `accessibilityReduceMotion` + single-layer Liquid Glass contrast.
+
+## Absorbed contract routing (preserves original card headings/slugs)
+
+- **Card 2 / TK19 K1–K14:** [TaskGroup cancellation](taskgroup-cancellation-contract.md), `CS-014`: scope exit waits for all children; cancel losers, observe admission Bool, test first-success/all-fail/parent-cancel via controlled latches.
+- **Card 3 / TK22 K1–K41 and Card 6 / TK05 K1–K15:** [Geometry and View ownership](geometry-and-view-contract.md), `CS-011`, `verify-view-contract`: minimal Equatable & Sendable projection; task/data/UI owner/cancellation/recovery; current SDK + real build/profile evidence.
+- **Card 5 / TK02 + TK04/TK07 SwiftUI slices, TK23 K1–K13, TK09 source gates:** [Motion, animator and native gates](motion-animator-and-native-gates.md), `CS-009`, `CS-015`, `CS-016`, `check-interaction-contract`: sound/haptic/spring semantic completion, instant conditions, numeric restraint and input/a11y fallbacks.
+- **TK06 K1–K33:** [AsyncStream](asyncstream-backpressure-lifecycle.md), `CS-012`, `check-stream-contract`: four stream classes, explicit policy, YieldResult, idempotent observer/timer cleanup and slow-consumer tests.
+- **TK16 K1–K35:** [Swift 6.2 isolation](swift-62-isolation-contract.md), `CS-013`, `verify-swift62-migration`: configuration-scoped caller isolation, explicit @concurrent work and four-axis migration evidence.
+
+TK02/TK22 derive from local third-party skills, **not Apple official API documentation**. Apply contracts during planning, implementation/review and release acceptance; bind every concrete API claim to the current SDK docs and actual build outputs. Do not equate a clean source heuristic with runtime correctness.

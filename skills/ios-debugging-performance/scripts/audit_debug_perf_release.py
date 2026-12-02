@@ -41,8 +41,8 @@ CARDS: tuple[dict[str, Any], ...] = (
         "slug": "app-store-release-security-rejection-gates",
         "concept_path": "knowledge-vault/concepts/app-store-release-security-rejection-gates.md",
         "origin": "claude-code-apple-skills",
-        "focus": "Archive/IPA pre-submission gates: permission purpose strings, PrivacyInfo.xcprivacy Required Reason APIs, account deletion, metadata parity",
-        "rules": ["DP-007", "DP-008"],
+        "focus": "Archive/IPA pre-submission gates: permission purpose strings & cold-start trigger timing, PrivacyInfo.xcprivacy Required Reason APIs & Nutrition Label data-collection/tracking parity, account deletion, external links/Guideline 3.1.1 steering, and store metadata/screenshot parity",
+        "rules": ["DP-007", "DP-008", "DP-009", "DP-010", "DP-011"],
     },
 )
 
@@ -53,8 +53,89 @@ REQUIRED_REASON_API_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("NSPrivacyAccessedAPICategoryDiskSpace", re.compile(r"\.(?:systemFreeSize|volumeAvailableCapacityForImportantUsageKey)\b")),
 )
 
+PERMISSION_REQUEST_RE = re.compile(
+    r"(?:UNUserNotificationCenter\.current\(\)\.requestAuthorization|ATTrackingManager\.requestTrackingAuthorization|AVCaptureDevice\.requestAccess|requestWhenInUseAuthorization|requestAlwaysAuthorization|requestAuthorization\s*\()"
+)
+COLD_START_SCOPE_RE = re.compile(
+    r"(?:\binit\s*\(\s*\)|\bapplication\s*\([^)]*didFinishLaunchingWithOptions|\.onAppear\s*\{)"
+)
+USER_CONTEXT_GUARD_RE = re.compile(
+    r"\b(?:Button\s*\(|userInitiated|didTap|onTapGesture|hasConfirmedPrePermission|prePermissionApproved|userRequestedPermission)\b"
+)
+TRACKING_CALL_RE = re.compile(
+    r"(?:ATTrackingManager\.requestTrackingAuthorization|ASIdentifierManager\.shared\(\)\.advertisingIdentifier)"
+)
+INSECURE_OR_PLACEHOLDER_URL_RE = re.compile(
+    r'"(?P<url>http://[^"\s]+|https?://(?:(?:www\.)?example\.com|localhost|127\.0\.0\.1)[^"\s]*|https?://[^"\s]*(?:TODO|TBD)[^"\s]*)"',
+    re.IGNORECASE,
+)
+EXTERNAL_PAYMENT_STEERING_RE = re.compile(
+    r"(?:checkout\.stripe\.com|paypal\.me|buy\.stripe\.com|patreon\.com/checkout|subscribe\s+on\s+our\s+website|pay\s+on\s+our\s+website|purchase\s+outside\s+the\s+app)",
+    re.IGNORECASE,
+)
+STOREFRONT_ENTITLEMENT_GUARD_RE = re.compile(
+    r"\b(?:Storefront|ExternalPurchase|ExternalPurchaseLink|canMakeExternalPurchases|externalPurchaseEntitlementVerified|supportsExternalPurchase)\b"
+)
 
-def audit_source(source: str, label: str = "<snippet>", has_privacy_manifest: bool = True) -> list[dict[str, Any]]:
+
+def _strip_swift_comment(line: str) -> str:
+    """Strip Swift `//` line comments without truncating `http://` or `https://` inside string literals."""
+    in_quotes = False
+    escaped = False
+    for idx in range(len(line)):
+        ch = line[idx]
+        if escaped:
+            escaped = False
+            continue
+        if ch == "\\":
+            escaped = True
+            continue
+        if ch == '"':
+            in_quotes = not in_quotes
+            continue
+        if not in_quotes and line[idx : idx + 2] == "//":
+            return line[:idx]
+    return line
+
+
+def _ColdStartPermissionVisitor(lines: list[str]) -> list[int]:
+    """Return 1-based line numbers where permission APIs are called inside cold-start scopes without user context."""
+    flagged_lines: list[int] = []
+    in_app_struct = False
+    cold_scope_depth: int | None = None
+    brace_depth = 0
+    scope_has_user_guard = False
+
+    for idx, raw_line in enumerate(lines, start=1):
+        stripped = _strip_swift_comment(raw_line)
+        if re.search(r"@main\b|\bstruct\s+\w+\s*:\s*App\b|\bclass\s+\w+\s*:\s*(?:UIResponder|NSObject)\s*,\s*UIApplicationDelegate\b", stripped):
+            in_app_struct = True
+
+        if cold_scope_depth is None and COLD_START_SCOPE_RE.search(stripped):
+            if "didFinishLaunchingWithOptions" in stripped or ".onAppear" in stripped or in_app_struct or "init()" in stripped:
+                cold_scope_depth = brace_depth
+                scope_has_user_guard = bool(USER_CONTEXT_GUARD_RE.search(stripped))
+
+        if cold_scope_depth is not None:
+            if USER_CONTEXT_GUARD_RE.search(stripped):
+                scope_has_user_guard = True
+            if PERMISSION_REQUEST_RE.search(stripped) and not scope_has_user_guard:
+                flagged_lines.append(idx)
+
+        brace_depth += stripped.count("{") - stripped.count("}")
+        if cold_scope_depth is not None and brace_depth <= cold_scope_depth and "}" in stripped:
+            cold_scope_depth = None
+            scope_has_user_guard = False
+
+    return flagged_lines
+
+
+def audit_source(
+    source: str,
+    label: str = "<snippet>",
+    has_privacy_manifest: bool = True,
+    privacy_tracking_enabled: bool | None = None,
+) -> list[dict[str, Any]]:
     lines = source.splitlines()
     findings: list[dict[str, Any]] = []
 
@@ -71,8 +152,14 @@ def audit_source(source: str, label: str = "<snippet>", has_privacy_manifest: bo
             }
         )
 
+    cold_start_permission_lines = set(_ColdStartPermissionVisitor(lines))
+    has_storefront_guard = bool(STOREFRONT_ENTITLEMENT_GUARD_RE.search(source))
+    inline_tracking_false = bool(
+        re.search(r"NSPrivacyTracking\s*(?:==|=|:)\s*false\b", source)
+    ) or (privacy_tracking_enabled is False)
+
     for idx, line in enumerate(lines, start=1):
-        stripped = line.split("//", 1)[0]
+        stripped = _strip_swift_comment(line)
         if re.search(r"\b(?:let\s+_\s*=\s*try\?|_\s*=\s*try\?)", stripped) or re.search(
             r"\bcatch\s*\{\s*\}", stripped
         ):
@@ -133,6 +220,44 @@ def audit_source(source: str, label: str = "<snippet>", has_privacy_manifest: bo
                         f"Required Reason API ({category}) used without PrivacyInfo.xcprivacy manifest",
                         f"Declare `{category}` with an approved reason code in `PrivacyInfo.xcprivacy` before archiving.",
                     )
+        if idx in cold_start_permission_lines:
+            add(
+                "DP-009",
+                "app-store-release-security-rejection-gates",
+                "high",
+                idx,
+                "Cold-start contextless permission prompt inside `App.init()`, `didFinishLaunchingWithOptions`, or root launch `.onAppear`",
+                "Defer permission prompts (`requestAuthorization`, `requestWhenInUseAuthorization`, `AVCaptureDevice.requestAccess`, `ATTrackingManager.requestTrackingAuthorization`) to an explicit user-initiated action or pre-permission sheet.",
+            )
+        if TRACKING_CALL_RE.search(stripped) and inline_tracking_false:
+            add(
+                "DP-010",
+                "app-store-release-security-rejection-gates",
+                "high",
+                idx,
+                "ATTrackingManager / advertising identifier used while `NSPrivacyTracking` is `false`",
+                "Set `NSPrivacyTracking = true`, declare `NSPrivacyTrackingDomains` in `PrivacyInfo.xcprivacy`, and align App Store Connect Nutrition Labels.",
+            )
+        url_match = INSECURE_OR_PLACEHOLDER_URL_RE.search(stripped)
+        if url_match is not None:
+            bad_url = url_match.group("url")
+            add(
+                "DP-011",
+                "app-store-release-security-rejection-gates",
+                "high",
+                idx,
+                f"Insecure `http://` or placeholder/dead external link (`{bad_url}`) violates App Store release link hygiene",
+                "Replace insecure or placeholder URLs (`http://`, `example.com`, `localhost`, `TODO`) with live production `https://` URLs.",
+            )
+        if EXTERNAL_PAYMENT_STEERING_RE.search(stripped) and not has_storefront_guard:
+            add(
+                "DP-011",
+                "app-store-release-security-rejection-gates",
+                "high",
+                idx,
+                "Unguarded external payment/checkout steering violates App Store Review Guideline 3.1.1",
+                "Use StoreKit in-app purchase or gate external purchase links behind a verified `Storefront` / `ExternalPurchase` entitlement check.",
+            )
 
     return findings
 
@@ -222,6 +347,223 @@ def verify_bundle_spec(spec: dict[str, Any]) -> dict[str, Any]:
                 "A live `https://` privacy policy URL is required for App Store submission.",
             )
 
+        # DP-009: Cold-start contextless permission prompts in spec
+        cold_start_perms = spec.get("cold_start_permissions") or []
+        if cold_start_perms or spec.get("permission_trigger_contextual", True) is False:
+            fail(
+                "DP-009",
+                "app-store-release-security-rejection-gates",
+                "cold_start_contextless_permission_prompt",
+                "System permissions must be requested in user-initiated context, never on cold launch (`App.init()` / `didFinishLaunchingWithOptions` / root `.onAppear`).",
+            )
+
+        # DP-010: PrivacyInfo.xcprivacy vs App Store Connect Nutrition Labels reconciliation
+        manifest_obj = spec.get("privacy_manifest") if isinstance(spec.get("privacy_manifest"), dict) else {}
+        manifest_collected_raw = (
+            spec.get("privacy_manifest_collected_data_types")
+            if "privacy_manifest_collected_data_types" in spec
+            else manifest_obj.get("NSPrivacyCollectedDataTypes")
+        )
+        nutrition_raw = (
+            spec.get("nutrition_label_data_types")
+            if "nutrition_label_data_types" in spec
+            else spec.get("declared_nutrition_label_data_types")
+        )
+        observed_raw = spec.get("collected_data_types_in_code_or_sdks")
+
+        def _norm_data_types(items: Any) -> set[str]:
+            if not isinstance(items, list):
+                return set()
+            out: set[str] = set()
+            for item in items:
+                if isinstance(item, dict):
+                    val = str(item.get("NSPrivacyCollectedDataType", "")).strip()
+                    if val:
+                        out.add(val)
+                elif isinstance(item, str) and item.strip():
+                    out.add(item.strip())
+            return out
+
+        if manifest_collected_raw is not None and nutrition_raw is not None:
+            manifest_set = _norm_data_types(manifest_collected_raw)
+            nutrition_set = _norm_data_types(nutrition_raw)
+            if manifest_set != nutrition_set:
+                drift = sorted(manifest_set ^ nutrition_set)
+                fail(
+                    "DP-010",
+                    "app-store-release-security-rejection-gates",
+                    "nutrition_label_data_type_drift",
+                    f"PrivacyInfo.xcprivacy `NSPrivacyCollectedDataTypes` drifts from App Store Connect Nutrition Labels: {', '.join(drift)}",
+                )
+        if observed_raw is not None:
+            observed_set = _norm_data_types(observed_raw)
+            declared_union = _norm_data_types(manifest_collected_raw) | _norm_data_types(nutrition_raw)
+            undeclared_flows = sorted(observed_set - declared_union)
+            if undeclared_flows:
+                fail(
+                    "DP-010",
+                    "app-store-release-security-rejection-gates",
+                    "undeclared_collected_data_types",
+                    f"Runtime/SDK collected data types missing from PrivacyInfo.xcprivacy / Nutrition Labels: {', '.join(undeclared_flows)}",
+                )
+
+        ns_privacy_tracking = (
+            spec.get("ns_privacy_tracking")
+            if "ns_privacy_tracking" in spec
+            else manifest_obj.get("NSPrivacyTracking")
+        )
+        tracking_domains = (
+            spec.get("ns_privacy_tracking_domains")
+            if "ns_privacy_tracking_domains" in spec
+            else manifest_obj.get("NSPrivacyTrackingDomains")
+        )
+        uses_tracking = bool(
+            spec.get("uses_att_or_tracking_sdks", False)
+            or spec.get("tracking_enabled", False)
+            or spec.get("tracking_sdks")
+        )
+        if uses_tracking:
+            if ns_privacy_tracking is not True:
+                fail(
+                    "DP-010",
+                    "app-store-release-security-rejection-gates",
+                    "tracking_enabled_with_nsprivacytracking_false",
+                    "Tracking SDKs or `ATTrackingManager` used while `NSPrivacyTracking` is `false` in `PrivacyInfo.xcprivacy`.",
+                )
+            if not isinstance(tracking_domains, list) or not [d for d in tracking_domains if str(d).strip()]:
+                fail(
+                    "DP-010",
+                    "app-store-release-security-rejection-gates",
+                    "missing_tracking_domains",
+                    "`NSPrivacyTrackingDomains` must list all tracking domains when tracking is enabled.",
+                )
+            att_purpose = str(plist.get("NSUserTrackingUsageDescription", "")).strip()
+            if len(att_purpose) < 12:
+                fail(
+                    "DP-010",
+                    "app-store-release-security-rejection-gates",
+                    "missing_att_usage_description",
+                    "`NSUserTrackingUsageDescription` must be present in `Info.plist` when tracking is enabled.",
+                )
+        if ns_privacy_tracking is True and (
+            not isinstance(tracking_domains, list) or not [d for d in tracking_domains if str(d).strip()]
+        ):
+            fail(
+                "DP-010",
+                "app-store-release-security-rejection-gates",
+                "missing_tracking_domains",
+                "`NSPrivacyTracking == true` requires non-empty `NSPrivacyTrackingDomains` in `PrivacyInfo.xcprivacy`.",
+            )
+        missing_sdk_manifests = spec.get("third_party_sdks_missing_privacy_manifest") or []
+        if missing_sdk_manifests:
+            fail(
+                "DP-010",
+                "app-store-release-security-rejection-gates",
+                "third_party_sdk_missing_privacy_manifest",
+                f"Third-party SDKs missing PrivacyInfo.xcprivacy: {', '.join(str(s) for s in missing_sdk_manifests)}",
+            )
+
+        # DP-011: External links HTTPS/dead-link, Guideline 3.1.1 external payment steering, & store metadata/screenshot parity
+        for key in ("support_url", "terms_of_service_url", "marketing_url"):
+            if key in spec and spec.get(key) is not None:
+                val = str(spec.get(key, "")).strip()
+                if not val.startswith("https://") or INSECURE_OR_PLACEHOLDER_URL_RE.search(f'"{val}"'):
+                    fail(
+                        "DP-011",
+                        "app-store-release-security-rejection-gates",
+                        f"invalid_or_placeholder_{key}",
+                        f"`{key}` (`{val}`) must be a live non-placeholder `https://` URL.",
+                    )
+
+        external_links = spec.get("external_links") or []
+        spec_entitled = bool(spec.get("external_purchase_entitlement_verified", False))
+        for raw_link in external_links:
+            if isinstance(raw_link, dict):
+                url_val = str(raw_link.get("url", "")).strip()
+                is_payment = bool(
+                    raw_link.get("is_external_payment_steering", False)
+                    or raw_link.get("external_purchase_link", False)
+                    or EXTERNAL_PAYMENT_STEERING_RE.search(url_val)
+                )
+                entitled = bool(raw_link.get("storefront_entitlement_gated", spec_entitled))
+                reachable = raw_link.get("reachable", True)
+            else:
+                url_val = str(raw_link).strip()
+                is_payment = bool(EXTERNAL_PAYMENT_STEERING_RE.search(url_val))
+                entitled = spec_entitled
+                reachable = True
+
+            if (
+                not url_val.startswith("https://")
+                or INSECURE_OR_PLACEHOLDER_URL_RE.search(f'"{url_val}"')
+                or reachable is False
+            ):
+                fail(
+                    "DP-011",
+                    "app-store-release-security-rejection-gates",
+                    "insecure_or_dead_external_link",
+                    f"External link `{url_val}` is insecure (`http://`), dead, or uses a placeholder domain (`example.com`/`localhost`/`TODO`).",
+                )
+            if is_payment and not entitled:
+                fail(
+                    "DP-011",
+                    "app-store-release-security-rejection-gates",
+                    "guideline_3_1_1_external_payment_steering",
+                    f"External payment/checkout link `{url_val}` violates Guideline 3.1.1 without verified storefront entitlement gating.",
+                )
+
+        if spec.get("external_payment_steering_detected", False) and not spec_entitled:
+            fail(
+                "DP-011",
+                "app-store-release-security-rejection-gates",
+                "guideline_3_1_1_external_payment_steering",
+                "Unguarded external payment/subscription steering violates App Store Review Guideline 3.1.1.",
+            )
+
+        store_meta = spec.get("store_metadata") if isinstance(spec.get("store_metadata"), dict) else {}
+        promised_caps = set(
+            spec.get("store_promised_capabilities")
+            or store_meta.get("promised_capabilities")
+            or []
+        ) | set(
+            spec.get("screenshot_claimed_capabilities")
+            or store_meta.get("screenshot_capabilities")
+            or []
+        )
+        if "enabled_build_capabilities" in spec or "enabled_build_capabilities" in store_meta or promised_caps:
+            enabled_caps = set(
+                spec.get("enabled_build_capabilities")
+                or store_meta.get("enabled_build_capabilities")
+                or []
+            )
+            unshipped_claims = sorted(promised_caps - enabled_caps)
+            if unshipped_claims:
+                fail(
+                    "DP-011",
+                    "app-store-release-security-rejection-gates",
+                    "store_metadata_capability_mismatch",
+                    f"Store description/screenshots claim capabilities not enabled in build: {', '.join(unshipped_claims)}",
+                )
+        description_copy = str(
+            spec.get("store_description") or store_meta.get("description") or ""
+        ).strip()
+        if re.search(r"\b(?:TODO|TBD|lorem\s+ipsum|coming\s+soon|placeholder)\b", description_copy, re.IGNORECASE) or bool(
+            spec.get("has_placeholder_store_copy", False) or store_meta.get("has_placeholder_copy", False)
+        ):
+            fail(
+                "DP-011",
+                "app-store-release-security-rejection-gates",
+                "placeholder_store_metadata_copy",
+                "Store metadata/screenshots contain placeholder copy (`TODO`, `TBD`, `Lorem ipsum`, `Coming soon`).",
+            )
+        if spec.get("store_metadata_parity_verified", True) is False:
+            fail(
+                "DP-011",
+                "app-store-release-security-rejection-gates",
+                "store_metadata_parity_unverified",
+                "App Store description and screenshots must be reconciled against shipped Release build capabilities.",
+            )
+
     if mode not in {"macos_menubar", "app_store", "both"}:
         fail("DP-008", "app-store-release-security-rejection-gates", "invalid_mode", f"Unsupported mode `{mode}`; expected `macos_menubar`, `app_store`, or `both`.")
 
@@ -242,11 +584,38 @@ def _probe_rule_fires(rule_id: str) -> bool:
         "DP-004": "func f(u: URL) throws { _ = try Data(contentsOf: u) }",
         "DP-005": "func f() { _ = FileManager.default.currentDirectoryPath }",
         "DP-007": "func f() { _ = UserDefaults.standard.string(forKey: \"k\") }",
+        "DP-009": "@main struct MyApp: App { init() { UNUserNotificationCenter.current().requestAuthorization(options: [.alert]) { _, _ in } } }",
+        "DP-010": "func f() { let NSPrivacyTracking = false; ATTrackingManager.requestTrackingAuthorization { _ in } }",
+        "DP-011": "func f() { _ = URL(string: \"https://checkout.stripe.com/pay\") }",
     }
     if rule_id in source_probes:
-        return rule_id in {
-            item["rule_id"] for item in audit_source(source_probes[rule_id], has_privacy_manifest=False)
+        source_ok = rule_id in {
+            item["rule_id"]
+            for item in audit_source(
+                source_probes[rule_id],
+                has_privacy_manifest=False,
+                privacy_tracking_enabled=False if rule_id == "DP-010" else None,
+            )
         }
+        if rule_id in {"DP-009", "DP-010", "DP-011"}:
+            spec_report = verify_bundle_spec(
+                {
+                    "mode": "app_store",
+                    "build_configuration": "Release",
+                    "privacy_manifest_present": True,
+                    "privacy_policy_url": "https://myapp.io/privacy",
+                    "cold_start_permissions": ["NSCameraUsageDescription"],
+                    "privacy_manifest_collected_data_types": ["NSPrivacyCollectedDataTypeEmailAddress"],
+                    "nutrition_label_data_types": ["NSPrivacyCollectedDataTypeUserID"],
+                    "uses_att_or_tracking_sdks": True,
+                    "ns_privacy_tracking": False,
+                    "external_links": ["http://example.com/terms", "https://checkout.stripe.com/session"],
+                    "store_promised_capabilities": ["offline_export"],
+                    "enabled_build_capabilities": [],
+                }
+            )
+            return source_ok and (rule_id in {item["rule_id"] for item in spec_report["violations"]})
+        return source_ok
     spec_report = verify_bundle_spec(
         {
             "mode": "both",
@@ -302,10 +671,11 @@ def _build_parser() -> argparse.ArgumentParser:
     sub.add_parser("list-cards", help="List the 4 mapped TIA-3 cards and deterministic rule IDs.")
     sub.add_parser("check-card-coverage", help="Verify 100%% 4-card coverage across SKILL.md, references/, and script rules.")
 
-    audit_p = sub.add_parser("audit-source", help="Scan Swift source for silent error swallowing, main-thread I/O, cwd bugs, or missing privacy manifests.")
+    audit_p = sub.add_parser("audit-source", help="Scan Swift source for silent error swallowing, main-thread I/O, cwd bugs, cold-start permissions, tracking mismatch, or external link steering.")
     audit_p.add_argument("--path", action="append", default=[], help="Swift file or directory to scan.")
     audit_p.add_argument("--snippet", default=None, help="Inline Swift snippet to scan.")
     audit_p.add_argument("--missing-privacy-manifest", action="store_true", help="Flag Required Reason APIs when PrivacyInfo.xcprivacy is absent.")
+    audit_p.add_argument("--privacy-tracking-disabled", action="store_true", help="Flag ATTrackingManager / advertisingIdentifier calls when NSPrivacyTracking is false.")
     audit_p.add_argument("--strict", action="store_true", help="Exit with code 2 when findings are non-empty.")
 
     spec_p = sub.add_parser("verify-bundle-spec", help="Validate pure-SwiftPM macOS MenuBar bundle or App Store release-readiness JSON.")
@@ -363,7 +733,14 @@ def main(argv: list[str] | None = None) -> int:
 
     findings: list[dict[str, Any]] = []
     for label, content in targets:
-        findings.extend(audit_source(content, label=label, has_privacy_manifest=not args.missing_privacy_manifest))
+        findings.extend(
+            audit_source(
+                content,
+                label=label,
+                has_privacy_manifest=not args.missing_privacy_manifest,
+                privacy_tracking_enabled=False if args.privacy_tracking_disabled else None,
+            )
+        )
 
     payload = {
         "ok": len(findings) == 0,

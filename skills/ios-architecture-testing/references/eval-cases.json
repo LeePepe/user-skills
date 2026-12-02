@@ -3,12 +3,12 @@
   "skill": "ios-architecture-testing",
   "trigger_evals": [
     {
-      "query": "design state-driven iOS navigation SwiftData VersionedSchema persistence and characterization test contracts",
+      "query": "design state-driven iOS navigation SwiftData VersionedSchema contracts and Swift Testing parameterized evals",
       "should_trigger": true,
       "near_miss_skill": ""
     },
     {
-      "query": "plan bounded batch refactors CloudKit Push protocol seams and Apple Intelligence multi-platform fallbacks",
+      "query": "plan bounded refactors CloudKit Push HealthKit seams and Apple Intelligence multi-platform fallbacks",
       "should_trigger": true,
       "near_miss_skill": ""
     },
@@ -114,6 +114,9 @@
       "file": "skills/ios-architecture-testing/SKILL.md",
       "must_contain": [
         "references/architecture-data-testing-cards.md",
+        "references/navigation-migration-acceptance.md",
+        "references/swiftdata-migration-contract.md",
+        "references/test-contract-and-regression-gates.md",
         "## When-to-Read L1",
         "必跑 L2",
         "audit_arch_testing.py"
@@ -121,7 +124,13 @@
       "registered_at": "2026-11-19",
       "must_not_contain": [
         "../ios-"
-      ]
+      ],
+      "cmd": "python3 skills/ios-architecture-testing/scripts/audit_arch_testing.py list-cards",
+      "expect_exit": 0,
+      "expect_json_subset": {
+        "ok": true,
+        "count": 6
+      }
     },
     {
       "id": "EV-006",
@@ -172,7 +181,107 @@
         "Reference: skills/ios-architecture-testing/references/architecture-data-testing-cards.md",
         "remediation"
       ]
+    },
+    {
+      "id": "EV-009",
+      "title": "Enforce Swift Testing parameterized @Test(arguments:) zip pairing and ban imperative for-loop assertions (AT-012, AT-013)",
+      "tags": [
+        "swift-testing",
+        "parameterized-evals",
+        "AT-012",
+        "AT-013"
+      ],
+      "forbidden_regex": "(?:\\bfor\\s+\\w+\\s+in\\s+[^{]+\\{\\s*#expect)|(?:@Test\\(\\s*arguments:\\s*(?!zip\\s*\\()[^,()]+\\s*,\\s*(?!\\.)[^)]+\\))",
+      "bad_snippet": "@Test func boundarySweep() { for sample in BoundarySample.allCases { #expect(sample.isValid) } }\n@Test(arguments: BoundarySample.allCases, 1...100) func pairedSweep(sample: BoundarySample, count: Int) { #expect(count > 0) }",
+      "good_snippet": "@Test(arguments: BoundarySample.allCases) func boundarySweep(sample: BoundarySample) { #expect(sample.isValid) }\n@Test(arguments: zip(BoundarySample.allCases, 1...5)) func pairedSweep(sample: BoundarySample, count: Int) { #expect(count > 0) }",
+      "cmd": "python3 skills/ios-architecture-testing/scripts/audit_arch_testing.py audit-source --strict --snippet '@Test(arguments: zip(Food.allCases, 1...5)) func paired(food: Food, count: Int) async throws { #expect(count > 0) }'",
+      "expect_exit": 0,
+      "expect_json_subset": {
+        "ok": true,
+        "finding_count": 0
+      },
+      "negative_cmd": "python3 skills/ios-architecture-testing/scripts/audit_arch_testing.py audit-source --strict --snippet '@Test func loopCheck() { for item in Food.allCases { #expect(item.isValid) } } @Test(arguments: Food.allCases, 1...100) func cartesian(food: Food, count: Int) { #expect(count > 0) }'",
+      "expect_fail_exit": 2,
+      "negative_stderr_contains": [
+        "AT-012",
+        "AT-013"
+      ],
+      "registered_at": "2026-12-02"
+    },
+    {
+      "id": "EV-010",
+      "title": "Enforce HKHealthStore protocol seam, ban sensor nil-to-zero coercion, ban destructive store delete, and require core nav accessibilityIdentifier (AT-004, AT-008, AT-014, AT-015)",
+      "tags": [
+        "healthkit-seam",
+        "anti-fabrication",
+        "AT-008",
+        "AT-014",
+        "AT-015"
+      ],
+      "forbidden_regex": "\\bhrvBaseline\\s*\\?\\?\\s*0(?:\\.0)?\\b",
+      "bad_snippet": "struct HealthReader { let store = HKHealthStore(); func readHRV(hrvBaseline: Double?) -> Double { hrvBaseline ?? 0.0 } }",
+      "good_snippet": "protocol HealthStoreReading: Sendable { func readHRV(hrvBaseline: Double?) -> Double? }\nstruct HealthReader: HealthStoreReading { let store = HKHealthStore(); func readHRV(hrvBaseline: Double?) -> Double? { guard let hrvBaseline, hrvBaseline.isFinite else { return nil }; return hrvBaseline } }",
+      "cmd": "python3 skills/ios-architecture-testing/scripts/audit_arch_testing.py audit-source --strict --snippet 'protocol HealthStoreReading { func fetch() }\nstruct Adapter: HealthStoreReading { let store = HKHealthStore(); func fetch() {} }\nfunc validBaseline(hrvBaseline: Double?) -> Double? { guard let hrvBaseline, hrvBaseline.isFinite else { return nil }; return hrvBaseline }'",
+      "expect_exit": 0,
+      "expect_json_subset": {
+        "ok": true,
+        "finding_count": 0
+      },
+      "negative_cmd": "python3 skills/ios-architecture-testing/scripts/audit_arch_testing.py audit-source --strict --snippet 'func bad(storeURL: URL, hrvBaseline: Double?) -> Double { _ = HKHealthStore(); try? FileManager.default.removeItem(at: storeURL); return hrvBaseline ?? 0.0 }\nstruct Nav: View { var body: some View { NavigationStack { Text(\"Home\").navigationDestination(for: Int.self) { Text(\"\\($0)\") } } } }'",
+      "expect_fail_exit": 2,
+      "negative_stderr_contains": [
+        "AT-004",
+        "AT-008",
+        "AT-014",
+        "AT-015"
+      ],
+      "registered_at": "2026-12-02"
+    },
+    {
+      "id": "EV-011",
+      "title": "Validate 5-platform input modalities, task recovery, and >=1 unsupported-device fallback+recovery scenario in check-capability-matrix (TK03)",
+      "tags": [
+        "apple-intelligence",
+        "multi-platform",
+        "capability-matrix"
+      ],
+      "cmd": "python3 skills/ios-architecture-testing/scripts/audit_arch_testing.py check-capability-matrix --strict --matrix-json '{\"require_platform_contract\":true,\"capabilities\":[{\"name\":\"ai_summary\",\"availability_checked\":true,\"fallback_mode\":\"extractive\",\"permission_denied_handled\":true,\"offline_or_timeout_budget_ms\":2500,\"memory_budget_mb\":96,\"recovery_policy\":\"retry_fallback\"}],\"platform_input_modalities\":{\"iPhone\":\"Touch\",\"iPad\":\"Touch + Pointer\",\"Mac\":\"Pointer + Keyboard\",\"Watch\":\"Watch Crown\",\"Vision\":\"Spatial eye+pinch\"},\"task_recovery_policy\":\"restart_clean_session\",\"unsupported_recovery_scenarios\":[{\"scenario\":\"unsupported_device_fallback_retry\",\"fallback_verified\":true,\"recovery_verified\":true,\"test_evidence\":\"FallbackTests exit=0\"}],\"authority\":{\"non_official_source_acknowledged\":true,\"sdk_version\":\"iOS 18.2 SDK\",\"sdk_doc_ref\":\"Apple FoundationModels docs\"}}'",
+      "expect_exit": 0,
+      "expect_json_subset": {
+        "ok": true,
+        "violation_count": 0
+      },
+      "negative_cmd": "python3 skills/ios-architecture-testing/scripts/audit_arch_testing.py check-capability-matrix --strict --matrix-json '{\"require_platform_contract\":true,\"capabilities\":[],\"platform_input_modalities\":{\"iPhone\":\"Touch\"},\"unsupported_recovery_scenarios\":[]}'",
+      "expect_fail_exit": 2,
+      "negative_stderr_contains": [
+        "missing_platform_modality:Watch",
+        "missing_task_recovery_policy",
+        "missing_unsupported_recovery_scenarios",
+        "missing_sdk_authority_boundary"
+      ],
+      "registered_at": "2026-12-02"
+    },
+    {
+      "id": "EV-012",
+      "title": "Run full contract validator unit suite covering navigation, SwiftData dual read/write, test contracts, 1:1 verify discipline, and simplify-refactor baselines",
+      "tags": [
+        "navigation-acceptance",
+        "swiftdata-contract",
+        "test-contract",
+        "refactor-evidence"
+      ],
+      "cmd": "python3 skills/ios-architecture-testing/scripts/test_arch_testing_contracts.py",
+      "expect_exit": 0,
+      "negative_cmd": "python3 skills/ios-architecture-testing/scripts/audit_arch_testing.py check-swiftdata-contract --strict --swiftdata-json '{\"stage\":\"release\",\"store_recovery\":{\"store_owner\":\"PC\",\"preserves_old_store_on_failure\":false,\"visible_error_state\":\"Err\",\"retry_state_machine\":[\"a\",\"b\",\"c\"],\"forbids_delete_store_recovery\":false},\"schema_versions\":[\"V1\",\"V2\"],\"transitions\":[{\"from\":\"V1\",\"to\":\"V2\",\"fixture_path\":\"v1.store\",\"fixture_sha256\":\"h1\",\"test_name\":\"t1\",\"post_migration_read_verified\":true,\"post_migration_write_save_verified\":false,\"relationship_and_nil_verified\":true}]}'",
+      "expect_fail_exit": 2,
+      "negative_stderr_contains": [
+        "SDC-002",
+        "SDC-003",
+        "SDC-004",
+        "SDC-006"
+      ],
+      "registered_at": "2026-12-02"
     }
   ],
-  "updated": "2026-11-25"
+  "updated": "2026-12-02"
 }

@@ -67,4 +67,17 @@ Translate subjective visual feedback into a single-variable edit (`verify_design
 | `Hard to read` | `TYPE` Measure & WCAG AA Contrast | Enforce WCAG AA (`>=4.5:1` body, `>=3:1` large text), `Headline / Body / Label` hierarchy, `50–75ch` measure, and `1.4–1.6` line-height with zero truncation/AABB overlap. |
 | `Bad on phone` | `LAYOUT` Mobile Nav & `>=44pt` Touch | Collapse desktop rails to `NavigationStack`/BottomDock, enforce `>=44×44pt` hit targets via label padding (`DC-017`), and use Direct Manipulation instead of hover/detached bars. |
 
+## Web-to-Native False-Friends Spatial Rules (`expo/skills`)
+
+| False-Friend Slop | Native Spatial Contract |
+|---|---|
+| **1. Hand-Rolled Header** (hiding nav bar for custom `Back + Title` row) | Native **`NavigationStack`** large/inline title + toolbar (`NavigationSplitView`/TopBar on desktop). |
+| **2. X-Button Modal** (centered modal closable only via top-right `X`) | Native sheet **grabber** + **`.presentationDetents`** (`medium`/`large`) for thumb pull-down & keyboard avoidance. |
+| **3. Card-in-Card (`393pt`)** (nested bordered/shadowed row cards) | **Inset Grouped List** or surface **luminance + hairline divider** preserving `393pt` width. |
+| **4. `16pt`-Everything** (uniform `16pt` padding/row/group/section) | **3-tier Gestalt spacing**: **`8pt` intra-item `< 12~16pt` intra-group `< 24~32pt` inter-section**. |
+| **5. Full-Row Squish** (`scale(0.96)` on full-width list rows) | **Row background highlight** on rows; micro-scale (`0.95–0.97`) only on standalone capsule/FAB controls. |
+| **6. Stagger Waterfall** (`delay(i * 0.1s)` replaying on tab switches) | **`0ms` instant list render** on routine views; reserve choreography for onboarding or modals. |
+| **7. Spinner Wipe** (wiping cached items to flash full-screen spinner) | **`Loading != Empty != Error != Stale-While-Revalidate`**; keep cached content visible on refresh. |
+| **8. Magic Safe-Area** (hardcoded `50pt` top / `34pt` bottom padding) | System containers or **dynamic safe-area insets** across rotations and Split View/Stage Manager. |
+
 Capture the persona scope in `design.md`, then let the Writer implement it in product code.
