@@ -80,22 +80,32 @@ class IOSConcurrencySwiftUIAuditTests(unittest.TestCase):
         self.assertIn("CS-003", {finding["rule_id"] for finding in payload["findings"]})
 
     def test_debug_tuning_guard_and_pattern_inspection(self) -> None:
-        guarded = self.run_audit(
-            "--snippet",
+        positive_cases = (
             "#if DEBUG\n@Observable @MainActor final class DebugTuningStore { var response = 0.3 }\n#endif\n",
-            "--strict",
+            "#if (DEBUG)\n@Observable @MainActor final class DebugTuningStore { var response = 0.3 }\n#endif\n",
+            "#if DEBUG && os(iOS)\n@Observable @MainActor final class DebugTuningStore { var response = 0.3 }\n#endif\n",
+            "#if os(iOS) && DEBUG\n@Observable @MainActor final class DebugTuningStore { var response = 0.3 }\n#endif\n",
+            "#if DEBUG\n#if os(iOS)\nlet platform = 1\n#endif\n@Observable @MainActor final class DebugTuningStore { var response = 0.3 }\n#endif\n",
+            "#if os(watchOS)\nlet watch = true\n#elseif DEBUG\n@Observable @MainActor final class DebugTuningStore { var response = 0.3 }\n#endif\n",
         )
-        self.assertEqual(guarded.returncode, 0, guarded.stderr)
-        self.assertEqual(json.loads(guarded.stdout)["finding_count"], 0)
+        for snippet in positive_cases:
+            guarded = self.run_audit("--snippet", snippet, "--strict")
+            self.assertEqual(guarded.returncode, 0, f"expected clean pass for:\n{snippet}\nstderr={guarded.stderr}")
+            self.assertEqual(json.loads(guarded.stdout)["finding_count"], 0)
 
-        unguarded = self.run_audit(
-            "--snippet",
+        negative_cases = (
             "@Observable @MainActor final class DebugTuningStore { var response = 0.3 }\n",
-            "--strict",
+            "#if !DEBUG\n@Observable @MainActor final class DebugTuningStore { var response = 0.3 }\n#endif\n",
+            "#if DEBUG || RELEASE\n@Observable @MainActor final class DebugTuningStore { var response = 0.3 }\n#endif\n",
+            "#if RELEASE || DEBUG\n@Observable @MainActor final class DebugTuningStore { var response = 0.3 }\n#endif\n",
+            "#if DEBUG\nlet ok = 1\n#else\n@Observable @MainActor final class DebugTuningStore { var response = 0.3 }\n#endif\n",
+            "#if DEBUG\nlet ok = 1\n#elseif os(iOS)\n@Observable @MainActor final class DebugTuningStore { var response = 0.3 }\n#endif\n",
         )
-        self.assertEqual(unguarded.returncode, 2)
-        payload = json.loads(unguarded.stderr)
-        self.assertIn("CS-011", {finding["rule_id"] for finding in payload["findings"]})
+        for snippet in negative_cases:
+            unguarded = self.run_audit("--snippet", snippet, "--strict")
+            self.assertEqual(unguarded.returncode, 2, f"expected CS-011 failure for:\n{snippet}")
+            payload = json.loads(unguarded.stderr)
+            self.assertIn("CS-011", {finding["rule_id"] for finding in payload["findings"]})
 
         for pattern in ("in-app-tune", "direct-manipulation"):
             proc = subprocess.run(

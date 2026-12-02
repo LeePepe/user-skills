@@ -115,19 +115,19 @@
     },
     {
       "id": "EV-005",
-      "title": "Enforce #if DEBUG compilation guard on DebugTuningStore/DebugTuningDrawer (CS-011) and verify direct-manipulation contract",
+      "title": "Enforce #if DEBUG compilation guard on DebugTuningStore/DebugTuningDrawer (CS-011) across nested and release branches",
       "tags": [
         "saber-patterns",
         "in-app-tune",
         "direct-manipulation"
       ],
-      "cmd": "python3 skills/ios-concurrency-swiftui/scripts/audit_concurrency_swiftui.py audit-source --strict --snippet '#if DEBUG\n@Observable @MainActor final class DebugTuningStore { var springResponse = 0.3 }\n#endif\nstruct TunedView: View { var body: some View { Text(\"ok\") } }'",
+      "cmd": "python3 skills/ios-concurrency-swiftui/scripts/audit_concurrency_swiftui.py audit-source --strict --snippet '#if DEBUG\n#if os(iOS)\nlet platform = 1\n#endif\n@Observable @MainActor final class DebugTuningStore { var springResponse = 0.3 }\n#endif\nstruct TunedView: View { var body: some View { Text(\"ok\") } }'",
       "expect_exit": 0,
       "expect_json_subset": {
         "ok": true,
         "finding_count": 0
       },
-      "negative_cmd": "python3 skills/ios-concurrency-swiftui/scripts/audit_concurrency_swiftui.py audit-source --strict --snippet '@Observable @MainActor final class DebugTuningStore { var springResponse = 0.3 }'",
+      "negative_cmd": "python3 skills/ios-concurrency-swiftui/scripts/audit_concurrency_swiftui.py audit-source --strict --snippet '#if !DEBUG\n@Observable @MainActor final class DebugTuningStore { var springResponse = 0.3 }\n#endif\n#if DEBUG\nlet ok = 1\n#else\nstruct LeakView: View { var body: some View { DebugTuningDrawer() } }\n#endif'",
       "expect_fail_exit": 2,
       "negative_stderr_contains": [
         "CS-011",
