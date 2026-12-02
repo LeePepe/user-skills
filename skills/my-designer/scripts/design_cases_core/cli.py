@@ -185,6 +185,8 @@ def build_parser(*, flag_targets: bool = False) -> argparse.ArgumentParser:
     parser.add_argument("--spec-file", "--spec", dest="top_spec_files_list", nargs="+", action="extend", default=None, metavar="SPEC_MD")
     parser.add_argument("--audit-spec", dest="top_audit_spec", nargs="*", action="extend", default=None, metavar="SPEC_MD")
     parser.add_argument("--strict-spec-gaps", dest="top_strict_spec_gaps", action="store_true")
+    parser.add_argument("--saber-gates", "--saber", "--strict-saber", dest="top_saber_gates", action="store_true")
+    parser.add_argument("--skip-layer2-native-demo", dest="top_skip_layer2_native_demo", action="store_true")
     parser.add_argument("--snippet", dest="top_snippet", default=None)
     parser.add_argument("--lookup-defect", dest="top_lookup_defect", default=None, metavar="KEYWORD")
     parser.add_argument("--inspect-json", dest="top_inspect_json", nargs="?", const="__PATH_REQUIRED__", default=None, metavar="JSON_PATH")
@@ -201,7 +203,8 @@ def build_parser(*, flag_targets: bool = False) -> argparse.ArgumentParser:
         return parser
     sub = parser.add_subparsers(dest="command", required=False)
 
-    sub.add_parser("flow-map", parents=[common])
+    fmap = sub.add_parser("flow-map", parents=[common])
+    fmap.add_argument("--skip-layer2-native-demo", action="store_true", help="Bypass Layer 2 iOS Native PreviewHostKit/#Preview demo when Layer 1 -> Layer 3 conversion is sufficient")
     inspect = sub.add_parser("inspect-json", parents=[common], help="Read-only JSON fact collector; never certifies evidence")
     inspect.add_argument("inspect_path", nargs="*", metavar="JSON_PATH")
     inspect.add_argument("--path", "--dir", dest="inspect_path_flag", nargs="+", action="extend", default=None, metavar="JSON_PATH")
@@ -214,6 +217,7 @@ def build_parser(*, flag_targets: bool = False) -> argparse.ArgumentParser:
     route.add_argument("--archetype", default=None, help="Alias for --persona / style archetype hint")
     route.add_argument("--surface", default=None, help="Platform alias; with --platform, may be a UI surface hint")
     route.add_argument("--path", default=None, help="Optional target source path hint")
+    route.add_argument("--skip-layer2-native-demo", action="store_true", help="Bypass Layer 2 iOS Native PreviewHostKit/#Preview demo when Layer 1 -> Layer 3 conversion is sufficient")
     route.add_argument("--full", "--verbose", dest="full", action="store_true", help="Emit the uncompacted payload")
 
     audit = sub.add_parser(
@@ -239,6 +243,8 @@ def build_parser(*, flag_targets: bool = False) -> argparse.ArgumentParser:
     spec_audit.add_argument("positional_specs", nargs="*", default=[], metavar="SPEC_MD")
     spec_audit.add_argument("--spec-file", "--spec", "--file", "--path", "--dir", dest="spec_files_list", nargs="+", action="extend", default=None, metavar="SPEC_MD")
     spec_audit.add_argument("--strict-spec-gaps", action="store_true", help="Fail when pre-implementation [SPEC_GAP] warnings are present")
+    spec_audit.add_argument("--saber-gates", "--saber", "--strict-saber", dest="saber_gates", action="store_true", help="Enforce Saber 6-Dimension Dual-Track Verification (Hard Structural Gate vs Soft Ratio Advisory)")
+    spec_audit.add_argument("--skip-layer2-native-demo", action="store_true", help="Bypass Layer 2 iOS Native PreviewHostKit/#Preview demo when Layer 1 -> Layer 3 conversion is sufficient")
 
     ws = sub.add_parser("check-whitespace-ratio", parents=[common], help="Reject full-viewport screenshots with excessive bottom contiguous dead space")
     ws.add_argument("positional_paths", nargs="*", default=[], metavar="PNG_OR_DIR")
@@ -350,11 +356,13 @@ def main(argv: list[str] | None = None) -> int:
                    'lookup-defect', 'vision-audit', 'jev-gate', 'register-case'}
     flag_targets = flag_index is not None and not any(arg in subcommands for arg in raw_argv[:flag_index])
     parser = build_parser(flag_targets=flag_targets)
-    if "--audit-spec" in raw_argv and "--strict-spec-gaps" in raw_argv:
-        audit_index = raw_argv.index("--audit-spec")
-        strict_index = raw_argv.index("--strict-spec-gaps")
-        if strict_index == audit_index + 1:
-            raw_argv[strict_index], raw_argv[audit_index] = raw_argv[audit_index], raw_argv[strict_index]
+    if "--audit-spec" in raw_argv:
+        for flag in ("--strict-spec-gaps", "--saber-gates", "--saber", "--strict-saber", "--skip-layer2-native-demo"):
+            if flag in raw_argv:
+                audit_index = raw_argv.index("--audit-spec")
+                f_index = raw_argv.index(flag)
+                if f_index == audit_index + 1:
+                    raw_argv[f_index], raw_argv[audit_index] = raw_argv[audit_index], raw_argv[f_index]
     args = parser.parse_intermixed_args(raw_argv) if flag_targets else parser.parse_args(raw_argv)
     platform = getattr(args, "platform", None) or getattr(args, "top_platform", None)
     if args.command == "route" and getattr(args, "surface", None) and not platform:
@@ -390,6 +398,7 @@ def main(argv: list[str] | None = None) -> int:
             args.full = bool(getattr(args, "top_full", False))
         return _invoke_bounded(command_inspect_json, args)
     if args.command == "flow-map" or args.top_flow_map:
+        args.skip_layer2_native_demo = bool(getattr(args, "skip_layer2_native_demo", False) or getattr(args, "top_skip_layer2_native_demo", False))
         return _invoke_bounded(route.command_flow_map, args)
     if args.command == "route" or args.top_route:
         if args.command != "route":
@@ -397,6 +406,7 @@ def main(argv: list[str] | None = None) -> int:
             args.container = getattr(args, "top_container", None)
             args.persona = getattr(args, "top_persona", None)
             args.full = bool(getattr(args, "top_full", False))
+        args.skip_layer2_native_demo = bool(getattr(args, "skip_layer2_native_demo", False) or getattr(args, "top_skip_layer2_native_demo", False))
         return _invoke_bounded(route.command_route, args)
 
     if args.command in {"audit-code", "audit-swift", "check-code", "audit"}:
@@ -413,6 +423,8 @@ def main(argv: list[str] | None = None) -> int:
         args.spec_files_list = _merge_targets(getattr(args, "spec_files_list", None), getattr(args, "top_path_alias", None), getattr(args, "top_spec_files_list", None))
         args.positional_specs = _merge_targets(getattr(args, "positional_specs", None))
         args.strict_spec_gaps = bool(getattr(args, "strict_spec_gaps", False) or getattr(args, "top_strict_spec_gaps", False))
+        args.saber_gates = bool(getattr(args, "saber_gates", False) or getattr(args, "top_saber_gates", False))
+        args.skip_layer2_native_demo = bool(getattr(args, "skip_layer2_native_demo", False) or getattr(args, "top_skip_layer2_native_demo", False))
         return _invoke_bounded(command_audit_spec, args)
     if args.command == "check-whitespace-ratio":
         args.path = _merge_targets(getattr(args, "path", None), getattr(args, "top_path_alias", None))
@@ -459,6 +471,8 @@ def main(argv: list[str] | None = None) -> int:
         args.spec_files_list = _merge_targets(args.top_audit_spec, getattr(args, "top_path_alias", None), getattr(args, "top_spec_files_list", None), getattr(args, "top_positional_paths", None))
         args.positional_specs = []
         args.strict_spec_gaps = bool(getattr(args, "top_strict_spec_gaps", False))
+        args.saber_gates = bool(getattr(args, "top_saber_gates", False))
+        args.skip_layer2_native_demo = bool(getattr(args, "top_skip_layer2_native_demo", False))
         return _invoke_bounded(command_audit_spec, args)
     if args.top_interactivity_path is not None:
         args.interactivity_path = _merge_targets(args.top_interactivity_path, args.top_path_alias, getattr(args, "top_positional_paths", None))

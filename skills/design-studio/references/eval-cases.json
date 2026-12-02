@@ -1,7 +1,7 @@
 {
   "schema": "skill-eval-cases/v1",
   "version": 1,
-  "updated": "2026-11-28",
+  "updated": "2026-12-02",
   "trigger_evals": [
     {
       "query": "ingest and classify UI inspiration into the design vault",
@@ -251,6 +251,81 @@
         "knowledge-vault isolation"
       ],
       "registered_at": "2026-11-28"
+    },
+    {
+      "id": "EV-012",
+      "title": "Saber 60-30-10 palette roles and soft_advisory_exit_0 helper self-check",
+      "platforms": [
+        "desktop",
+        "mobile",
+        "web"
+      ],
+      "dimensions": [
+        "color-palette"
+      ],
+      "containers": [
+        "vault"
+      ],
+      "cmd": "python3 skills/design-studio/scripts/saber_palette_scaffold.py --self-check --json",
+      "expect_exit": 0,
+      "expect_stdout_contains": [
+        "\"balanced_ratio\": \"60:30:10\"",
+        "\"skewed_advisory_tier\": \"soft_advisory_exit_0\""
+      ],
+      "negative_cmd": "python3 skills/design-studio/scripts/saber_palette_scaffold.py --unknown-flag",
+      "expect_fail_exit": 2,
+      "negative_stderr_contains": [
+        "skills/design-studio/references/eval-cases.json"
+      ],
+      "registered_at": "2026-12-02"
+    },
+    {
+      "id": "EV-013",
+      "title": "Cross-domain --ref-role composition|surface_color dry-run vault ingest and validation",
+      "platforms": [
+        "desktop",
+        "mobile"
+      ],
+      "dimensions": [
+        "layout-navigation",
+        "color-palette"
+      ],
+      "containers": [
+        "vault"
+      ],
+      "cmd": "python3 skills/design-studio/scripts/design_catalog.py vault-ingest --text 'Swiss museum exhibition catalogue grid layout' --ref-role composition --no-jev --dry-run",
+      "expect_exit": 0,
+      "expect_stdout_contains": [
+        "\"ref_role\": \"composition\"",
+        "\"ref_slot\": \"Ref A\""
+      ],
+      "negative_cmd": "python3 skills/design-studio/scripts/design_catalog.py vault-ingest --text 'Zine print' --ref-role invalid_role --no-jev --dry-run",
+      "expect_fail_exit": 2,
+      "negative_stderr_contains": [
+        "expected --ref-role"
+      ],
+      "registered_at": "2026-12-02"
+    },
+    {
+      "id": "EV-014",
+      "title": "Layer 1 html-explore single-file v01..v04 fast-exploration scaffold",
+      "platforms": [
+        "web"
+      ],
+      "dimensions": [
+        "visual-style",
+        "layout-navigation"
+      ],
+      "containers": [
+        "gallery"
+      ],
+      "cmd": "python3 -c \"import json, os, subprocess, sys, tempfile; from pathlib import Path; h = tempfile.mkdtemp(dir=os.getcwd()); r = subprocess.run([sys.executable, 'skills/design-studio/scripts/design_catalog.py', 'scaffold-gallery', '--platform', 'html-explore', '--goal', 'eval-layer1', '--no-blog-mount'], env={**os.environ, 'HOME': h}, capture_output=True, text=True); import shutil; g = Path(json.loads(r.stdout)['gallery']) if r.returncode == 0 else None; v1 = (g / 'v01.html').read_text() if g else ''; shutil.rmtree(h, ignore_errors=True); print(json.dumps({'rc': r.returncode, 'layer': json.loads(r.stdout)['manifest']['funnel_layer'], 'single': 'three-explore-stage' in v1 and 'href=\\\"tokens.css\\\"' not in v1})); sys.exit(r.returncode)\"",
+      "expect_exit": 0,
+      "expect_stdout_contains": [
+        "\"layer\": \"layer1-html-explore\"",
+        "\"single\": true"
+      ],
+      "registered_at": "2026-12-02"
     }
   ]
 }

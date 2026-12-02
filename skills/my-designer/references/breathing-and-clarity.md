@@ -52,4 +52,19 @@ Encode state, mutability, baselines, thresholds, and trends through preattentive
      - **Details-on-Demand (Spatial Drill-Down)**: tapping a summary tile expands spatially into a full-screen detail view or sheet to reveal multi-axis charts, sub-factor breakdowns, and threshold comparison tables.
      - **Three-Layer Orthogonal Information Allocation (`L1 Hero Verdict ➔ L2 Metric Tiles ➔ L3 Expanded Detail`) & `Card Peek`**: for hero-plus-bento dashboards, keep L1 Hero restricted to composite score + verdict + weights, assign concrete metrics exclusively to L2 tiles (`UI_CROSS_LAYER_METRIC_ECHO`), and rely on `55%–60%` Hero + bottom `Card Peek` with zero scroll/expand prompts (`UI_SCROLL_PROMPT_CLUTTER`; full table in [interaction-layering.md](interaction-layering.md)).
 
+## Saber 8-Symptom Diagnostic Menu & 9-Row Clarity Rules
+
+Translate subjective visual feedback into a single-variable edit (`verify_design_cases.py --lookup-defect <symptom>`) while protecting existing geometry via a `Preserve` boundary list (`WHAT / STYLE / LAYOUT / TYPE / COLOR / SURFACE / MOTION / INTERACTION / CONSTRAINTS` + `Ref A + Ref B` conflict pre-check):
+
+| Symptom (`--lookup-defect`) | Single-Variable Lever | Concrete Prescription |
+|---|---|---|
+| `Generic` | `STYLE` + `Ref A/B` Anchor | Bind 1 named style + physical/cross-domain `Ref A` (composition) & `Ref B` (texture/color) with conflict check; apply `60:30:10` `Canvas / Structure / Single Accent`. |
+| `Cluttered` | `LAYOUT` Whitespace & Object Directness | Enforce 1 focal P0, strip secondary borders/meta-copy, keep unselected state quiet, and move detached bottom toolbars into `Direct Manipulation` on the object. |
+| `Boring` | `TYPE` Scale or `MOTION` Pose Change | Increase `Headline / Body / Label` contrast (`~1.25` scale, dominant `.monospacedDigit()` focal readout) or add 1 spring pose change (`150–200ms` micro / `500–700ms` reveal) with `prefers-reduced-motion`. |
+| `Cheap` | `COLOR` `60:30:10` & `SURFACE` | Collapse rainbow accents into 1 `Single Accent` (`~10%`), keep content solid (`Z=0`), restrict Liquid Glass to functional chrome, and use `1px` inner hairlines. |
+| `Too slow/floaty` | `MOTION` Micro-Timing & Spring | Tighten micro-interactions to `150–200ms` (reveal `500–700ms`, stagger `60–80ms`), ban full-screen mechanical `linear` easing, and tune via `In-App Tunable Tokens` (`Expose -> Tune -> Save -> Lock in`). |
+| `Chaotic motion` | `MOTION` Cap (`<=2`) & Clipped Reveal | Cap signature motions at `<=2` per screen, stagger lists by `60–80ms`, lock persistent header pills (`DC-016`), and provide `prefers-reduced-motion` crossfade. |
+| `Hard to read` | `TYPE` Measure & WCAG AA Contrast | Enforce WCAG AA (`>=4.5:1` body, `>=3:1` large text), `Headline / Body / Label` hierarchy, `50–75ch` measure, and `1.4–1.6` line-height with zero truncation/AABB overlap. |
+| `Bad on phone` | `LAYOUT` Mobile Nav & `>=44pt` Touch | Collapse desktop rails to `NavigationStack`/BottomDock, enforce `>=44×44pt` hit targets via label padding (`DC-017`), and use Direct Manipulation instead of hover/detached bars. |
+
 Capture the persona scope in `design.md`, then let the Writer implement it in product code.

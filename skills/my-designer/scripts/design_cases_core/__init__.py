@@ -4,11 +4,21 @@ from __future__ import annotations
 from . import audit as _audit
 from . import cli as _cli
 from . import route as _route
+from . import saber_gates as _saber_gates
 from . import semiotics_gates as _semiotics_gates
 from . import shared as _shared
 from . import occlusion_and_hit_targets as _occlusion_and_hit_targets
 from . import vision_audit as _vision_audit
 from . import worktrees as _worktrees
+from .saber_gates import (
+    SABER_NINE_ROW_RECIPE,
+    SABER_SYMPTOM_MENU,
+    audit_saber_dual_track,
+    build_audit_spec_saber_summary,
+    build_three_layer_funnel,
+    compact_saber_route_t3,
+    lookup_saber_symptoms,
+)
 from .audit import (
     audit_subtractive_spec_text,
     command_audit_code,
@@ -119,12 +129,13 @@ from .vision_audit import (
 audit = _audit
 cli = _cli
 route = _route
+saber_gates = _saber_gates
 semiotics_gates = _semiotics_gates
 shared = _shared
 vision_audit = _vision_audit
 worktrees = _worktrees
 
-_MODULES = [_shared, _semiotics_gates, _audit, _route, _vision_audit, _occlusion_and_hit_targets, _worktrees, _cli]
+_MODULES = [_shared, _saber_gates, _semiotics_gates, _audit, _route, _vision_audit, _occlusion_and_hit_targets, _worktrees, _cli]
 _ORIGINAL_SYMBOLS = {
     name: value
     for name, value in globals().items()

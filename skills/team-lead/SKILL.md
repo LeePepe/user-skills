@@ -12,6 +12,7 @@ description: "Goal/Task work must load this skill: coordinate Steering -> Writer
 |---|---|---|
 | Role: M1-TL | `references/ledger.md` | `goal-supervisor.py status --check` |
 | Role: Designer | `references/bots-and-agents.md` | `herdr-dispatch.sh --role designer` |
+| Role: Fresh Eyes | `references/bots-and-agents.md` | `herdr-dispatch.sh --role fresh_eyes` |
 | Role: Writer | `references/bots-and-agents.md` | `feedback_guard.py pre-review-check` |
 | Role: Reviewer | `references/playbook.md` | `feedback_guard.py pre-review-check` |
 
@@ -35,7 +36,7 @@ description: "Goal/Task work must load this skill: coordinate Steering -> Writer
 | Task（本地 `keep / drop`） | 垂直切片（或 `Expand -> Migrate -> Contract`），声明 `Owned Paths`、`Interfaces` 与验证 | 前置 Tasks | 本地验证通过，同分支连续 commit（并发子 Worktree 经 `keep` 合回、`drop` 丢弃） |
 
 - **废除碎 PR 洪流**：多 Tasks 默认同分支连续 commit；仅真并发或实验开子 Worktree，验证后本地 `keep`（`git merge`）合回并销毁，禁为子任务单开 PR。
-- **非阻塞后台派发与冲突自治**：M1 负责任务拆解、冲突判定与分配。M1 可按当前 CLI 选用 `herdr-dispatch.sh` 或原生子任务，但**必须保证是 `background`（异步后台）模式**，派发后立即释放当前 Turn（禁同步阻塞多轮对话；`≤3` 文件极小收尾由 `agent-retro` 软约束巡检）。
+- **非阻塞后台派发与冲突自治**：M1 拆解、判冲突，选 `herdr-dispatch.sh` 或原生子任务，**必须保证是 `background`（异步后台）模式**；派发即释放 Turn，禁同步阻塞；`≤3` 文件收尾由 `agent-retro` 软巡检。
 
 ## 双阶段与双入口衔接（Phase 0 共创设计 → Phase 1 自治执行）
 
@@ -46,7 +47,7 @@ description: "Goal/Task work must load this skill: coordinate Steering -> Writer
 
 - **`M2-Dispatcher` 边界**：M2 **只改文档**（`spec.md`、`design.md`、`ledger.md`、`plan.md`、`handoff/**`、`briefs/*.md`），拒绝其他修改；M2 **只启动或唤醒 M1**（`herdr-dispatch.sh --new-workspace --role team_lead --name <goal>-goal-tl-r1`），后续怎么改、是否有冲突由 M1 负责。见 [`m2-dispatcher`](../m2-dispatcher/SKILL.md)。
 - **唯一 `Steering` 铁律**：进入 `<goal>-goal-tl-r1` 后当前 `Steering`（TL）为唯一主控，**never spawns a second `Steering`** 或独立 `Planner`；以 `background` 派叶子 `Writer`／`Reviewer` 并跑 Layer 0 `ci-monitor.py`。
-- **Phase 0 动作与分屏**：① 探查（R11，`>8` 文件派 `Explorer` 附 `file:line`；UI 核对 `shared-design-system` upstream primitives）；② 收敛（`codebase-design`）；③ UI 设计（加载 `my-designer` 写 `design.md`／`spec.md`，`writes: handoff-only`，Plan A+C）；④ 冻结 `spec.md` 与 `briefs/<task>.md`。Phase 1 分屏：`herdr pane split --pane "$HERDR_PANE_ID" --direction right|down --cwd "$TASK_WORKTREE" --no-focus`。
+- **Phase 0 动作与分屏**：① 探查（R11，`>8` 文件派 `Explorer` 附 `file:line`；UI 核对 `shared-design-system` upstream primitives）；② 收敛（`codebase-design`）；③ UI 设计（加载 `my-designer` 写 `design.md`／`spec.md`，`writes: handoff-only`，Plan A+C）；④ 冻结 `spec.md` 与 `briefs/<task>.md`；分屏见末节。
 
 ### 任务收集与批量／热追加队列（Batch Mode 姿势 1 & Hot-Append 姿势 3 — Bot 与 TL 协同）
 
@@ -54,15 +55,16 @@ description: "Goal/Task work must load this skill: coordinate Steering -> Writer
 
 ### 会话粘性、上下文污染度阈值与原生 Goal 引擎挂载
 
-- **Sticky TL & Context-Noise Threshold**：进入 `team-lead` 或有活动 `ledger.md` 后追问继承合同。`≤8` 文件由 `Steering` 直读；跨仓、全量 `Obsolete Test Manifest` 或长日志 `>8` 文件派只读 `Explorer`（回 `<15` 行摘要与 R10）。代码修改通过宿主 `background` 子任务或 `herdr-dispatch.sh` 异步派 `Writer` 并立即释放 Turn。
-- **Native Goal Binding**：`ledger.md`、`briefs/<task>.md` 与 Git 为唯一事实源；`create_goal`、`todos`／`todo_deps`、`TodoWrite` 仅作进程内投影。验收与 R10 后标 complete；遇 `TASK_BLOCKED`、`NEED_GO`、`NEED_OWNER_DECISION` 或 V3 两轮败即标 `blocked`。
+- **Sticky TL & Context-Noise Threshold**：活动 ledger 下追问继承合同。`≤8` 文件由 `Steering` 直读；跨仓、全量 `Obsolete Test Manifest` 或长日志 `>8` 文件派只读 `Explorer`（回 `<15` 行摘要与 R10）；修改异步派 `Writer` 并释放 Turn。
+- **Native Goal Binding**：ledger、brief 与 Git 为事实源；原生 Goal／Todo 仅进程内投影。验收＋R10 后 complete；`TASK_BLOCKED`／`NEED_GO`／`NEED_OWNER_DECISION`／V3 两轮失败标 `blocked`。
 
 ## 合同角色（`Steering / Writer / Reviewer + Layer-0 脚本`）
 
 | 合同角色 | 职责 |
 |---|---|
 | Steering / 主控（TL / `group/steering`） | 探查规划、加载 `my-designer` 写 `spec.md`／`design.md`、冲突判定、以 `background` 异步派发与裁决（`EVT=RULING`） |
-| Designer（`designer` / `group/designer`） | 仅 UI Demo 探索期产出 10 个原型 Prompt（`v01..v10`／`app01..app04`）；不接管 Spec，不写生产代码 |
+| Primary Designer（`designer` / `group/designer`） | Gemini 4 `gemini-4-argon` / `gemini-4-neon`；10 个 UI Demo Prompt（`v01..v10`／`app01..app04`），不改 Spec 或生产代码 |
+| Fresh Eyes Design Cross-Reviewer（`fresh_eyes`） | Astra（Codex `gpt-6-astra`）；独立异厂商 Phase 0 Spec / Phase 1 Visual Traceback，不自审、不改实现；Discoverability／运动姿态／8-Symptom 检查与 xAI 回退见 `bots-and-agents.md` |
 | 探查者（Explorer，可选） | `>8` 文件高噪声搜索时只读核实事实（附 `file:line`）并写 R10 回执（R11） |
 | Task 写者（Writer / `writer_escalated`） | 多文件/耗时实现、验证与 commit（同分支或子 Worktree `keep` 合回退出）；守 **5s Foreground-to-Background Rule**（`>5s` 走后台/异步，禁 `gh run watch` 或 `sleep >= 30`）；超界 `set-status --status handback`；首轮 `group/coding`，V3 第 2 轮 `writer_escalated` |
 | 独立验收（Reviewer） | Goal 收口执行 **1 次** V1–V5 双轴跨厂商审查（若 PR CI 已跑 `codex-review-target` 则复用） |

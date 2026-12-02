@@ -60,8 +60,12 @@ Generated from `catalog.json`; full per-pattern prompts, Web/Mobile implementati
 
 ## CLI Recipes (`Top-3` On-Demand Retrieval)
 
+- **Saber 60-30-10 & Cross-Domain Refs**: `--measure-palette` classifies `canvas` (~60%), `structure` (~30%), and `single_accent` (~10%) with `soft_advisory_exit_0` ratio advisories; `--ref-role composition|surface_color` tags physical/non-app `Ref A` vs `Ref B`; `--platform html-explore` scaffolds single-file `v01..v04` Layer 1 prototypes.
+
 ```bash
 python3 skills/design-studio/scripts/design_catalog.py search --query "滑动确认"
 python3 skills/design-studio/scripts/design_catalog.py recommend --platform web --surface-mode Operate
 python3 skills/design-studio/scripts/design_catalog.py record-use --id MP-002 --context "checkout" --rating liked
+python3 skills/design-studio/scripts/design_catalog.py vault-ingest --text "Swiss museum catalogue grid" --ref-role composition --no-jev --dry-run
+python3 skills/design-studio/scripts/design_catalog.py scaffold-gallery --platform html-explore --goal <goal>
 ```

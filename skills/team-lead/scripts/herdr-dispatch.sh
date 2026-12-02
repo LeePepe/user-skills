@@ -14,21 +14,12 @@ Usage:
     [--wait] [--timeout <ms>] [--summary] [-- <agent-args>...]
 EOF
 }
-NAME=""
-KIND=""
-CWD=""
-PROMPT=""
+NAME=""; KIND=""; CWD=""; PROMPT=""
 SRC_PANE="${HERDR_PANE_ID:-}"
 DIRECTION="right"
-NEW_WORKSPACE=0
-WORKSPACE_LABEL=""
-NEW_WORKSPACE_ID=""
-TARGET_WORKSPACE_ID=""
-TAB_LABEL=""
-NEW_TAB_ID=""
+NEW_WORKSPACE=0; WORKSPACE_LABEL=""; NEW_WORKSPACE_ID=""; TARGET_WORKSPACE_ID=""; TAB_LABEL=""; NEW_TAB_ID=""
 WAIT_FLAG=0; SUMMARY_FLAG=0
-TIMEOUT_MS=""
-ROLE=""
+TIMEOUT_MS=""; ROLE=""
 EXCLUDE_VENDOR=""
 GATEWAY_MODE="${HERDR_GATEWAY_MODE:-auto}"
 AGENT_ARGS=()
@@ -195,6 +186,7 @@ fi
 RAW_ROLE="$ROLE"
 case "$ROLE" in
   reviewer|code-reviewer|rev) ROLE="code_reviewer" ;;
+  fresh-eyes|design_reviewer|designer_cross_reviewer) ROLE="fresh_eyes" ;;
   tl|team-lead|steering|m1_tl|m1-tl|m2|m2-dispatcher|m2_dispatcher) ROLE="team_lead" ;;
   pr-monitor|prmon) ROLE="pr_monitor" ;;
   writer-escalated|coding-escalated) ROLE="writer_escalated" ;;
@@ -202,14 +194,14 @@ esac
 ORIGINAL_NAME="$NAME"
 case "$ROLE" in
   team_lead|arbitration) [[ -n "$KIND" ]] || KIND="claude" ;;
-  writer_escalated|planner) [[ -n "$KIND" ]] || KIND="codex" ;;
+  writer_escalated|planner|fresh_eyes) [[ -n "$KIND" ]] || KIND="codex" ;;
   writer|explorer|pr_monitor|mechanical|code_reviewer|planner_reviewer|designer|research_primary) [[ -n "$KIND" ]] || KIND="copilot" ;;
   research_co) [[ -n "$KIND" ]] || KIND="cursor" ;;
 esac
 ORIGIN_ROLE="writer"
 if [[ "$RAW_ROLE" == "m2" || "$RAW_ROLE" == "m2-dispatcher" || "$RAW_ROLE" == "m2_dispatcher" || ( -z "$RAW_ROLE" && "$ORIGINAL_NAME" =~ ^m2- ) ]]; then ORIGIN_ROLE="m2"
 elif [[ "$ROLE" == "team_lead" || "$ORIGINAL_NAME" =~ -goal-tl- ]]; then ORIGIN_ROLE="m1"
-elif [[ "$ROLE" == "code_reviewer" || "$ROLE" == "planner_reviewer" || "$ORIGINAL_NAME" =~ -reviewer- ]]; then ORIGIN_ROLE="reviewer"
+elif [[ "$ROLE" == "code_reviewer" || "$ROLE" == "planner_reviewer" || "$ROLE" == "fresh_eyes" || "$ORIGINAL_NAME" =~ -reviewer- ]]; then ORIGIN_ROLE="reviewer"
 elif [[ "$ROLE" == "explorer" || "$ORIGINAL_NAME" =~ -explorer- ]]; then ORIGIN_ROLE="explorer"
 elif [[ "$ROLE" == "pr_monitor" || "$ORIGINAL_NAME" =~ -pr-monitor- ]]; then ORIGIN_ROLE="pr_monitor"
 elif [[ "$ROLE" == "designer" ]]; then ORIGIN_ROLE="designer"
@@ -326,6 +318,13 @@ case "$ROLE" in
   writer|explorer|pr_monitor|mechanical) LOGICAL_GROUP="group/coding" ;;
   writer_escalated) LOGICAL_GROUP="group/coding-escalated" ;;
   designer) LOGICAL_GROUP="group/designer" ;;
+  fresh_eyes)
+    LOGICAL_GROUP="group/design-reviewing"; GATEWAY_MODE="direct"
+    case "$KIND" in codex) REVIEW_VENDOR="openai"; REVIEW_MODEL="gpt-6-astra" ;; copilot) REVIEW_VENDOR="xai"; REVIEW_MODEL="grok-4.7" ;; *) die_usage "fresh_eyes requires codex (Astra) or copilot (xAI fallback)" ;; esac
+    [[ "$EXCLUDE_VENDOR" != "$REVIEW_VENDOR" ]] || die_usage "fresh_eyes vendor $REVIEW_VENDOR is excluded; choose an independent reviewer"
+    [[ -z "$REQUESTED_MODEL" || "$REQUESTED_MODEL" == "$REVIEW_MODEL" || "$REQUESTED_MODEL" == "group/design-reviewing" || "$REQUESTED_MODEL" == "magpie/group/design-reviewing" ]] || die_usage "fresh_eyes requires $REVIEW_MODEL for $KIND"
+    [[ "$KIND" != "codex" ]] || AGENT_ARGS+=(-c 'model_reasoning_effort="high"' -c model_context_window=1000000 -s read-only)
+    ;;
   *) die_usage "unsupported --role '$ROLE'" ;;
 esac
 if [[ "$ROLE" == "writer_escalated" || "$REQUESTED_MODEL" == "group/coding-escalated" || "$REQUESTED_MODEL" == "magpie/group/coding-escalated" ]]; then
@@ -416,7 +415,7 @@ try:
 except Exception:
     quotas = {}
 
-cache_path = pathlib.Path("/tmp/herdr-claude-preflight.json")
+cache_path = pathlib.Path(os.environ.get("TMPDIR", "/tmp")) / "herdr-claude-preflight.json"
 cache_ttl = float(os.environ.get("HERDR_CLAUDE_PREFLIGHT_TTL_SEC", "60"))
 now = time.time()
 cache_data = {}
@@ -549,7 +548,7 @@ PY
 fi
 
 magpie_health_online() {
-  local cache="/tmp/herdr-magpie-health.cache"
+  local cache="${TMPDIR:-/tmp}/herdr-magpie-health.cache"
   local ttl="${HERDR_MAGPIE_HEALTH_TTL_SEC:-10}"
   local now mtime
   now="$(date +%s)"
@@ -568,7 +567,7 @@ magpie_health_online() {
 
 if [[ -n "$LOGICAL_GROUP" ]]; then
   ROLE_ROUTE=1
-  if [[ "$KIND" == "claude" && "$GATEWAY_MODE" != "magpie" ]]; then
+  if [[ "$ROLE" == "fresh_eyes" || ( "$KIND" == "claude" && "$GATEWAY_MODE" != "magpie" ) ]]; then
     # Claude runs direct against Anthropic so it never switches models mid-session and preserves native Subagent/Teammate support.
     GATEWAY_ONLINE=0
   elif [[ "$GATEWAY_MODE" == "magpie" || "${HERDR_MOCK_MAGPIE_ONLINE:-}" == "1" ]]; then
@@ -604,6 +603,7 @@ if [[ -n "$LOGICAL_GROUP" ]]; then
     group/coding-escalated)
       [[ "$KIND" == "codex" ]] && FALLBACK_MODEL="gpt-6.1-sol"
       ;;
+    group/design-reviewing) FALLBACK_MODEL="$REVIEW_MODEL" ;;
     group/designer)
       case "$KIND" in copilot) FALLBACK_MODEL="gemini-4-argon" ;; codex) FALLBACK_MODEL="gpt-6.1-sol" ;; esac
       ;;
@@ -663,7 +663,7 @@ if [[ -n "$LOGICAL_GROUP" ]]; then
     done
     [[ "$HAS_REASONING_EFFORT" -eq 0 ]] && AGENT_ARGS+=(--reasoning-effort high)
     case "$RESOLVED_MODEL" in
-      gemini-4-carbon|gemini-4-argon|gpt-6.1-sol|gpt-5.6-luna|grok-4.7)
+      gemini-4-carbon|gemini-4-argon|gemini-4-neon|gpt-6-astra|gpt-6.1-sol|gpt-5.6-luna|grok-4.7)
         [[ "$HAS_CONTEXT_TIER" -eq 0 ]] && AGENT_ARGS+=(--context long_context)
         ;;
     esac
@@ -865,15 +865,15 @@ if [[ "$KIND" == "copilot" ]]; then
   done
   [[ "$prev_was_add_dir" -eq 1 ]] && die_usage "--add-dir requires a directory path"
   AGENT_ARGS=("${SANITIZED_AGENT_ARGS[@]+"${SANITIZED_AGENT_ARGS[@]}"}")
-  if [[ "$HAS_ALLOW_OR_DENY" -eq 0 ]]; then
-    AGENT_ARGS+=(
-      --allow-tool write
-      --allow-tool shell
-      --allow-tool url
-      --deny-tool "shell(rm -rf /:*)"
-      --deny-tool "shell(herdr server stop:*)"
-    )
-  fi
+  case "$ROLE" in
+    code_reviewer|planner_reviewer|explorer|research_primary|fresh_eyes)
+      # Match readonly_receipt_flags: permit R10 writes, never unrestricted shell.
+      AGENT_ARGS+=(--allow-tool write --allow-tool url --allow-tool "shell(git:*)" --allow-tool "shell(gh:*)" --allow-tool "shell(python3:*)" --allow-tool "shell(shasum:*)"
+        --deny-tool "shell(git commit:*)" --deny-tool "shell(git push:*)" --deny-tool "shell(git merge:*)"
+        --deny-tool "shell(git rebase:*)" --deny-tool "shell(git reset:*)" --deny-tool "shell(git checkout:*)" --deny-tool "shell(herdr server stop:*)")
+      ;;
+    *) if [[ "$HAS_ALLOW_OR_DENY" -eq 0 ]]; then AGENT_ARGS+=(--allow-tool write --allow-tool shell --allow-tool url --deny-tool "shell(rm -rf /:*)" --deny-tool "shell(herdr server stop:*)"); fi ;;
+  esac
   # Always keep the static baseline, then append caller --add-dir values and
   # colon-separated HERDR_EXTRA_ADD_DIRS. Exact-string dedupe preserves both
   # symlink and /private literals (Copilot realpath-dedupes the pair later;

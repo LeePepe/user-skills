@@ -24,7 +24,7 @@ _WHITESPACE_CHECK_RE = re.compile(
     re.IGNORECASE,
 )
 _DESIGNER_ROLE_RE = re.compile(
-    r"(?:magpie/group/designer|\bgroup/designer\b|\bdesigner\b[^\n]{0,60}\b(?:visual\s+traceback|vision-audit|review|pass)\b|"
+    r"(?:\b(?:gpt-6-astra|astra|fresh[\s_-]+eyes)\b|magpie/group/designer|\bgroup/designer\b|\bdesigner\b[^\n]{0,60}\b(?:visual\s+traceback|vision-audit|review|pass)\b|"
     r"\b(?:visual\s+traceback|vision-audit)\b[^\n]{0,60}\bdesigner\b)",
     re.IGNORECASE,
 )
@@ -163,7 +163,7 @@ def inspect_ui_receipt_evidence(receipt_text: str) -> dict[str, Any]:
         violations.append(
             {
                 "code": "ui_designer_visual_traceback_missing",
-                "detail": "UI Task R10 receipt must record magpie/group/designer Visual Traceback review conclusion",
+                "detail": "UI Task R10 receipt must record Astra / Fresh Eyes (or legacy magpie/group/designer) Visual Traceback review conclusion",
                 "guidance": PLAYBOOK_GUIDANCE,
             }
         )

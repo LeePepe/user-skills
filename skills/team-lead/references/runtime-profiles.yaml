@@ -1,6 +1,6 @@
 # GTT runtime profiles — role to model, CLI, and launch parameters.
 version: 2
-updated: 2026-11-18
+updated: 2026-12-02
 
 gateway:
   enabled: true
@@ -41,17 +41,19 @@ gateway:
       stays: session
       default_vendor_family: [openai]
       fallback_models: {codex: "gpt-6.1-sol"}
+    design_reviewing: {id: "group/design-reviewing", roles: [fresh_eyes], routing: direct, default_vendor_family: [openai, xai], fallback_models: {codex: "gpt-6-astra", copilot: "grok-4.7"}}
     designer:
       id: "group/designer"
       roles: [designer]
       routing: order
       stays: session
-      default_vendor_family: [google, xai]
+      default_vendor_family: [google]
+      primary_models: [gemini-4-argon, gemini-4-neon]
       fallback_models: {copilot: "gemini-4-argon"}
 
 tiers:
   strong: [team_lead, arbitration]
-  mid: [planner, planner_reviewer, code_reviewer, writer_escalated, designer]
+  mid: [planner, planner_reviewer, code_reviewer, writer_escalated, designer, fresh_eyes]
   worker: [writer, explorer, pr_monitor, mechanical]
   research: [research_primary, research_co]
 
@@ -61,6 +63,8 @@ vendors:
   gpt-5.6-luna: openai
   mai-code-2: microsoft
   mai-code-2-flash: microsoft
+  gemini-4-neon: google
+  gpt-6-astra: openai
   gemini-4-argon: google
   gemini-4-carbon: google
   kimi: moonshot
@@ -89,16 +93,13 @@ common:
     - "--allow-all-paths"
     - "--allow-all"
   copilot_allowlist:
-    # macOS temp roots are listed as both the symlink and the /private realpath.
-    # Copilot realpath-dedupes the pair; the static path scan still needs both literals.
     trusted_dirs:
       - "~/Development"
       - "~/.copilot"
       - "~/.agents"
       - "~/.codex"
       - "~/orca"
-      # Mac mini Goal handoff volume. Session --add-dir must include this
-      # ancestor; trusting only .../handoff/<goal> misses sibling realpaths.
+      # Trust the handoff-volume ancestor to cover sibling realpaths.
       - "/Volumes/SSD"
       - "/Applications/Xcode.app"
       - "/tmp"
@@ -109,7 +110,7 @@ common:
     # shell(env|jq|rg) overlap built-ins. Omitting them keeps ~110B of macOS
     # 1024B PTY headroom when herdr-dispatch also appends BASELINE_ADD_DIRS
     # and HERDR_EXTRA_ADD_DIRS. Symlink and /private temp literals stay.
-    readonly_receipt_flags: "--allow-tool write --allow-tool url --allow-tool 'shell(git:*)' --allow-tool 'shell(gh:*)' --allow-tool 'shell(python3:*)' --allow-tool 'shell(shasum:*)' --deny-tool 'shell(git commit:*)' --deny-tool 'shell(git push:*)' --deny-tool 'shell(git merge:*)' --deny-tool 'shell(git rebase:*)' --deny-tool 'shell(git reset:*)' --deny-tool 'shell(git checkout:*)' --deny-tool 'shell(herdr server stop:*)' --add-dir ~/Development --add-dir ~/.copilot --add-dir ~/.agents --add-dir ~/.codex --add-dir ~/orca --add-dir /Volumes/SSD --add-dir /Applications/Xcode.app --add-dir /tmp --add-dir /private/tmp --add-dir /var/folders --add-dir /private/var/folders --no-ask-user"
+    readonly_receipt_flags: &readonly_receipt_flags "--allow-tool write --allow-tool url --allow-tool 'shell(git:*)' --allow-tool 'shell(gh:*)' --allow-tool 'shell(python3:*)' --allow-tool 'shell(shasum:*)' --deny-tool 'shell(git commit:*)' --deny-tool 'shell(git push:*)' --deny-tool 'shell(git merge:*)' --deny-tool 'shell(git rebase:*)' --deny-tool 'shell(git reset:*)' --deny-tool 'shell(git checkout:*)' --deny-tool 'shell(herdr server stop:*)' --add-dir ~/Development --add-dir ~/.copilot --add-dir ~/.agents --add-dir ~/.codex --add-dir ~/orca --add-dir /Volumes/SSD --add-dir /Applications/Xcode.app --add-dir /tmp --add-dir /private/tmp --add-dir /var/folders --add-dir /private/var/folders --no-ask-user"
     pr_monitor_flags: "--allow-tool write --allow-tool url --allow-tool 'shell(gh:*)' --allow-tool 'shell(git:*)' --allow-tool 'shell(env:*)' --allow-tool 'shell(python3:*)' --allow-tool 'shell(jq:*)' --allow-tool 'shell(sleep:*)' --allow-tool 'shell(date:*)' --allow-tool 'shell(shasum:*)' --allow-tool 'shell(herdr:*)' --deny-tool 'shell(git commit:*)' --deny-tool 'shell(git push:*)' --deny-tool 'shell(git reset:*)' --deny-tool 'shell(herdr server stop:*)' --add-dir ~/Development --add-dir ~/.copilot --add-dir ~/.agents --add-dir ~/.codex --add-dir ~/orca --add-dir /Volumes/SSD --add-dir /Applications/Xcode.app --add-dir /tmp --add-dir /private/tmp --add-dir /var/folders --add-dir /private/var/folders --no-ask-user"
   readonly_flags:
     codex: "exec -s read-only"
@@ -119,7 +120,6 @@ common:
 machines:
   mac-mini:
     allowed_cli: [claude, codex, cursor-agent, copilot]
-    # Quota routing and model failover are managed by Magpie (:3425) group/steering (routing=pace).
     strong:
       team_lead:
         - {cli: claude, model: opus, vendor: anthropic, flags: "--model opus --allowedTools Bash Read Write Edit Grep Glob"}
@@ -133,9 +133,10 @@ machines:
       code_reviewer:
         - {cli: copilot, model: gemini-4-argon, vendor: google, effort: high, context: long_context, context_window: 983k, flags: "--model gemini-4-argon --reasoning-effort high --context long_context --allow-tool write --allow-tool url --allow-tool 'shell(git:*)' --allow-tool 'shell(gh:*)' --allow-tool 'shell(python3:*)' --allow-tool 'shell(shasum:*)' --deny-tool 'shell(git commit:*)' --deny-tool 'shell(git push:*)' --deny-tool 'shell(git merge:*)' --deny-tool 'shell(git rebase:*)' --deny-tool 'shell(git reset:*)' --deny-tool 'shell(git checkout:*)' --deny-tool 'shell(herdr server stop:*)' --add-dir ~/Development --add-dir ~/.copilot --add-dir ~/.agents --add-dir ~/.codex --add-dir ~/orca --add-dir /Volumes/SSD --add-dir /tmp --add-dir /private/tmp --add-dir /var/folders --add-dir /private/var/folders --no-ask-user"}
         - {cli: codex, model: gpt-6.1-sol, vendor: openai, effort: high, context: long_context, context_window: 1000000, flags: "exec -m gpt-6.1-sol -c model_reasoning_effort=\"high\" -c model_context_window=1000000 -s read-only"}
+      fresh_eyes: {cli: codex, model: gpt-6-astra, vendor: openai, effort: high, context: long_context, flags: "-m gpt-6-astra -c model_reasoning_effort=\"high\" -c model_context_window=1000000 -s read-only", fallback: {cli: copilot, model: grok-4.7, vendor: xai, effort: high, context: long_context, flags: *readonly_receipt_flags}}
       designer:
         - {cli: copilot, model: gemini-4-argon, vendor: google, effort: high, context: long_context, context_window: 983k, flags: "--model gemini-4-argon --reasoning-effort high --context long_context --allow-tool write --allow-tool shell --allow-tool url --deny-tool 'shell(rm -rf /:*)' --deny-tool 'shell(herdr server stop:*)' --add-dir ~/Development --add-dir ~/.copilot --add-dir ~/.agents --add-dir ~/.codex --add-dir ~/orca --add-dir /Volumes/SSD --add-dir /tmp --add-dir /private/tmp --add-dir /var/folders --add-dir /private/var/folders --no-ask-user"}
-        - {cli: copilot, model: grok-4.7, vendor: xai, effort: high, context: long_context, flags: "--model grok-4.7 --reasoning-effort high --context long_context --allow-tool write --allow-tool shell --allow-tool url --deny-tool 'shell(rm -rf /:*)' --deny-tool 'shell(herdr server stop:*)' --add-dir ~/Development --add-dir ~/.copilot --add-dir ~/.agents --add-dir ~/.codex --add-dir ~/orca --add-dir /Volumes/SSD --add-dir /tmp --add-dir /private/tmp --add-dir /var/folders --add-dir /private/var/folders --no-ask-user"}
+        - {cli: copilot, model: gemini-4-neon, vendor: google, effort: high, context: long_context, flags: "--model gemini-4-neon --reasoning-effort high --context long_context --allow-tool write --allow-tool shell --allow-tool url --deny-tool 'shell(rm -rf /:*)' --deny-tool 'shell(herdr server stop:*)' --add-dir ~/Development --add-dir ~/.copilot --add-dir ~/.agents --add-dir ~/.codex --add-dir ~/orca --add-dir /Volumes/SSD --add-dir /tmp --add-dir /private/tmp --add-dir /var/folders --add-dir /private/var/folders --no-ask-user"}
       writer_escalated: {cli: codex, model: gpt-6.1-sol, vendor: openai, effort: high, context: long_context, context_window: 1000000, sandbox: danger-full-access, flags: "-m gpt-6.1-sol -c model_reasoning_effort=\"high\" -c model_context_window=1000000 -s danger-full-access -a never"}
     worker:
       writer:
@@ -170,9 +171,10 @@ machines:
       code_reviewer:
         - {cli: copilot, model: gemini-4-argon, vendor: google, effort: high, context: long_context, context_window: 983k, flags: "--model gemini-4-argon --reasoning-effort high --context long_context --allow-tool write --allow-tool url --allow-tool 'shell(git:*)' --allow-tool 'shell(gh:*)' --allow-tool 'shell(python3:*)' --allow-tool 'shell(shasum:*)' --deny-tool 'shell(git commit:*)' --deny-tool 'shell(git push:*)' --deny-tool 'shell(git merge:*)' --deny-tool 'shell(git rebase:*)' --deny-tool 'shell(git reset:*)' --deny-tool 'shell(git checkout:*)' --deny-tool 'shell(herdr server stop:*)' --add-dir ~/Development --add-dir ~/.copilot --add-dir ~/.agents --add-dir ~/.codex --add-dir ~/orca --add-dir /Volumes/SSD --add-dir /tmp --add-dir /private/tmp --add-dir /var/folders --add-dir /private/var/folders --no-ask-user"}
         - {cli: codex, model: gpt-6.1-sol, vendor: openai, effort: high, context: long_context, context_window: 1000000, flags: "exec -m gpt-6.1-sol -c model_reasoning_effort=\"high\" -c model_context_window=1000000 -s read-only"}
+      fresh_eyes: {cli: codex, model: gpt-6-astra, vendor: openai, effort: high, context: long_context, flags: "-m gpt-6-astra -c model_reasoning_effort=\"high\" -c model_context_window=1000000 -s read-only", fallback: {cli: copilot, model: grok-4.7, vendor: xai, effort: high, context: long_context, flags: *readonly_receipt_flags}}
       designer:
         - {cli: copilot, model: gemini-4-argon, vendor: google, effort: high, context: long_context, context_window: 983k, flags: "--model gemini-4-argon --reasoning-effort high --context long_context --allow-tool write --allow-tool shell --allow-tool url --deny-tool 'shell(rm -rf /:*)' --deny-tool 'shell(herdr server stop:*)' --add-dir ~/Development --add-dir ~/.copilot --add-dir ~/.agents --add-dir ~/.codex --add-dir ~/orca --add-dir /Volumes/SSD --add-dir /tmp --add-dir /private/tmp --add-dir /var/folders --add-dir /private/var/folders --no-ask-user"}
-        - {cli: copilot, model: grok-4.7, vendor: xai, effort: high, context: long_context, flags: "--model grok-4.7 --reasoning-effort high --context long_context --allow-tool write --allow-tool shell --allow-tool url --deny-tool 'shell(rm -rf /:*)' --deny-tool 'shell(herdr server stop:*)' --add-dir ~/Development --add-dir ~/.copilot --add-dir ~/.agents --add-dir ~/.codex --add-dir ~/orca --add-dir /Volumes/SSD --add-dir /tmp --add-dir /private/tmp --add-dir /var/folders --add-dir /private/var/folders --no-ask-user"}
+        - {cli: copilot, model: gemini-4-neon, vendor: google, effort: high, context: long_context, flags: "--model gemini-4-neon --reasoning-effort high --context long_context --allow-tool write --allow-tool shell --allow-tool url --deny-tool 'shell(rm -rf /:*)' --deny-tool 'shell(herdr server stop:*)' --add-dir ~/Development --add-dir ~/.copilot --add-dir ~/.agents --add-dir ~/.codex --add-dir ~/orca --add-dir /Volumes/SSD --add-dir /tmp --add-dir /private/tmp --add-dir /var/folders --add-dir /private/var/folders --no-ask-user"}
       writer_escalated: {cli: codex, model: gpt-6.1-sol, vendor: openai, effort: high, context: long_context, context_window: 1000000, sandbox: danger-full-access, flags: "-m gpt-6.1-sol -c model_reasoning_effort=\"high\" -c model_context_window=1000000 -s danger-full-access -a never"}
     worker:
       writer:
@@ -201,7 +203,7 @@ notes:
     → start on copilot/gemini-4-carbon). See bots-and-agents.md Measurement.
   model_assignment: >
     strong uses opus with claude and gemini-4-carbon with copilot (group/steering: gemini-4-carbon, gemini-4-argon, gpt-6.1-sol);
-    mid uses gpt-6.1-sol with codex, gemini-4-argon with copilot for reviewing, and gemini-4-argon + grok-4.7 for designer;
+    mid uses gpt-6.1-sol with codex, gemini-4-argon with copilot for reviewing, and gemini-4-argon + gemini-4-neon for designer; Fresh Eyes uses codex/gpt-6-astra, copilot/grok-4.7 on unavailability;
     worker (writer, explorer, pr_monitor, mechanical) uses copilot with gpt-5.6-luna, mai-code-2, and mai-code-2-flash; writer and explorer prioritize gpt-5.6-luna -> mai-code-2 -> mai-code-2-flash;
     writer_escalated (codex gpt-6.1-sol) is strictly reserved for V3 Round 2 fix escalation and never used for Round 1 (r1) writer dispatches;
     pr_monitor explicitly uses mai-code-2-flash -> gpt-5.6-luna so TL delegates PR/CI status watching instead of polling inline;

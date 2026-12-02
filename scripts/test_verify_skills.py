@@ -734,7 +734,7 @@ class VerifySkillsTests(unittest.TestCase):
                 block,
                 re.MULTILINE,
             )
-            self.assertEqual(models, ["gemini-4-argon", "grok-4.7"])
+            self.assertEqual(models, ["gemini-4-argon", "gemini-4-neon"])
 
         writer_blocks = re.findall(
             r"\n[ \t]+writer:\n((?:[ \t]+- \{[^\n]+\}\n)+)",
@@ -761,7 +761,7 @@ class VerifySkillsTests(unittest.TestCase):
                 re.MULTILINE,
             )
             self.assertEqual(models, ["gpt-5.6-luna", "mai-code-2", "mai-code-2-flash"])
-        long_context_models = {"gemini-4-carbon", "gemini-4-argon", "gpt-6.1-sol", "gpt-5.6-luna", "grok-4.7"}
+        long_context_models = {"gemini-4-carbon", "gemini-4-argon", "gemini-4-neon", "gpt-6-astra", "gpt-6.1-sol", "gpt-5.6-luna", "grok-4.7"}
         for line in content.splitlines():
             stripped = line.strip()
             if stripped.startswith("- {cli: copilot,") or stripped.startswith("planner_reviewer: {cli: copilot,") or stripped.startswith("research_primary: {cli: copilot,") or stripped.startswith("team_lead: {cli: copilot,") or stripped.startswith("arbitration: {cli: copilot,"):
@@ -1025,9 +1025,18 @@ class VerifySkillsTests(unittest.TestCase):
             self.assertNotIn("艺术家", text)
             self.assertNotIn("writer_stays_and_cleans_own_worktree", text)
             self.assertNotIn("weekly_remaining_pct", text)
+        for text in (skill_text, agents_text):
+            for token in ("Primary Designer", "gemini-4-argon", "gemini-4-neon", "Fresh Eyes", "gpt-6-astra"):
+                self.assertIn(token, text)
+        for token in ("Discoverability", "Default/Active/Disabled", "Pose change through movement",
+                      "prefers-reduced-motion", "8-Symptom Diagnostic Menu", "Speak Design"):
+            self.assertIn(token, agents_text)
         self.assertIn("group/designer", profiles_text)
-        self.assertIn("grok-4.7", profiles_text)
-        self.assertIn("designer", profiles_text)
+        self.assertIn("primary_models: [gemini-4-argon, gemini-4-neon]", profiles_text)
+        self.assertIn("gemini-4-neon: google", profiles_text)
+        self.assertIn("gpt-6-astra: openai", profiles_text)
+        self.assertEqual(profiles_text.count("fresh_eyes: {cli: codex, model: gpt-6-astra"), 2)
+        self.assertLess(profiles_path.stat().st_size, 34500)
         self.assertNotIn("quota_precheck:", profiles_text)
 
     def test_five_layer_design_skills_and_cli_pipeline_contract(self) -> None:

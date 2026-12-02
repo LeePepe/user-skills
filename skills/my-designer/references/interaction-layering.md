@@ -34,4 +34,10 @@ Reduce the surrounding container spacing to account for the internal label paddi
 | **Layer 2 · Below-the-Fold Bento Tiles** | **Domain Key Metrics**: each compact tile claims 1 orthogonal domain's primary measured values (e.g. Environment tile owns `19°C · 14km/h`; Body tile owns `7.6h · 恢复 88%`), with zero duplication against Layer 1. | Repeating L1 summary text or duplicating the same physical reading (`19°C`, `14km/h`, `35.2km`, `7.6h`) across multiple sibling cards. |
 | **Layer 3 · Morph Expanded Detail Card** | **Time-Series & Thresholds**: tapping an L2 tile expands in-place or full-screen to reveal 24h hourly curves, Bullet Graph threshold bands, and historical comparisons. | Stuffing 24h multi-axis curves or prose threshold explanations directly into L1 Hero or collapsed L2 summary tiles. |
 
+## Direct Manipulation First, `Preserve` Contract & In-App Tunable Tokens
+
+1. **Direct Manipulation First ("Put interaction in the object")**: Place tap selection, drag translation, and corner scale/rotate handles directly on the canvas object (`WHAT / STYLE / LAYOUT / TYPE / COLOR / SURFACE / MOTION / INTERACTION / CONSTRAINTS` + `Ref A + Ref B` conflict check). Keep the unselected state quiet and eliminate redundant detached bottom control bars; declare `Default / Active / Disabled` discoverability states.
+2. **`Preserve` Boundary List ("Protect what already works")**: Every local refinement must explicitly list untouched geometry, size, padding, position, and behavior so surrounding views never shift or regress.
+3. **In-App Fine-Tuning Token Declaration (`Expose -> Tune -> Save -> Lock in`)**: For dynamic/sensory native tasks, declare an `In-App Tunable Tokens` table (spring response/damping, duration `150–200ms` micro / `500–700ms` reveal / `60–80ms` stagger, opacity, corner radius) in `design.md` for live Debug-only tuning with `prefers-reduced-motion` fallback (forbid full-screen mechanical `linear` easing).
+
 The `magpie/group/designer` proposal is frozen before `magpie/group/coding` implementation.

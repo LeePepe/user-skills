@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from . import shared
+from .saber_gates import SABER_NINE_ROW_RECIPE, build_three_layer_funnel, compact_saber_route_t3
 from .shared import (
     ALWAYS_LOAD_HIG,
     DRAWER_GUIDANCE,
@@ -69,6 +70,9 @@ def _compact_route_payload(payload: dict[str, Any]) -> dict[str, Any]:
             for lens in compact["plan_a_lenses"]:
                 if isinstance(lens, dict) and isinstance(lens.get("summary"), str):
                     lens["summary"] = lens["summary"][:64] + "…"
+        t3 = compact.get("three_tier_spectrum", {}).get("tier_3_exploration_quota", {})
+        if isinstance(t3, dict):
+            compact_saber_route_t3(t3)
     sources = compact.get("external_skill_sources")
     source_snapshot = json.loads(json.dumps(sources, ensure_ascii=False)) if isinstance(sources, dict) else {}
     aggressive_routing = len(compact.get("plan_c_active_cases", [])) > 3 and not preserve_web_slices
@@ -558,6 +562,10 @@ def command_route(args: argparse.Namespace) -> int:
                     "L2": "Variant spatial/density differentiation & focal P0 intent weighting",
                     "L3": "Cross-session Owner selection/star taste feedback (preview-selection.json -> taste_evolution_loop.py)",
                 },
+                "saber_nine_row_recipe": SABER_NINE_ROW_RECIPE,
+                "three_layer_prototype_funnel": build_three_layer_funnel(
+                    skip_layer2_native_demo=bool(getattr(args, "skip_layer2_native_demo", False))
+                ),
             },
         },
         "external_skill_sources": external_skill_routing,
@@ -702,11 +710,14 @@ def command_flow_map(args: argparse.Namespace) -> int:
             "B0_lock_coordinates": "--platform (desktop|mobile|web) --dimensions <1..4> [--container <host>]",
             "B1_drawer_retrieval": "python3 skills/design-studio/scripts/design_catalog.py vault-search --platform <p> --dimension <d> --query '<q>' --top 3",
             "B2_sliced_route": "python3 skills/my-designer/scripts/verify_design_cases.py route --platform <p> --dimensions <d>",
-            "B3_direct_impl": "Author design.md/spec.md (AppTheme.swift + X-Y-Z layering) -> direct product implementation (Zero Demo)",
+            "B3_direct_impl": "Author design.md/spec.md (9-Row Recipe + Ref A/B conflict check + Preserve + In-App Tunable Tokens) -> 3-Layer Progressive Prototype Funnel (Layer 1 HTML Fast-Explore -> Layer 2 PreviewHostKit/#Preview [--skip-layer2-native-demo] -> Layer 3 Production + In-App Fine-Tuning Panel)",
             "B4_static_and_visual_audit": [
                 "python3 shared-ci/scripts/context/design_contract.py --audit-code --platform <p> <path>",
                 "python3 shared-ci/scripts/context/design_contract.py --audit-l10n --locales en,zh-Hans <path>",
             ],
+            "three_layer_prototype_funnel": build_three_layer_funnel(
+                skip_layer2_native_demo=bool(getattr(args, "skip_layer2_native_demo", False))
+            ),
         },
         "anti_explosion_valves": {
             "valve_1_zero_token_code_sinking": "shared-ci/scripts/context/design_contract.py",

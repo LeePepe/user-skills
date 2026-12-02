@@ -8,9 +8,9 @@ Use the smallest drawer that answers the question. Plan A covers Apple HIG/nativ
 | interaction / glass / expand (`DC-011`/`DC-012`/`DC-016`) | `interaction-layering.md` | `verify_design_cases.py audit-code --platform <p> <path...>` |
 | persona / OS appearance / `VS-*` & `CL-*` (`DC-020`) | `appearance-ledger.md` | `verify_design_cases.py route --platform <p> --persona <compact\|default\|breathing>` |
 | breathing / density / clutter (`DC-014`) | `breathing-and-clarity.md` | `verify_design_cases.py check-whitespace-ratio --persona <p> <png_or_dir>` |
-| subtractive modernization (`DC-015`) | `modernization-dimensions.md` | `verify_design_cases.py audit-spec <design.md...>` |
-| Visual Traceback `[IMPL_BUG]`/`[SPEC_GAP]` & `2+1+1` | `design-flow-architecture.md` | `verify_design_cases.py flow-map` |
-| defect / eval gates | `eval-cases.json` | `verify_design_cases.py --lookup-defect <keyword>` |
+| subtractive modernization (`DC-015`) | `modernization-dimensions.md` | `verify_design_cases.py audit-spec [--saber-gates] <design.md...>` |
+| Visual Traceback `[IMPL_BUG]`/`[SPEC_GAP]`, `2+1+1` & 3-Layer Funnel | `design-flow-architecture.md` | `verify_design_cases.py flow-map [--skip-layer2-native-demo]` |
+| defect / 8-Symptom Menu / eval gates | `eval-cases.json` | `verify_design_cases.py --lookup-defect <keyword>` |
 | JSON artifact facts (read-only, soft advisory) | `routing-index.md` | `verify_design_cases.py inspect-json <path>` or `--inspect-json <path>` |
 | standalone geometry / PNG / traceback | `navigation-evidence-contract.md` | `design_evidence.py --self-check` / `--audit-geometry <json>` / `--check-whitespace <png_or_dir>` / `--verify-traceback <file>` |
 | rendered pixel defect gate | `navigation-evidence-contract.md` | `verify_design_cases.py vision-audit --dir <screenshots> --platform <desktop\|mobile\|web> --out <receipt>` plus direct before/after PNG inspection |
@@ -23,5 +23,7 @@ Plan A and Plan C are complementary: route first, let L2 runtime checks self-dis
 `check-section-interactivity`/`--check-section-interactivity` and `check-whitespace-ratio`/`--check-whitespace-ratio` accept multiple positional targets mixed with repeatable/multi-argument `--path`/`--dir`. Every explicit target is checked: a missing path or directory with no relevant Swift/PNG files fails even when a later target passes. Interactivity also supports `--snippet` without paths (or with the historical `<snippet>` label). `lookup-defect`/`--lookup-defect` requires a non-empty keyword; usage errors exit 2 with bounded guidance here.
 
 Platform-aware commands accept `--surface` as `--platform` (`ios -> mobile`, `macos -> desktop`). `route --platform <p> --surface <hint>` also retains UI surface hints. `audit-code --path <code> --spec-file <design.md>` validates both inputs and reports `spec_files` / `spec_validated`. Standalone Jev accepts `--gallery-dir` for gallery evidence, `--mock-jev-json` for offline replays, and only bounded loopback `--jev-url` endpoints for live checks.
+
+`audit-spec --saber-gates` validates contrast declarations (body `>=4.5:1`, large text `>=3:1`), exactly one named style, explicit **both** zero truncation and zero AABB overlap, and populated token rows—not headings alone. `Preserve` applies only to local/incremental refinements; `Default/Active/Disabled` applies to interactive controls; `In-App Tunable Tokens` applies only to native dynamic/sensory tasks, not static screens or Web tasks. Without the explicit flag, each input file opts into Saber independently; mixing Saber and legacy documents is order-independent. Soft ratio advisories remain `soft_advisory_exit_0`.
 
 Missing optional design-studio taxonomy/vaults use local routing defaults; missing canonical gallery renderers remain UNVALIDATED, never a fabricated PASS. `inspect-json` reports facts, not evidence certification. Repeated catalog imports and identical chooser-runtime checks are cached until their source mtime/runtime digest changes.
