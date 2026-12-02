@@ -325,36 +325,6 @@
       "registered_at": "2026-11-19"
     },
     {
-      "id": "EV-018",
-      "title": "Deterministic Loop 5 Taste Evidence Proposal CLI",
-      "platforms": [
-        "desktop",
-        "mobile",
-        "web"
-      ],
-      "dimensions": [
-        "visual-style",
-        "layout-navigation",
-        "motion-interaction"
-      ],
-      "containers": [
-        "NavigationSplitView",
-        "NavigationStack",
-        "WebViewport"
-      ],
-      "cmd": "python3 skills/my-designer/scripts/taste_evolution_loop.py loop-check --handoff-root skills/my-designer/scripts/data/nonexistent-handoff",
-      "expect_exit": 0,
-      "expect_stdout_contains": [
-        "design-taste-evolution",
-        "has_delta"
-      ],
-      "expect_json_subset": {
-        "ok": true,
-        "has_delta": false
-      },
-      "registered_at": "2026-11-19"
-    },
-    {
       "id": "EV-019",
       "title": "Progressive Self-Evolution: 3-Tier 2+1+1 Spectrum, Softened CLI Aliases & Self-Disclosing Drawer Guidance",
       "platforms": [
@@ -555,6 +525,58 @@
         "breathing-and-clarity.md"
       ],
       "registered_at": "2026-11-28"
+    },
+    {
+      "id": "EV-023",
+      "title": "Saber Speak Design: 9-Row Recipe, 6-Dim Dual-Track Verification, 8-Symptom Menu & 3-Layer Funnel",
+      "platforms": [
+        "desktop",
+        "mobile",
+        "web"
+      ],
+      "dimensions": [
+        "visual-style",
+        "color-palette",
+        "typography-copy",
+        "motion-interaction",
+        "layout-navigation"
+      ],
+      "containers": [
+        "NavigationStack",
+        "NavigationSplitView",
+        "WebViewport"
+      ],
+      "tags": [
+        "saber-speak-design",
+        "9-row-recipe",
+        "dual-track-gates",
+        "8-symptom-menu",
+        "3-layer-funnel",
+        "counter-case",
+        "valve-1"
+      ],
+      "cmd": "python3 -m unittest scripts.test_my_designer_retro.MyDesignerRetroTests.test_saber_9row_recipe_6dim_dual_track_8symptom_menu_and_3layer_funnel",
+      "expect_exit": 0,
+      "expect_stdout_contains": [
+        "OK"
+      ],
+      "negative_cmd": "python3 -c \"import subprocess, sys, tempfile; from pathlib import Path; d=Path(tempfile.mkdtemp()); s=d/'bad.md'; s.write_text('# 9-Row Recipe\\nSTYLE: Brutalist + Glassmorphic + Y2K\\nUse full-screen mechanical linear easing.\\n'); r=subprocess.run([sys.executable,'skills/my-designer/scripts/verify_design_cases.py','audit-spec',str(s)],capture_output=True,text=True); import shutil; shutil.rmtree(d,ignore_errors=True); print(r.stdout); raise SystemExit(r.returncode)\"",
+      "expect_fail_exit": 1,
+      "negative_stdout_contains": [
+        "SABER_HARD_STYLE_MASHUP_CONFLICT",
+        "SABER_HARD_FULLSCREEN_LINEAR_EASING"
+      ],
+      "file": "skills/my-designer/references/design-flow-architecture.md",
+      "must_contain": [
+        "9-Row Recipe",
+        "Ref A",
+        "Ref B",
+        "Preserve",
+        "3-Layer Progressive Prototype Funnel",
+        "--skip-layer2-native-demo",
+        "Expose -> Tune -> Save -> Lock in"
+      ],
+      "registered_at": "2026-12-02"
     }
   ],
   "archived_cases": [
@@ -597,6 +619,36 @@
         "clause_polarity"
       ],
       "registered_at": "2026-11-14"
+    },
+    {
+      "id": "EV-018",
+      "title": "Deterministic Loop 5 Taste Evidence Proposal CLI",
+      "platforms": [
+        "desktop",
+        "mobile",
+        "web"
+      ],
+      "dimensions": [
+        "visual-style",
+        "layout-navigation",
+        "motion-interaction"
+      ],
+      "containers": [
+        "NavigationSplitView",
+        "NavigationStack",
+        "WebViewport"
+      ],
+      "cmd": "python3 skills/my-designer/scripts/taste_evolution_loop.py loop-check --handoff-root skills/my-designer/scripts/data/nonexistent-handoff",
+      "expect_exit": 0,
+      "expect_stdout_contains": [
+        "design-taste-evolution",
+        "has_delta"
+      ],
+      "expect_json_subset": {
+        "ok": true,
+        "has_delta": false
+      },
+      "registered_at": "2026-11-19"
     }
   ]
 }

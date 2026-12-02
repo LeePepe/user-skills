@@ -23,6 +23,7 @@ from .shared import (
 )
 from .semiotics_gates import _strip_swift_comments_preserve_strings
 from .occlusion_and_hit_targets import scan_swift_defects
+from .saber_gates import build_audit_spec_saber_summary, lookup_saber_symptoms
 
 
 def command_lookup_defect(args: argparse.Namespace) -> int:
@@ -41,8 +42,11 @@ def command_lookup_defect(args: argparse.Namespace) -> int:
         )
         return 2
     terms = [term.casefold() for term in re.findall(r'[\w-]+', keyword, re.UNICODE)] or [keyword.casefold()]
-    matches: list[dict[str, Any]] = []
+    matches: list[dict[str, Any]] = list(lookup_saber_symptoms(keyword))
+    seen_ids = {str(m.get('id')) for m in matches}
     for entry in _load_defect_entries(path):
+        if str(entry.get('id')) in seen_ids:
+            continue
         haystack = ' '.join(str(entry.get(field, '')) for field in ('id', 'title', 'symptom', 'fix_rule', 'platforms', 'dimensions', 'containers')).casefold()
         if keyword.casefold() in haystack or any(term in haystack for term in terms):
             matches.append(entry)
@@ -54,8 +58,7 @@ def _explicit_target_files(target: Path, pattern: str, *, recursive: bool = Fals
     if target.is_file():
         return [target], []
     if target.is_dir():
-        matches = target.rglob(pattern) if recursive else target.glob(pattern)
-        files = sorted(path for path in matches if path.is_file())
+        files = sorted(p for p in (target.rglob(pattern) if recursive else target.glob(pattern)) if p.is_file())
         return (files, []) if files else ([], [f'no {pattern} files found in target directory: {target}'])
     return [], [f'target path not found: {target}']
 
@@ -679,16 +682,11 @@ def detect_spec_gap_warnings(content: str, source: str = "<spec>") -> list[dict[
 
 
 def command_audit_spec(args: argparse.Namespace) -> int:
-    raw_specs: list[str] = []
-    for val in (
-        getattr(args, 'spec_files_list', None),
-        getattr(args, 'spec_file', None),
-        getattr(args, 'positional_specs', None),
-    ):
-        if isinstance(val, list):
-            raw_specs.extend(str(v) for v in val if v and str(v) not in raw_specs)
-        elif val and str(val) not in raw_specs:
-            raw_specs.append(str(val))
+    raw_specs = [
+        str(v) for val in (getattr(args, 'spec_files_list', None), getattr(args, 'spec_file', None), getattr(args, 'positional_specs', None))
+        for v in (val if isinstance(val, list) else ([val] if val else [])) if v
+    ]
+    raw_specs = list(dict.fromkeys(raw_specs))
     if not raw_specs:
         _, guidance = _build_self_disclosing_guidance(['modernization'])
         sys.stderr.write(
@@ -701,6 +699,7 @@ def command_audit_spec(args: argparse.Namespace) -> int:
     findings: list[dict[str, Any]] = []
     spec_gap_warnings: list[dict[str, Any]] = []
     resolved_files: list[str] = []
+    loaded_specs: list[tuple[str, str]] = []
     for raw in raw_specs:
         spec_path = Path(raw).expanduser()
         resolved_files.append(str(spec_path))
@@ -708,16 +707,16 @@ def command_audit_spec(args: argparse.Namespace) -> int:
             errors.append(f"spec file not found: {spec_path}")
             continue
         text = spec_path.read_text(encoding="utf-8", errors="ignore")
+        loaded_specs.append((str(spec_path), text))
         findings.extend(audit_subtractive_spec_text(text, str(spec_path)))
         spec_gap_warnings.extend(detect_spec_gap_warnings(text, str(spec_path)))
+    saber_summary, saber_hard, saber_drawers = build_audit_spec_saber_summary(
+        loaded_specs, saber_gates=bool(getattr(args, "saber_gates", False)), skip_layer2_native_demo=bool(getattr(args, "skip_layer2_native_demo", False))
+    )
+    findings.extend(saber_hard)
     strict_gaps = bool(getattr(args, "strict_spec_gaps", False))
     ok = not errors and not findings and (not strict_gaps or not spec_gap_warnings)
-    payload: dict[str, Any] = {
-        "ok": ok,
-        "spec_file": resolved_files[0],
-        "findings": findings,
-        "spec_gap_warnings": spec_gap_warnings,
-    }
+    payload: dict[str, Any] = {"ok": ok, "spec_file": resolved_files[0], "findings": findings, "spec_gap_warnings": spec_gap_warnings, "saber_dual_track": saber_summary}
     if len(resolved_files) > 1:
         payload["spec_files"] = resolved_files
     if errors:
@@ -725,10 +724,7 @@ def command_audit_spec(args: argparse.Namespace) -> int:
     if findings or spec_gap_warnings or errors:
         has_theme_gap = any(w.get("code") == "SPEC_GAP_CUSTOM_THEME_TOGGLE" for w in spec_gap_warnings)
         has_scroll_gap = any(w.get("code") == "SPEC_GAP_INSTRUCTIONAL_SCROLL_PROMPT" for w in spec_gap_warnings)
-        ref_drawers = [
-            "skills/my-designer/references/modernization-dimensions.md",
-            "skills/my-designer/references/navigation-evidence-contract.md",
-        ]
+        ref_drawers = saber_drawers + [d for d in ("skills/my-designer/references/modernization-dimensions.md", "skills/my-designer/references/navigation-evidence-contract.md") if d not in saber_drawers]
         guidance_lines = list(SPEC_GAP_GUIDANCE)
         if has_scroll_gap:
             scroll_drawers, scroll_guidance = _build_self_disclosing_guidance(["interaction", "breathing"])
