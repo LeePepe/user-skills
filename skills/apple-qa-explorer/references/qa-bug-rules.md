@@ -11,6 +11,9 @@
 - `navigationState`/`loadingState`/`selectionState`: state-machine values and detail pane context.
 - `interactionLog`: action records with before/after state, latency, scroll offsets, and deltas.
 - `axSnapshot`/`focusState`: interactive AX frames and focus reachability.
+- `runtimeLogs`/`consoleLogs`/`consoleErrors`: simulator/app console lines cross-checked against screenshots (`log_screenshot_veto`).
+- `platformScores`/`reportedOverallScore`/`minPlatformScore`: per-platform QA scores aggregated via `worst_of_platforms` (`min(platform_scores)`).
+- `agenticSteps`/`iosAgenticSteps`: multi-step Compressed Accessibility Tree records (`compressedTree`, `actions`, `verifyLines`, `assertions`, `completed`).
 - Flat `qa-runtime-state/v1` payloads are valid inputs. `selectedTab`/`activeDetailDestination` map to navigation/detail evidence and simulator keys infer `platform: ios` only for this schema family; source payloads remain unchanged.
 
 ## QA-001..QA-005
@@ -21,7 +24,7 @@
 | QA-002 | A populated StatusBar has a usable title and tooltip/menu; live CLIs are not labelled unavailable; an open panel is larger than 10pt and inside the visible screen. |
 | QA-003 | Pulse, all-filter, partition, filter-visible, and Goal terminal-state invariants conserve the Goal array. |
 | QA-004 | No rendered string contains `NaN`, `inf`, `null`, `undefined`, raw printf placeholders, raw localization keys, or a zero-delta non-idempotent interaction. |
-| QA-005 | `--with-designer` forwards PNGs/geometry to `my-designer`, auto-discovers `geometry.json`/PNG sidecars, runs visual-occlusion checks, and maps whitespace, dock/header clipping, geometry, and vision failures to `[UI_DEFECT]`. |
+| QA-005 | `--with-designer` forwards PNGs/geometry to `my-designer`, auto-discovers `geometry.json`/PNG sidecars, runs visual-occlusion checks, and maps whitespace, dock/header clipping, geometry, and vision failures to `[UI_DEFECT]`. Even when screenshots look visually clean, `state_auditor.py` automatically vetoes/fails `QA-005` (`log_screenshot_veto`) if `runtimeLogs`/`consoleLogs`/`consoleErrors` match layout constraint violations (`UIViewAlertForUnsatisfiableConstraints` / `Unable to simultaneously satisfy constraints` / `Layout Constraint Violation`), uncaught exceptions/`fatalError`, or missing-asset warnings (`CUICatalog: Invalid asset name` / `No image named` / `No symbol named` / `missing asset`). Multi-platform evaluations (`platformScores`) enforce `worst_of_platforms` (`overall_score = min(platform_scores)`), flagging any `reportedOverallScore > min(platform_scores)` that averages iPhone + iPad + Mac scores to hide a broken target. |
 
 ## QA-006 performance thresholds
 
@@ -35,9 +38,22 @@ Live `--measure-perf` records `ok`, action, and `dispatchLatencyMs`. A runtime f
 
 A loading/skeleton state older than 5 seconds or still visible after local/global data arrives is invalid on each surface; findings retain that surface. Evaluate empty/content/error/blank-viewport tuples within a single surface, never combine unrelated counts and flags. Selected section/tab/route and detail section/selection ID must agree; explicit empty navigation or cleared selection invalidates stale detail, and the top route must match detail unless an explicit matching selection overrides it.
 
-## QA-008 interaction thresholds
+## QA-008 interaction thresholds & 8-Action Agentic Protocol
 
 `open_statusbar`/`close_statusbar` and `expand_goal`/`collapse_goal` pair by target (`goal_id`, `target`, params, or inline `:id`) and restore that target's pre-open state, leaving unrelated expanded rows intact. Goal filter `A -> B -> A` restores counts; command names normalize to lowercase while IDs/filter values retain case. In-place disclosure/selection must not reset an anchor to zero with `abs(before-after) > 120pt`; independently changed route, section, tab, or filter exempts an intentional reset. A scrollable container (`contentHeight > viewportHeight`) must produce non-zero `scrollDelta`. Interactive AX controls require 24pt targets on macOS and 44pt on iOS; expected focus must have a focused element.
+
+### Compressed Accessibility Tree 8-action agentic protocol (`TK08`)
+When driving persistent-state simulator/app flows or auditing `agenticSteps`, only eight deterministic primitives are valid:
+1. `capture_screen` — dumps the Compressed Accessibility Tree in `@eN [role] 'label'` node format (for example `@e6 [text] 'Notes'`).
+2. `tap_element` — activates an interactive accessibility node by `@eN` or identifier.
+3. `fill_field` — enters text into a focused/targeted input element.
+4. `swipe` — performs directional scroll/gesture navigation while preserving device state across steps.
+5. `assert_visible` — structural Hard Assertion (`severity="hard"`) verifying target element presence in the active accessibility tree.
+6. `assert_not_visible` — structural Hard Assertion (`severity="hard"`) verifying target element absence/dismissal.
+7. `record_soft_assertion` — content Soft Assertion (`severity="soft"`) requiring non-empty accessibility-tree `evidence` citation and `why_soft` justification.
+8. `complete_step` — explicitly closes the step before timeout; omitting `complete_step` (`completed=false`) zeroes the step score.
+
+**Assertion discipline**: Every `Verify:` line in a step plan maps 1:1 to a single assertion (`1 Verify = 1 Assertion`, `len(assertions) == len(verifyLines)`). Any assertion not marked `(non-fatal)` is fatal by default (`fatal_failed => overall_score = 0`).
 
 ## Safety and evidence
 

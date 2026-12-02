@@ -25,10 +25,10 @@ Non-intrusive macOS/iOS runtime exploration and deterministic QA auditing for ei
 | QA-002 `STATUSBAR_STATE_OR_TITLE_ANOMALY` | `[FUNC_BUG]` | Populated title/tooltip, unavailable summaries, and panel bounds. |
 | QA-003 `GOAL_STREAM_INVARIANT_MISMATCH` | `[FUNC_BUG]` | Goal partition, filter, stale-terminal, and rendered-count invariants. |
 | QA-004 `DEAD_INTERACTION_OR_FORMAT_LEAK` | `[FUNC_BUG]` | Raw values/format strings/localization keys and zero-delta actions. |
-| QA-005 `UI_DESIGNER_BRIDGE_DEFECT` | `[UI_DEFECT]` | `my-designer` whitespace, geometry, and vision bridge failures. |
+| QA-005 `UI_DESIGNER_BRIDGE_DEFECT` | `[UI_DEFECT]` | `my-designer` whitespace/geometry/vision bridge, runtime log × screenshot cross-veto (`log_screenshot_veto`), and `worst_of_platforms` (`min`) score aggregation. |
 | QA-006 `UI_PERF_HITCH_AND_REDRAW_STORM` | `[PERF_BUG]` | Hitch/frame budgets, action latency, main-thread stalls, and redraw storms. |
 | QA-007 `BEHAVIOR_STATE_MACHINE_DESYNC` | `[BEHAVIOR_BUG]` | Loading, empty/error, navigation, and selection state-machine consistency. |
-| QA-008 `INTERACTION_CLOSED_LOOP_FAILURE` | `[INTERACTION_BUG]` | Toggle round trips, scroll anchors, dead scroll, AX targets, and focus. |
+| QA-008 `INTERACTION_CLOSED_LOOP_FAILURE` | `[INTERACTION_BUG]` | Toggle round trips, scroll anchors, dead scroll, AX targets, focus, and the 8-action Compressed Accessibility Tree agentic protocol (`1 Verify = 1 Assertion`, fatal zeroing). |
 
 ## CLI
 
@@ -46,6 +46,8 @@ python3 skills/apple-qa-explorer/scripts/apple_qa_explorer.py act --app AIDash -
 ## Evidence and safety
 
 - Prefer app introspection notifications and AX actions over synthetic mouse or keyboard events; never steal cursor focus.
+- **Compressed Accessibility Tree 8-action agentic protocol (`TK08`)**: Drive persistent-state simulator/app flows via `capture_screen` (`@eN [role] 'label'`), `tap_element`, `fill_field`, `swipe`, `assert_visible`, `assert_not_visible`, `record_soft_assertion` (requiring non-empty `evidence` + `why_soft`), and `complete_step`. Enforce `1 Verify = 1 Assertion` and fatal-step zeroing (`fatal_failed => overall_score = 0`; missing `complete_step` zeroes the step).
+- **Runtime console log × screenshot cross-veto & `worst_of_platforms` (`TK09` / QA-005)**: Visually clean screenshots still fail `QA-005` (`log_screenshot_veto`) when `runtimeLogs`/`consoleLogs`/`consoleErrors` contain `UIViewAlertForUnsatisfiableConstraints` / `Unable to simultaneously satisfy constraints` / `Layout Constraint Violation`, uncaught exceptions/`fatalError`, or `CUICatalog: Invalid asset name` / `No image named` / `No symbol named` missing-asset warnings. Multi-platform scores aggregate strictly as `min(platform_scores)` (`worst_of_platforms`), never averaging iPhone + iPad + Mac scores.
 - Keep the inspected state JSON and every PNG/geometry path in the report so findings are replayable.
 - `--with-designer` owns only QA-005 visual checks; performance and behavior checks remain deterministic and offline.
 - AIDash state, screenshots, and `qa-auth.token` auto-discover under `Application Support/<App>/qa/` before legacy top-level paths. Simulator flows write a command inbox, post Darwin notifications, and capture `sim-step-XX-<slug>.png` evidence for every step.

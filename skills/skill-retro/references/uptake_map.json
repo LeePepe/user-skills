@@ -8,7 +8,9 @@
       "design_spec_or_design_doc_exists",
       "design_no_numeric_truncation_ellipsis",
       "design_no_deprecated_navigation_view",
-      "design_has_accessibility_label_or_id"
+      "design_has_accessibility_label_or_id",
+      "rn_no_dimensions_get",
+      "rn_no_legacy_safe_area_view"
     ],
     "ios-architecture-testing": [
       "ios_uses_navigation_stack_or_split_view",
@@ -16,7 +18,9 @@
       "ios_swiftdata_relationship_has_delete_rule",
       "ios_no_force_try_model_container",
       "ios_no_sleep_based_flaky_test_sync",
-      "design_has_accessibility_label_or_id"
+      "design_has_accessibility_label_or_id",
+      "rn_no_dimensions_get",
+      "rn_no_legacy_safe_area_view"
     ],
     "skill-contract": [
       "contract_skill_md_frontmatter_valid",
@@ -481,6 +485,46 @@
       "severity": "hard",
       "remediation_drawer": "skills/codebase-design/references/CONTEXT-FORMAT.md",
       "description": "codebase-design maintains CONTEXT-FORMAT.md and ADR-FORMAT.md drawers."
+    },
+    {
+      "id": "rn_no_dimensions_get",
+      "category": "lexical",
+      "kind": "text_absent",
+      "file_glob": [
+        "**/*.tsx",
+        "**/*.jsx",
+        "**/*.ts",
+        "**/*.js"
+      ],
+      "engagement_glob": [
+        "**/*.tsx",
+        "**/*.jsx"
+      ],
+      "target": "\\bDimensions\\.get\\s*\\(",
+      "must_not_match": "\\bDimensions\\.get\\s*\\(",
+      "severity": "hard",
+      "remediation_drawer": "skills/my-designer/references/breathing-and-clarity.md",
+      "description": "Forbids static Dimensions.get('window'/'screen') snapshots that break on rotation/resize; use useWindowDimensions()."
+    },
+    {
+      "id": "rn_no_legacy_safe_area_view",
+      "category": "lexical",
+      "kind": "text_absent",
+      "file_glob": [
+        "**/*.tsx",
+        "**/*.jsx",
+        "**/*.ts",
+        "**/*.js"
+      ],
+      "engagement_glob": [
+        "**/*.tsx",
+        "**/*.jsx"
+      ],
+      "target": "import\\s*\\{[^}]*\\bSafeAreaView\\b[^}]*\\}\\s*from\\s*['\"]react-native['\"]",
+      "must_not_match": "import\\s*\\{[^}]*\\bSafeAreaView\\b[^}]*\\}\\s*from\\s*['\"]react-native['\"]",
+      "severity": "hard",
+      "remediation_drawer": "skills/my-designer/references/breathing-and-clarity.md",
+      "description": "Forbids legacy SafeAreaView from 'react-native'; use react-native-safe-area-context or native safeAreaInset containers."
     }
   ]
 }

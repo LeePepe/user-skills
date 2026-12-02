@@ -100,6 +100,18 @@ Opening a bare `Package.swift` in Xcode to preview `*PreviewHost` fails with `EN
 - Generate a native `.xcodeproj` via `project.yml` (`xcodegen`) with `ENABLE_DEBUG_DYLIB: YES` on both `*PreviewHost` and `*DemoKit` targets plus shared schemes, AND configure valid local signing (`CODE_SIGN_STYLE: Manual` + `CODE_SIGN_IDENTITY: "-"` or a non-empty `DEVELOPMENT_TEAM`; never leave `CODE_SIGN_STYLE: Automatic` with empty `DEVELOPMENT_TEAM`).
 - `classify_changes.py` reports `previewHostHealth` (`enable_debug_dylib_yes`, `local_signing_valid`) and prioritizes `XC-005` in `matchedBuildCases` when either check fails or when touching `*PreviewHost`.
 
+## Swift 6.2 concurrency and default-isolation build settings (`TK16` / `XC-004`)
+
+When a target or package adopts Swift 6.2 approachable concurrency (`-default-isolation MainActor`, `NonisolatedNonsendingByDefault`, or `@concurrent`), record the active build settings in the route output and preserve the first compiler diagnostic without switching runners:
+
+- **SwiftPM (`Package.swift` target `swiftSettings`)**:
+  - `.defaultIsolation(MainActor.self)` (passes `-default-isolation MainActor` so unannotated declarations in the UI/script target default to `MainActor`).
+  - `.enableUpcomingFeature("NonisolatedNonsendingByDefault")` (`nonisolated async` functions inherit the caller's actor execution context by default instead of hopping to the global concurrent executor; use `@concurrent` to explicitly opt into background parallel execution).
+- **Xcode Build Settings (`.xcodeproj` / `.xcconfig` / `project.yml`)**:
+  - `SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor`
+  - `SWIFT_UPCOMING_FEATURE_NONISOLATED_NONSENDING_BY_DEFAULT = YES`
+- **Semantic routing boundary**: `xcode-cli` owns package/project route selection, compiler flag discovery, and preserving exact build/test diagnostics (`XC-004`). Route actor-isolation boundaries, `@concurrent` placement, `Sendable` transfer safety, cooperative `Task.checkCancellation()` checkpoints, and the 4-axis migration regression matrix to `ios-concurrency-swiftui`.
+
 ## Simulator lifecycle
 
 Discover devices as structured data:
@@ -139,11 +151,7 @@ Report the result-bundle path, failed test identifiers, and concise failure mess
 ## Failure handling
 
 - Package compile/test failure: remain in the package root and report it.
-- Scheme/project ambiguity: inspect `xcodebuild -list -json` and repository
-docs; do not trial every scheme.
-- Destination unavailable: choose from `simctl ... --json`; do not hard-code a
-simulator model absent from the machine.
-- Signing failure on simulator/build-only work: use documented signing bypass
-flags. Device/archive signing requires the user's configured credentials.
-- Dependency resolution delay: increase the command timeout while preserving
-the same route and command.
+- Scheme/project ambiguity: inspect `xcodebuild -list -json` and repository docs; do not trial every scheme.
+- Destination unavailable: choose from `simctl ... --json`; do not hard-code a simulator model absent from the machine.
+- Signing failure on simulator/build-only work: use documented signing bypass flags. Device/archive signing requires the user's configured credentials.
+- Dependency resolution delay: increase the command timeout while preserving the same route and command.

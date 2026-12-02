@@ -11,7 +11,7 @@ RULES: tuple[dict[str, Any], ...] = (
     {"rule_id": "QA-002", "code": "STATUSBAR_STATE_OR_TITLE_ANOMALY", "kind": "[FUNC_BUG]", "severity": "high", "surfaces": ["statusBar"], "summary": "MenuBar buttonTitle is empty/garbled while populated, tooltip/menu claims 'Status unavailable' despite live CLI data, or open panel bounds are <=10pt / off-screen."},
     {"rule_id": "QA-003", "code": "GOAL_STREAM_INVARIANT_MISMATCH", "kind": "[FUNC_BUG]", "severity": "high", "surfaces": ["goalWorkbench"], "summary": "Goal Workbench pulse/filter/bucket counts contradict totalGoalsInArray, focus anomaly bucket retains terminal goals, or filter switching fails to update state."},
     {"rule_id": "QA-004", "code": "DEAD_INTERACTION_OR_FORMAT_LEAK", "kind": "[FUNC_BUG]", "severity": "high", "surfaces": ["overall", "goalWorkbench", "statusBar", "axSnapshot", "interactionLog"], "summary": "Rendered text or snapshot leaks NaN/inf/null/undefined, raw printf/Objective-C format specifiers, raw localization keys, or dead zero-delta interactions."},
-    {"rule_id": "QA-005", "code": "UI_DESIGNER_BRIDGE_DEFECT", "kind": "[UI_DEFECT]", "severity": "high", "surfaces": ["screenshots", "geometry"], "summary": "my-designer bridge detected dead-space, collision, clipping, or visual defects."},
+    {"rule_id": "QA-005", "code": "UI_DESIGNER_BRIDGE_DEFECT", "kind": "[UI_DEFECT]", "severity": "high", "surfaces": ["screenshots", "geometry", "runtimeLogs", "platformScores"], "summary": "my-designer bridge detected dead-space, collision, clipping, or visual defects, or runtime console logs / worst_of_platforms vetoed a clean screenshot."},
     {"rule_id": "QA-006", "code": "UI_PERF_HITCH_AND_REDRAW_STORM", "kind": "[PERF_BUG]", "severity": "high", "surfaces": ["perfMetrics", "scrollTrace", "interactionLog"], "summary": "Scroll/transition frames hitch, UI actions exceed latency or main-thread budgets, or view-body work redraws excessively."},
     {"rule_id": "QA-007", "code": "BEHAVIOR_STATE_MACHINE_DESYNC", "kind": "[BEHAVIOR_BUG]", "severity": "high", "surfaces": ["navigationState", "loadingState", "selectionState", "overall", "goalWorkbench", "statusBar"], "summary": "Loading, empty/error, or navigation/selection state contradicts rendered data and detail context."},
     {"rule_id": "QA-008", "code": "INTERACTION_CLOSED_LOOP_FAILURE", "kind": "[INTERACTION_BUG]", "severity": "high", "surfaces": ["interactionLog", "axSnapshot", "focusState", "scrollState"], "summary": "Toggle round-trips, scroll anchors, scroll movement, hit targets, or focus reachability fail their closed-loop contract."},
@@ -21,7 +21,12 @@ FORMAT_SPECIFIER_RE = re.compile(r"%(?:\d+\$)?[-+#0 ]*\d*(?:\.\d+)?(?:ll|l|hh|h|
 NAN_OR_RAW_VALUE_RE = re.compile(r"(?<![A-Za-z0-9_/-])(?:NaN|-?inf|-?Infinity|null|undefined|\(null\)|<null>)(?![A-Za-z0-9_/-])")
 RAW_L10N_KEY_RE = re.compile(r"\b(?:menubar|dashboard|workbench|statusbar)\.[a-z][A-Za-z0-9_.-]{2,}\b")
 TERMINAL_GOAL_STATES = frozenset({"done", "completed", "delivered", "merged", "closed", "archived", "cancelled", "canceled"})
-IGNORED_TEXT_KEYS = frozenset({"id", "selectedSection", "selectedFilter", "selectedCohortID", "stateKind", "coverageStatus", "badgeMetricPreference", "memoryPressure", "health", "action", "target", "schema"})
+IGNORED_TEXT_KEYS = frozenset({
+    "id", "selectedSection", "selectedFilter", "selectedCohortID", "stateKind",
+    "coverageStatus", "badgeMetricPreference", "memoryPressure", "health", "action",
+    "target", "schema", "runtimeLogs", "consoleLogs", "consoleErrors", "agenticSteps",
+    "iosAgenticSteps", "platformScores", "platform_scores", "compressedTree", "accessibilityTree",
+})
 
 
 def as_int(value: Any) -> int | None:

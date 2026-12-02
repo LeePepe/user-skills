@@ -102,17 +102,29 @@
     },
     {
       "id": "EV-005",
-      "title": "Bridge high-dead-space screenshot",
+      "title": "Bridge high-dead-space screenshot, runtime log cross-veto, and worst_of_platforms",
       "tags": [
         "QA-005",
+        "log-veto",
+        "worst-of-platforms",
         "counter-case"
       ],
-      "negative_cmd": "python3 skills/apple-qa-explorer/scripts/apple_qa_explorer.py inspect-app --app AIDash --spec-json '{\"overall\":{\"todayGrandTotalTokens\":1000},\"statusBar\":{\"stateKind\":\"populated\",\"buttonTitle\":\"1.0K\",\"statusBarTodayTotalTokens\":1000}}' --with-designer --synthetic-dead-space-png --strict",
+      "cmd": "python3 skills/apple-qa-explorer/scripts/apple_qa_explorer.py inspect-app --app AIDash --spec-json '{\"overall\":{\"todayGrandTotalTokens\":1000},\"statusBar\":{\"stateKind\":\"populated\",\"buttonTitle\":\"1.0K\",\"statusBarTodayTotalTokens\":1000},\"platformScores\":{\"ios\":90,\"macos\":95},\"reportedOverallScore\":90}' --strict",
+      "expect_exit": 0,
+      "expect_json_subset": {
+        "ok": true,
+        "worst_of_platforms.aggregation": "worst_of_platforms",
+        "worst_of_platforms.overall_score": 90.0,
+        "worst_of_platforms.worst_platform": "ios"
+      },
+      "negative_cmd": "python3 skills/apple-qa-explorer/scripts/apple_qa_explorer.py inspect-app --app AIDash --spec-json '{\"overall\":{\"todayGrandTotalTokens\":1000},\"statusBar\":{\"stateKind\":\"populated\",\"buttonTitle\":\"1.0K\",\"statusBarTodayTotalTokens\":1000},\"runtimeLogs\":[\"UIViewAlertForUnsatisfiableConstraints: Unable to simultaneously satisfy constraints\",\"CUICatalog: Invalid asset name: No image named hero-banner\"],\"platformScores\":{\"ios\":50,\"macos\":95},\"reportedOverallScore\":72.5}' --with-designer --synthetic-dead-space-png --strict",
       "expect_fail_exit": 2,
       "negative_stdout_contains": [
         "QA-005",
         "UI_DESIGNER_BRIDGE_DEFECT",
-        "[UI_DEFECT]"
+        "[UI_DEFECT]",
+        "log_screenshot_veto",
+        "worst_of_platforms"
       ]
     },
     {
@@ -153,16 +165,26 @@
     },
     {
       "id": "EV-008",
-      "title": "Catch QA-008 closed-loop failures",
+      "title": "Catch QA-008 closed-loop and 8-action Compressed Accessibility Tree agentic discipline failures",
       "tags": [
         "QA-008",
+        "agentic-8-action",
         "counter-case"
       ],
-      "negative_cmd": "python3 skills/apple-qa-explorer/scripts/apple_qa_explorer.py inspect-app --app AIDash --spec-json '{\"interactionLog\":[{\"action\":\"open_statusbar\",\"after\":{\"isPanelOpen\":true}},{\"action\":\"close_statusbar\",\"after\":{\"isPanelOpen\":true}},{\"action\":\"scroll\",\"contentHeight\":1000,\"viewportHeight\":400,\"scrollDelta\":0}],\"focusState\":{\"focusExpected\":true,\"focusedElement\":null},\"axSnapshot\":{\"role\":\"AXButton\",\"frame\":{\"width\":20,\"height\":20}}}' --strict",
+      "cmd": "python3 skills/apple-qa-explorer/scripts/apple_qa_explorer.py inspect-app --app AIDash --spec-json '{\"agenticSteps\":[{\"compressedTree\":[\"@e1 [button] \\u0027Add\\u0027\",\"@e6 [text] \\u0027Notes\\u0027\"],\"actions\":[\"capture_screen\",\"tap_element:@e1\",\"fill_field:@e6\",\"swipe:up\",\"assert_visible:@e6\",\"assert_not_visible:@e9\",\"record_soft_assertion\",\"complete_step\"],\"verifyLines\":[\"Notes visible\",\"(non-fatal) Subtitle check\"],\"assertions\":[{\"severity\":\"hard\",\"fatal\":true,\"passed\":true,\"check\":\"assert_visible @e6\"},{\"severity\":\"soft\",\"fatal\":false,\"passed\":true,\"check\":\"subtitle\",\"evidence\":\"@e6 [text] \\u0027Notes\\u0027\",\"why_soft\":\"text check\"}],\"completed\":true,\"points\":2}]}' --strict",
+      "expect_exit": 0,
+      "expect_json_subset": {
+        "ok": true,
+        "agentic_protocol.fatal_failed": false,
+        "agentic_protocol.overall_score": 2.0
+      },
+      "negative_cmd": "python3 skills/apple-qa-explorer/scripts/apple_qa_explorer.py inspect-app --app AIDash --spec-json '{\"interactionLog\":[{\"action\":\"open_statusbar\",\"after\":{\"isPanelOpen\":true}},{\"action\":\"close_statusbar\",\"after\":{\"isPanelOpen\":true}},{\"action\":\"scroll\",\"contentHeight\":1000,\"viewportHeight\":400,\"scrollDelta\":0}],\"focusState\":{\"focusExpected\":true,\"focusedElement\":null},\"axSnapshot\":{\"role\":\"AXButton\",\"frame\":{\"width\":20,\"height\":20}},\"agenticSteps\":[{\"compressedTree\":[\"bad-node\"],\"actions\":[\"capture_screen\",\"assert_visible:@e1\"],\"verifyLines\":[\"Header visible\"],\"assertions\":[{\"severity\":\"hard\",\"fatal\":true,\"passed\":false,\"check\":\"a1\"},{\"severity\":\"soft\",\"fatal\":true,\"passed\":true,\"check\":\"a2\",\"evidence\":\"\"}],\"completed\":false}]}' --strict",
       "expect_fail_exit": 2,
       "negative_stdout_contains": [
         "QA-008",
-        "INTERACTION_CLOSED_LOOP_FAILURE"
+        "INTERACTION_CLOSED_LOOP_FAILURE",
+        "1-Verify-1-Assertion",
+        "complete_step"
       ]
     },
     {

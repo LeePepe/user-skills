@@ -10,11 +10,13 @@ import tempfile
 import time
 from typing import Any, Mapping
 
-from qa_explorer_core import (RULES, audit_behavior_state_machine, audit_interaction_closed_loop,
-    audit_perf_metrics, audit_runtime_state, capture_simulator_screenshot, default_screenshots_path,
-    default_state_path, discover_simulator_state_path, dispatch_timed_action, load_json_source,
-    merge_xctrace_perf, post_app_qa_command, post_simulator_qa_command, query_macos_ax_snapshot,
-    run_designer_bridge, run_instruments_xctrace)
+from qa_explorer_core import (AGENTIC_8_ACTIONS, RULES, audit_agentic_step_protocol,
+    audit_behavior_state_machine, audit_interaction_closed_loop, audit_perf_metrics,
+    audit_runtime_state, capture_simulator_screenshot, compute_worst_of_platforms,
+    default_screenshots_path, default_state_path, discover_simulator_state_path,
+    dispatch_timed_action, load_json_source, merge_xctrace_perf, post_app_qa_command,
+    post_simulator_qa_command, query_macos_ax_snapshot, run_designer_bridge,
+    run_instruments_xctrace)
 from qa_explorer_core.driver_and_bridge import _discover_pngs, _synthetic_dead_space_png, merge_measured_perf
 
 RULES_REFERENCE_DRAWER = "skills/apple-qa-explorer/references/qa-bug-rules.md"
@@ -52,6 +54,9 @@ def _parse_flow_steps(raw: str | None) -> list[tuple[str, dict[str, str]]]:
     mapping = {
         "select_tab": "tab", "open_detail": "detail", "select_section": "section",
         "select_goal_filter": "filter", "expand_goal": "goal_id",
+        "tap_element": "element", "fill_field": "field", "swipe": "direction",
+        "assert_visible": "element", "assert_not_visible": "element",
+        "record_soft_assertion": "evidence",
     }
     for item in (raw or "").split(","):
         value = item.strip()
@@ -63,7 +68,7 @@ def _parse_flow_steps(raw: str | None) -> list[tuple[str, dict[str, str]]]:
         if separator and target.strip():
             target = target.strip()
             params[mapping.get(cmd, "target")] = target
-            if cmd in {"select_tab", "open_detail"}:
+            if cmd in {"select_tab", "open_detail"} or cmd in AGENTIC_8_ACTIONS:
                 params["target"] = target
         if cmd:
             steps.append((cmd, params))
@@ -79,7 +84,11 @@ def _flow_slug(cmd: str, params: dict[str, str], index: int) -> str:
 
 def _runtime_state_is_populated(state: Mapping[str, Any]) -> bool:
     return bool(state.get("overall") or state.get("schema") == "qa-runtime-state/v1" or any(
-        key in state for key in ("selectedTab", "readinessTotalScore", "isInActiveWorkoutSession", "activeWaypoints", "activeDetailDestination")
+        key in state for key in (
+            "selectedTab", "readinessTotalScore", "isInActiveWorkoutSession", "activeWaypoints",
+            "activeDetailDestination", "runtimeLogs", "consoleLogs", "consoleErrors",
+            "platformScores", "platform_scores", "agenticSteps", "iosAgenticSteps",
+        )
     ))
 
 
@@ -204,6 +213,10 @@ def command_inspect_app(args: argparse.Namespace) -> int:
     if dispatched: payload["actions_dispatched"] = dispatched
     if args.measure_perf: payload.update({"measured_perf": {"actionLatencies": measured}, "measured_action_latencies": measured, "audited_state": state})
     if bridge.get("invoked"): payload["audited_state"] = state
+    worst_platforms = compute_worst_of_platforms(state)
+    if worst_platforms is not None: payload["worst_of_platforms"] = worst_platforms
+    _, agentic_summary = audit_agentic_step_protocol(state)
+    if agentic_summary is not None: payload["agentic_protocol"] = agentic_summary
     if ax is not None: payload["ax_summary"] = {"running": bool(ax.get("running")), "window_count": len(ax.get("windows") or []), "menubar_item_count": len(ax.get("menuBarItems") or [])}
     print(json.dumps(payload, ensure_ascii=False, indent=2))
     return 2 if bridge_failed or (args.strict and not payload["ok"]) else 0
