@@ -51,13 +51,25 @@ Keep product repositories limited to signposts, runtime snapshots, and command l
 ---
 
 ## Card 9: `knowledge-vault/concepts/app-store-release-security-rejection-gates.md`
-- **Source Lineage**: `claude-code-apple-skills/skills/app-store/rejection-handler`, `release-review`, `security/privacy-manifests`.
-- **Essence**: App Store rejections rarely come from a syntax bug; they come from mismatches across runtime behavior, `NS*UsageDescription` prompts, `PrivacyInfo.xcprivacy`, account lifecycle flows, and App Store Connect metadata.
-- **Pain-Point FAQs**:
-  - *Why do working features still get rejected?* Vague permission strings ("Need camera access"), undeclared Required Reason APIs (`UserDefaults`, file timestamps, disk space, boot time), missing in-app account deletion when sign-up exists (Guideline 5.1.1(v)), or screenshot/feature drift.
-  - *What privacy boundaries must align?* Every first-party & third-party SDK `PrivacyInfo.xcprivacy` Required Reason API, tracking domain, permission trigger timing, and live HTTPS privacy policy URL.
-  - *How to make release review repeatable?* Audit the exported Release `.xcarchive` / `.ipa` rather than Debug simulator builds.
-- **Immediate Checklist**:
-  1. Run release review strictly against the final Release archive/IPA.
-  2. Cross-check `Info.plist` permission strings, `PrivacyInfo.xcprivacy` categories, account deletion flow, and store screenshots.
-  3. Log every rejection risk with artifact evidence and owner sign-off before upload.
+- **Source Lineage (`K1`)**: `claude-code-apple-skills/skills/app-store/rejection-handler/SKILL.md`, `skills/release-review/SKILL.md`, `skills/security/privacy-manifests/SKILL.md` (`[App-Store, Rejection, Privacy, Security, Release]`).
+- **Essence & Mental Model (`K2`)**: App Store rejections rarely come from a single-line syntax bug; they come from mismatches across runtime feature behavior, `NS*UsageDescription` permission prompts (`权限用途是告示`), privacy disclosures/dialogs (`隐私弹窗是门卫`), account lifecycle flows, and App Store Connect screenshots/metadata (`商店截图是导览`). Treat App Review as a first-time user: if gatekeeper, notice, and tour guide contradict each other, the build is rejected.
+- **Core Teaching Aids & Engineering Contracts (`K3`–`K5`)**:
+  - **Boundary / Contract First (`边界 / 契约` —门卫、登机口、验收单, `K3`)**: Define who may enter and when failure triggers before writing implementation (`audit-source` & `verify-bundle-spec --strict` exit `2`).
+  - **Lifecycle Ownership (`生命周期` —工单、搬家、出餐队列, `K4`)**: Every task, data flow, and UI state requires an explicit owner, cancellation path, and user-visible recovery path.
+  - **Reproducible Evidence (`证据` —录像、指纹、profile, `K5`)**: Every release conclusion must be backed by reproducible build/archive/profile artifacts rather than subjective feel or verbal assurances.
+- **Pain-Point FAQs (`K6`–`K11`)**:
+  - *Q1: Why do working features still get rejected (`K6`, `K7`, `K10`)?* Permission purpose strings (`NS*UsageDescription`), `PrivacyInfo.xcprivacy`, App Store Connect Privacy Nutrition Label data collection declarations (`数据收集声明`), in-app account deletion (Guideline `5.1.1(v)`), and store description/screenshots (`商店描述` / `商店截图`) diverge from actual shipped runtime behavior.
+  - *Q2: What privacy and security boundaries must align line-by-line (`K7`, `K8`, `K9`)?*
+    1. **Required Reason APIs & Live Privacy Policy URL (`K8`, `DP-007`, `DP-008`)**: Declare every used `NSPrivacyAccessedAPITypes` category (`UserDefaults`, file timestamps, system boot time, disk space) with approved reason codes in `PrivacyInfo.xcprivacy`, and ship a live `https://` privacy policy URL.
+    2. **SDK & First-Party Data Collection vs. Nutrition Labels (`K7`, `DP-010`)**: Reconcile `NSPrivacyCollectedDataTypes`, `NSPrivacyTracking`, `NSPrivacyTrackingDomains`, and third-party SDK `PrivacyInfo.xcprivacy` manifests against actual runtime/SDK data flows (`数据流`) and App Store Connect Nutrition Labels (`nutrition_label_data_types`). When tracking or `ATTrackingManager` is used (`K7`, `DP-010`), require `NSUserTrackingUsageDescription`, `NSPrivacyTracking == true`, and non-empty `NSPrivacyTrackingDomains`.
+    3. **Contextual Permission Trigger Timing (`权限触发时机`, `K9`, `DP-009`)**: Never trigger `requestAuthorization`, `requestWhenInUseAuthorization`, `requestAlwaysAuthorization`, `AVCaptureDevice.requestAccess`, `ATTrackingManager.requestTrackingAuthorization`, or `UNUserNotificationCenter.current().requestAuthorization` on cold launch inside `App.init()`, `application(_:didFinishLaunchingWithOptions:)`, or root launch `.onAppear` without user-initiated context or pre-permission action.
+    4. **Third-Party & External Links (`第三方链接`, `K9`, `DP-011`)**: Enforce `https://` on all outbound support/terms/privacy/web links (reject `http://` and placeholder/dead domains like `example.com`, `localhost`, `TODO`), and block unguarded external payment/checkout steering (`checkout.stripe.com`, `paypal.me`, `"subscribe on our website"`, etc. under Guideline `3.1.1` / `3.1.3`) unless gated by a verified storefront entitlement.
+    5. **Store Metadata, Description & Screenshot Parity (`商店描述` / `商店截图` / `素材`, `K10`, `DP-011`)**: Reconcile every promised feature/capability in App Store description, promotional text, and screenshots against enabled build capabilities/routes (`enabled_build_capabilities`), rejecting placeholder copy (`TBD`, `Lorem ipsum`, `Coming soon`) or unshipped feature claims, and supply review demo credentials when login gates core flows (Guideline `2.1`).
+  - *Q3: How to make release review repeatable (`K11`)?* Run deterministic checklist + `audit_debug_perf_release.py` against the real Release build artifact across all core flows instead of trusting `"it looks fine in my dev environment"`.
+- **Immediate Actionable Checklist (`K12`–`K13`)**:
+  1. **Final Archive/IPA Only (`K12`, `DP-008`)**: Run release review strictly against the exported `Release` `.xcarchive` / `.ipa`, never a `Debug` build.
+  2. **5-Surface Cross-Check (`K6`–`K10`, `DP-007`–`DP-011`)**: Verify permission strings & trigger timing, `PrivacyInfo.xcprivacy` Required Reason APIs, `NSPrivacyCollectedDataTypes`/`NSPrivacyTracking` vs. Nutrition Labels, in-app account deletion, external links/payment steering, and store metadata/screenshots.
+  3. **Risk Ledger & Owner Sign-Off (`K13`)**: Record every rejection risk, reproducible artifact evidence, and responsible remediation owner as a hard pre-submission release gate.
+- **Source & Epistemic Boundary (`K14`–`K15`)**:
+  - Distilled from local skill specs (`claude-code-apple-skills`) rather than official Apple API docs; concrete API behavior and rejection rules must be verified against current Apple SDK documentation, App Store Review Guidelines, and real build/archive outputs (`K14`).
+  - Apply across all 3 lifecycle stages: pre-coding planning, mid-implementation review, and pre-release acceptance (`K15`).

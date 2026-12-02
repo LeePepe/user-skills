@@ -122,7 +122,65 @@
         "ios-debugger-review-swarm",
         "instruments-performance-and-swiftui-debugging"
       ]
+    },
+    {
+      "id": "EV-006",
+      "title": "DP-009, DP-010, and DP-011 source gate catches cold-start permission prompt, tracking mismatch, and unguarded external payment steering while passing user-initiated Storefront-gated twin",
+      "tags": [
+        "app-store-gate",
+        "source-audit",
+        "DP-009",
+        "DP-010",
+        "DP-011"
+      ],
+      "forbidden_regex": "init\\(\\)\\s*\\{[^}]*requestAuthorization|checkout\\.stripe\\.com",
+      "bad_snippet": "@main struct StoreApp: App { init() { UNUserNotificationCenter.current().requestAuthorization(options: [.alert]) { _, _ in }; let NSPrivacyTracking = false; ATTrackingManager.requestTrackingAuthorization { _ in }; _ = URL(string: \"http://example.com/terms\"); _ = URL(string: \"https://checkout.stripe.com/pay\") } var body: some Scene { WindowGroup { EmptyView() } } }",
+      "good_snippet": "@main struct StoreApp: App { func handleUserInitiatedUpgrade(hasConfirmedPrePermission: Bool, canMakeExternalPurchases: Bool) { if hasConfirmedPrePermission { UNUserNotificationCenter.current().requestAuthorization(options: [.alert]) { _, _ in } }; if canMakeExternalPurchases { _ = URL(string: \"https://billing.myapp.io/terms\") } } var body: some Scene { WindowGroup { EmptyView() } } }",
+      "cmd": "python3 skills/ios-debugging-performance/scripts/audit_debug_perf_release.py audit-source --strict --snippet '@main struct StoreApp: App { func handleUserInitiatedUpgrade(hasConfirmedPrePermission: Bool, canMakeExternalPurchases: Bool) { if hasConfirmedPrePermission { UNUserNotificationCenter.current().requestAuthorization(options: [.alert]) { _, _ in } }; if canMakeExternalPurchases { _ = URL(string: \"https://billing.myapp.io/terms\") } } var body: some Scene { WindowGroup { EmptyView() } } }'",
+      "negative_cmd": "python3 skills/ios-debugging-performance/scripts/audit_debug_perf_release.py audit-source --strict --snippet '@main struct StoreApp: App { init() { UNUserNotificationCenter.current().requestAuthorization(options: [.alert]) { _, _ in }; let NSPrivacyTracking = false; ATTrackingManager.requestTrackingAuthorization { _ in }; _ = URL(string: \"http://example.com/terms\"); _ = URL(string: \"https://checkout.stripe.com/pay\") } var body: some Scene { WindowGroup { EmptyView() } } }'",
+      "expect_exit": 0,
+      "expect_fail_exit": 2,
+      "expect_json_subset": {
+        "ok": true,
+        "finding_count": 0
+      },
+      "negative_stderr_contains": [
+        "DP-009",
+        "DP-010",
+        "DP-011"
+      ],
+      "registered_at": "2026-12-02"
+    },
+    {
+      "id": "EV-007",
+      "title": "DP-009, DP-010, and DP-011 bundle spec gate reconciles Nutrition Labels, tracking domains, external payment steering, and store metadata capability parity",
+      "tags": [
+        "app-store-gate",
+        "bundle-spec",
+        "DP-009",
+        "DP-010",
+        "DP-011"
+      ],
+      "cmd": "python3 skills/ios-debugging-performance/scripts/audit_debug_perf_release.py verify-bundle-spec --strict --spec-json '{\"mode\":\"app_store\",\"build_configuration\":\"Release\",\"privacy_manifest_present\":true,\"required_reason_apis\":[\"NSPrivacyAccessedAPICategoryUserDefaults\"],\"declared_reason_apis\":[\"NSPrivacyAccessedAPICategoryUserDefaults\"],\"privacy_manifest_collected_data_types\":[\"NSPrivacyCollectedDataTypeEmailAddress\"],\"nutrition_label_data_types\":[\"NSPrivacyCollectedDataTypeEmailAddress\"],\"collected_data_types_in_code_or_sdks\":[\"NSPrivacyCollectedDataTypeEmailAddress\"],\"uses_att_or_tracking_sdks\":true,\"ns_privacy_tracking\":true,\"ns_privacy_tracking_domains\":[\"telemetry.myapp.io\"],\"info_plist\":{\"NSUserTrackingUsageDescription\":\"Measure campaign attribution after explicit opt-in.\"},\"support_url\":\"https://myapp.io/support\",\"external_links\":[{\"url\":\"https://myapp.io/help\",\"reachable\":true}],\"store_promised_capabilities\":[\"offline_export\"],\"enabled_build_capabilities\":[\"offline_export\"],\"store_description\":\"Export reports offline with full encryption.\",\"privacy_policy_url\":\"https://myapp.io/privacy\"}'",
+      "negative_cmd": "python3 skills/ios-debugging-performance/scripts/audit_debug_perf_release.py verify-bundle-spec --strict --spec-json '{\"mode\":\"app_store\",\"build_configuration\":\"Release\",\"privacy_manifest_present\":true,\"cold_start_permissions\":[\"NSLocationWhenInUseUsageDescription\"],\"privacy_manifest_collected_data_types\":[\"NSPrivacyCollectedDataTypeEmailAddress\"],\"nutrition_label_data_types\":[\"NSPrivacyCollectedDataTypeUserID\"],\"uses_att_or_tracking_sdks\":true,\"ns_privacy_tracking\":false,\"external_links\":[\"http://example.com/dead\",\"https://checkout.stripe.com/pay\"],\"store_promised_capabilities\":[\"apple_watch_companion\"],\"enabled_build_capabilities\":[],\"store_description\":\"TODO placeholder copy\",\"privacy_policy_url\":\"https://myapp.io/privacy\"}'",
+      "expect_exit": 0,
+      "expect_fail_exit": 2,
+      "expect_json_subset": {
+        "ok": true,
+        "violation_count": 0
+      },
+      "negative_stderr_contains": [
+        "DP-009",
+        "DP-010",
+        "DP-011",
+        "cold_start_contextless_permission_prompt",
+        "nutrition_label_data_type_drift",
+        "tracking_enabled_with_nsprivacytracking_false",
+        "guideline_3_1_1_external_payment_steering",
+        "store_metadata_capability_mismatch"
+      ],
+      "registered_at": "2026-12-02"
     }
   ],
-  "updated": "2026-11-19"
+  "updated": "2026-12-02"
 }
