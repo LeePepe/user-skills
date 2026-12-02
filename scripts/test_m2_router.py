@@ -4026,16 +4026,17 @@ class M2RouterTests(unittest.TestCase):
                 )
             return SimpleNamespace(returncode=0, stdout="[]", stderr="")
 
-        applied = self.router.apply_plan(
-            plan,
-            approve=True,
-            plan_file=plan_file,
-            apply_receipt_file=receipt_file,
-            state_file=state_file,
-            no_sync_linear=True,
-            mock_cindy_mcp=mock_cindy,
-            runner=apply_runner,
-        )
+        with patch.dict("os.environ", {"HERDR_BIN": "herdr"}):
+            applied = self.router.apply_plan(
+                plan,
+                approve=True,
+                plan_file=plan_file,
+                apply_receipt_file=receipt_file,
+                state_file=state_file,
+                no_sync_linear=True,
+                mock_cindy_mcp=mock_cindy,
+                runner=apply_runner,
+            )
         self.assertTrue(applied["ok"])
         self.assertEqual(applied["cindy_callback_status"], "configured")
         self.assertEqual(len(dispatched_prompts), 1)
