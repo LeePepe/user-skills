@@ -168,6 +168,51 @@ class PersonalM2RetroTests(unittest.TestCase):
         self.assertIn("Fix:", result.stderr)
         self.assertIn("Reference:", result.stderr)
 
+    def test_cindy_bridge_zero_sqlite_access_and_live_jsonrpc_discovery(self):
+        for module in self.router._CORE_MODULES:
+            source = Path(module.__file__).read_text(encoding="utf-8")
+            self.assertNotRegex(source, r"cindy-[^\s\"']*\.db\b", module.__name__)
+            if module.__name__.endswith("cindy_bridge"):
+                self.assertLessEqual(len(source.splitlines()), 500, "cindy_bridge.py must stay under 500 lines")
+                self.assertNotIn("sqlite3", source)
+
+        # Verify discover_cindy_mcp_bridge handles Route A (Codex App-Server) and Route B (Pi MCP Bridge) over SSE/JSON-RPC
+        rpc_calls: list[tuple[str, str, dict]] = []
+
+        def fake_post(url, *, token, method, params, mcp_session_id="", req_id=1, timeout=8.0):
+            rpc_calls.append((url, method, params))
+            if method == "initialize":
+                return {"jsonrpc": "2.0", "id": req_id, "result": {"protocolVersion": "2024-11-05"}}, "mcp-sid-123"
+            tid = (params.get("_meta") or {}).get("threadId")
+            if tid == "01a23431-2d74-7240-8e72-e42f812edd62":
+                return {
+                    "jsonrpc": "2.0",
+                    "id": req_id,
+                    "result": {
+                        "content": [{
+                            "type": "text",
+                            "text": json.dumps({"ok": True, "session_id": "1216bc8b-0dcb-448d-b394-289347b9455e", "agent_kind": "codex"}),
+                        }]
+                    },
+                }, "mcp-sid-123"
+            return {"jsonrpc": "2.0", "id": req_id, "result": {"isError": True, "content": [{"type": "text", "text": "NO_SESSION_CONTEXT"}]}}, "mcp-sid-123"
+
+        orig_post = self.router._mcp_jsonrpc_post
+        try:
+            self.router._mcp_jsonrpc_post = fake_post
+            bridge = self.router.discover_cindy_mcp_bridge(
+                helper_url="http://127.0.0.1:56705/mcp/cindy_helper",
+                token="tok-codex",
+                thread_id="01a23431-2d74-7240-8e72-e42f812edd62",
+                runner=lambda *a, **kw: subprocess.CompletedProcess(args=[], returncode=0, stdout="", stderr=""),
+            )
+            self.assertTrue(bridge["ok"])
+            self.assertEqual(bridge["route"], "codex_app_server")
+            self.assertEqual(bridge["bound_session_id"], "1216bc8b-0dcb-448d-b394-289347b9455e")
+            self.assertEqual(bridge["mcp_session_id"], "mcp-sid-123")
+        finally:
+            self.router._mcp_jsonrpc_post = orig_post
+
 
 if __name__ == "__main__":
     unittest.main()

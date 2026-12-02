@@ -255,6 +255,15 @@ def render_preview_markdown(plan: dict[str, Any]) -> str:
         f"- **Default Model / Context**: `{default_label}` (`{_text(plan.get('default_model'), DEFAULT_M2_MODEL)}` / `{_text(plan.get('default_context'), DEFAULT_M2_CONTEXT)}`)",
         "- **Owner Gate**: Owner approval required before dispatch.",
     ]
+    cindy_cb = plan.get("cindy_callback") if isinstance(plan.get("cindy_callback"), dict) else {}
+    if cindy_cb.get("configured"):
+        lines.append(
+            f"- **Cindy Callback**: `configured` → `{_text(cindy_cb.get('source_session_id'))}` "
+            f"(`{_text(cindy_cb.get('source_device_id'), 'local')}` / `{_text(cindy_cb.get('source_device_name'), 'lee的Mac Mini')}`, "
+            f"`workspace_kind={_text(cindy_cb.get('workspace_kind'), 'dialogue')}`, via `{_text(cindy_cb.get('delivery_tool'))}`)"
+        )
+    else:
+        lines.append("- **Cindy Callback**: `unconfigured` (no verified source Cindy session ID)")
     if quota_mode == GROK_QUOTA_PROTECTION_MODE or bool(quota_info.get("active")):
         lines.append(
             f"- **Quota Protection**: `quota_protection_mode: {GROK_QUOTA_PROTECTION_MODE}` "
@@ -418,11 +427,29 @@ def build_plan(
     handoff_root: str | Path | None = None,
     scan_default_handoff: bool = False,
     use_jev_rag: bool = False,
+    source_cindy_session_id: str = "",
+    source_cindy_device_id: str = "",
+    source_cindy_workspace_kind: str = "",
+    auto_detect_cindy_source: bool = False,
+    verify_cindy_source: bool = False,
+    cindy_mcp_caller: Callable[..., dict[str, Any]] | None = None,
+    mock_cindy_mcp: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     message = _text(message)
     if not message:
         raise RouterError("message is required")
     plan_id = f"m2p-{uuid.uuid4().hex[:10]}"
+    cindy_callback = resolve_cindy_callback_config(
+        source_cindy_session_id=source_cindy_session_id,
+        source_cindy_device_id=source_cindy_device_id,
+        source_cindy_workspace_kind=source_cindy_workspace_kind,
+        auto_detect_cindy_source=auto_detect_cindy_source,
+        verify_cindy_source=verify_cindy_source,
+        plan_id=plan_id,
+        cindy_mcp_caller=cindy_mcp_caller,
+        mock_cindy_mcp=mock_cindy_mcp,
+        runner=runner,
+    )
     loaded_domain_map = domain_map or load_domain_map(domain_map_file)
     warnings_list = list(warnings)
     if sessions is None or (prefer_issue_cache and len(sessions) == 0 and not getattr(sessions, "discovery_source", "")):
@@ -549,6 +576,12 @@ def build_plan(
     unique_stale = {item["session_id"]: item for item in stale_candidates}
     prompt_warnings: list[dict[str, Any]] = []
     for index, target in enumerate(targets, start=1):
+        slot_hint = _text(target.get("slot_id") or target.get("task_label") or target.get("topic_id") or target.get("target_repo"), f"m2-{index}")
+        target["cindy_callback"] = (
+            {**cindy_callback, "callback_cli": build_cindy_callback_cli(plan_id=plan_id, slot_id=slot_hint)}
+            if cindy_callback.get("configured")
+            else dict(cindy_callback)
+        )
         warning = validate_target_prompt_completeness(target, message, target_index=index)
         if warning:
             target["prompt_completeness_warning"] = warning
@@ -562,6 +595,8 @@ def build_plan(
         "default_model": DEFAULT_M2_MODEL,
         "default_context": DEFAULT_M2_CONTEXT,
         "default_model_label": DEFAULT_M2_MODEL_LABEL,
+        "cindy_callback": cindy_callback,
+        "cindy_callback_status": _text(cindy_callback.get("status"), "unconfigured"),
         "decision": {"route": route, **decision},
         "domain_map_file": loaded_domain_map.get("path", str(domain_map_file or DEFAULT_DOMAIN_MAP_PATH)),
         "discovery": {"source": discovery_source, "sessions": sessions, "workspaces": workspace_inventory, "warnings": warnings_list},

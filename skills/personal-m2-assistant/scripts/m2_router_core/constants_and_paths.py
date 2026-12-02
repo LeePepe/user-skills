@@ -264,7 +264,8 @@ _EXPLORATORY_DISCUSSION_RE = re.compile(
 
 def is_exploratory_discussion_message(message: Any) -> bool:
     """Return whether an Owner explicitly requests Phase-0 discussion only."""
-    return bool(_EXPLORATORY_DISCUSSION_RE.search(extract_dispatched_instruction(message)))
+    cleaned = re.sub(r"\n*\s*\[Cindy callback contract\][\s\S]*$", "", extract_dispatched_instruction(message), flags=re.I)
+    return bool(_EXPLORATORY_DISCUSSION_RE.search(cleaned))
 
 def _apply_phase0_discussion_lock(target: dict[str, Any], message: str) -> None:
     """Keep exploratory requests in Phase-0 posture while preserving explicit target sub_prompt."""
@@ -398,7 +399,7 @@ ROLLUP_METADATA_KEYS = (
     "m1_progress", "m1_stage_summary", "_handoff_discovered",
     "agent_session", "agent_session_id", "recent_session_context",
     "last_session_activity_at", "ledger_updated_at", "active_summary_source",
-    "workspace_id", "workspace_label", "space", "transport",
+    "workspace_id", "workspace_label", "space", "transport", "cindy_callback",
 )
 
 _LEDGER_TS_RE = re.compile(

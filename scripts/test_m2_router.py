@@ -3966,6 +3966,463 @@ class M2RouterTests(unittest.TestCase):
         self.assertEqual(plan["targets"][0]["space"], "skills-howto")
         self.assertEqual(plan["targets"][0]["target_repo"], "user-skills")
 
+    def test_m2p_00f95b6c8e_reproduction_and_end_to_end_cindy_return_bridge_fix(self):
+        """Reproduce m2p-00f95b6c8e (learning-and-blog2 -> m2-learning-and-blog-d35b62-r1) and verify full fix."""
+        source_sid = "1216bc8b-0dcb-448d-b394-289347b9455e"
+        state_file = self.test_root / "m2p-00f95b6c8e-state.json"
+        plan_file = self.test_root / "m2p-00f95b6c8e-plan.json"
+        receipt_file = self.test_root / "m2p-00f95b6c8e-receipt.json"
+        mock_cindy = {
+            "send_to_session": {
+                "ok": True,
+                "wake_kind": "resumed",
+                "delivery_state": "accepted",
+                "target_session_id": source_sid,
+                "sessionUrl": f"cindy://session/{source_sid}?device=local",
+            }
+        }
+        plan = self.router.build_plan(
+            "新的任务：单开一个 M2，负责 Swift / SwiftUI 学习文章与现有 Skills 的覆盖核对及去重并回传 M3。",
+            [],
+            targets_json=[{
+                "topic_id": "learning-and-blog",
+                "target_repo": "Personal",
+                "space": "学习与写博客",
+                "cwd": "~/Development/Personal",
+                "sub_prompt": "负责 Swift / SwiftUI 学习文章与现有 Skills 的覆盖核对及去重，完成后回传 M3。",
+                "wave_order": 1,
+            }],
+            source_cindy_session_id=source_sid,
+            source_cindy_device_id="local",
+            source_cindy_workspace_kind="dialogue",
+            verify_cindy_source=True,
+            mock_cindy_mcp=mock_cindy,
+            state_file=state_file,
+            no_sync_linear=True,
+        )
+        plan["plan_id"] = "m2p-00f95b6c8e"
+        self.assertEqual(plan["cindy_callback_status"], "configured")
+        self.assertTrue(plan["cindy_callback"]["configured"])
+        self.assertTrue(plan["cindy_callback"]["verified"])
+        self.assertEqual(plan["cindy_callback"]["source_session_id"], source_sid)
+        self.assertEqual(plan["cindy_callback"]["source_device_id"], "local")
+        self.assertEqual(plan["cindy_callback"]["source_device_name"], "lee的Mac Mini")
+        self.assertEqual(plan["cindy_callback"]["workspace_kind"], "dialogue")
+        self.assertIn("Cindy Callback**: `configured`", plan["preview_markdown"])
+        # Note: plan target has transport="auto" (which triggered the m2p-00f95b6c8e bug in watchdog.py before our fix)
+        self.assertEqual(plan["targets"][0]["transport"], "auto")
+        plan_file.write_text(json.dumps(plan, ensure_ascii=False), encoding="utf-8")
+
+        dispatched_prompts: list[str] = []
+
+        def apply_runner(args, **kwargs):
+            if "--new-workspace" in args:
+                p_idx = args.index("--prompt") + 1
+                dispatched_prompts.append(args[p_idx])
+                return SimpleNamespace(
+                    returncode=0,
+                    stdout=json.dumps({"ok": True, "workspace_id": "wKJ", "pane_id": "wKJ:p1", "reused_existing": False}),
+                    stderr="",
+                )
+            return SimpleNamespace(returncode=0, stdout="[]", stderr="")
+
+        applied = self.router.apply_plan(
+            plan,
+            approve=True,
+            plan_file=plan_file,
+            apply_receipt_file=receipt_file,
+            state_file=state_file,
+            no_sync_linear=True,
+            mock_cindy_mcp=mock_cindy,
+            runner=apply_runner,
+        )
+        self.assertTrue(applied["ok"])
+        self.assertEqual(applied["cindy_callback_status"], "configured")
+        self.assertEqual(len(dispatched_prompts), 1)
+        self.assertIn("[Cindy callback contract]", dispatched_prompts[0])
+        self.assertIn(f"source_cindy_session_id: {source_sid}", dispatched_prompts[0])
+        self.assertIn("--deliver-cindy-report", dispatched_prompts[0])
+
+        # Simulate m2p-00f95b6c8e watch:
+        # Poll 0: herdr pane list & agent list return empty [], but herdr agent get m2-learning-and-blog-d35b62-r1 recovers it as working
+        # Poll 1: herdr agent list returns idle with completion_seq=813 and summary
+        poll_idx = {"n": 0}
+        spawned_name = applied["receipts"][0]["target"]
+
+        def watch_runner(args, **kwargs):
+            cmd = args[1:3]
+            p = poll_idx["n"]
+            if p == 0 and cmd in (["pane", "list"], ["agent", "list"]):
+                return SimpleNamespace(returncode=0, stdout="{}", stderr="")
+            if cmd == ["agent", "get"] and args[3] == spawned_name:
+                return SimpleNamespace(
+                    returncode=0,
+                    stdout=json.dumps({
+                        "id": "cli:agent:get",
+                        "result": {
+                            "agent": {
+                                "name": spawned_name,
+                                "pane_id": "wKJ:p1",
+                                "agent_status": "working" if p == 0 else "idle",
+                                "completion_seq": 812 if p == 0 else 813,
+                                "state_change_seq": 812 if p == 0 else 813,
+                            },
+                            "type": "agent_info",
+                        },
+                    }),
+                    stderr="",
+                )
+            if cmd == ["pane", "list"]:
+                return SimpleNamespace(returncode=0, stdout=json.dumps({"panes": [{"pane_id": "wKJ:p1", "name": spawned_name}]}), stderr="")
+            if cmd == ["agent", "list"]:
+                return SimpleNamespace(
+                    returncode=0,
+                    stdout=json.dumps({"agents": [{"pane_id": "wKJ:p1", "name": spawned_name, "agent_status": "idle", "completion_seq": 813, "state_change_seq": 813}]}),
+                    stderr="",
+                )
+            if cmd == ["agent", "read"]:
+                return SimpleNamespace(returncode=0, stdout="已交付逐篇覆盖矩阵与独立 Skill 方案" if p >= 1 else "Working on matrix", stderr="")
+            raise AssertionError(f"unexpected command: {args}")
+
+        # Legacy receipt compatibility: even if receipt has no "transport" key, watch resolves "herdr" and never overwrites with "auto"
+        legacy_receipt = json.loads(json.dumps(applied))
+        legacy_receipt["receipts"][0].pop("transport", None)
+
+        watch_res = self.router.watch_dispatched_m2(
+            plan,
+            apply_receipt=legacy_receipt,
+            state_file=state_file,
+            no_sync_linear=True,
+            mock_cindy_mcp=mock_cindy,
+            runner=watch_runner,
+            interval=0.01,
+            max_wait=10.0,
+            max_polls=4,
+            sleep_fn=lambda _: poll_idx.__setitem__("n", poll_idx["n"] + 1),
+        )
+        self.assertTrue(watch_res["ok"])
+        self.assertTrue(watch_res["all_settled"])
+        self.assertFalse(watch_res["watch_timed_out"])
+        self.assertTrue(watch_res["supervision_complete"])
+        self.assertEqual(watch_res["polls"], 2)
+        self.assertEqual(watch_res["targets"][0]["status"], "idle")
+        self.assertEqual(watch_res["targets"][0]["missing_polls"], 0)
+        self.assertEqual(len(watch_res["cindy_callbacks"]), 1)
+        cb = watch_res["cindy_callbacks"][0]
+        self.assertTrue(cb["ok"])
+        self.assertEqual(cb["delivery_status"], "accepted")
+        self.assertEqual(cb["wake_kind"], "resumed")
+        self.assertTrue(cb["delivered_confirmed"])
+        self.assertTrue(cb["processed_confirmed"])
+        self.assertEqual(cb["target_session_id"], source_sid)
+        self.assertEqual(cb["source_device_id"], "local")
+        self.assertTrue(cb["sent"])
+        self.assertFalse(cb["idempotent_skip"])
+
+        # Re-running watch on the same settled completion event is idempotent and does not call send_to_session again
+        send_calls_before = [c for c in mock_cindy["_calls"] if c["operation"] == "call_tool" and c["name"] == "send_to_session"]
+        self.assertEqual(len(send_calls_before), 1)
+        watch_res_2 = self.router.watch_dispatched_m2(
+            plan,
+            apply_receipt=legacy_receipt,
+            state_file=state_file,
+            no_sync_linear=True,
+            mock_cindy_mcp=mock_cindy,
+            runner=watch_runner,
+            interval=0.01,
+            max_wait=10.0,
+            max_polls=2,
+            sleep_fn=lambda _: None,
+        )
+        self.assertEqual(len(watch_res_2["cindy_callbacks"]), 1)
+        self.assertTrue(watch_res_2["cindy_callbacks"][0]["idempotent_skip"])
+        self.assertFalse(watch_res_2["cindy_callbacks"][0]["sent"])
+        send_calls_after = [c for c in mock_cindy["_calls"] if c["operation"] == "call_tool" and c["name"] == "send_to_session"]
+        self.assertEqual(len(send_calls_after), 1)
+
+    def test_cindy_delivery_states_queued_failed_unknown_reconciliation_and_guards(self):
+        source_sid = "1216bc8b-0dcb-448d-b394-289347b9455e"
+        # 1) Reject Herdr agent IDs, pane IDs, and placeholders as source_cindy_session_id
+        for bad_id in ("m2-learning-and-blog-d35b62-r1", "m2-skills-workflow-us-96351a-r1", "us-m2-goal-tl-r1", "wK7:p1", "w2J", "unknown", "none"):
+            val = self.router.validate_cindy_session_id(bad_id)
+            self.assertFalse(val["valid"], bad_id)
+            with self.assertRaises(self.router.RouterError):
+                self.router.build_plan("检查任务", [], source_cindy_session_id=bad_id, transport="stdout", no_sync_linear=True)
+
+        # 2) Device routing guard: local session never switches to remote client computer even if remote prefix passed with local device
+        local_val = self.router.validate_cindy_session_id(
+            f"afee36a34d11a21accad2907861ea77abc3a3dd43fc2beada23e5ffc517c56f0::{source_sid}",
+            source_device_id="local",
+        )
+        self.assertTrue(local_val["valid"])
+        self.assertEqual(local_val["target_session_id"], source_sid)
+        self.assertEqual(local_val["source_device_id"], "local")
+        self.assertEqual(local_val["source_device_name"], "lee的Mac Mini")
+
+        # Explicit cross-device session ID is preserved when source_device_id is not forcing local
+        remote_sid = f"afee36a34d11a21accad2907861ea77abc3a3dd43fc2beada23e5ffc517c56f0::{source_sid}"
+        remote_val = self.router.validate_cindy_session_id(remote_sid, source_device_id="afee36a34d11a21accad2907861ea77abc3a3dd43fc2beada23e5ffc517c56f0")
+        self.assertTrue(remote_val["valid"])
+        self.assertEqual(remote_val["target_session_id"], remote_sid)
+
+        # 3) Unconfigured fallback when no source Cindy session is provided
+        unconf_plan = self.router.build_plan("请直接修改代码并运行测试", [], mock_jev={}, transport="stdout", no_sync_linear=True)
+        self.assertEqual(unconf_plan["cindy_callback_status"], "unconfigured")
+        self.assertEqual(unconf_plan["cindy_callback"]["configured"], False)
+        self.assertEqual(unconf_plan["cindy_callback"]["status"], "unconfigured")
+        self.assertIn("- **Cindy Callback**: `unconfigured`", unconf_plan["preview_markdown"])
+
+        # 4) Queued vs Accepted distinction
+        state_path = self.test_root / "cindy-states.json"
+        plan = {
+            "schema_version": 1,
+            "plan_id": "m2p-cindy-states",
+            "cindy_callback": {
+                "configured": True,
+                "status": "configured",
+                "source_session_id": source_sid,
+                "source_device_id": "local",
+                "source_device_name": "lee的Mac Mini",
+                "workspace_kind": "dialogue",
+            },
+            "targets": [{"slot_id": "slot-q", "topic_id": "skills-workflow", "target_repo": "user-skills", "status": "done"}],
+        }
+        queued_mock = {
+            "send_to_session": {
+                "ok": True,
+                "wake_kind": "queued",
+                "delivery_state": "pending",
+                "target_session_id": source_sid,
+                "sessionUrl": f"cindy://session/{source_sid}",
+            }
+        }
+        q_res = self.router.deliver_cindy_completion_report(
+            plan,
+            target_report={"slot_id": "slot-q", "run_seq": 1, "status": "done", "visible_summary": "queued test"},
+            state_path=state_path,
+            mock_cindy_mcp=queued_mock,
+        )
+        self.assertTrue(q_res["ok"])
+        self.assertEqual(q_res["delivery_status"], "queued")
+        self.assertEqual(q_res["status"], "queued")
+        self.assertEqual(q_res["wake_kind"], "queued")
+        self.assertTrue(q_res["delivered_confirmed"])
+        self.assertFalse(q_res["processed_confirmed"])
+        self.assertEqual(q_res["status_note"], "queued_in_target_session_not_yet_processed")
+        # Idempotent skip on queued entry
+        q_res_again = self.router.deliver_cindy_completion_report(
+            plan,
+            target_report={"slot_id": "slot-q", "run_seq": 1, "status": "done", "visible_summary": "queued test"},
+            state_path=state_path,
+            mock_cindy_mcp=queued_mock,
+        )
+        self.assertTrue(q_res_again["idempotent_skip"])
+        self.assertFalse(q_res_again["sent"])
+        self.assertFalse(q_res_again["processed_confirmed"])
+
+        # 5) Failed (retryable AGENT_NOT_READY vs non-retryable NOT_FOUND) and retry increment
+        fail_then_ok_mock = {
+            "send_to_session": [
+                {"ok": False, "errorCode": "AGENT_NOT_READY", "message": "Target agent starting"},
+                {"ok": True, "wake_kind": "already-active", "delivery_state": "accepted", "target_session_id": source_sid},
+            ]
+        }
+        f_res1 = self.router.deliver_cindy_completion_report(
+            plan,
+            target_report={"slot_id": "slot-f", "run_seq": 1, "status": "done", "visible_summary": "retry test"},
+            state_path=state_path,
+            mock_cindy_mcp=fail_then_ok_mock,
+        )
+        self.assertFalse(f_res1["ok"])
+        self.assertEqual(f_res1["delivery_status"], "failed")
+        self.assertTrue(f_res1["retryable"])
+        self.assertFalse(f_res1["delivered_confirmed"])
+        self.assertEqual(f_res1["attempts"], 1)
+
+        f_res2 = self.router.deliver_cindy_completion_report(
+            plan,
+            target_report={"slot_id": "slot-f", "run_seq": 1, "status": "done", "visible_summary": "retry test"},
+            state_path=state_path,
+            mock_cindy_mcp=fail_then_ok_mock,
+        )
+        self.assertTrue(f_res2["ok"])
+        self.assertEqual(f_res2["delivery_status"], "accepted")
+        self.assertEqual(f_res2["wake_kind"], "already-active")
+        self.assertTrue(f_res2["processed_confirmed"])
+        self.assertEqual(f_res2["attempts"], 2)
+
+        not_found_mock = {"send_to_session": {"ok": False, "errorCode": "NOT_FOUND", "message": "Session not found"}}
+        nf_res = self.router.deliver_cindy_completion_report(
+            plan,
+            target_report={"slot_id": "slot-nf", "run_seq": 1, "status": "done"},
+            state_path=state_path,
+            mock_cindy_mcp=not_found_mock,
+        )
+        self.assertFalse(nf_res["ok"])
+        self.assertEqual(nf_res["delivery_status"], "failed")
+        self.assertFalse(nf_res["retryable"])
+
+        # 6) DELIVERY_UNKNOWN reconciliation before resending:
+        # Case 6a: Initially DELIVERY_UNKNOWN (and not yet in queue/history), then on next call found in list_session_queue -> reconciles without resending!
+        unknown_mock_q = {
+            "send_to_session": [
+                {"ok": False, "errorCode": "DELIVERY_UNKNOWN", "message": "Ack timed out"},
+                {"ok": True, "wake_kind": "resumed"},
+            ],
+            "list_session_queue": [
+                {"ok": True, "queue": []},
+                {"ok": True, "queue": [{"message": "<!-- M2-CINDY-REPORT:m2p-cindy-states:slot-uk-q:r1:done -->\nbody"}]},
+            ],
+            "get_chat_history": {"ok": True, "messages": []},
+        }
+        uk_q1 = self.router.deliver_cindy_completion_report(
+            plan,
+            target_report={"slot_id": "slot-uk-q", "run_seq": 1, "status": "done"},
+            state_path=state_path,
+            mock_cindy_mcp=unknown_mock_q,
+        )
+        self.assertFalse(uk_q1["ok"])
+        self.assertEqual(uk_q1["delivery_status"], "unknown")
+        self.assertTrue(uk_q1["retryable"])
+
+        uk_q2 = self.router.deliver_cindy_completion_report(
+            plan,
+            target_report={"slot_id": "slot-uk-q", "run_seq": 1, "status": "done"},
+            state_path=state_path,
+            mock_cindy_mcp=unknown_mock_q,
+        )
+        self.assertTrue(uk_q2["ok"])
+        self.assertEqual(uk_q2["delivery_status"], "queued")
+        self.assertTrue(uk_q2["reconciled"])
+        self.assertEqual(uk_q2["reconciled_via"], "list_session_queue")
+        self.assertFalse(uk_q2["sent"])
+        self.assertEqual(len([c for c in unknown_mock_q["_calls"] if c["operation"] == "call_tool" and c["name"] == "send_to_session"]), 1)
+
+        # Case 6b: Initially DELIVERY_UNKNOWN, then on next call confirmed absent from both queue & history -> safely resends!
+        unknown_mock_resend = {
+            "send_to_session": [
+                {"ok": False, "errorCode": "DELIVERY_UNKNOWN", "message": "Ack timed out"},
+                {"ok": True, "wake_kind": "resumed", "delivery_state": "accepted", "target_session_id": source_sid},
+            ],
+            "list_session_queue": {"ok": True, "queue": []},
+            "get_chat_history": {"ok": True, "messages": []},
+        }
+        uk_r1 = self.router.deliver_cindy_completion_report(
+            plan,
+            target_report={"slot_id": "slot-uk-r", "run_seq": 1, "status": "done"},
+            state_path=state_path,
+            mock_cindy_mcp=unknown_mock_resend,
+        )
+        self.assertEqual(uk_r1["delivery_status"], "unknown")
+        uk_r2 = self.router.deliver_cindy_completion_report(
+            plan,
+            target_report={"slot_id": "slot-uk-r", "run_seq": 1, "status": "done"},
+            state_path=state_path,
+            mock_cindy_mcp=unknown_mock_resend,
+        )
+        self.assertTrue(uk_r2["ok"])
+        self.assertEqual(uk_r2["delivery_status"], "accepted")
+        self.assertTrue(uk_r2["sent"])
+        self.assertEqual(uk_r2["attempts"], 2)
+
+        # Case 6c: Shared task with delivery_id reconciles via send_to_session(delivery_id=...)
+        shared_mock = {
+            "send_to_session": [
+                {"ok": False, "errorCode": "DELIVERY_UNKNOWN", "delivery_id": "dlv-shared-99", "task_link": "cindy://shared/99"},
+                {"ok": True, "wake_kind": "accepted", "delivery_state": "accepted", "delivery_id": "dlv-shared-99", "task_link": "cindy://shared/99"},
+            ]
+        }
+        sh_res = self.router.deliver_cindy_completion_report(
+            plan,
+            target_report={"slot_id": "slot-shared", "run_seq": 1, "status": "done"},
+            state_path=state_path,
+            mock_cindy_mcp=shared_mock,
+        )
+        self.assertTrue(sh_res["ok"])
+        self.assertTrue(sh_res["reconciled"])
+        self.assertEqual(sh_res["reconciled_via"], "send_to_session_delivery_id")
+        self.assertEqual(sh_res["delivery_id"], "dlv-shared-99")
+
+    def test_watchdog_timeout_incomplete_flags_and_missing_target_cindy_alert(self):
+        source_sid = "1216bc8b-0dcb-448d-b394-289347b9455e"
+        state_path = self.test_root / "watch-alert-state.json"
+        plan = {
+            "schema_version": 1,
+            "plan_id": "m2p-watch-alert",
+            "cindy_callback": {
+                "configured": True,
+                "status": "configured",
+                "source_session_id": source_sid,
+                "source_device_id": "local",
+                "source_device_name": "lee的Mac Mini",
+                "workspace_kind": "dialogue",
+            },
+            "targets": [{
+                "slot_id": "slot-work",
+                "topic_id": "skills-workflow",
+                "target_repo": "user-skills",
+                "herdr_target": "m2-skills-workflow-r1",
+                "pane_id": "w9:p1",
+                "transport": "herdr",
+            }],
+        }
+        mock_cindy = {
+            "send_to_session": {
+                "ok": True,
+                "wake_kind": "resumed",
+                "delivery_state": "accepted",
+                "target_session_id": source_sid,
+            }
+        }
+
+        # 1) 1-poll probe while target is still working -> all_settled=False, watch_timed_out=True, supervision_complete=False, no premature completion callback
+        def working_runner(args, **kwargs):
+            cmd = args[1:3]
+            if cmd == ["pane", "list"]:
+                return SimpleNamespace(returncode=0, stdout=json.dumps({"panes": [{"pane_id": "w9:p1", "name": "m2-skills-workflow-r1"}]}), stderr="")
+            if cmd == ["agent", "list"]:
+                return SimpleNamespace(returncode=0, stdout=json.dumps({"agents": [{"pane_id": "w9:p1", "name": "m2-skills-workflow-r1", "agent_status": "working"}]}), stderr="")
+            if cmd == ["agent", "read"]:
+                return SimpleNamespace(returncode=0, stdout="Working on T1", stderr="")
+            raise AssertionError(args)
+
+        probe_res = self.router.watch_dispatched_m2(
+            plan,
+            state_file=state_path,
+            no_sync_linear=True,
+            mock_cindy_mcp=mock_cindy,
+            runner=working_runner,
+            max_polls=1,
+        )
+        self.assertFalse(probe_res["all_settled"])
+        self.assertTrue(probe_res["watch_timed_out"])
+        self.assertTrue(probe_res["watch_incomplete"])
+        self.assertFalse(probe_res["supervision_complete"])
+        self.assertEqual(probe_res["cindy_callbacks"], [])
+
+        # 2) Permanently missing target after retries sends structured missing alert to source Cindy session
+        def missing_runner(args, **kwargs):
+            return SimpleNamespace(returncode=0, stdout="{}", stderr="")
+
+        miss_res = self.router.watch_dispatched_m2(
+            plan,
+            state_file=state_path,
+            no_sync_linear=True,
+            mock_cindy_mcp=mock_cindy,
+            runner=missing_runner,
+            interval=0.01,
+            max_wait=1.0,
+            max_polls=3,
+            sleep_fn=lambda _: None,
+        )
+        self.assertFalse(miss_res["all_settled"])
+        self.assertTrue(miss_res["watch_timed_out"])
+        self.assertEqual(miss_res["targets"][0]["status"], "missing")
+        self.assertEqual(miss_res["targets"][0]["missing_polls"], 3)
+        self.assertEqual(len(miss_res["cindy_callbacks"]), 1)
+        self.assertEqual(miss_res["cindy_callbacks"][0]["terminal_status"], "missing")
+        self.assertEqual(miss_res["cindy_callbacks"][0]["delivery_status"], "accepted")
+
 
 if __name__ == "__main__":
     unittest.main()

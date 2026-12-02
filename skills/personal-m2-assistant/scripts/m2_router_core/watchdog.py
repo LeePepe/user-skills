@@ -6,6 +6,30 @@ from .constants_and_paths import _run_command, strip_herdr_origin_comments
 
 from .herdr_discovery import _fetch_json
 
+
+def _lookup_single_herdr_agent(binary: str, expected_target: str, *, runner: CommandRunner) -> dict[str, Any] | None:
+    if not expected_target:
+        return None
+    try:
+        get_res = runner([binary, "agent", "get", expected_target], timeout=5.0)
+    except Exception:
+        return None
+    if getattr(get_res, "returncode", 1) != 0:
+        return None
+    parsed = _parse_json_output(getattr(get_res, "stdout", ""))
+    if not isinstance(parsed, dict):
+        return None
+    cand = parsed.get("result") if isinstance(parsed.get("result"), dict) else parsed
+    if isinstance(cand.get("agent"), dict):
+        cand = cand["agent"]
+    if not isinstance(cand, dict):
+        return None
+    name = _text(cand.get("name") or cand.get("herdr_target") or cand.get("id") or _session_id(cand))
+    if name:
+        return cand if name == expected_target else None
+    return cand if any(k in cand for k in ("agent_status", "status", "pane_id", "paneId")) else None
+
+
 def watch_dispatched_m2(
     plan: dict[str, Any],
     *,
@@ -30,6 +54,12 @@ def watch_dispatched_m2(
     no_supervision: bool = False,
     no_routine: bool = False,
     force_watch: bool = False,
+    source_cindy_session_id: str = "",
+    source_cindy_device_id: str = "",
+    source_cindy_workspace_kind: str = "",
+    no_cindy_callback: bool = False,
+    cindy_mcp_caller: Callable[..., dict[str, Any]] | None = None,
+    mock_cindy_mcp: dict[str, Any] | None = None,
     agent_records: Iterable[dict[str, Any]] | None = None,
     runner: CommandRunner = _run_command,
     fetcher: Callable[..., Any] = _fetch_json,
@@ -121,6 +151,8 @@ def watch_dispatched_m2(
             run_seq = int(rec.get("run_seq") or plan_match.get("run_seq") or 1)
             run_label = _text(rec.get("run_label") or rec.get("task_label") or plan_match.get("task_label") or slot_id)
             all_monitored.append({
+                **_slot_metadata(plan_match),
+                **_slot_metadata(rec),
                 "slot_id": slot_id,
                 "run_seq": run_seq,
                 "run_label": run_label,
@@ -132,16 +164,16 @@ def watch_dispatched_m2(
                 "session_id": _text(rec.get("session_id") or target_ref),
                 "transport": transport,
                 "strict_receipt_identity": True,
-                **_slot_metadata(plan_match),
-                **_slot_metadata(rec),
                 "auto_unblock_enabled": target_unblock_enabled,
                 "cwd": _expand_cwd(rec.get("cwd") or plan_match.get("cwd")),
                 "status": "done" if transport == "stdout" else "unknown",
                 "needs_owner_attention": False,
                 "blocked_reason": "",
                 "auto_unblocked": [],
-                "visible_summary": strip_herdr_origin_comments(_text(rec.get("prompt")))[:240] if transport == "stdout" else "",
+                "visible_summary": re.sub(r"\n*\s*\[Cindy callback contract\][\s\S]*$", "", strip_herdr_origin_comments(_text(rec.get("prompt"))))[:240] if transport == "stdout" else "",
                 "seen_working": False,
+                "missing_polls": 0,
+                "initial_idle_unverified": False,
                 "initial_seq": None,
                 "completion_seq": None,
                 "state_change_seq": None,
@@ -164,6 +196,7 @@ def watch_dispatched_m2(
             run_seq = int(pt.get("run_seq") or 1)
             run_label = _text(pt.get("run_label") or pt.get("task_label") or slot_id)
             all_monitored.append({
+                **_slot_metadata(pt),
                 "slot_id": slot_id,
                 "run_seq": run_seq,
                 "run_label": run_label,
@@ -175,7 +208,6 @@ def watch_dispatched_m2(
                 "session_id": _text(pt.get("session_id") or target_ref),
                 "transport": transport,
                 "strict_receipt_identity": False,
-                **_slot_metadata(pt),
                 "auto_unblock_enabled": False,
                 "cwd": _expand_cwd(pt.get("cwd")),
                 "status": "done" if transport == "stdout" else "unknown",
@@ -184,6 +216,8 @@ def watch_dispatched_m2(
                 "auto_unblocked": [],
                 "visible_summary": "",
                 "seen_working": False,
+                "missing_polls": 0,
+                "initial_idle_unverified": False,
                 "initial_seq": None,
                 "completion_seq": None,
                 "state_change_seq": None,
@@ -251,25 +285,32 @@ def watch_dispatched_m2(
                         None,
                     )
                 if match is None:
+                    item["missing_polls"] = int(item.get("missing_polls", 0)) + 1
                     item["status"] = "missing"
                     all_settled = False
                     continue
+                item["missing_polls"] = 0
                 status = _text(match.get("status"), "idle").lower()
                 item["status"] = status
                 item["visible_summary"] = strip_herdr_origin_comments(_text(match.get("summary"))) or item["visible_summary"]
                 if status in {"working", "running"}:
                     item["seen_working"] = True
+                    item["initial_idle_unverified"] = False
                     item["needs_owner_attention"] = False
                     item["blocked_reason"] = ""
                     all_settled = False
                 elif status in {"blocked", "needs_input"}:
+                    item["initial_idle_unverified"] = False
                     item["needs_owner_attention"] = True
                     item["blocked_reason"] = "owner_decision_required"
                 elif status in {"idle", "done"}:
                     item["needs_owner_attention"] = False
                     item["blocked_reason"] = ""
-                    if not item["seen_working"] and polls == 0 and (max_polls is None or max_polls > 1):
+                    if not item["seen_working"] and polls == 0 and (max_polls is None or max_polls > 1 or has_apply_receipt):
+                        item["initial_idle_unverified"] = True
                         all_settled = False
+                    else:
+                        item["initial_idle_unverified"] = False
                 else:
                     all_settled = False
                 continue
@@ -288,10 +329,16 @@ def watch_dispatched_m2(
                     ),
                     None,
                 )
+            if live is None and expected_target:
+                live = _lookup_single_herdr_agent(binary, expected_target, runner=runner)
+                if isinstance(live, dict):
+                    herdr_merged.append(live)
             if live is None:
+                item["missing_polls"] = int(item.get("missing_polls", 0)) + 1
                 item["status"] = "missing"
                 all_settled = False
                 continue
+            item["missing_polls"] = 0
             item["pane_id"] = _text(live.get("pane_id") or live.get("paneId")) or item["pane_id"]
             status = _text(live.get("agent_status") or live.get("status"), "idle").lower()
             comp_seq = live.get("completion_seq", live.get("completionSeq"))
@@ -317,6 +364,7 @@ def watch_dispatched_m2(
 
             if status in {"working", "running"}:
                 item["seen_working"] = True
+                item["initial_idle_unverified"] = False
                 item["status"] = status
                 item["needs_owner_attention"] = False
                 item["blocked_reason"] = ""
@@ -325,6 +373,7 @@ def watch_dispatched_m2(
 
             # S3 & S4: Only inspect/unblock dialogs when target's live status is blocked or needs_input
             if status in {"blocked", "needs_input"}:
+                item["initial_idle_unverified"] = False
                 decision = _classify_and_unblock_dialog(
                     visible,
                     target_ref=item["target"] or item["pane_id"],
@@ -356,8 +405,11 @@ def watch_dispatched_m2(
             item["needs_owner_attention"] = False
             item["blocked_reason"] = ""
             if status in {"idle", "done"}:
-                if status == "idle" and not item["seen_working"] and not seq_advanced and polls == 0 and (max_polls is None or max_polls > 1) and (time.monotonic() - started < max_wait):
+                if status == "idle" and not item["seen_working"] and not seq_advanced and polls == 0 and (max_polls is None or max_polls > 1 or has_apply_receipt or not _text(item.get("visible_summary"))) and (time.monotonic() - started < max_wait):
+                    item["initial_idle_unverified"] = True
                     all_settled = False
+                else:
+                    item["initial_idle_unverified"] = False
             else:
                 all_settled = False
 
@@ -380,8 +432,10 @@ def watch_dispatched_m2(
         target_reports.append({
             **_slot_metadata(item),
             "raw_status": item["status"],
-            "quiescent": item["status"] in {"idle", "done"},
+            "quiescent": item["status"] in {"idle", "done"} and not bool(item.get("initial_idle_unverified")),
             "seen_working": item["seen_working"],
+            "missing_polls": int(item.get("missing_polls", 0)),
+            "initial_idle_unverified": bool(item.get("initial_idle_unverified")),
             "slot_id": item["slot_id"],
             "run_seq": item["run_seq"],
             "run_label": item["run_label"],
@@ -464,7 +518,7 @@ def watch_dispatched_m2(
                     "state_change_seq": rep["state_change_seq"],
                 })
                 slots[match_idx] = existing
-                if rep["status"] in {"idle", "done"}:
+                if rep["status"] in {"idle", "done"} and not rep.get("initial_idle_unverified"):
                     just_settled_slot_ids.append(rep["slot_id"])
             else:
                 slots.append({
@@ -492,7 +546,7 @@ def watch_dispatched_m2(
                     "state_change_seq": rep["state_change_seq"],
                     "history": [],
                 })
-                if rep["status"] in {"idle", "done"}:
+                if rep["status"] in {"idle", "done"} and not rep.get("initial_idle_unverified"):
                     just_settled_slot_ids.append(rep["slot_id"])
         state = _discover_and_enrich_global_m2_slots(
             {"schema_version": 1, "slots": slots, "events": events}, agent_records=herdr_merged,
@@ -518,7 +572,7 @@ def watch_dispatched_m2(
     updated_state = _with_locked_supervision_state(resolved_state_path, _update_settled_slots)
     board_rollup = _compute_board_rollup(
         updated_state,
-        just_settled_slots=[t["slot_id"] for t in target_reports if t["status"] in {"idle", "done"} and not t.get("superseded_by_run_seq")],
+        just_settled_slots=[t["slot_id"] for t in target_reports if t["status"] in {"idle", "done"} and not t.get("initial_idle_unverified") and not t.get("superseded_by_run_seq")],
     )
     cache_path = _resolve_cross_device_cache_path(state_file, apply_receipt=apply_receipt)
     should_sync, sync_reason = _should_trigger_linear_sync(
@@ -559,12 +613,62 @@ def watch_dispatched_m2(
 
     any_missing = any(t["status"] == "missing" for t in target_reports)
     any_owner_attention = any(t["needs_owner_attention"] for t in target_reports)
-    settled = (not any_missing) and all(
-        t["status"] in {"idle", "done"} or (t["status"] in {"blocked", "needs_input"} and t["needs_owner_attention"])
-        for t in target_reports
+    settled = (
+        bool(all_settled)
+        and (not any_missing)
+        and all(
+            (t["status"] in {"idle", "done"} and not t.get("initial_idle_unverified"))
+            or (t["status"] in {"blocked", "needs_input"} and t["needs_owner_attention"])
+            for t in target_reports
+        )
     )
+    watch_timed_out = not settled
+    supervision_complete = settled
     overall_ok = settled and not any_missing
     any_auto_unblock = any(t["auto_unblock_enabled"] for t in target_reports)
+
+    existing_plan_cb = next(
+        (
+            c for c in (
+                (apply_receipt or {}).get("cindy_callback"),
+                plan.get("cindy_callback"),
+                *(t.get("cindy_callback") for t in target_reports),
+            )
+            if isinstance(c, dict) and c.get("configured")
+        ),
+        plan.get("cindy_callback") if isinstance(plan.get("cindy_callback"), dict) else None,
+    )
+    plan_cindy_cb = resolve_cindy_callback_config(
+        source_cindy_session_id=source_cindy_session_id,
+        source_cindy_device_id=source_cindy_device_id,
+        source_cindy_workspace_kind=source_cindy_workspace_kind,
+        existing_callback=existing_plan_cb,
+        plan_id=_text(plan.get("plan_id")),
+        cindy_mcp_caller=cindy_mcp_caller,
+        mock_cindy_mcp=mock_cindy_mcp,
+        runner=runner,
+    )
+    cindy_callbacks: list[dict[str, Any]] = []
+    if plan_cindy_cb.get("configured") and not no_cindy_callback:
+        for rep in target_reports:
+            if rep.get("superseded_by_run_seq") or rep.get("initial_idle_unverified"):
+                continue
+            if rep["status"] in {"idle", "done", "blocked", "needs_input", "missing"} and (settled or rep["status"] in {"blocked", "needs_input", "missing"}):
+                cb_res = deliver_cindy_completion_report(
+                    plan,
+                    target_report=rep,
+                    apply_receipt=apply_receipt,
+                    state_path=resolved_state_path,
+                    source_cindy_session_id=source_cindy_session_id,
+                    source_cindy_device_id=source_cindy_device_id,
+                    source_cindy_workspace_kind=source_cindy_workspace_kind,
+                    cindy_mcp_caller=cindy_mcp_caller,
+                    mock_cindy_mcp=mock_cindy_mcp,
+                    runner=runner,
+                )
+                rep["cindy_callback_receipt"] = cb_res
+                cindy_callbacks.append(cb_res)
+
     header_suffix = f" · Target `{watch_filter}`" if watch_filter else ""
     summary_lines = [
         f"### M2 Watch Summary · `{_text(plan.get('plan_id'), 'm2p-unknown')}`{header_suffix}",
@@ -575,6 +679,13 @@ def watch_dispatched_m2(
             f"**Still Running**: `{','.join(board_rollup['running_labels']) or 'none'}`"
         ),
     ]
+    if cindy_callbacks:
+        for cb in cindy_callbacks:
+            summary_lines.append(
+                f"- **Cindy Callback (`{_text(cb.get('slot_id'))}`)**: status=`{_text(cb.get('delivery_status'))}` "
+                f"· wake_kind=`{_text(cb.get('wake_kind'))}` · target=`{_text(cb.get('target_session_id'))}` "
+                f"· idempotent_skip=`{bool(cb.get('idempotent_skip'))}`"
+            )
     for t in target_reports:
         unblocked_kinds = ",".join(u["kind"] for u in t["auto_unblocked"]) or "none"
         attn = f" · **NEEDS OWNER ({t['blocked_reason']})**" if t["needs_owner_attention"] else ""
@@ -605,7 +716,13 @@ def watch_dispatched_m2(
         "auto_unblock_enabled": any_auto_unblock,
         "passive_only": not any_auto_unblock,
         "all_settled": settled,
+        "watch_timed_out": watch_timed_out,
+        "watch_incomplete": watch_timed_out,
+        "supervision_complete": supervision_complete,
         "needs_owner_attention": any_owner_attention,
+        "cindy_callback": plan_cindy_cb,
+        "cindy_callback_status": _text(plan_cindy_cb.get("status"), "unconfigured"),
+        "cindy_callbacks": cindy_callbacks,
         "just_settled_labels": board_rollup["just_settled_labels"],
         "completed_labels": board_rollup["completed_labels"],
         "completed_rollup_code": board_rollup["completed_rollup_code"],

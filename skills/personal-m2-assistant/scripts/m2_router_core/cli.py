@@ -223,6 +223,16 @@ def _parser() -> argparse.ArgumentParser:
     mode.add_argument("--gc", action="store_true", help="preview or owner-approved safe global cleanup")
     mode.add_argument("--board-fingerprint", action="store_true", help="print SHA-256 fingerprint of local supervision state")
     mode.add_argument("--install-hook", action="store_true", help="idempotently install m2-board.json and m2-board-hook.sh into ~/.copilot/hooks")
+    parser.add_argument("--deliver-cindy-report", action="store_true", help="deliver completion or alert report back to verified source Cindy session via cindy_helper")
+    parser.add_argument("--source-cindy-session-id", default=os.environ.get("M2_SOURCE_CINDY_SESSION_ID", ""), help="verified originating Cindy Buddy session ID")
+    parser.add_argument("--source-cindy-device-id", default=os.environ.get("M2_SOURCE_CINDY_DEVICE_ID", "local"), help="originating Cindy host device ID (default: local)")
+    parser.add_argument("--source-cindy-workspace-kind", default=os.environ.get("M2_SOURCE_CINDY_WORKSPACE_KIND", "dialogue"), help="originating Cindy workspace kind (default: dialogue)")
+    parser.add_argument("--auto-detect-cindy-source", action="store_true", help="auto-detect bound Cindy session ID via cindy_helper.get_current_session_id")
+    parser.add_argument("--verify-cindy-source", action="store_true", help="verify source Cindy session via cindy_helper get_task_digest + list_history_devices")
+    parser.add_argument("--cindy-report-message", default="", help="explicit report message for --deliver-cindy-report")
+    parser.add_argument("--cindy-report-file", help="explicit report markdown file for --deliver-cindy-report")
+    parser.add_argument("--no-cindy-callback", action="store_true", help="disable automatic Cindy callback at the end of --watch")
+    parser.add_argument("--mock-cindy-mcp-json", help="offline Cindy MCP helper fixture")
     parser.add_argument("--use-jev", action="store_true", help="enable Jev/Falcon reranking for --rag-query or --plan handoff RAG")
     parser.add_argument("--rag-top-k", "--top-k", dest="rag_top_k", type=int, default=5, help="max historical handoff hits to return for --rag-query (default: 5)")
     parser.add_argument("--hooks-dir", help="target hooks directory for --install-hook (default: ~/.copilot/hooks)")
@@ -290,16 +300,28 @@ def _message(args: argparse.Namespace) -> str:
         return sys.stdin.read()
     return ""
 
+def _cindy_report_text(args: argparse.Namespace) -> str:
+    if _text(getattr(args, "cindy_report_message", "")):
+        return _text(args.cindy_report_message)
+    if getattr(args, "cindy_report_file", None):
+        value = safe_read_text(args.cindy_report_file)
+        if value is None:
+            raise OSError(f"unable to safely read cindy report file: {args.cindy_report_file}")
+        return value
+    return ""
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = _parser()
     args = parser.parse_args(argv)
-    if not (args.plan or args.rag_query is not None or args.apply or args.watch or args.status or args.sync_herdr_to_issue or args.gc or args.board_fingerprint or args.install_hook):
+    if not (args.plan or args.rag_query is not None or args.apply or args.watch or args.deliver_cindy_report or args.status or args.sync_herdr_to_issue or args.gc or args.board_fingerprint or args.install_hook):
         if args.sync_linear:
             args.status = True
         else:
-            parser.error("one of the arguments --plan --rag-query --apply --watch --status --sync-herdr-to-issue --gc --sync-linear --board-fingerprint --install-hook is required")
+            parser.error("one of the arguments --plan --rag-query --apply --watch --deliver-cindy-report --status --sync-herdr-to-issue --gc --sync-linear --board-fingerprint --install-hook is required")
     try:
         hub_issue_payload = _json_value(args.hub_issue_json) if getattr(args, "hub_issue_json", None) else None
+        mock_cindy_mcp = _json_value(args.mock_cindy_mcp_json) if getattr(args, "mock_cindy_mcp_json", None) else None
         if args.rag_query is not None:
             rag_res = query_handoff_rag(
                 args.rag_query,
@@ -403,6 +425,12 @@ def main(argv: list[str] | None = None) -> int:
                 handoff_root=args.handoff_root,
                 scan_default_handoff=True,
                 use_jev_rag=args.use_jev,
+                source_cindy_session_id=args.source_cindy_session_id,
+                source_cindy_device_id=args.source_cindy_device_id,
+                source_cindy_workspace_kind=args.source_cindy_workspace_kind,
+                auto_detect_cindy_source=args.auto_detect_cindy_source,
+                verify_cindy_source=args.verify_cindy_source,
+                mock_cindy_mcp=mock_cindy_mcp,
             )
             if raw_gc_records:
                 plan["gc_candidates"] = discover_gc_candidates(raw_gc_records, handoff_root=args.handoff_root)
@@ -471,6 +499,31 @@ def main(argv: list[str] | None = None) -> int:
                 no_supervision=args.no_supervision,
                 no_routine=args.no_routine,
                 spawn_background_sync=bool(getattr(args, "spawn_post_apply_sync", False)),
+                source_cindy_session_id=args.source_cindy_session_id,
+                source_cindy_device_id=args.source_cindy_device_id,
+                source_cindy_workspace_kind=args.source_cindy_workspace_kind,
+                auto_detect_cindy_source=args.auto_detect_cindy_source,
+                verify_cindy_source=args.verify_cindy_source,
+                mock_cindy_mcp=mock_cindy_mcp,
+            )
+        elif args.deliver_cindy_report and not args.watch:
+            if not args.plan_file and not _text(args.source_cindy_session_id):
+                raise RouterError("--deliver-cindy-report requires --plan-file or --source-cindy-session-id")
+            plan = _json_value(args.plan_file) if args.plan_file else {"schema_version": SCHEMA_VERSION, "plan_id": "m2p-direct-callback", "targets": []}
+            if not isinstance(plan, dict):
+                raise RouterError("plan file must contain a JSON object")
+            apply_receipt = _json_value(args.apply_receipt_file) if args.apply_receipt_file and Path(args.apply_receipt_file).expanduser().is_file() else None
+            resolved_state = _resolve_supervision_state_path(args.state_file, plan_file=args.plan_file, apply_receipt_file=args.apply_receipt_file, apply_receipt=apply_receipt if isinstance(apply_receipt, dict) else None, persist_by_default=True)
+            output = deliver_cindy_completion_report(
+                plan,
+                apply_receipt=apply_receipt if isinstance(apply_receipt, dict) else None,
+                watch_target=args.watch_target,
+                state_path=resolved_state,
+                explicit_message=_cindy_report_text(args),
+                source_cindy_session_id=args.source_cindy_session_id,
+                source_cindy_device_id=args.source_cindy_device_id,
+                source_cindy_workspace_kind=args.source_cindy_workspace_kind,
+                mock_cindy_mcp=mock_cindy_mcp,
             )
         else:
             if not args.plan_file:
@@ -503,6 +556,11 @@ def main(argv: list[str] | None = None) -> int:
                 no_supervision=args.no_supervision,
                 no_routine=args.no_routine,
                 force_watch=args.force_watch,
+                source_cindy_session_id=args.source_cindy_session_id,
+                source_cindy_device_id=args.source_cindy_device_id,
+                source_cindy_workspace_kind=args.source_cindy_workspace_kind,
+                no_cindy_callback=args.no_cindy_callback,
+                mock_cindy_mcp=mock_cindy_mcp,
                 agent_records=_records(_json_value(args.herdr_agent_json or args.herdr_json)) if (args.herdr_agent_json or args.herdr_json) else ([] if args.no_herdr else None),
             )
             output = watch_result if args.json else watch_result["summary_markdown"]

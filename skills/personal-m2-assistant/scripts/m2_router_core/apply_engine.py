@@ -348,6 +348,11 @@ def _with_locked_supervision_state(
                         if "reported_issue_markers" in loaded and isinstance(loaded.get("reported_issue_markers"), list):
                             current["reported_issue_markers"] = [str(m) for m in loaded["reported_issue_markers"] if _text(m)]
                             preserved_keys["reported_issue_markers"] = current["reported_issue_markers"]
+                        if "cindy_delivery_ledger" in loaded and isinstance(loaded.get("cindy_delivery_ledger"), dict):
+                            current["cindy_delivery_ledger"] = {
+                                str(k): dict(v) for k, v in loaded["cindy_delivery_ledger"].items() if _text(k) and isinstance(v, dict)
+                            }
+                            preserved_keys["cindy_delivery_ledger"] = current["cindy_delivery_ledger"]
                 except (OSError, ValueError):
                     pass
             updated = mutator(current)

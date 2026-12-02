@@ -6,11 +6,29 @@ from .constants_and_paths import _run_command, append_herdr_origin_tag, merge_ta
 
 from .apply_engine import _post_json
 
-def apply_plan(plan: dict[str, Any], *, approve: bool = False, register_new_domains: bool = False, cleanup_duplicates: bool = False, replace_stale_m2: bool = False, domain_map_file: str | Path | None = None, plan_file: str | Path | None = None, apply_receipt_file: str | Path | None = None, state_file: str | Path | None = None, reset_state: bool = False, handoff_root: str | Path | None = None, agent_records: list[dict[str, Any]] | None = None, transport: str = "auto", sync_linear: bool = False, no_sync_linear: bool = False, hub_issue: str | None = None, local_hostname: str | None = None, linear_runner: CommandRunner | None = None, hub_issue_payload: dict[str, Any] | None = None, caller_bot: str = "", no_supervision: bool = False, no_routine: bool = False, spawn_background_sync: bool = False, runner: Callable[..., subprocess.CompletedProcess[str]] = _run_command, poster: Callable[..., dict[str, Any]] = _post_json) -> dict[str, Any]:
+def apply_plan(plan: dict[str, Any], *, approve: bool = False, register_new_domains: bool = False, cleanup_duplicates: bool = False, replace_stale_m2: bool = False, domain_map_file: str | Path | None = None, plan_file: str | Path | None = None, apply_receipt_file: str | Path | None = None, state_file: str | Path | None = None, reset_state: bool = False, handoff_root: str | Path | None = None, agent_records: list[dict[str, Any]] | None = None, transport: str = "auto", sync_linear: bool = False, no_sync_linear: bool = False, hub_issue: str | None = None, local_hostname: str | None = None, linear_runner: CommandRunner | None = None, hub_issue_payload: dict[str, Any] | None = None, caller_bot: str = "", no_supervision: bool = False, no_routine: bool = False, spawn_background_sync: bool = False, source_cindy_session_id: str = "", source_cindy_device_id: str = "", source_cindy_workspace_kind: str = "", auto_detect_cindy_source: bool = False, verify_cindy_source: bool = False, cindy_mcp_caller: Callable[..., dict[str, Any]] | None = None, mock_cindy_mcp: dict[str, Any] | None = None, runner: Callable[..., subprocess.CompletedProcess[str]] = _run_command, poster: Callable[..., dict[str, Any]] = _post_json) -> dict[str, Any]:
     if plan.get("schema_version") != SCHEMA_VERSION:
         raise RouterError("unsupported plan schema")
     if not approve:
         raise RouterError("owner approval required: rerun with --approve")
+    plan_id = _text(plan.get("plan_id"), "m2p-plan")
+    safe_plan_id = re.sub(r"[^a-zA-Z0-9_.-]+", "-", plan_id).strip("-") or "m2p-plan"
+    resolved_plan_file = _text(plan_file or plan.get("plan_file"), f"/tmp/m2-plan-{safe_plan_id}.json")
+    resolved_receipt_path = Path(apply_receipt_file).expanduser() if apply_receipt_file else Path(f"/tmp/m2-apply-{safe_plan_id}.json")
+    plan_cindy_cb = resolve_cindy_callback_config(
+        source_cindy_session_id=source_cindy_session_id,
+        source_cindy_device_id=source_cindy_device_id,
+        source_cindy_workspace_kind=source_cindy_workspace_kind,
+        auto_detect_cindy_source=auto_detect_cindy_source,
+        verify_cindy_source=verify_cindy_source,
+        existing_callback=plan.get("cindy_callback") if isinstance(plan.get("cindy_callback"), dict) else None,
+        plan_id=plan_id,
+        plan_file=resolved_plan_file,
+        apply_receipt_file=str(resolved_receipt_path),
+        cindy_mcp_caller=cindy_mcp_caller,
+        mock_cindy_mcp=mock_cindy_mcp,
+        runner=runner,
+    )
     targets = plan.get("targets", [])
     resolved_initial_transports = [_resolve_target_transport(dict(item), plan, transport) for item in targets]
     is_stdout_only = transport == "stdout" or (bool(resolved_initial_transports) and all(item == "stdout" for item in resolved_initial_transports))
@@ -66,6 +84,16 @@ def apply_plan(plan: dict[str, Any], *, approve: bool = False, register_new_doma
                 prompt_body = f"[RAG/context hint]\n{hint}\n\n[Dispatched instruction]\n{raw_sub_prompt}"
             else:
                 prompt_body = raw_sub_prompt
+            slot_hint = _text(dispatch_target.get("slot_id") or dispatch_target.get("task_label") or dispatch_target.get("topic_id") or dispatch_target.get("target_repo"), f"m2-{target_seq}")
+            target_cindy_cb = (
+                {**plan_cindy_cb, "callback_cli": build_cindy_callback_cli(plan_id=plan_id, plan_file=resolved_plan_file, apply_receipt_file=str(resolved_receipt_path), slot_id=slot_hint)}
+                if plan_cindy_cb.get("configured")
+                else dict(plan_cindy_cb)
+            )
+            dispatch_target["cindy_callback"] = target_cindy_cb
+            cb_section = format_cindy_callback_prompt_section(target_cindy_cb)
+            if cb_section:
+                prompt_body = f"{prompt_body.rstrip()}\n\n{cb_section}"
             topic_tag = _text(dispatch_target.get("topic_id") or dispatch_target.get("target_repo"), "general")
             prompt = append_herdr_origin_tag(prompt_body, kind="human_routed", sender="m3", topic=topic_tag)
             selected = "stdout" if target_is_stdout else _resolve_target_transport(dispatch_target, plan, transport)
@@ -89,6 +117,8 @@ def apply_plan(plan: dict[str, Any], *, approve: bool = False, register_new_doma
                 "target_repo": target.get("target_repo"),
                 "pane_id": pane_id_val,
                 "session_id": session_id_val,
+                "transport": selected,
+                "cindy_callback": target_cindy_cb,
                 **receipt,
             }
             if _text(target.get("slot_id")):
@@ -97,10 +127,6 @@ def apply_plan(plan: dict[str, Any], *, approve: bool = False, register_new_doma
                 rec_entry["task_label"] = _text(target.get("task_label"))
             receipts.append(rec_entry)
             dispatched_targets.append(dispatch_target)
-    plan_id = _text(plan.get("plan_id"), "m2p-plan")
-    safe_plan_id = re.sub(r"[^a-zA-Z0-9_.-]+", "-", plan_id).strip("-") or "m2p-plan"
-    resolved_plan_file = _text(plan_file or plan.get("plan_file"), f"/tmp/m2-plan-{safe_plan_id}.json")
-    resolved_receipt_path = Path(apply_receipt_file).expanduser() if apply_receipt_file else Path(f"/tmp/m2-apply-{safe_plan_id}.json")
     resolved_state_path = _resolve_supervision_state_path(
         state_file,
         plan_file=plan_file,
@@ -206,6 +232,17 @@ def apply_plan(plan: dict[str, Any], *, approve: bool = False, register_new_doma
                 rec["run_seq"] = run_seq
                 rec["run_label"] = run_label
             slot = slots[_match_existing_slot_index(slots, rec, tgt)]
+            if isinstance(rec.get("cindy_callback"), dict) and rec["cindy_callback"].get("configured"):
+                rec["cindy_callback"] = {
+                    **rec["cindy_callback"],
+                    "callback_cli": build_cindy_callback_cli(
+                        plan_id=plan_id,
+                        plan_file=resolved_plan_file,
+                        apply_receipt_file=str(resolved_receipt_path),
+                        slot_id=_text(rec.get("slot_id")),
+                    ),
+                }
+                tgt["cindy_callback"] = dict(rec["cindy_callback"])
             for key in (*ROLLUP_METADATA_KEYS, "handoff_in_progress", "goal_tl"):
                 slot.pop(key, None)
             slot.update(_slot_metadata(tgt))
@@ -392,6 +429,8 @@ def apply_plan(plan: dict[str, Any], *, approve: bool = False, register_new_doma
         "approved": True,
         "apply_receipt_path": str(resolved_receipt_path),
         "supervision_state_path": str(resolved_state_path),
+        "cindy_callback": plan_cindy_cb,
+        "cindy_callback_status": _text(plan_cindy_cb.get("status"), "unconfigured"),
         "registered_new_domains": registered,
         "cleanup_receipts": cleanup_receipts,
         "pruned_cleanup_slots": pruned_cleanup_slots,
