@@ -9,6 +9,7 @@ description: 个人跨 M2 唯一入口：将自然语言拆解到业务话题 M2
 ## 触发与边界
 
 - `/personal-m2-assistant <跨 M2 指令>` 与 `/m2 <跨 M2 指令>`（由 [`skill-slash-expander.ts`](../m2-dispatcher/scripts/skill-slash-expander.ts) 展开）。
+- **汇总状态直查子命令（`subcommand_only` + `sync_linear_on_status=true`）**：支持 `/personal-m2-assistant status`（以及 `--status`、`汇总`、`查状态`、`汇总状态`、`状态汇总`、`查看状态`，含 `/m2 status` / `/m2 汇总` 转发），仅通过子参数触发，不新增独立顶层 slash 命令；触发时跳过 `--plan` 与 `ask_user` Owner Gate，直接执行 `python3 skills/personal-m2-assistant/scripts/m2-router.py --status --sync-linear`（默认同步 Linear `TIA-463`），输出 `unified_rollup_markdown`。
 - **M3 只管按业务话题直接转发，绝不预设 `Hot-Append` 或越权替 M2 拆 Goal**。是否同页面微调走 `Hot-Append`，还是独立新 Feature（新建 `handoff/<goal-2>/spec.md` + 独立 TL/Task/PR），完全由 `M2-Dispatcher` 判定。
 - **M3 负责补全 Context 与改写 `sub_prompt`**：
   - `sub_prompt`（`[Dispatched instruction]`）：将 Owner 简短/多目标口语拆解并改写为针对该 M2 的清晰、自包含中文指令（无论执行还是 Phase 0 讨论，均保留目标专属 `sub_prompt`，不将未拆分的总 `message` 混发给多个 Agent）。
@@ -19,7 +20,7 @@ description: 个人跨 M2 唯一入口：将自然语言拆解到业务话题 M2
 
 ## Owner Gate 与 Phase 0
 
-1. `--plan` 只读发现、Jev/Falcon、Magpie 与缓存，不创建会话、关闭窗格或投递消息；默认展开所有 `~` 路径。
+1. `--plan` 只读发现、Jev/Falcon、Magpie 与缓存，不创建会话、关闭窗格或投递消息；默认展开所有 `~` 路径。当子参数为 `status` / `--status` / `汇总` / `查状态` / `汇总状态`（`is_status_subcommand_query` 命中 `subcommand_only`）时，直接短路至 `supervision_status(..., sync_linear=True)`（`sync_linear_on_status=true`），跳过 `--plan` 拆解与 `ask_user` Owner Gate 并直接输出 `unified_rollup_markdown`。
 2. 计划输出 `plan.json`、`preview_markdown` 与终端 `preview_text`，同步 Linear Team TIA；使用 `ask_user` 请求 Owner 确认或修改。
 3. 仅 Owner 明确批准后运行 `--apply --plan-file <plan.json> --approve`；缺少 `--approve` 必须 fail-closed。
 4. 当消息包含“先讨论”“讨论一下”“先聊聊”“看看有哪些”“先调研”“不改代码”等探索意图时，`--plan` 设置 `phase0_discussion_only=true`，保留 M3 针对各目标拆解改写后的 `sub_prompt`（无专属 `sub_prompt` 时回退原消息），不预锁架构、指标层级或 `Hot-Append`。函数 `is_exploratory_discussion_message` 是确定性入口；“请直接修改代码”不匹配。
@@ -45,6 +46,8 @@ description: 个人跨 M2 唯一入口：将自然语言拆解到业务话题 M2
 ## CLI
 
 ```bash
+python3 skills/personal-m2-assistant/scripts/m2-router.py --status --sync-linear
+python3 skills/personal-m2-assistant/scripts/m2-router.py status --json
 python3 skills/personal-m2-assistant/scripts/m2-router.py --plan \
   --message '先检查通知开关，再写篇学习博客' --json
 python3 skills/personal-m2-assistant/scripts/m2-router.py --rag-query 'notification toggle spec' \

@@ -1248,6 +1248,7 @@ import skillSlashExpander, {
   extractShortcutInvocations,
   isLikelyImageArgument,
   isLikelySlowForegroundCommand,
+  isM2StatusSubcommand,
 } from "./skills/m2-dispatcher/scripts/skill-slash-expander.ts";
 
 async function runCase(envOverrides) {
@@ -1301,6 +1302,21 @@ const m2Exp = expandShortcutMacros("/m2 先让 shared-ci 更新设计门禁，�
 assert.equal(m2Exp.transformed, true);
 assert.ok(m2Exp.text.includes("m2-router.py --plan"));
 assert.ok(m2Exp.text.includes("--apply --plan-file <approved-plan.json> --approve"));
+assert.equal(isM2StatusSubcommand("status"), true);
+assert.equal(isM2StatusSubcommand("汇总"), true);
+assert.equal(isM2StatusSubcommand("先让 shared-ci 更新设计门禁"), false);
+
+const m2StatusExp = expandShortcutMacros("/m2 status");
+assert.equal(m2StatusExp.transformed, true);
+assert.ok(m2StatusExp.text.includes("/personal-m2-assistant"));
+assert.ok(m2StatusExp.text.includes("m2-router.py --status --sync-linear"));
+assert.ok(m2StatusExp.text.includes("Status subcommand: status"));
+assert.equal(m2StatusExp.text.includes("m2-router.py --plan` first"), false);
+
+const m2RollupExp = expandShortcutMacros("/m2 汇总");
+assert.equal(m2RollupExp.transformed, true);
+assert.ok(m2RollupExp.text.includes("m2-router.py --status --sync-linear"));
+assert.ok(m2RollupExp.text.includes("Status subcommand: 汇总"));
 
 const statusExp = expandShortcutMacros("/status");
 assert.equal(statusExp.transformed, true);

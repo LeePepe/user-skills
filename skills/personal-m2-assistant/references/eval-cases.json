@@ -223,6 +223,33 @@
         "skills/personal-m2-assistant/references/eval-cases.json"
       ],
       "registered_at": "2026-11-28"
+    },
+    {
+      "id": "EV-013",
+      "title": "status subcommand and --plan --message 汇总 short-circuit to supervision_status without Owner Gate",
+      "tags": [
+        "status-subcommand",
+        "subcommand-only",
+        "counter-case"
+      ],
+      "cmd": "python3 skills/personal-m2-assistant/scripts/m2-router.py --plan --message '汇总' --no-herdr --no-dsh --hub-issue-json '{\"identifier\":\"TIA-463\",\"description\":\"\"}' --json",
+      "expect_exit": 0,
+      "expect_json_subset": {
+        "ok": true,
+        "short_circuited_from_plan": true,
+        "command_style": "subcommand_only",
+        "sync_linear_on_status": true
+      },
+      "expect_stdout_contains": [
+        "Unified M2 Rollup"
+      ],
+      "negative_cmd": "python3 skills/personal-m2-assistant/scripts/m2-router.py unknown-subcommand",
+      "expect_fail_exit": 2,
+      "negative_stderr_contains": [
+        "unrecognized arguments: unknown-subcommand",
+        "skills/personal-m2-assistant/references/eval-cases.json"
+      ],
+      "registered_at": "2026-12-02"
     }
   ],
   "trigger_evals": [

@@ -136,6 +136,32 @@ def install_m2_board_hook(
         "preserved_files": preserved,
     }
 
+STATUS_SUBCOMMAND_TOKENS = frozenset({
+    "status",
+    "--status",
+    "汇总",
+    "查状态",
+    "汇总状态",
+    "状态汇总",
+    "查看状态",
+    "看状态",
+    "状态",
+})
+
+def is_status_subcommand_query(raw: str) -> bool:
+    """Return whether raw input is a pure status/rollup subcommand query."""
+    cleaned = strip_herdr_origin_comments(_text(raw))
+    if not cleaned:
+        return False
+    cleaned = re.sub(
+        r"^\s*/(?:skill:)?(?:personal-m2-assistant|m2)(?=$|\s)\s*",
+        "",
+        cleaned,
+        flags=re.IGNORECASE,
+    )
+    normalized = cleaned.strip(" \t\r\n`\"'“”‘’。，,.;；!！?？:：()（）[]【】").casefold()
+    return normalized in STATUS_SUBCOMMAND_TOKENS
+
 def supervision_status(
     *, state_file: str | Path | None = None, plan_file: str | Path | None = None,
     apply_receipt_file: str | Path | None = None, handoff_root: str | Path | None = None,
@@ -170,10 +196,11 @@ def supervision_status(
     state = _with_locked_supervision_state(state_path, refresh)
     board = _compute_board_rollup(state, just_settled_slots=settled_in_status, local_hostname=local_hostname)
     cache_path = _resolve_cross_device_cache_path(state_file, plan_file=plan_file, apply_receipt_file=apply_receipt_file)
+    sync_linear_enabled = not bool(no_sync_linear)
     should_sync, sync_reason = _should_trigger_linear_sync(
-        sync_linear=sync_linear,
+        sync_linear=bool(sync_linear) and sync_linear_enabled,
         no_sync_linear=no_sync_linear,
-        auto_trigger=False,
+        auto_trigger=sync_linear_enabled,
         state_path=state_path,
         linear_runner=linear_runner,
         hub_issue_payload=hub_issue_payload,
@@ -198,7 +225,15 @@ def supervision_status(
         local_hostname=local_hostname,
         cache_path=cache_path,
     )
-    out: dict[str, Any] = {"ok": True, "supervision_state_path": str(state_path), **board, "board_rollup": board, "summary_markdown": board["unified_rollup_markdown"]}
+    out: dict[str, Any] = {
+        "ok": True,
+        "command_style": "subcommand_only",
+        "sync_linear_on_status": sync_linear_enabled,
+        "supervision_state_path": str(state_path),
+        **board,
+        "board_rollup": board,
+        "summary_markdown": board["unified_rollup_markdown"],
+    }
     if linear_sync_result is not None:
         out["linear_sync"] = linear_sync_result
     return out
@@ -214,6 +249,7 @@ class _SelfDisclosingRouterParser(SelfDisclosingArgumentParser):
 
 def _parser() -> argparse.ArgumentParser:
     parser = _SelfDisclosingRouterParser(description="Plan and owner-gated dispatch for a unified M2 ingress")
+    parser.add_argument("subcommand", nargs="?", default=None, help="optional status subcommand (status | 汇总 | 查状态 | 汇总状态)")
     mode = parser.add_mutually_exclusive_group(required=False)
     mode.add_argument("--plan", action="store_true", help="build and print a dispatch preview")
     mode.add_argument("--rag-query", help="search historical handoff specs/ledgers/receipts via Hybrid RAG (<=12KB)")
@@ -315,6 +351,22 @@ def _cindy_report_text(args: argparse.Namespace) -> str:
 def main(argv: list[str] | None = None) -> int:
     parser = _parser()
     args = parser.parse_args(argv)
+    if args.subcommand is not None:
+        if is_status_subcommand_query(args.subcommand):
+            if not (
+                args.plan
+                or args.rag_query is not None
+                or args.apply
+                or args.watch
+                or args.deliver_cindy_report
+                or args.sync_herdr_to_issue
+                or args.gc
+                or args.board_fingerprint
+                or args.install_hook
+            ):
+                args.status = True
+        else:
+            parser.error(f"unrecognized arguments: {args.subcommand}")
     if not (args.plan or args.rag_query is not None or args.apply or args.watch or args.deliver_cindy_report or args.status or args.sync_herdr_to_issue or args.gc or args.board_fingerprint or args.install_hook):
         if args.sync_linear:
             args.status = True
@@ -363,81 +415,102 @@ def main(argv: list[str] | None = None) -> int:
             )
             output = sync_res if args.json else sync_res["summary_markdown"]
         elif args.plan:
-            payload = _json_value(args.sessions_json) if args.sessions_json else None
-            herdr_payload = _json_value(args.herdr_json) if args.herdr_json else payload
-            herdr_pane_payload = _json_value(args.herdr_pane_json) if args.herdr_pane_json else None
-            herdr_agent_payload = _json_value(args.herdr_agent_json) if args.herdr_agent_json else None
-            herdr_workspace_payload = _json_value(args.herdr_workspace_json) if args.herdr_workspace_json else None
-            dsh_payload = _json_value(args.dsh_state_json) if args.dsh_state_json else payload
-            has_herdr_fixture = any(
-                val is not None
-                for val in (herdr_payload, herdr_pane_payload, herdr_agent_payload, herdr_workspace_payload)
-            )
-            use_issue_cache = not bool(args.live_herdr or has_herdr_fixture)
-            sessions, warnings = discover_sessions(
-                herdr_payload=herdr_payload,
-                herdr_pane_payload=herdr_pane_payload,
-                herdr_agent_payload=herdr_agent_payload,
-                workspace_payload=herdr_workspace_payload,
-                dsh_payload=dsh_payload,
-                herdr_bin=args.herdr_bin,
-                dsh_state_url=args.dsh_state_url,
-                dsh_token=args.dsh_token,
-                include_herdr=not args.no_herdr,
-                include_dsh=not args.no_dsh,
-                prefer_issue_cache=use_issue_cache,
-                state_file=args.state_file,
-                hub_issue=args.hub_issue,
-                local_hostname=args.local_hostname or None,
-                hub_issue_payload=hub_issue_payload,
-                domain_map_file=args.domain_map_file,
-                sync_linear=args.sync_linear,
-                no_sync_linear=args.no_sync_linear,
-            )
-            raw_gc_records = _merge_herdr_records(_records(herdr_pane_payload), _records(herdr_agent_payload))
-            if not raw_gc_records and herdr_payload is not None:
-                raw_gc_records = _records(herdr_payload)
-            plan = build_plan(
-                _message(args),
-                sessions,
-                warnings,
-                domain_map_file=args.domain_map_file,
-                workspace_payload=herdr_workspace_payload,
-                mock_magpie=_json_value(args.mock_magpie_json) if args.mock_magpie_json else None,
-                targets_json=_json_value(args.targets_json) if args.targets_json else None,
-                magpie_url=args.magpie_url,
-                magpie_model=args.magpie_model,
-                mock_jev=_json_value(args.mock_jev_json) if args.mock_jev_json else None,
-                transport=args.transport,
-                preview_md_file=args.preview_md_file,
-                state_file=args.state_file,
-                sync_linear=args.sync_linear,
-                no_sync_linear=args.no_sync_linear,
-                hub_issue=args.hub_issue,
-                local_hostname=args.local_hostname or None,
-                hub_issue_payload=hub_issue_payload,
-                herdr_bin=args.herdr_bin,
-                caller_bot=args.caller_bot,
-                no_supervision=args.no_supervision,
-                no_routine=args.no_routine,
-                strict_prompts=args.strict_prompts,
-                agent_records=raw_gc_records if raw_gc_records else ([] if (args.no_herdr or use_issue_cache) else None),
-                prefer_issue_cache=use_issue_cache,
-                handoff_root=args.handoff_root,
-                scan_default_handoff=True,
-                use_jev_rag=args.use_jev,
-                source_cindy_session_id=args.source_cindy_session_id,
-                source_cindy_device_id=args.source_cindy_device_id,
-                source_cindy_workspace_kind=args.source_cindy_workspace_kind,
-                auto_detect_cindy_source=args.auto_detect_cindy_source,
-                verify_cindy_source=args.verify_cindy_source,
-                mock_cindy_mcp=mock_cindy_mcp,
-            )
-            if raw_gc_records:
-                plan["gc_candidates"] = discover_gc_candidates(raw_gc_records, handoff_root=args.handoff_root)
-            if args.dsh_state_url:
-                plan["discovery"]["dsh_state_url"] = args.dsh_state_url
-            output: Any = plan if args.json else preview_text(plan)
+            plan_msg = _message(args)
+            if is_status_subcommand_query(plan_msg) or (not _text(plan_msg) and is_status_subcommand_query(args.subcommand or "")):
+                result = supervision_status(
+                    state_file=args.state_file,
+                    plan_file=args.plan_file,
+                    apply_receipt_file=args.apply_receipt_file,
+                    handoff_root=args.handoff_root,
+                    herdr_bin=args.herdr_bin,
+                    discover=not args.no_herdr,
+                    agent_records=_records(_json_value(args.herdr_agent_json or args.herdr_json)) if (args.herdr_agent_json or args.herdr_json) else None,
+                    sync_linear=args.sync_linear,
+                    no_sync_linear=args.no_sync_linear,
+                    hub_issue=args.hub_issue,
+                    local_hostname=args.local_hostname or None,
+                    hub_issue_payload=hub_issue_payload,
+                )
+                result["short_circuited_from_plan"] = True
+                result["command_style"] = "subcommand_only"
+                result["sync_linear_on_status"] = not args.no_sync_linear
+                output = result if args.json else result["unified_rollup_markdown"]
+            else:
+                payload = _json_value(args.sessions_json) if args.sessions_json else None
+                herdr_payload = _json_value(args.herdr_json) if args.herdr_json else payload
+                herdr_pane_payload = _json_value(args.herdr_pane_json) if args.herdr_pane_json else None
+                herdr_agent_payload = _json_value(args.herdr_agent_json) if args.herdr_agent_json else None
+                herdr_workspace_payload = _json_value(args.herdr_workspace_json) if args.herdr_workspace_json else None
+                dsh_payload = _json_value(args.dsh_state_json) if args.dsh_state_json else payload
+                has_herdr_fixture = any(
+                    val is not None
+                    for val in (herdr_payload, herdr_pane_payload, herdr_agent_payload, herdr_workspace_payload)
+                )
+                use_issue_cache = not bool(args.live_herdr or has_herdr_fixture)
+                sessions, warnings = discover_sessions(
+                    herdr_payload=herdr_payload,
+                    herdr_pane_payload=herdr_pane_payload,
+                    herdr_agent_payload=herdr_agent_payload,
+                    workspace_payload=herdr_workspace_payload,
+                    dsh_payload=dsh_payload,
+                    herdr_bin=args.herdr_bin,
+                    dsh_state_url=args.dsh_state_url,
+                    dsh_token=args.dsh_token,
+                    include_herdr=not args.no_herdr,
+                    include_dsh=not args.no_dsh,
+                    prefer_issue_cache=use_issue_cache,
+                    state_file=args.state_file,
+                    hub_issue=args.hub_issue,
+                    local_hostname=args.local_hostname or None,
+                    hub_issue_payload=hub_issue_payload,
+                    domain_map_file=args.domain_map_file,
+                    sync_linear=args.sync_linear,
+                    no_sync_linear=args.no_sync_linear,
+                )
+                raw_gc_records = _merge_herdr_records(_records(herdr_pane_payload), _records(herdr_agent_payload))
+                if not raw_gc_records and herdr_payload is not None:
+                    raw_gc_records = _records(herdr_payload)
+                plan = build_plan(
+                    plan_msg,
+                    sessions,
+                    warnings,
+                    domain_map_file=args.domain_map_file,
+                    workspace_payload=herdr_workspace_payload,
+                    mock_magpie=_json_value(args.mock_magpie_json) if args.mock_magpie_json else None,
+                    targets_json=_json_value(args.targets_json) if args.targets_json else None,
+                    magpie_url=args.magpie_url,
+                    magpie_model=args.magpie_model,
+                    mock_jev=_json_value(args.mock_jev_json) if args.mock_jev_json else None,
+                    transport=args.transport,
+                    preview_md_file=args.preview_md_file,
+                    state_file=args.state_file,
+                    sync_linear=args.sync_linear,
+                    no_sync_linear=args.no_sync_linear,
+                    hub_issue=args.hub_issue,
+                    local_hostname=args.local_hostname or None,
+                    hub_issue_payload=hub_issue_payload,
+                    herdr_bin=args.herdr_bin,
+                    caller_bot=args.caller_bot,
+                    no_supervision=args.no_supervision,
+                    no_routine=args.no_routine,
+                    strict_prompts=args.strict_prompts,
+                    agent_records=raw_gc_records if raw_gc_records else ([] if (args.no_herdr or use_issue_cache) else None),
+                    prefer_issue_cache=use_issue_cache,
+                    handoff_root=args.handoff_root,
+                    scan_default_handoff=True,
+                    use_jev_rag=args.use_jev,
+                    source_cindy_session_id=args.source_cindy_session_id,
+                    source_cindy_device_id=args.source_cindy_device_id,
+                    source_cindy_workspace_kind=args.source_cindy_workspace_kind,
+                    auto_detect_cindy_source=args.auto_detect_cindy_source,
+                    verify_cindy_source=args.verify_cindy_source,
+                    mock_cindy_mcp=mock_cindy_mcp,
+                )
+                if raw_gc_records:
+                    plan["gc_candidates"] = discover_gc_candidates(raw_gc_records, handoff_root=args.handoff_root)
+                if args.dsh_state_url:
+                    plan["discovery"]["dsh_state_url"] = args.dsh_state_url
+                output = plan if args.json else preview_text(plan)
         elif args.gc:
             agent_payload = _json_value(args.herdr_agent_json) if args.herdr_agent_json else (_json_value(args.herdr_json) if args.herdr_json else None)
             pane_payload = _json_value(args.herdr_pane_json) if args.herdr_pane_json else None
@@ -469,7 +542,10 @@ def main(argv: list[str] | None = None) -> int:
                 agent_records=_records(_json_value(args.herdr_agent_json or args.herdr_json)) if (args.herdr_agent_json or args.herdr_json) else None,
                 sync_linear=args.sync_linear, no_sync_linear=args.no_sync_linear,
                 hub_issue=args.hub_issue, local_hostname=args.local_hostname or None,
+                hub_issue_payload=hub_issue_payload,
             )
+            result["command_style"] = "subcommand_only"
+            result["sync_linear_on_status"] = not args.no_sync_linear
             output = result if args.json else result["unified_rollup_markdown"]
         elif args.apply:
             if not args.plan_file:

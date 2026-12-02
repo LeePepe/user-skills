@@ -4445,6 +4445,83 @@ class M2RouterTests(unittest.TestCase):
         self.assertEqual(miss_res["cindy_callbacks"][0]["terminal_status"], "missing")
         self.assertEqual(miss_res["cindy_callbacks"][0]["delivery_status"], "accepted")
 
+    def test_status_subcommand_query_and_plan_short_circuit_with_linear_sync(self):
+        for pos in (
+            "status",
+            "--status",
+            "汇总",
+            "查状态",
+            "汇总状态",
+            "状态汇总",
+            "查看状态",
+            "/personal-m2-assistant status",
+            "/m2 汇总",
+        ):
+            self.assertTrue(self.router.is_status_subcommand_query(pos), pos)
+        for neg in (
+            "先检查通知开关",
+            "先检查通知开关，再写篇学习博客",
+            "更新非工作的状态并修复bug",
+            "",
+        ):
+            self.assertFalse(self.router.is_status_subcommand_query(neg), neg)
+
+        state_path = self.test_root / "status-subcommand-state.json"
+        hub_fixture = json.dumps({"identifier": "TIA-463", "description": ""})
+
+        subcmd_res = subprocess.run(
+            [
+                "python3",
+                str(CANONICAL_ROUTER_PATH),
+                "status",
+                "--no-herdr",
+                "--state-file",
+                str(state_path),
+                "--hub-issue-json",
+                hub_fixture,
+                "--json",
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(subcmd_res.returncode, 0, subcmd_res.stderr)
+        subcmd_payload = json.loads(subcmd_res.stdout)
+        self.assertTrue(subcmd_payload["ok"])
+        self.assertEqual(subcmd_payload["command_style"], "subcommand_only")
+        self.assertTrue(subcmd_payload["sync_linear_on_status"])
+        self.assertTrue(subcmd_payload["linear_sync"]["ok"])
+        self.assertIn("Unified M2 Rollup", subcmd_payload["unified_rollup_markdown"])
+        self.assertNotIn("approval", subcmd_payload)
+
+        plan_sc_res = subprocess.run(
+            [
+                "python3",
+                str(CANONICAL_ROUTER_PATH),
+                "--plan",
+                "--message",
+                "汇总",
+                "--no-herdr",
+                "--state-file",
+                str(state_path),
+                "--hub-issue-json",
+                hub_fixture,
+                "--json",
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(plan_sc_res.returncode, 0, plan_sc_res.stderr)
+        plan_sc_payload = json.loads(plan_sc_res.stdout)
+        self.assertTrue(plan_sc_payload["ok"])
+        self.assertTrue(plan_sc_payload["short_circuited_from_plan"])
+        self.assertEqual(plan_sc_payload["command_style"], "subcommand_only")
+        self.assertTrue(plan_sc_payload["sync_linear_on_status"])
+        self.assertTrue(plan_sc_payload["linear_sync"]["ok"])
+        self.assertIn("Unified M2 Rollup", plan_sc_payload["unified_rollup_markdown"])
+        self.assertNotIn("approval", plan_sc_payload)
+
 
 if __name__ == "__main__":
     unittest.main()

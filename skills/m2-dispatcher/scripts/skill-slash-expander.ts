@@ -3,15 +3,15 @@
  *
  * 1. Automatically resolves and injects `SKILL.md` contents when user messages or
  *    seeded session turns invoke bare `/<skill-name>` or `/skill:<skill-name>`
- *    commands (including multiple slash commands on the same line, such as
- *    `/m2-dispatcher /team-lead /my-designer ...`).
+ *    commands (including multiple slash commands on the same line).
  * 2. Enforces the M2-Dispatcher write boundary via `pi.on("tool_call", ...)`:
  *    when running in the interactive M2 entry session (neither `HERDR_ENV=1` nor
  *    `CINDY_PI_SUBAGENT_RUN_DIR` is set), `edit` and `write` calls are restricted
  *    strictly to simple Spec / Handoff files (`spec.md`, `design.md`, `ledger.md`,
- *    `plan.md`, `/handoff/`, `/specs/*.md`, `/briefs/*.md`). Any attempt to modify
- *    product code or other repository files is physically blocked and routed to
- *    Herdr TL (`herdr-dispatch.sh`) inside a dedicated git worktree.
+ *    `plan.md`, `/handoff/`, `/specs/*.md`, `/briefs/*.md`).
+ * 3. Expands universal shortcut macros (`/m2`, `/m2 status`, `/status`, `/ingest`,
+ *    `/learn`, `/dash`, `/retro`) with `subcommand_only` status routing.
+ *
  */
 
 import * as fs from "node:fs";
@@ -19,28 +19,10 @@ import * as os from "node:os";
 import * as path from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 
-export interface SkillMetadata {
-	name: string;
-	skillMdPath: string;
-	skillDir: string;
-}
-
+export interface SkillMetadata { name: string; skillMdPath: string; skillDir: string; }
 export type ShortcutMacroName = "status" | "ingest" | "learn" | "dash" | "retro" | "m2";
-
-export interface ShortcutMacroDefinition {
-	name: ShortcutMacroName;
-	skill: string;
-	description: string;
-	argumentHint?: string;
-	expand: (rawArgs: string) => string;
-}
-
-export interface ShortcutInvocation {
-	name: ShortcutMacroName;
-	skill: string;
-	args: string;
-	expandedText: string;
-}
+export interface ShortcutMacroDefinition { name: ShortcutMacroName; skill: string; description: string; argumentHint?: string; expand: (rawArgs: string) => string; }
+export interface ShortcutInvocation { name: ShortcutMacroName; skill: string; args: string; expandedText: string; }
 
 const IMAGE_PATH_EXT_RE = /\.(?:png|jpe?g|webp|gif|heic|avif|tiff?|bmp|svg)(?:$|[?#\s"'])/i;
 
@@ -52,6 +34,17 @@ export function isLikelyImageArgument(rawArgs: string): boolean {
 	return IMAGE_PATH_EXT_RE.test(trimmed);
 }
 
+const M2_STATUS_SUBCOMMAND_SET = new Set(["status", "--status", "汇总", "查状态", "汇总状态", "状态汇总", "查看状态", "看状态", "状态"]);
+
+export function isM2StatusSubcommand(rawArgs: string): boolean {
+	if (!rawArgs || typeof rawArgs !== "string") return false;
+	const withoutOrigin = rawArgs.replace(/<!--\s*herdr-origin:v1[\s\S]*?-->/gi, "").trim();
+	if (!withoutOrigin) return false;
+	const withoutPrefix = withoutOrigin.replace(/^\s*\/(?:skill:)?(?:personal-m2-assistant|m2)(?=$|\s)\s*/i, "");
+	const normalized = withoutPrefix.replace(/^[\s`"'"“”‘’。，,.;；!！?？:：()（）[\]【】]+|[\s`"'"“”‘’。，,.;；!！?？:：()（）[\]【】]+$/g, "").toLowerCase();
+	return M2_STATUS_SUBCOMMAND_SET.has(normalized);
+}
+
 export const UNIVERSAL_SHORTCUT_MACROS: Readonly<Record<ShortcutMacroName, ShortcutMacroDefinition>> = {
 	m2: {
 		name: "m2",
@@ -60,6 +53,13 @@ export const UNIVERSAL_SHORTCUT_MACROS: Readonly<Record<ShortcutMacroName, Short
 		argumentHint: "<cross_m2_instruction>",
 		expand: (rawArgs: string): string => {
 			const trimmed = rawArgs.trim();
+			if (isM2StatusSubcommand(trimmed)) {
+				return [
+					"/personal-m2-assistant",
+					"Shortcut `/m2 status` (`subcommand_only` + `sync_linear_on_status=true`): bypass `--plan` and `ask_user` Owner Gate, run `python3 skills/personal-m2-assistant/scripts/m2-router.py --status --sync-linear` directly, and output `unified_rollup_markdown`.",
+					`Status subcommand: ${trimmed || "status"}`,
+				].join("\n");
+			}
 			return [
 				"/personal-m2-assistant",
 				"Shortcut `/m2`: run `python3 skills/personal-m2-assistant/scripts/m2-router.py --plan` first, show the per-M2 wave/status/sub-prompt preview, and use `ask_user` for the Owner Gate. Only after Owner approval, run `python3 skills/personal-m2-assistant/scripts/m2-router.py --apply --plan-file <approved-plan.json> --approve`, start one separate background `--watch --watch-target <slot_id>` task per dispatched M2 from `watchdog_tasks`, and report the updated cumulative completed rollup immediately as each M2 finishes.",
