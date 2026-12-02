@@ -27,6 +27,7 @@ LOOP_ID = "design-taste-evolution"
 HANDOFF_ENV = "DESIGN_TASTE_HANDOFF_ROOT"
 POSITIVE_KINDS = ("selected", "starred", "note")
 CHOICES = ("PROMOTE_POSITIVE_ARCHETYPE", "PROMOTE_ANTI_PATTERN_GATE", "ONE_OFF_CONTEXT_NOTE")
+SCORE_CRITERIA = ("none", "low", "medium", "high")
 POSITIVE_WORDS = re.compile(r"(?i)compact|hierarch|breath|clear|calm|glass|split|native|inline|focus|层次|留白|紧凑|清晰|原位|玻璃|分栏|克制")
 ANTI_WORDS = re.compile(r"(?i)reject|rejection|anti[- ]?pattern|cramped|truncat|overflow|flat card|bottom capsule|clutter|不选|拒绝|打回|反模式|拥挤|截断|溢出|扁平|胶囊|杂乱")
 REJECTION_WORDS = re.compile(r"(?i)reject(?:ed|ion)?|declin(?:e|ed)|not selected|do not use|anti[- ]?pattern|不选|拒绝|打回|不要|禁用|反模式")
@@ -399,6 +400,27 @@ def _number(value: Any, key: str) -> float | None:
     return value if math.isfinite(value) and 0 <= value <= 1 else None
 
 
+def _score_value(value: Any, criteria: Sequence[str] = SCORE_CRITERIA) -> float | None:
+    if isinstance(value, Mapping):
+        value = value.get("score", value.get("value"))
+    if isinstance(value, bool) or value is None:
+        return None
+    try:
+        raw = float(value)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(raw):
+        return None
+    max_tier = max(1, len(criteria) - 1)
+    if 0.0 <= raw <= 1.0:
+        if max_tier > 1 and isinstance(value, int) and value in (0, 1):
+            return round(raw / max_tier, 6)
+        return raw
+    if 0.0 <= raw <= float(max_tier):
+        return round(raw / max_tier, 6)
+    return None
+
+
 def _fallback_choice(text: str, *, anti: bool, count: int) -> str:
     recurring = count >= 2
     if anti or ANTI_WORDS.search(text):
@@ -417,7 +439,7 @@ def _decide(candidate: Mapping[str, Any], *, index: int, mock_jev_json: Any = No
     questions = {
         "promotion": {"type": "choice", "instructions": "Classify this taste evidence.", "criteria": {choice: choice for choice in CHOICES}},
         "confidence": {"type": "noul", "instructions": "How confidently does this evidence support the classification?"},
-        "score": {"type": "score", "instructions": "Score recurrence and usefulness from 0.0 to 1.0."},
+        "score": {"type": "score", "instructions": "Score recurrence and usefulness on the four-tier scale.", "criteria": list(SCORE_CRITERIA)},
     }
     if supplied:
         response = _mock_value(mock_jev_json, candidate, index)
@@ -445,7 +467,7 @@ def _decide(candidate: Mapping[str, Any], *, index: int, mock_jev_json: Any = No
     if isinstance(raw_choice, Mapping):
         raw_choice = raw_choice.get("choice")
     confidence = _number(answers.get("confidence") or answers.get("noul"), "noul")
-    score = _number(answers.get("score"), "score")
+    score = _score_value(answers.get("score"))
     if raw_choice not in CHOICES or confidence is None or score is None:
         if supplied:
             raise ValueError("mock Jev entry requires valid promotion choice, noul, and score in [0,1]")
