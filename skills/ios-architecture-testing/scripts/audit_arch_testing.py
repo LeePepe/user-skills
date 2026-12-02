@@ -9,6 +9,19 @@ import re
 import sys
 from typing import Any
 
+_SCRIPT_DIR = Path(__file__).resolve().parent
+if str(_SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(_SCRIPT_DIR))
+
+from arch_testing_core.capability_matrix import check_capability_matrix  # noqa: E402
+from arch_testing_core.contracts import (  # noqa: E402
+    check_navigation_acceptance,
+    check_refactor_evidence,
+    check_swiftdata_contract,
+    check_test_contract,
+    score_verify_assertions,
+)
+
 SKILL_DIR = Path(__file__).resolve().parents[1]
 
 CARDS: tuple[dict[str, Any], ...] = (
@@ -17,15 +30,15 @@ CARDS: tuple[dict[str, Any], ...] = (
         "slug": "ios-architecture-navigation-migration",
         "concept_path": "knowledge-vault/concepts/ios-architecture-navigation-migration.md",
         "origin": "claude-code-apple-skills",
-        "focus": "State-driven NavigationStack/sheet/tab & deep-link routing, macOS vs iOS navigation divergence, OS API migration inventory, VoiceOver/Dynamic Type/keyboard acceptance",
-        "rules": ["AT-001", "AT-002", "AT-011"],
+        "focus": "Pre-implementation admission/failure boundary, router state diagram before views/deep-links, macOS vs iOS navigation divergence, per-OS compile+runtime regression matrix, VoiceOver/Dynamic Type/keyboard/assistive-input acceptance",
+        "rules": ["AT-001", "AT-002", "AT-011", "AT-014"],
     },
     {
         "index": 11,
         "slug": "swiftdata-persistence-and-migration",
         "concept_path": "knowledge-vault/concepts/swiftdata-persistence-and-migration.md",
         "origin": "claude-code-apple-skills",
-        "focus": "SwiftData invariants, explicit @Relationship(deleteRule:), VersionedSchema + SchemaMigrationPlan fixtures, user-facing recovery",
+        "focus": "Pre-change uniqueness/optionality/cycle/composition inventory, explicit @Relationship(deleteRule:), store-preserving retry recovery (ban deleteStore), per-version read+write migration fixtures",
         "rules": ["AT-003", "AT-004"],
     },
     {
@@ -33,15 +46,15 @@ CARDS: tuple[dict[str, Any], ...] = (
         "slug": "test-contracts-and-regression-gates",
         "concept_path": "knowledge-vault/concepts/test-contracts-and-regression-gates.md",
         "origin": "claude-code-apple-skills",
-        "focus": "Behavior contracts, characterization tests before refactoring, combined snapshot + integration + mutation/coverage ratchet gates",
-        "rules": ["AT-005", "AT-006"],
+        "focus": "Black-box behavior contracts, RED->minimal GREEN, Swift Testing @Test(arguments:) 5 boundary buckets & zip pairing, 1-Verify-1-Assertion anti-inflation, mutation/fault sensitivity",
+        "rules": ["AT-005", "AT-006", "AT-012", "AT-013"],
     },
     {
         "index": 13,
         "slug": "refactor-review-and-skill-audit",
         "concept_path": "knowledge-vault/concepts/refactor-review-and-skill-audit.md",
         "origin": "dimillian-skills",
-        "focus": "Bounded batch-refactor work packages (disjoint Owned Paths, DAG, verify commands), reversible commits, skill deduplication audit",
+        "focus": "Bounded batch-refactor work packages (disjoint Owned Paths, DAG, verify commands), Simplify Review readability & pre/post performance baselines, skill deduplication & SDK authority",
         "rules": ["AT-007"],
     },
     {
@@ -49,24 +62,56 @@ CARDS: tuple[dict[str, Any], ...] = (
         "slug": "feature-generators-and-apple-platform-integration",
         "concept_path": "knowledge-vault/concepts/feature-generators-and-apple-platform-integration.md",
         "origin": "claude-code-apple-skills",
-        "focus": "CloudKit, Push, Deep Links, and Offline capabilities behind protocol seams with permission-denied, offline, and recovery tests",
-        "rules": ["AT-008", "AT-009"],
+        "focus": "CloudKit, Push, HKHealthStore (HealthKit), Deep Links, and Offline behind protocol seams with permission-denied, offline, and nil anti-fabrication sensor baseline guards",
+        "rules": ["AT-008", "AT-009", "AT-015"],
     },
     {
         "index": 15,
         "slug": "apple-intelligence-and-special-platforms",
         "concept_path": "knowledge-vault/concepts/apple-intelligence-and-special-platforms.md",
         "origin": "claude-code-apple-skills",
-        "focus": "Apple Intelligence, Core ML, and multi-platform (iPhone/iPad/Mac/Watch/Vision) capability matrix, mandatory fallback, timeout & memory budgets",
+        "focus": "Apple Intelligence, Core ML, and 5-platform (Touch/Pointer/Watch/Spatial) capability matrix, task recovery policy, >=1 unsupported->fallback->recovery test evidence, SDK authority",
         "rules": ["AT-010"],
     },
 )
 
 
-def _extract_test_blocks(source: str) -> list[tuple[int, str, str]]:
-    """Return (line_no, func_name, body) for XCTest `func test...` or Swift Testing `@Test func ...`."""
-    blocks: list[tuple[int, str, str]] = []
-    pattern = re.compile(r"(?:@Test(?:\([^)]*\))?\s+)?func\s+([A-Za-z0-9_]+)\s*\([^)]*\)\s*(?:async\s*)?(?:throws\s*)?\{")
+def _split_top_level_commas(expr: str) -> list[str]:
+    parts: list[str] = []
+    depth = 0
+    in_str: str | None = None
+    escaped = False
+    start = 0
+    for idx, ch in enumerate(expr):
+        if in_str is not None:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == in_str:
+                in_str = None
+            continue
+        if ch in {'"', "'"}:
+            in_str = ch
+        elif ch in "([{":
+            depth += 1
+        elif ch in ")]}":
+            depth = max(0, depth - 1)
+        elif ch == "," and depth == 0:
+            parts.append(expr[start:idx].strip())
+            start = idx + 1
+    tail = expr[start:].strip()
+    if tail:
+        parts.append(tail)
+    return parts
+
+
+def _extract_test_blocks(source: str) -> list[tuple[int, str, str, str]]:
+    """Return (line_no, func_name, attr_header, body) for XCTest `func test...` or Swift Testing `@Test... func ...`."""
+    blocks: list[tuple[int, str, str, str]] = []
+    pattern = re.compile(
+        r"(?:(@Test(?:\s*\((?:[^()\"']|\"(?:\\.|[^\"\\])*\"|\([^()]*\))*\))?)\s+)?func\s+([A-Za-z0-9_]+)\s*\([^)]*\)\s*(?:async\s*)?(?:throws\s*)?\{"
+    )
     offsets = [0]
     for ln in source.splitlines(keepends=True):
         offsets.append(offsets[-1] + len(ln))
@@ -82,9 +127,9 @@ def _extract_test_blocks(source: str) -> list[tuple[int, str, str]]:
         return lo + 1
 
     for m in pattern.finditer(source):
-        full_match = m.group(0)
-        name = m.group(1)
-        if not (name.startswith("test") or "@Test" in full_match):
+        attr = m.group(1) or ""
+        name = m.group(2)
+        if not (name.startswith("test") or attr.startswith("@Test")):
             continue
         brace = source.find("{", m.start())
         if brace == -1:
@@ -97,7 +142,7 @@ def _extract_test_blocks(source: str) -> list[tuple[int, str, str]]:
             elif source[idx] == "}":
                 depth -= 1
                 if depth == 0:
-                    blocks.append((line_of(m.start()), name, source[brace : idx + 1]))
+                    blocks.append((line_of(m.start()), name, attr, source[brace : idx + 1]))
                     break
             idx += 1
     return blocks
@@ -156,16 +201,56 @@ def audit_source(source: str, label: str = "<snippet>") -> list[dict[str, Any]]:
                 "high",
                 idx,
                 "Unconditional `try! ModelContainer` crashes user launches on store corruption or schema drift",
-                "Catch `ModelContainer` initialization errors, run `SchemaMigrationPlan`, and present a recoverable user error state.",
+                "Catch `ModelContainer` initialization errors, preserve the existing user store, run `SchemaMigrationPlan`, and present a recoverable user error state.",
             )
-        if re.search(r"\b(?:CKContainer\.default\s*\(\s*\)|UNUserNotificationCenter\.current\s*\(\s*\))", line) and "protocol " not in source:
+        if re.search(r"\b(?:deleteStore|destroyPersistentStore)\b", line) or (
+            re.search(r"FileManager\.default\.removeItem\s*\(", line)
+            and re.search(r"(?:store|sqlite|ModelContainer|ModelConfiguration|persistence)", source, re.IGNORECASE)
+        ):
+            add(
+                "AT-004",
+                "swiftdata-persistence-and-migration",
+                "high",
+                idx,
+                "Destructive `deleteStore` / `removeItem` used on persistence store path instead of store-preserving recovery",
+                "Never delete user databases as automatic migration/open recovery; preserve the old store, surface a visible error state, and use a controlled retry state machine.",
+            )
+        if (
+            re.search(r"\b(?:CKContainer\.default\s*\(\s*\)|UNUserNotificationCenter\.current\s*\(\s*\)|HKHealthStore\s*\(\s*\))", line)
+            and "protocol " not in source
+        ):
             add(
                 "AT-008",
                 "feature-generators-and-apple-platform-integration",
                 "medium",
                 idx,
-                "Direct system capability singleton call without protocol seam prevents offline/permission-denied testing",
-                "Wrap CloudKit / Push Notifications behind an injected protocol adapter with deterministic permission-denied and offline test doubles.",
+                "Direct system capability singleton/store (`CKContainer` / `UNUserNotificationCenter` / `HKHealthStore`) without protocol seam",
+                "Wrap CloudKit, Push Notifications, and HealthKit (`HKHealthStore`) behind an injected protocol adapter with deterministic permission-denied, offline, and missing-sample test doubles.",
+            )
+        if re.search(
+            r"(?:\b(?:hrv\w*|heartRate\w*|restingHR\w*|sleep\w*|baseline\w*|vo2\w*|spo2\w*|cadence\w*|power\w*|sensor\w*|sample\w*)\b[^;\n]*\?\?\s*0(?:\.0)?\b)|(?:\bisFinite\s*\?[^:\n]+:\s*0(?:\.0)?\b)|(?:\bisNaN\s*\?\s*0(?:\.0)?\s*:)",
+            line,
+            re.IGNORECASE,
+        ):
+            add(
+                "AT-015",
+                "feature-generators-and-apple-platform-integration",
+                "high",
+                idx,
+                "Sensor/HealthKit missing sample or non-finite baseline coerced to fake `0` / `0.0` reading",
+                "Return explicit `nil` (`Optional`) or a typed `.insufficientBaseline` / `.noData` state when sensor baselines, `NaN`, or `!isFinite` values occur—never fabricate `0` readings.",
+            )
+        if (
+            re.search(r"\.navigationDestination\s*\(\s*for\s*:", line)
+            and "accessibilityIdentifier" not in source
+        ):
+            add(
+                "AT-014",
+                "ios-architecture-navigation-migration",
+                "medium",
+                idx,
+                "Core `.navigationDestination(for:)` target lacks stable `.accessibilityIdentifier` hook",
+                "Attach deterministic `.accessibilityIdentifier(...)` hooks to primary navigation destinations so accessibility-tree evaluators can assert transitions without coordinate taps.",
             )
         if re.search(r"\b(?:LanguageModelSession|SystemLanguageModel|VNCoreMLRequest)\b", line) and not re.search(
             r"(?:#available\b|\b(?:isAvailable|availability|fallback)\b)", source
@@ -179,7 +264,7 @@ def audit_source(source: str, label: str = "<snippet>") -> list[dict[str, Any]]:
                 "Gate with `#available` + runtime model `availability` check and provide a deterministic fallback path for unsupported devices.",
             )
 
-    for line_no, func_name, body in _extract_test_blocks(source):
+    for line_no, func_name, attr_header, body in _extract_test_blocks(source):
         if not re.search(r"(?:\b(?:XCTAssert\w*|XCTFail|XCTUnwrap|withKnownIssue)\b|#(?:expect|require)\b)", body):
             add(
                 "AT-005",
@@ -198,6 +283,34 @@ def audit_source(source: str, label: str = "<snippet>") -> list[dict[str, Any]]:
                 f"Test `{func_name}` relies on wall-clock sleep synchronization",
                 "Inject a deterministic `Clock` / scheduler or await explicit `confirmation` / `XCTestExpectation` signals.",
             )
+        if attr_header.startswith("@Test") and "arguments:" not in attr_header:
+            if re.search(r"\bfor\s+[A-Za-z0-9_(),\s]+\s+in\s+[^{]+\{[\s\S]*?#(?:expect|require)\b", body):
+                add(
+                    "AT-012",
+                    "test-contracts-and-regression-gates",
+                    "high",
+                    line_no,
+                    f"Imperative `for ... in` assertion loop inside `@Test func {func_name}` swallows per-sample diagnostics",
+                    "Hoist the boundary dataset into `@Test(arguments: cases)` (covering normal, empty, extreme, invalid, regression) and conform custom sample types to `CustomTestStringConvertible`.",
+                )
+        if "arguments:" in attr_header:
+            arg_idx = attr_header.find("arguments:")
+            tail_expr = attr_header[arg_idx + len("arguments:") :].strip()
+            if tail_expr.endswith(")"):
+                tail_expr = tail_expr[:-1].strip()
+            arg_parts = _split_top_level_commas(tail_expr)
+            non_trait_collections = [p for p in arg_parts if p and not p.startswith(".")]
+            has_zip = any(p.startswith("zip(") or " zip(" in p for p in non_trait_collections)
+            has_scale_budget = ".timeLimit(" in attr_header or "SCALE_BUDGET" in source
+            if len(non_trait_collections) >= 2 and not has_zip and not has_scale_budget:
+                add(
+                    "AT-013",
+                    "test-contracts-and-regression-gates",
+                    "high",
+                    line_no,
+                    f"Unbounded multi-collection Cartesian product in `@Test(arguments:)` on `{func_name}` (`M × N` explosion)",
+                    "Use `@Test(arguments: zip(a, b))` when 1-to-1 sample pairing is intended, or declare an explicit `.timeLimit(...)` / `// SCALE_BUDGET:` trait when full Cartesian coverage is required.",
+                )
 
     uncommented_lines = [raw.split("//", 1)[0] for raw in lines]
     uncommented = "\n".join(uncommented_lines)
@@ -268,205 +381,6 @@ def audit_source(source: str, label: str = "<snippet>") -> list[dict[str, Any]]:
     return findings
 
 
-def _paths_overlap(path_a: str, path_b: str) -> bool:
-    a = path_a.strip("/").strip()
-    b = path_b.strip("/").strip()
-    if not a or not b:
-        return True
-    return a == b or a.startswith(b + "/") or b.startswith(a + "/")
-
-
-def check_capability_matrix(matrix: dict[str, Any]) -> dict[str, Any]:
-    violations: list[dict[str, str]] = []
-
-    def fail(rule_id: str, card_slug: str, code: str, detail: str) -> None:
-        violations.append({"rule_id": rule_id, "card_slug": card_slug, "code": code, "detail": detail})
-
-    raw_caps = matrix.get("capabilities")
-    if raw_caps is not None and not isinstance(raw_caps, list):
-        fail(
-            "AT-010",
-            "apple-intelligence-and-special-platforms",
-            "invalid_capabilities_list",
-            "`capabilities` must be a JSON array of capability objects.",
-        )
-        raw_caps = []
-
-    for idx, cap in enumerate(raw_caps or []):
-        if not isinstance(cap, dict):
-            fail(
-                "AT-010",
-                "apple-intelligence-and-special-platforms",
-                f"malformed_capability_entry:{idx}",
-                f"`capabilities[{idx}]` must be a JSON object.",
-            )
-            continue
-        raw_name = cap.get("name")
-        name = raw_name.strip() if isinstance(raw_name, str) and raw_name.strip() else f"<unnamed:{idx}>"
-        if not isinstance(raw_name, str) or not raw_name.strip():
-            fail(
-                "AT-010",
-                "apple-intelligence-and-special-platforms",
-                f"missing_capability_name:{idx}",
-                f"`capabilities[{idx}]` requires a non-empty string `name`.",
-            )
-        if cap.get("availability_checked") is not True:
-            fail(
-                "AT-010",
-                "apple-intelligence-and-special-platforms",
-                f"missing_availability_check:{name}",
-                f"Capability `{name}` must check OS/device/model availability (`availability_checked: true`) before invocation.",
-            )
-        fallback = cap.get("fallback_mode")
-        if not isinstance(fallback, str) or not fallback.strip():
-            fail(
-                "AT-010",
-                "apple-intelligence-and-special-platforms",
-                f"missing_fallback_mode:{name}",
-                f"Capability `{name}` must define a non-empty string `fallback_mode` for unsupported hardware or disabled permissions.",
-            )
-        if cap.get("permission_denied_handled") is not True:
-            fail(
-                "AT-009",
-                "feature-generators-and-apple-platform-integration",
-                f"missing_permission_denied_path:{name}",
-                f"Capability `{name}` must test and handle permission-denied / restricted states (`permission_denied_handled: true`).",
-            )
-        timeout_ms = cap.get("offline_or_timeout_budget_ms")
-        mem_mb = cap.get("memory_budget_mb")
-        if not isinstance(timeout_ms, (int, float)) or isinstance(timeout_ms, bool) or timeout_ms <= 0:
-            fail(
-                "AT-009",
-                "feature-generators-and-apple-platform-integration",
-                f"missing_timeout_budget:{name}",
-                f"Capability `{name}` requires positive numeric `offline_or_timeout_budget_ms`.",
-            )
-        if not isinstance(mem_mb, (int, float)) or isinstance(mem_mb, bool) or mem_mb <= 0:
-            fail(
-                "AT-010",
-                "apple-intelligence-and-special-platforms",
-                f"missing_memory_budget:{name}",
-                f"Capability `{name}` requires positive numeric `memory_budget_mb`.",
-            )
-
-    raw_packages = matrix.get("work_packages")
-    if raw_packages is not None and not isinstance(raw_packages, list):
-        fail(
-            "AT-007",
-            "refactor-review-and-skill-audit",
-            "invalid_work_packages_list",
-            "`work_packages` must be a JSON array of work-package objects.",
-        )
-        raw_packages = []
-
-    packages: list[dict[str, Any]] = []
-    seen_ids: set[str] = set()
-    for idx, pkg in enumerate(raw_packages or []):
-        if not isinstance(pkg, dict):
-            fail(
-                "AT-007",
-                "refactor-review-and-skill-audit",
-                f"malformed_work_package:{idx}",
-                f"`work_packages[{idx}]` must be a JSON object.",
-            )
-            continue
-        raw_id = pkg.get("id")
-        pid = raw_id.strip() if isinstance(raw_id, str) and raw_id.strip() else f"WP{idx+1}"
-        if not isinstance(raw_id, str) or not raw_id.strip():
-            fail("AT-007", "refactor-review-and-skill-audit", f"missing_package_id:{idx}", f"`work_packages[{idx}]` requires a non-empty string `id`.")
-        elif pid in seen_ids:
-            fail("AT-007", "refactor-review-and-skill-audit", f"duplicate_package_id:{pid}", f"Duplicate work package ID `{pid}`.")
-        seen_ids.add(pid)
-        packages.append({**pkg, "_pid": pid})
-
-    dep_graph: dict[str, set[str]] = {}
-    for pkg in packages:
-        pid = pkg["_pid"]
-        owned = pkg.get("owned_paths")
-        if not isinstance(owned, list) or not owned or not all(isinstance(p, str) and p.strip() for p in owned):
-            fail("AT-007", "refactor-review-and-skill-audit", f"empty_owned_paths:{pid}", f"Work package `{pid}` must declare non-empty string `owned_paths`.")
-        verify_cmd = pkg.get("verify_cmd")
-        if not isinstance(verify_cmd, str) or not verify_cmd.strip():
-            fail("AT-007", "refactor-review-and-skill-audit", f"missing_verify_cmd:{pid}", f"Work package `{pid}` must declare a non-empty string `verify_cmd`.")
-        raw_deps = pkg.get("depends_on") or []
-        if not isinstance(raw_deps, list) or not all(isinstance(d, str) and d.strip() for d in raw_deps):
-            fail("AT-007", "refactor-review-and-skill-audit", f"invalid_depends_on:{pid}", f"Work package `{pid}` `depends_on` must be a list of package IDs.")
-            dep_graph[pid] = set()
-        else:
-            deps = {d.strip() for d in raw_deps}
-            unknown = sorted(deps - seen_ids)
-            if unknown:
-                fail("AT-007", "refactor-review-and-skill-audit", f"unknown_dependency:{pid}", f"Work package `{pid}` depends on unknown package(s): {', '.join(unknown)}.")
-            dep_graph[pid] = deps & seen_ids
-
-    # Detect dependency cycles and compute transitive ancestors in the DAG
-    visiting: set[str] = set()
-    visited: set[str] = set()
-    ancestors: dict[str, set[str]] = {pid: set() for pid in dep_graph}
-    has_cycle = False
-
-    def dfs(node: str) -> set[str]:
-        nonlocal has_cycle
-        if node in visited:
-            return ancestors[node]
-        if node in visiting:
-            has_cycle = True
-            return set()
-        visiting.add(node)
-        reach: set[str] = set()
-        for dep in dep_graph.get(node, ()):
-            reach.add(dep)
-            reach.update(dfs(dep))
-        visiting.remove(node)
-        visited.add(node)
-        ancestors[node] = reach
-        return reach
-
-    for pid in dep_graph:
-        dfs(pid)
-    if has_cycle:
-        fail(
-            "AT-007",
-            "refactor-review-and-skill-audit",
-            "dependency_cycle_detected",
-            "`work_packages` contains a dependency cycle; refactor waves must form a strict DAG.",
-        )
-
-    for i, pkg in enumerate(packages):
-        pid = pkg["_pid"]
-        owned = pkg.get("owned_paths") if isinstance(pkg.get("owned_paths"), list) else []
-        for other in packages[i + 1 :]:
-            oid = other["_pid"]
-            # Serialized if either transitively depends on the other (and graph is acyclic)
-            if not has_cycle and (oid in ancestors.get(pid, set()) or pid in ancestors.get(oid, set())):
-                continue
-            other_owned = other.get("owned_paths") if isinstance(other.get("owned_paths"), list) else []
-            for pa in owned:
-                for pb in other_owned:
-                    if isinstance(pa, str) and isinstance(pb, str) and _paths_overlap(pa, pb):
-                        fail(
-                            "AT-007",
-                            "refactor-review-and-skill-audit",
-                            f"parallel_path_overlap:{pid}:{oid}",
-                            f"Concurrent work packages `{pid}` and `{oid}` overlap on `{pa}` vs `{pb}` without DAG serialization.",
-                        )
-
-    if matrix.get("proposes_new_skill") is True and matrix.get("skill_audit_checked_existing") is not True:
-        fail(
-            "AT-007",
-            "refactor-review-and-skill-audit",
-            "missing_skill_dedup_audit",
-            "Creating a new skill requires `skill_audit_checked_existing = true` to prevent overlapping skill sprawl.",
-        )
-
-    return {
-        "ok": len(violations) == 0,
-        "skill": "ios-architecture-testing",
-        "violation_count": len(violations),
-        "violations": violations,
-    }
-
-
 def _probe_arch_rule_fires(rule_id: str) -> bool:
     source_probes = {
         "AT-001": "struct V: View { var body: some View { NavigationView { Text(\"x\") } } }",
@@ -475,9 +389,13 @@ def _probe_arch_rule_fires(rule_id: str) -> bool:
         "AT-004": "func boot() { _ = try! ModelContainer(for: Folder.self) }",
         "AT-005": "@Test func empty() { let x = 1; _ = x }",
         "AT-006": "@Test func sleepy() async throws { #expect(true); try await Task.sleep(for: .milliseconds(10)) }",
-        "AT-008": "func sync() { _ = CKContainer.default() }",
+        "AT-008": "func sync() { _ = HKHealthStore() }",
         "AT-010": "func ask() { _ = LanguageModelSession() }",
         "AT-011": "struct AppRootShell: View { var body: some View { NavigationStack { Content() }.overlay(alignment: .bottom) { Capsule().glassEffect() } } }",
+        "AT-012": "@Test func loopEval() { for sample in [1, 2] { #expect(sample > 0) } }",
+        "AT-013": "@Test(arguments: [1, 2], [3, 4]) func cartesian(a: Int, b: Int) { #expect(a + b > 0) }",
+        "AT-014": "struct Nav: View { var body: some View { NavigationStack { Text(\"Home\").navigationDestination(for: Int.self) { Text(\"\\($0)\") } } } }",
+        "AT-015": "func calc() -> Double { let hrvBaseline: Double? = nil; return hrvBaseline ?? 0.0 }",
     }
     if rule_id in source_probes:
         return rule_id in {item["rule_id"] for item in audit_source(source_probes[rule_id])}
@@ -569,6 +487,14 @@ def _with_default_command(argv: list[str]) -> list[str]:
         "check-matrix",
         "matrix",
         "audit-matrix",
+        "check-navigation-acceptance",
+        "navigation-acceptance",
+        "check-swiftdata-contract",
+        "swiftdata-contract",
+        "check-test-contract",
+        "test-contract",
+        "check-refactor-evidence",
+        "refactor-evidence",
     }
     if argv[0] in commands:
         return argv
@@ -602,6 +528,55 @@ def _print_runtime_error(error: str, remediation: str, **fields: Any) -> int:
     return 2
 
 
+def _load_json_payload(raw_arg: str | None, *, label: str) -> tuple[dict[str, Any] | None, int]:
+    if not raw_arg:
+        return None, _print_runtime_error(
+            f"invalid_{label}_json:no {label} supplied",
+            f"provide JSON inline, via @path/path, or `-` for stdin.",
+            violation_count=0,
+            violations=[],
+        )
+    arg_str = raw_arg[1:] if raw_arg.startswith("@") and len(raw_arg) > 1 else raw_arg
+    try:
+        if arg_str == "-":
+            raw = sys.stdin.read()
+        elif not arg_str.lstrip().startswith(("{", "[")) and Path(arg_str).is_file():
+            raw = Path(arg_str).read_text(encoding="utf-8")
+        else:
+            raw = arg_str
+        parsed = json.loads(raw)
+    except (OSError, json.JSONDecodeError) as exc:
+        return None, _print_runtime_error(
+            f"invalid_{label}_json:{exc}",
+            "provide valid inline JSON or a readable JSON file path.",
+            violation_count=0,
+            violations=[],
+        )
+    if not isinstance(parsed, dict):
+        return None, _print_runtime_error(
+            f"{label}_must_be_object",
+            f"provide a JSON object for {label}.",
+            violation_count=0,
+            violations=[],
+        )
+    return parsed, 0
+
+
+def _add_json_manifest_subparser(
+    sub: Any,
+    name: str,
+    *,
+    aliases: list[str],
+    flag: str,
+    help_text: str,
+) -> None:
+    p = sub.add_parser(name, aliases=aliases, help=help_text)
+    p.add_argument(flag, "--manifest-json", "--manifest", "--json-file", dest="payload_json", help="Inline JSON string, @file/file path, or `-` for stdin.")
+    p.add_argument("payload_arg", nargs="?", help="Inline JSON string or path to a JSON file.")
+    p.add_argument("--strict", action="store_true", help="Exit with code 2 when violations are non-empty.")
+    p.add_argument("--json", action="store_true", help="Keep JSON output (the default).")
+
+
 def _build_parser() -> argparse.ArgumentParser:
     parser = _SelfDisclosingArchTestingParser(
         description="Audit iOS architecture, SwiftData migrations, test contracts, batch refactors, and platform capabilities."
@@ -609,7 +584,7 @@ def _build_parser() -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest="command", required=True, parser_class=_SelfDisclosingArchTestingParser)
 
     sub.add_parser("list-cards", aliases=["cards"], help="List the 6 mapped TIA-3 cards and deterministic rule IDs.").add_argument("--json", action="store_true")
-    sub.add_parser("check-card-coverage", aliases=["coverage", "check-coverage"], help="Verify 100%% 6-card coverage across SKILL.md, references/, and script rules.").add_argument("--json", action="store_true")
+    sub.add_parser("check-card-coverage", aliases=["coverage", "check-coverage"], help="Verify 6-card catalog plumbing across SKILL.md, references/, and script rules.").add_argument("--json", action="store_true")
 
     audit_p = sub.add_parser("audit-source", aliases=["audit", "scan", "check-source"], help="Scan Swift source/tests for navigation, SwiftData, test-contract, seam, and fallback defects.")
     audit_p.add_argument("--path", "--root", "--dir", "--source", "--file", dest="option_paths", action="append", default=[], help="Swift file or directory to scan.")
@@ -618,12 +593,53 @@ def _build_parser() -> argparse.ArgumentParser:
     audit_p.add_argument("--strict", action="store_true", help="Exit with code 2 when findings are non-empty.")
     audit_p.add_argument("--json", action="store_true", help="Keep JSON output (the default).")
 
-    mat_p = sub.add_parser("check-capability-matrix", aliases=["check-matrix", "matrix", "audit-matrix"], help="Validate Apple Intelligence/platform fallback matrices and batch-refactor work packages.")
+    mat_p = sub.add_parser("check-capability-matrix", aliases=["check-matrix", "matrix", "audit-matrix"], help="Validate Apple Intelligence/5-platform fallback matrices and batch-refactor work packages.")
     mat_p.add_argument("--matrix-json", "--matrix", "--spec-json", "--json-file", dest="matrix_json", help="Inline JSON string or path to a JSON file.")
     mat_p.add_argument("matrix_arg", nargs="?", help="Inline JSON string or path to a JSON file.")
     mat_p.add_argument("--strict", action="store_true", help="Exit with code 2 when violations are non-empty.")
     mat_p.add_argument("--json", action="store_true", help="Keep JSON output (the default).")
+
+    _add_json_manifest_subparser(
+        sub,
+        "check-navigation-acceptance",
+        aliases=["navigation-acceptance"],
+        flag="--navigation-json",
+        help_text="Validate Card 10 navigation state-graph order, per-OS compile+runtime regressions, and per-flow assistive-input acceptance.",
+    )
+    _add_json_manifest_subparser(
+        sub,
+        "check-swiftdata-contract",
+        aliases=["swiftdata-contract"],
+        flag="--swiftdata-json",
+        help_text="Validate Card 11 SwiftData store-preserving recovery, pre-change inventory, and per-version read+write migration fixtures.",
+    )
+    _add_json_manifest_subparser(
+        sub,
+        "check-test-contract",
+        aliases=["test-contract"],
+        flag="--contract-json",
+        help_text="Validate Card 12 black-box seams, RED->minimal GREEN, parameterized 5-bucket/zip rules, 1:1 verify assertions, and mutation sensitivity.",
+    )
+    _add_json_manifest_subparser(
+        sub,
+        "check-refactor-evidence",
+        aliases=["refactor-evidence"],
+        flag="--evidence-json",
+        help_text="Validate Card 13 Simplify-Review readability, pre/post performance baselines, and current SDK authority.",
+    )
     return parser
+
+
+def _emit_contract_report(report: dict[str, Any], *, strict: bool, reference: str = REFERENCE_PATH) -> int:
+    if strict and not report["ok"]:
+        report.update(
+            reference=reference,
+            remediation="fix the reported contract violations, then rerun without --strict to inspect the JSON report.",
+        )
+        print(json.dumps(report, indent=2), file=sys.stderr)
+        return 2
+    print(json.dumps(report, indent=2))
+    return 0
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -639,42 +655,27 @@ def main(argv: list[str] | None = None) -> int:
         return 0 if report["ok"] else 2
 
     if args.command in {"check-capability-matrix", "check-matrix", "matrix", "audit-matrix"}:
-        matrix_arg = args.matrix_json or args.matrix_arg
-        if not matrix_arg:
-            return _print_runtime_error(
-                "invalid_matrix_json:no matrix supplied",
-                "provide JSON with --matrix-json (or --matrix) or as the matrix positional argument.",
-                violation_count=0,
-                violations=[],
-            )
-        candidate = Path(matrix_arg)
-        try:
-            raw = candidate.read_text(encoding="utf-8") if candidate.is_file() else matrix_arg
-            matrix_data = json.loads(raw)
-        except (OSError, json.JSONDecodeError) as exc:
-            return _print_runtime_error(
-                f"invalid_matrix_json:{exc}",
-                "provide valid inline JSON or a readable JSON file path.",
-                violation_count=0,
-                violations=[],
-            )
-        if not isinstance(matrix_data, dict):
-            return _print_runtime_error(
-                "matrix_must_be_object",
-                "provide a JSON object containing capabilities and/or work_packages.",
-                violation_count=0,
-                violations=[],
-            )
-        report = check_capability_matrix(matrix_data)
-        if args.strict and not report["ok"]:
-            report.update(
-                reference=REFERENCE_PATH,
-                remediation="fix the reported rule violations, then rerun without --strict to inspect the JSON report.",
-            )
-            print(json.dumps(report, indent=2), file=sys.stderr)
-            return 2
-        print(json.dumps(report, indent=2))
-        return 0
+        matrix_data, err = _load_json_payload(args.matrix_json or args.matrix_arg, label="matrix")
+        if matrix_data is None:
+            return err
+        return _emit_contract_report(check_capability_matrix(matrix_data), strict=args.strict)
+
+    contract_dispatch = {
+        "check-navigation-acceptance": (check_navigation_acceptance, "skills/ios-architecture-testing/references/navigation-migration-acceptance.md"),
+        "navigation-acceptance": (check_navigation_acceptance, "skills/ios-architecture-testing/references/navigation-migration-acceptance.md"),
+        "check-swiftdata-contract": (check_swiftdata_contract, "skills/ios-architecture-testing/references/swiftdata-migration-contract.md"),
+        "swiftdata-contract": (check_swiftdata_contract, "skills/ios-architecture-testing/references/swiftdata-migration-contract.md"),
+        "check-test-contract": (check_test_contract, "skills/ios-architecture-testing/references/test-contract-and-regression-gates.md"),
+        "test-contract": (check_test_contract, "skills/ios-architecture-testing/references/test-contract-and-regression-gates.md"),
+        "check-refactor-evidence": (check_refactor_evidence, REFERENCE_PATH),
+        "refactor-evidence": (check_refactor_evidence, REFERENCE_PATH),
+    }
+    if args.command in contract_dispatch:
+        fn, ref_doc = contract_dispatch[args.command]
+        payload_data, err = _load_json_payload(args.payload_json or args.payload_arg, label="manifest")
+        if payload_data is None:
+            return err
+        return _emit_contract_report(fn(payload_data), strict=args.strict, reference=ref_doc)
 
     targets: list[tuple[str, str]] = []
     if args.snippet is not None:

@@ -1,65 +1,63 @@
 # Architecture, SwiftData, Testing & Platform Integration Cards (`TIA-3` Cards 10–15)
 
-Distilled reference drawer for [`SKILL.md`](../SKILL.md). Every rule maps 1-to-1 to Cards 10–15 in `knowledge-vault/concepts/`.
+Distilled reference drawer for [`SKILL.md`](../SKILL.md). Every rule maps to Cards 10–15 in `knowledge-vault/concepts/` plus parameterized eval and sensor-seam extensions.
+
+> **Authority & Stage Scope**: These cards synthesize third-party local skill descriptions and engineering digests—they are **not official Apple API documentation**. Apply them across **pre-code planning, in-flight implementation review, and pre-release acceptance**, while grounding concrete SDK API claims in **current Apple SDK documentation** and real `xcode-cli` build/test outputs. (`check-card-coverage` checks catalog plumbing only, not semantic product proof.)
 
 ---
 
 ## Card 10: `knowledge-vault/concepts/ios-architecture-navigation-migration.md`
-- **Source Lineage**: `claude-code-apple-skills/skills/ios/coding-best-practices`, `navigation-patterns`, `migration-patterns`, `accessibility-audit`.
-- **Essence**: Expert iOS engineering unifies state architecture, `NavigationStack`/sheet/tab routing, OS-version API migrations, and accessibility into one verifiable product chain.
+- **Source Lineage**: `claude-code-apple-skills/skills/ios/coding-best-practices/SKILL.md`, `skills/ios/navigation-patterns/SKILL.md`, `skills/ios/migration-patterns/SKILL.md`, `skills/ios/accessibility-audit/SKILL.md` (local derivative synthesis, not Apple official API documentation).
+- **Essence**: Unify state architecture, `NavigationStack`/sheet/tab routing, OS-version API migrations, and accessibility into one verifiable product chain—see full acceptance contract in [`navigation-migration-acceptance.md`](navigation-migration-acceptance.md).
 - **Pain-Point FAQs & Checklist**:
-  - *Why model navigation as state first?* Push paths, sheets, and tabs are projections of route state; explicit route enums prevent deep links and state restoration from colliding.
-  - *Why scan OS deprecations before migrating?* Inventory deprecated APIs (e.g., `NavigationView` -> `NavigationStack`), behavioral shifts, and deployment targets before editing so interaction semantics do not silently drift.
-  - *Why diverge macOS and iOS root navigation (`AT-011`)?* Cross-platform SwiftUI apps targeting both `macOS` and `iOS` MUST split root navigation chrome via `#if os(macOS)` / `#if os(iOS)`: iOS uses a bottom floating glass capsule dock / bottom `TabView` + single-column `NavigationStack` drill-down; macOS uses a desktop `NavigationSplitView` sidebar or top Commander quick-switcher `ToolbarItem` + master-detail multi-column/inspector layout + `⌘1..⌘4` `.keyboardShortcut` bindings—never place a mobile bottom floating capsule dock on a macOS desktop window.
-  - *Why bake accessibility in upfront?* Dynamic Type scaling, VoiceOver reading order, `accessibilityLabel` on icon-only buttons, and minimum hit targets reshape layout containers.
-  - **Checklist**: (1) Draw state/route graph + deep-link parser and split `#if os(macOS)` vs `#if os(iOS)` root navigation (`AT-011`); (2) track OS API migration inventory with behavioral regression tests; (3) verify VoiceOver, Dynamic Type, and hardware keyboard navigation (`⌘1..⌘4`) on every primary flow.
+  - *Admission, lifecycle & ordering (`K2/K3/K6/K29`)*: Record pre-implementation admission/failure contracts and a task/data/UI `owner-cancel-recover` matrix first; freeze the router state diagram **before** implementing screens or deep-link parsers.
+  - *macOS vs iOS divergence (`AT-011`) & OS migration matrix (`K31/K32`)*: Split `#if os(macOS)` (`NavigationSplitView` / Commander `ToolbarItem` + `⌘1..⌘4`, zero mobile bottom capsule dock) vs `#if os(iOS)` (bottom glass capsule dock / `TabView` + `NavigationStack`); verify both compile **and** runtime interaction behavior per declared OS version (`check-navigation-acceptance`).
+  - *Accessibility shapes layout AND copy (`K28/K36/K42`, `AT-002`, `AT-014`)*: Retrofitting accessibility forces both layout container **and localized copy** rework; attach `.accessibilityLabel` to icon-only controls, expose `.accessibilityIdentifier` on core nav targets, and run VoiceOver, Dynamic Type, keyboard, and assistive-input checks per core flow.
 
 ---
 
 ## Card 11: `knowledge-vault/concepts/swiftdata-persistence-and-migration.md`
-- **Source Lineage**: `claude-code-apple-skills/skills/macos/swiftdata-architecture`, `swiftdata/inheritance`, `generators/persistence-setup`.
-- **Essence**: SwiftData longevity lives or dies by schema evolution—invariants, `@Relationship(deleteRule:)`, inheritance vs composition, and tested `SchemaMigrationPlan` paths precede any View code.
+- **Source Lineage**: `claude-code-apple-skills/skills/macos/swiftdata-architecture/SKILL.md`, `skills/swiftdata/inheritance/SKILL.md`, `skills/generators/persistence-setup/SKILL.md` (local third-party synthesis, not Apple official API documentation).
+- **Essence**: SwiftData longevity depends on schema evolution—invariants, `@Relationship(deleteRule:)`, composition vs inheritance, store-preserving recovery, and per-version read+write fixtures precede any View code—see [`swiftdata-migration-contract.md`](swiftdata-migration-contract.md).
 - **Pain-Point FAQs & Checklist**:
-  - *Why do demo `@Model` classes fail in production?* Missing `@Attribute(.unique)` constraints, implicit `.nullify` vs `.cascade` delete rules, cyclic relationships, and unversioned schema edits corrupt real user stores.
-  - *When is `@Model` inheritance justified?* Only when the base model carries stable shared query semantics and a documented migration plan; prefer composition otherwise.
-  - *Minimum migration test bar?* Load a real V1 SQLite/store fixture, migrate via `SchemaMigrationPlan` to V2, verify relationship integrity + delete rules + nil boundaries, and surface user-facing recovery UI instead of `try! ModelContainer(...)`.
+  - *Pre-change inventory (`K14/K16`)*: Inventory every changed field's type, optionality, `@Attribute(.unique)`, relationship cardinality/cycles, `deleteRule`, and composition over `@Model` inheritance (justified only with stable shared query semantics and a documented migration plan).
+  - *Store-preserving recovery state machine (`K10/K12`, `AT-004`)*: Explicit container/context/task/UI owners must preserve the user's existing store on failure, show a visible error, and transition through controlled retry—**never** call `deleteStore` or `try? FileManager.default.removeItem` on a user store as "recovery".
+  - *Every-version read + write-save proof (`K25/K26/K32/K33`)*: Retain an immutable SQLite/store fixture for **every** historical schema transition and assert **post-migration read AND write-save** plus relationship/delete/nil integrity (`check-swiftdata-contract`).
 
 ---
 
 ## Card 12: `knowledge-vault/concepts/test-contracts-and-regression-gates.md`
-- **Source Lineage**: `claude-code-apple-skills/skills/testing/test-contract`, `tdd-refactor-guard`, `flow-walkthrough`.
-- **Essence**: High-leverage tests lock user-visible behavior, data contracts, and fault boundaries rather than chasing line coverage or coupling to private view hierarchies.
+- **Source Lineage**: `claude-code-apple-skills/skills/testing/test-contract/SKILL.md`, `skills/testing/tdd-refactor-guard/SKILL.md`, `skills/testing/flow-walkthrough/SKILL.md`, plus Apple Developer `testing/parameterizedtesting` and `expo/eval-harness` assertion discipline—see [`test-contract-and-regression-gates.md`](test-contract-and-regression-gates.md).
+- **Essence**: Lock user-visible behavior, black-box I/O seams, parameterized boundary datasets, and fault sensitivity across planning, review, and release (`check-test-contract`).
 - **Pain-Point FAQs & Checklist**:
-  - *Why aren't snapshots sufficient for UI correctness?* Snapshots catch pixel shifts but miss interaction state machines, Dynamic Type reflow, VoiceOver semantics, and cross-device flows—pair them with flow/integration tests.
-  - *How to refactor legacy code safely?* Capture current behavior with characterization tests first, migrate behind the contract, then tighten assertions; avoid `Task.sleep` sync hacks in favor of deterministic clocks/continuations.
-  - **Checklist**: (1) Write fail-first behavior contracts (`#expect` / `XCTAssert*`); (2) preserve characterization tests across refactors; (3) combine snapshot, integration, and mutation/coverage ratchets proportional to risk.
+  - *Contracts, seams & sensitivity*: Define pre-coding admission/failure rules and task/data/UI recovery; test stable black-box input/output seams (not private view trees); record RED -> minimal GREEN; prove mutation/fault-injection sensitivity under an explicit repeat-run flake policy; avoid `Task.sleep` sync (`AT-005`, `AT-006`).
+  - *Swift Testing parameterized evals & anti-inflation (`AT-012`, `AT-013`)*: Sweep 5 named boundary buckets (`normal, empty, extreme, invalid, regression`) via `@Test(arguments:)`, forbid `for ... in` loops inside `@Test` that swallow per-sample diagnostics (`AT-012`), pair 1:1 inputs with `zip(a, b)` instead of unbounded `M × N` Cartesian products (`AT-013`), adopt `CustomTestStringConvertible`, and enforce `1 Verify = 1 Assertion` with Fatal-step zeroing.
 
 ---
 
 ## Card 13: `knowledge-vault/concepts/refactor-review-and-skill-audit.md`
-- **Source Lineage**: `dimillian-skills/orchestrate-batch-refactor`, `review-and-simplify-changes`, `project-skill-audit`.
-- **Essence**: Large refactors stay safe when decomposed into bounded work packages with disjoint `Owned Paths`, explicit DAG dependencies, independent verification commands, and pre-creation skill deduplication audits.
-- **Pain-Point FAQs & Checklist**:
-  - *When can refactor packages run in parallel?* Only when `Owned Paths` are non-overlapping and shared core interfaces are frozen first in a serial prerequisite wave.
-  - *What does a simplify/skill audit check?* Dead abstractions, duplicated logic, naming clarity, and existing skill coverage—never mint a duplicate skill when an existing package drawer can absorb the rule.
-  - **Checklist**: (1) Declare `owned_paths`, inputs/outputs, and `verify_cmd` per package; (2) keep commits atomic/reversible and run contract review before merge; (3) audit existing skills for overlap before creating new ones.
+- **Source Lineage**: `dimillian-skills/orchestrate-batch-refactor/SKILL.md`, `dimillian-skills/review-and-simplify-changes/SKILL.md`, `dimillian-skills/project-skill-audit/SKILL.md` (local third-party synthesis, **not Apple official API documentation**).
+- **Essence**: Decompose refactors into bounded work packages with disjoint `Owned Paths`, explicit DAG serialization for shared interfaces, independent `verify_cmd`, reversible commits, and pre-creation skill deduplication (`AT-007`).
+- **Simplify Review & Authority (`K25/K26/K44/K46`, `check-refactor-evidence`)**:
+  - *6 Simplify Review Dimensions*: Review (1) duplicated logic, (2) dead/pass-through abstractions, (3) naming clarity, (4) **general readability** (control-flow clarity, explicit invariants, and caller cognitive load—never equate a shorter diff with higher clarity), (5) **pre/post performance baseline reconciliation** (compare latency/allocation/I/O against recorded baselines or document a concrete `not_applicable` rationale; route profiling to `ios-debugging-performance`), and (6) existing repository conventions.
+  - *SDK & Skill Authority*: Audit existing skills (`skill-retro` / `skill-contract`) before minting new ones; ground any Apple API refactor claim in **current Apple SDK documentation** (`sdk_version`, `sdk_doc_ref`) and real scoped build/test results (`build_exit = 0`).
 
 ---
 
 ## Card 14: `knowledge-vault/concepts/feature-generators-and-apple-platform-integration.md`
-- **Source Lineage**: `claude-code-apple-skills/skills/generators`, `ci-cd-setup`, `cloudkit-sync`, `push-notifications`.
-- **Essence**: Production capability scaffolding (`CloudKit`, `UNUserNotificationCenter`, deep links, widgets, offline sync) must wire permissions, background lifecycle, offline retry, and protocol test seams together.
-- **Pain-Point FAQs & Checklist**:
-  - *Why review generated capability code?* Scaffolds cover happy paths; auth tokens, conflict resolution, error recovery, and actor isolation must still bind cleanly through injected protocols instead of scattered `CKContainer.default()` / `UNUserNotificationCenter.current()` calls.
-  - *Most frequently missed integration edges?* Permission-denied UX, background refresh expiration, offline queue replay, deep-link cold-start restoration, data export, and accessibility.
-  - **Checklist**: (1) Test compile + permission-denied + offline + recovery paths immediately; (2) isolate CloudKit/Push/network behind protocol seams; (3) keep a minimal example, failure fixture, and upgrade note per capability.
+- **Source Lineage**: `claude-code-apple-skills/skills/generators`, `ci-cd-setup`, `cloudkit-sync`, `push-notifications`, plus generic `HealthKit` sensor-seam & anti-fabrication rules.
+- **Essence**: Isolate `CloudKit`, `UNUserNotificationCenter`, `HKHealthStore`, deep links, widgets, and offline sync behind injected protocol seams with tested permission-denied, offline retry, and missing-baseline states (`AT-008`, `AT-009`, `AT-015`).
+- **Generic Sensor / `HKHealthStore` Seam & Anti-Fabrication `nil` Guard (`AT-008`, `AT-015`)**:
+  - *Protocol Seam (`AT-008`)*: Never call `CKContainer.default()`, `UNUserNotificationCenter.current()`, or raw `HKHealthStore()` directly inside feature/view/calculator logic without an injected protocol adapter enabling deterministic permission-denied, empty-sample, and delayed-delivery fixtures.
+  - *No Fake `0` Sensor Readings (`AT-015`)*: When sensor/HealthKit samples are missing, sparse (insufficient rolling baseline window), `NaN`, `!isFinite`, or `<= 0` duration/denominator, return explicit `nil` (`Optional`) or a typed `.insufficientBaseline` / `.noData` enum—**never** coerce missing or non-finite physiological/sensor values into `0` or `0.0` (`?? 0`, `?? 0.0`, `isFinite ? x : 0`), which fabricates healthy/zero readings and corrupts downstream trend ratios. Centralize window/tolerance thresholds as named domain constants; product/clinical recommendations require domain owner sign-off.
 
 ---
 
 ## Card 15: `knowledge-vault/concepts/apple-intelligence-and-special-platforms.md`
-- **Source Lineage**: `claude-code-apple-skills/skills/apple-intelligence/foundation-models`, `core-ml`, `watchos`, `visionos/spatial-design`.
-- **Essence**: Platform capabilities (`FoundationModels`, `Core ML`, `MapKit`, `watchOS`, `visionOS`) require an upfront capability matrix—OS, hardware eligibility, user permission, timeout/memory budgets, and a deterministic fallback—so unsupported devices degrade gracefully.
-- **Pain-Point FAQs & Checklist**:
-  - *Why write the non-AI fallback before calling `LanguageModelSession`?* Hardware eligibility, region, Apple Intelligence toggle state, and context windows vary at runtime; missing fallbacks turn capability gaps into blank screens or crashes.
-  - *How to keep Core ML / Vision off the main thread?* Load models, preprocess inputs, and run inference inside cancellable background tasks with explicit timeout and peak-memory ceilings.
-  - *Cross-platform reuse rule*: Share domain models and protocol contracts across iPhone, iPad, Mac, Watch, and Vision, never raw interaction density or window lifecycle assumptions.
+- **Source Lineage**: `claude-code-apple-skills/skills/apple-intelligence/foundation-models/SKILL.md`, `skills/core-ml/SKILL.md`, `skills/watchos/SKILL.md`, `skills/visionos/spatial-design/SKILL.md` (local third-party skill summary, **not Apple official API documentation**).
+- **Essence**: Gate `FoundationModels`, `Core ML`, `MapKit`, `watchOS`, and `visionOS` capabilities with an upfront 5-axis matrix (`OS / device / permission / model / fallback`), 5-platform input adaptation, lifecycle recovery, and executed unsupported-device tests (`AT-010`, `check-capability-matrix`).
+- **Mandatory Multi-Platform & Fallback Subcontracts (`K6/K29/K45/K46/K47/K55`)**:
+  - *Lifecycle Matrix (`owner / cancellation / recovery`, `K6`)*: Every inference, map, or cross-device sync operation declares task/data/UI owners, cooperative cancellation, timeout + peak-memory budgets, **and** a post-timeout/post-cancel task recovery/retry policy (teardown alone is not recovery).
+  - *5-Platform Input Modality Matrix (`Touch / Pointer / Watch / Spatial`, `K29`)*: Share domain models and protocol seams across **iPhone, iPad, Mac, Watch, and Vision**, never raw interaction density, window lifecycle, or input assumptions; explicitly declare each target's modality contract (`Touch` on iPhone/iPad, `Pointer + Keyboard` on Mac/iPad trackpad, `Watch` Digital Crown/double-tap/glanceable actions, `Spatial` eye+pinch indirect gestures & depth).
+  - *Executed `unsupported -> fallback -> recovery` Proof (`>=1` Scenario, `K45/K46`)*: Require **at least 1** real test scenario on an unsupported device/OS/disabled-model fixture verifying non-crashing deterministic fallback **and** subsequent recovery/continuation (`unsupported_recovery_scenarios`), backed by test ID + exit=0 artifact.
+  - *Source & Current SDK Authority (`K47/K55`)*: Treat upstream skill notes as secondary guidance; verify availability/model APIs against **current Apple SDK documentation** and real `xcode-cli` build/test outputs.
