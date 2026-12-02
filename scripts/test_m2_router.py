@@ -2206,8 +2206,8 @@ class M2RouterTests(unittest.TestCase):
 
     def test_table_plus_bullets_layout_positive_and_empty_counter_case(self):
         board = self.router._compute_board_rollup({"slots": [
-            {"slot_id": "active", "topic_id": "skills-workflow", "linear_issue": "TIA-463", "status": "working", "m1_progress": "T1 (in_progress) · Implementing rollup"},
-            {"slot_id": "idle", "topic_id": "VoxPocket", "linear_issue": "TIA-420", "status": "idle", "m1_progress": "Delivered"},
+            {"slot_id": "active", "topic_id": "skills-workflow", "pane_id": "wactive:p1", "linear_issue": "TIA-463", "status": "working", "m1_progress": "T1 (in_progress) · Implementing rollup"},
+            {"slot_id": "idle", "topic_id": "VoxPocket", "pane_id": "widle:p1", "linear_issue": "TIA-420", "status": "idle", "m1_progress": "Delivered"},
         ]})
         md = board["unified_rollup_markdown"]
         self.assertIn("| Space | 关联单据 | 当前阶段 |", md)
@@ -2270,8 +2270,8 @@ class M2RouterTests(unittest.TestCase):
         single = self.router._compute_board_rollup({"slots": [{"slot_id": "one", "topic_id": "one", "status": "working", "wave_order": 1}]})
         self.assertNotIn("🔗 Wave 依赖", single["unified_rollup_markdown"])
         multi = self.router._compute_board_rollup({"slots": [
-            {"slot_id": "one", "topic_id": "one", "linear_issue": "TIA-1", "status": "done", "wave_order": 1},
-            {"slot_id": "two", "topic_id": "two", "linear_issue": "TIA-2", "status": "working", "wave_order": 2, "depends_on": ["TIA-1"]},
+            {"slot_id": "one", "topic_id": "one", "pane_id": "wone:p1", "linear_issue": "TIA-1", "status": "done", "wave_order": 1},
+            {"slot_id": "two", "topic_id": "two", "pane_id": "wtwo:p1", "linear_issue": "TIA-2", "status": "working", "wave_order": 2, "depends_on": ["TIA-1"]},
         ]})
         self.assertIn("🔗 Wave 依赖", multi["unified_rollup_markdown"])
         self.assertIn("依赖 Wave 1: [TIA-1](https://linear.app/tianpeili/issue/TIA-1)", multi["unified_rollup_markdown"])
@@ -2337,6 +2337,27 @@ class M2RouterTests(unittest.TestCase):
         (goal / "ledger.md").write_text("EVT=GOAL_DONE\nstatus: in_progress\n", encoding="utf-8")
         self.assertEqual(self.router._evaluate_m2_context_continuity(target, session, "new", mock_jev={"answers": {"is_same_goal_continuation": {"noul": 0.1}, "prior_context_value": {"choice": "noise_or_irrelevant"}}})["m2_action"], "REUSE_EXISTING_M2")
 
+    def test_issue_cache_rejects_remote_records(self):
+        found, warning = self.router.discover_from_issue_cache(
+            local_hostname="Local-Mac",
+            cross_device_state={"devices": {
+                "Local-Mac": {"agents": [{"name": "m2-local", "pane_id": "w1:p1", "agent_status": "idle", "host": "Local-Mac"}]},
+                "Other-Mac": {"agents": [{"name": "m2-remote", "pane_id": "w2:p1", "agent_status": "idle", "host": "Other-Mac"}]},
+            }},
+        )
+        self.assertEqual({item["session_id"] for item in found}, {"m2-local"})
+        self.assertIsNone(warning)
+
+    def test_rollup_prunes_ghost_remote_and_clears_stale_attention(self):
+        board = self.router._compute_board_rollup({"slots": [
+            {"slot_id": "ghost", "status": "working"},
+            {"slot_id": "remote", "pane_id": "w2:p1", "host": "Other-Mac", "status": "working"},
+            {"slot_id": "local", "pane_id": "w1:p1", "host": "Local-Mac", "status": "working", "needs_owner_attention": True, "blocked_reason": "old"},
+        ]}, local_hostname="Local-Mac")
+        self.assertEqual([slot["slot_id"] for slot in board["slots"]], ["local"])
+        self.assertFalse(board["slots"][0]["needs_owner_attention"])
+        self.assertEqual(board["slots"][0]["blocked_reason"], "")
+
     def test_gc_dry_run_protects_active_and_owner_panes(self):
         records = [
             {"name": "old-goal-tl-r1", "pane_id": "w3:p1", "agent_status": "done", "visible": "done"},
@@ -2370,7 +2391,7 @@ class M2RouterTests(unittest.TestCase):
     def test_context_boundary_and_numeric_companion_conflict_reuse(self):
         session = {"session_id": "old", "pane_id": "w9:p1", "goal_done": True, "summary": "done"}
         target = {"topic_id": "pew-telemetry"}
-        boundary = {"answers": {"is_same_goal_continuation": {"noul": 0.35}, "prior_context_value": {"choice": "noise_or_irrelevant"}}}
+        boundary = {"answers": {"is_same_goal_continuation": {"noul": 0.50}, "prior_context_value": {"choice": "noise_or_irrelevant"}}}
         conflict = {"answers": {"is_same_goal_continuation": {"noul": 0.1}, "prior_context_value": {"choice": "noise_or_irrelevant"}, "prior_context_value_match": {"noul": 0.85}}}
         self.assertEqual(self.router._evaluate_m2_context_continuity(target, session, "new", mock_jev=boundary)["m2_action"], "REUSE_EXISTING_M2")
         self.assertEqual(self.router._evaluate_m2_context_continuity(target, session, "new", mock_jev=conflict)["m2_action"], "REUSE_EXISTING_M2")

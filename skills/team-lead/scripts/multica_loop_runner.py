@@ -1688,7 +1688,8 @@ def _extract_prob(raw: Any, field: str) -> float | None:
         val = float(raw)
     except (TypeError, ValueError):
         return None
-    if field == "score" and 1.0 < val <= 3.0: val /= 3.0
+    if field == "score" and 1.0 < val <= 3.0:
+        val = round(val / 3.0, 6)
     return val if math.isfinite(val) and 0.0 <= val <= 1.0 else None
 
 
@@ -1724,7 +1725,8 @@ def evaluate_jev_actionability(
             "instructions": "Does the selected delivery_route accurately fit the observed loop delta?",
         },
         "urgency_score": {
-            "type": "score", "criteria": ["none", "low", "medium", "high"],
+            "type": "score",
+            "criteria": ["none", "low", "medium", "high"],
             "instructions": "Score urgency from 0.0 (routine noise) to 1.0 (requires immediate Owner attention).",
         },
     }

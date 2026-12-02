@@ -161,13 +161,14 @@ def supervision_status(
                 herdr_bin=binary,
                 handoff_root=handoff_root,
                 allow_quiescent_settle=True,
+                local_hostname=local_hostname,
                 settled_slot_ids_out=settled_in_status,
             )
-        state["slots"] = _compute_board_rollup(state, just_settled_slots=settled_in_status)["slots"]
+        state["slots"] = _compute_board_rollup(state, just_settled_slots=settled_in_status, local_hostname=local_hostname)["slots"]
         return state
 
     state = _with_locked_supervision_state(state_path, refresh)
-    board = _compute_board_rollup(state, just_settled_slots=settled_in_status)
+    board = _compute_board_rollup(state, just_settled_slots=settled_in_status, local_hostname=local_hostname)
     cache_path = _resolve_cross_device_cache_path(state_file, plan_file=plan_file, apply_receipt_file=apply_receipt_file)
     should_sync, sync_reason = _should_trigger_linear_sync(
         sync_linear=sync_linear,

@@ -834,6 +834,8 @@ def _extract_prob(raw: Any, field: str) -> float | None:
         val = float(raw)
     except (TypeError, ValueError):
         return None
+    if field == "score" and 1.0 < val <= 3.0:
+        val = round(val / 3.0, 6)
     if not math.isfinite(val) or val < 0.0 or val > 1.0:
         return None
     return val
@@ -942,6 +944,7 @@ def score_candidate_with_jev(
         },
         "roi_score": {
             "type": "score",
+            "criteria": ["none", "low", "medium", "high"],
             "instructions": "Score expected ROI and execution priority from 0.0 (lowest) to 1.0 (highest).",
         },
     }

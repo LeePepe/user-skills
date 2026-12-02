@@ -1350,7 +1350,8 @@ def _extract_prob(raw: Any, field: str) -> float | None:
         val = float(raw)
     except (TypeError, ValueError):
         return None
-    if field == "score" and 1.0 < val <= 3.0: val /= 3.0
+    if field == "score" and 1.0 < val <= 3.0:
+        val = round(val / 3.0, 6)
     return val if math.isfinite(val) and 0.0 <= val <= 1.0 else None
 
 
@@ -1394,7 +1395,8 @@ def evaluate_hygiene_with_jev(
             "instructions": "Probability from 0.0 to 1.0 that these residual hygiene anomalies are actionable (>0.70 wakes Owner issue).",
         },
         "urgency_score": {
-            "type": "score", "criteria": ["none", "low", "medium", "high"],
+            "type": "score",
+            "criteria": ["none", "low", "medium", "high"],
             "instructions": "Score urgency from 0.0 (low) to 1.0 (high risk of merge conflict or lost local work).",
         },
     }

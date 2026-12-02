@@ -1,5 +1,7 @@
+import hashlib
 import importlib.util
 import json
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -130,6 +132,48 @@ class GoalSupervisorAndJevTests(unittest.TestCase):
             ):
                 self.assertEqual(helper_mod._resolve_falcon_source_key(), "flk_research")
                 self.assertEqual(retro_mod._resolve_falcon_source_key("retro-loop"), "flk_legacy_goal_task")
+
+    def test_native_questions_normalize_number_and_score_defaults(self):
+        jev_client = load_jev_client()
+        formatted = jev_client._native_questions({
+            "probability": {"type": "number"},
+            "urgency": {"type": "score"},
+            "explicit": {"type": "score", "criteria": ["a", "b"]},
+        })
+        self.assertEqual(formatted["probability"]["type"], "noul")
+        self.assertEqual(formatted["urgency"]["criteria"], ["none", "low", "medium", "high"])
+        self.assertEqual(formatted["explicit"]["criteria"], ["a", "b"])
+
+    def test_sync_falcon_source_keys_is_idempotent_and_secure(self):
+        jev_client = load_jev_client()
+        skills = jev_client.FALCON_SKILL_SOURCES
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            db = root / "falcon.sqlite"
+            config = root / "config"
+            connection = sqlite3.connect(db)
+            connection.executescript("""
+                CREATE TABLE upstream_profiles (id TEXT PRIMARY KEY, name TEXT NOT NULL, base_url TEXT NOT NULL, default_model TEXT NOT NULL, revision INTEGER NOT NULL, credential_id TEXT NOT NULL, enabled INTEGER NOT NULL);
+                CREATE TABLE sources (id TEXT PRIMARY KEY, name TEXT NOT NULL, profile_id TEXT NOT NULL, enabled INTEGER NOT NULL, archived INTEGER NOT NULL, created_at REAL NOT NULL);
+                CREATE TABLE source_keys (id TEXT PRIMARY KEY, source_id TEXT NOT NULL, digest BLOB NOT NULL, suffix TEXT NOT NULL, created_at REAL NOT NULL, revoked_at REAL);
+                INSERT INTO upstream_profiles VALUES ('profile', 'Local Raven', 'http://localhost', 'model', 1, 'credential', 1);
+            """)
+            connection.close()
+            first = jev_client.sync_falcon_source_keys(db, config)
+            second = jev_client.sync_falcon_source_keys(db, config)
+            data = json.loads((config / "source-keys.json").read_text())
+            connection = sqlite3.connect(db)
+            matched = 0
+            for name in skills:
+                source_id = connection.execute("SELECT id FROM sources WHERE name = ?", (name,)).fetchone()[0]
+                digest = hashlib.sha256(data[name].encode()).digest()
+                matched += int(bool(connection.execute("SELECT 1 FROM source_keys WHERE source_id = ? AND revoked_at IS NULL AND digest = ?", (source_id, digest)).fetchone()))
+            self.assertEqual(first["source_count"], 10)
+            self.assertEqual(second["created_sources"], 0)
+            connection.close()
+            self.assertEqual(second["issued_keys"], 0)
+            self.assertEqual(matched, 10)
+            self.assertEqual((config / "source-keys.json").stat().st_mode & 0o777, 0o600)
 
     def test_mode_resolution_and_watchdog(self):
         supervisor = load_supervisor()

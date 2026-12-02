@@ -3,11 +3,17 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
+import secrets
+import shlex
+import sqlite3
 import subprocess
 import sys
+import time
 import urllib.request
+import uuid
 from pathlib import Path
 from typing import Any
 
@@ -30,6 +36,11 @@ AUTH_KEY_NAMES = {
     "source_key",
     "token",
 }
+DEFAULT_SCORE_CRITERIA = ("none", "low", "medium", "high")
+FALCON_SKILL_SOURCES = (
+    "personal-m2-assistant", "m2-dispatcher", "team-lead", "linear-board",
+    "design-studio", "knowledge-digest", "retro-loop", "skill-retro", "howto", "codebase-design",
+)
 
 
 def _native_questions(questions: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:
@@ -37,6 +48,10 @@ def _native_questions(questions: dict[str, dict[str, Any]]) -> dict[str, dict[st
     formatted: dict[str, dict[str, Any]] = {}
     for name, question in questions.items():
         native = dict(question)
+        if native.get("type") == "number":
+            native["type"] = "noul"
+        if native.get("type") == "score" and not native.get("criteria"):
+            native["criteria"] = ["none", "low", "medium", "high"]
         if native.get("type") == "choice" and "criteria" not in native:
             choices = native.pop("options", native.pop("candidates", None))
             if isinstance(choices, list) and choices:
@@ -44,8 +59,6 @@ def _native_questions(questions: dict[str, dict[str, Any]]) -> dict[str, dict[st
                     "prompt", "Choose one option."
                 )
                 native["criteria"] = {str(choice): str(choice) for choice in choices}
-        if native.get("type") == "score" and "criteria" not in native:
-            native["criteria"] = ["none", "low", "medium", "high"]
         formatted[name] = native
     return formatted
 
@@ -115,6 +128,10 @@ def normalize_score(value: Any) -> float | None:
     return number if 0.0 <= number <= 1.0 else None
 
 
+def _normalize_role(role: str) -> str:
+    return str(role or "").strip().casefold().replace("_", "-")
+
+
 def _read_skill_source_key(directory: Path, agent_role: str) -> str | None:
     path = directory / "source-keys.json"
     try:
@@ -123,7 +140,8 @@ def _read_skill_source_key(directory: Path, agent_role: str) -> str | None:
         return None
     if not isinstance(data, dict):
         return None
-    candidates = (agent_role, *ROLE_SOURCE_KEY_FALLBACKS.get(agent_role, ()), "team-lead", "goal-task")
+    normalized_role = _normalize_role(agent_role)
+    candidates = tuple(dict.fromkeys((normalized_role, agent_role, *ROLE_SOURCE_KEY_FALLBACKS.get(normalized_role, ()), "team-lead", "goal-task")))
     for key in candidates:
         value = data.get(key)
         if isinstance(value, str) and value.strip():
@@ -172,7 +190,7 @@ def _json_value(value: Any) -> Any:
 
 
 def _unittest_active() -> bool:
-    if "unittest" in sys.modules:
+    if any(name in sys.modules for name in ("unittest", "pytest", "_pytest")):
         return True
     try:
         parent = subprocess.run(
@@ -183,8 +201,24 @@ def _unittest_active() -> bool:
         )
     except OSError:
         return False
-    cmd_text = parent.stdout or ""
-    return "unittest" in cmd_text or "test_" in cmd_text
+    try:
+        tokens = shlex.split(parent.stdout or "")
+    except ValueError:
+        return False
+    if not tokens:
+        return False
+    for index, token in enumerate(tokens[:-1]):
+        if token == "-m" and Path(tokens[index + 1]).name.casefold() in {"unittest", "pytest", "_pytest"}:
+            return True
+    executable = Path(tokens[0]).name.casefold()
+    if executable in {"pytest", "py.test", "unittest"}:
+        return True
+    # Only the directly executed Python script may identify a test process;
+    # ordinary prompt/argument text is deliberately ignored.
+    if executable.startswith(("python", "pypy")):
+        script = next((Path(token).name for token in tokens[1:] if token.endswith(".py")), "")
+        return script.startswith("test_") or script.endswith("_test.py")
+    return False
 
 
 def jev_decide(
@@ -245,16 +279,105 @@ def jev_decide(
     return None
 
 
+def sync_falcon_source_keys(
+    falcon_db: str | Path | None = None,
+    falcon_config_dir: str | Path | None = None,
+) -> dict[str, Any]:
+    """Idempotently provision one Falcon source/key per core skill.
+
+    The returned receipt contains counts and names only; key material is never returned.
+    """
+    db_path = Path(falcon_db or (Path.home() / "Library" / "Application Support" / "Falcon" / "falcon.sqlite")).expanduser()
+    config_dir = Path(falcon_config_dir or (Path.home() / ".config" / "falcon")).expanduser()
+    config_dir.mkdir(parents=True, exist_ok=True)
+    key_path = config_dir / "source-keys.json"
+    try:
+        loaded = json.loads(key_path.read_text(encoding="utf-8")) if key_path.is_file() else {}
+    except (OSError, ValueError, TypeError):
+        loaded = {}
+    source_keys = dict(loaded) if isinstance(loaded, dict) else {}
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    created_sources = 0
+    issued_keys = 0
+    now = time.time()
+    connection = sqlite3.connect(db_path)
+    with connection:
+        connection.execute("PRAGMA foreign_keys = ON")
+        profile = connection.execute(
+            "SELECT profile_id FROM sources WHERE enabled = 1 AND archived = 0 ORDER BY created_at LIMIT 1"
+        ).fetchone()
+        if profile is None:
+            profile = connection.execute(
+                "SELECT id FROM upstream_profiles WHERE enabled = 1 ORDER BY rowid LIMIT 1"
+            ).fetchone()
+        if profile is None:
+            raise RuntimeError("Falcon has no enabled upstream profile for source registration")
+        profile_id = str(profile[0])
+        for name in FALCON_SKILL_SOURCES:
+            row = connection.execute("SELECT id FROM sources WHERE name = ? LIMIT 1", (name,)).fetchone()
+            if row is None:
+                source_id = str(uuid.uuid4())
+                connection.execute(
+                    "INSERT INTO sources (id, name, profile_id, enabled, archived, created_at) VALUES (?, ?, ?, 1, 0, ?)",
+                    (source_id, name, profile_id, now),
+                )
+                created_sources += 1
+            else:
+                source_id = str(row[0])
+            token = source_keys.get(name)
+            digest = hashlib.sha256(token.encode("utf-8")).digest() if isinstance(token, str) and token else None
+            active = connection.execute(
+                "SELECT id, digest FROM source_keys WHERE source_id = ? AND revoked_at IS NULL ORDER BY created_at DESC",
+                (source_id,),
+            ).fetchall()
+            matching = next((item for item in active if bytes(item[1]) == digest), None) if digest else None
+            if matching is None:
+                token = "falcon_" + secrets.token_urlsafe(32)
+                digest = hashlib.sha256(token.encode("utf-8")).digest()
+                for key_id, _ in active:
+                    connection.execute("UPDATE source_keys SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL", (now, key_id))
+                connection.execute(
+                    "INSERT INTO source_keys (id, source_id, digest, suffix, created_at, revoked_at) VALUES (?, ?, ?, ?, ?, NULL)",
+                    (str(uuid.uuid4()), source_id, digest, token[-4:], now),
+                )
+                source_keys[name] = token
+                issued_keys += 1
+            elif source_keys.get(name) != token:
+                source_keys[name] = token
+        connection.commit()
+    connection.close()
+    key_path.write_text(json.dumps(source_keys, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    os.chmod(key_path, 0o600)
+    return {
+        "ok": True,
+        "falcon_db": str(db_path),
+        "source_keys_file": str(key_path),
+        "skills": list(FALCON_SKILL_SOURCES),
+        "source_count": len(FALCON_SKILL_SOURCES),
+        "created_sources": created_sources,
+        "issued_keys": issued_keys,
+        "mode": oct(key_path.stat().st_mode & 0o777),
+    }
+
+
 def main() -> None:
     import argparse
 
     parser = argparse.ArgumentParser()
-    parser.add_argument("--state", required=True)
-    parser.add_argument("--questions", required=True)
+    parser.add_argument("--state")
+    parser.add_argument("--questions")
     parser.add_argument("--mock-jev-json")
     parser.add_argument("--json", action="store_true")
+    parser.add_argument("--sync-source-keys", action="store_true")
+    parser.add_argument("--falcon-db")
+    parser.add_argument("--falcon-config-dir")
     args = parser.parse_args()
-    result = jev_decide(args.state, _json_value(args.questions), mock_response=args.mock_jev_json)
+    if args.sync_source_keys:
+        result = sync_falcon_source_keys(args.falcon_db, args.falcon_config_dir)
+    else:
+        if not args.state or not args.questions:
+            parser.error("--state and --questions are required unless --sync-source-keys is used")
+        result = jev_decide(args.state, _json_value(args.questions), mock_response=args.mock_jev_json)
     print(json.dumps(result, sort_keys=True))
 
 

@@ -100,8 +100,12 @@ SAFE_BASELINE_ROOTS = (
     "~/.codex",
     "~/.claude",
     "~/.local",
+    "~/.local/share",
+    "~/.cache",
     "~/.config/pew",
+    "~/.config/falcon",
     "~/Library/Application Support/AIDash",
+    "~/Library/Application Support/Falcon",
     "/opt/homebrew/lib/node_modules/@nocoo/pew",
     *READONLY_PACKAGE_MANAGER_ROOTS,
 )
@@ -400,6 +404,7 @@ ROLLUP_METADATA_KEYS = (
     "agent_session", "agent_session_id", "recent_session_context",
     "last_session_activity_at", "ledger_updated_at", "active_summary_source",
     "workspace_id", "workspace_label", "space", "transport", "cindy_callback",
+    "host", "hostname", "local_hostname", "device", "device_name", "machine",
 )
 
 _LEDGER_TS_RE = re.compile(
