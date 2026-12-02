@@ -20,6 +20,12 @@ from skill_runtime.cli_contract import SelfDisclosingArgumentParser  # noqa: E40
 from ui_closeout_guard import PLAYBOOK_GUIDANCE, evaluate_pre_review_ui_gate  # noqa: E402
 from fact_collectors import add_cli_parsers, run_cli_command  # noqa: E402
 from feedback_guard_cache import run_cached  # noqa: E402
+from receipt_grounding import (  # noqa: E402
+    _receipt_success_statuses_missing_exit_zero,
+    _receipt_verification_claims,
+    _receipt_verification_commands,
+    _successful_event_commands,
+)
 
 FEEDBACK_SCHEMA_VERSION = 1
 FEEDBACK_VALIDATION_VERIFIED = "verified"
@@ -763,83 +769,6 @@ def _normalize_shell_command(command: str) -> str:
         if normalized == previous:
             return normalized
 
-def _receipt_verification_commands(receipt_text: str) -> list[str]:
-    commands: list[str] = []
-    pattern = re.compile(
-        r"(?im)^\s*(?:(?:[-*]|\d+[.)])\s*)?(?:Verification(?:\s+commands?)?\s*:\s*)?`?((?:python3|pytest|unittest|swiftlint|xcodebuild)\b[^\n]*|(?:swift\s+(?:test|build)|(?:npm|cargo|go)\s+test)\b[^\n]*|(?:\./)?scripts/verify\b[^\n]*)"
-    )
-    for match in pattern.finditer(receipt_text):
-        command = _normalize_shell_command(match.group(1))
-        if command and command not in commands:
-            commands.append(command)
-    return commands
-
-def _event_values(value: Any) -> list[Any]:
-    if isinstance(value, dict):
-        return [value] + [nested for item in value.values() for nested in _event_values(item)]
-    if isinstance(value, list):
-        return [nested for item in value for nested in _event_values(item)]
-    return [value]
-
-def _event_command(event: Any) -> str:
-    candidates: list[str] = []
-    for item in _event_values(event):
-        if not isinstance(item, dict):
-            continue
-        for key, value in item.items():
-            if isinstance(value, str) and ("command" in key.lower() or key.lower() in {"cmd", "shell"}):
-                candidates.append(value)
-    return max(candidates, key=len, default="").strip()
-
-def _event_exit_code(event: Any) -> int | None:
-    nested_values = _event_values(event)
-    for item in nested_values:
-        if not isinstance(item, dict):
-            continue
-        for key, value in item.items():
-            if key.lower() in {"exitcode", "exit_code"} and not isinstance(value, bool):
-                try:
-                    return int(value)
-                except (TypeError, ValueError):
-                    pass
-
-    for item in nested_values:
-        if isinstance(item, str):
-            match = re.search(r"completed with exit code\s+(\d+)", item, re.IGNORECASE)
-            if match:
-                return int(match.group(1))
-
-    return None
-
-def _successful_event_commands(events_path: Path) -> list[str]:
-    records: dict[str, dict[str, Any]] = {}
-    standalone: list[dict[str, Any]] = []
-    for line in events_path.read_text(encoding="utf-8").splitlines():
-        if not line.strip():
-            continue
-        try:
-            event = json.loads(line)
-        except json.JSONDecodeError:
-            continue
-        call_id = ""
-        for item in _event_values(event):
-            if isinstance(item, dict):
-                call_id = str(item.get("toolCallId") or item.get("tool_call_id") or item.get("toolCallID") or "")
-                if call_id:
-                    break
-        if call_id:
-            record = records.setdefault(call_id, {})
-            record["command"] = record.get("command") or _event_command(event)
-            if _event_command(event):
-                record["command"] = _event_command(event)
-            exit_code = _event_exit_code(event)
-            if exit_code is not None:
-                record["exit_code"] = exit_code
-        else:
-            standalone.append({"command": _event_command(event), "exit_code": _event_exit_code(event)})
-    successful = [str(record["command"]) for record in [*records.values(), *standalone] if record.get("command") and record.get("exit_code") == 0]
-    return successful
-
 def _command_argv(command: str) -> list[str]:
     argv = shlex.split(command, comments=False)
     while argv:
@@ -1115,19 +1044,42 @@ def run_pre_review_check(
             "detail": f"M1/Steering inline edit touched {len(changed_files)} files (max {max_inline_files}); dispatch a leaf Writer instead",
         })
 
-    if receipt_path is not None and events_jsonl is not None:
-        events_file = events_jsonl.expanduser().resolve()
-        if not events_file.is_file():
+    receipt_claims = _receipt_verification_claims(receipt_text) if receipt_path is not None else []
+    missing_exit_claims = [command for command, has_exit_zero in receipt_claims if not has_exit_zero]
+    missing_exit_statuses = _receipt_success_statuses_missing_exit_zero(receipt_text) if receipt_path is not None else []
+    if missing_exit_claims or missing_exit_statuses:
+        violations.append({
+            "code": "unverifiable_receipt_exit_code",
+            "missing_commands": missing_exit_claims,
+            "missing_statuses": missing_exit_statuses,
+            "detail": "R10 success claims must include an explicit exit=0 marker before they can be accepted",
+        })
+
+    if receipt_claims:
+        claims = [command for command, _ in receipt_claims]
+        if events_jsonl is None:
             violations.append({
-                "code": "missing_events_jsonl",
-                "detail": f"Trace events JSONL file does not exist: {events_file}",
+                "code": "ungrounded_receipt_verification",
+                "missing_commands": claims,
+                "detail": "R10 receipt verification claims require an events.jsonl trace with matching exit=0 executions",
             })
         else:
-            claims = _receipt_verification_commands(receipt_text)
-            executed = _successful_event_commands(events_file)
-            missing = [claim for claim in claims if not _command_was_successful(claim, executed)]
-            if missing:
-                violations.append({"code": "ungrounded_receipt_verification", "missing_commands": missing, "detail": "R10 receipt claims verification commands with zero matching exit=0 executions in events.jsonl"})
+            events_file = events_jsonl.expanduser().resolve()
+            if not events_file.is_file():
+                violations.append({
+                    "code": "missing_events_jsonl",
+                    "detail": f"Trace events JSONL file does not exist: {events_file}",
+                })
+                violations.append({
+                    "code": "ungrounded_receipt_verification",
+                    "missing_commands": claims,
+                    "detail": "R10 receipt verification claims require an events.jsonl trace with matching exit=0 executions",
+                })
+            else:
+                executed = _successful_event_commands(events_file)
+                missing = [claim for claim in claims if not _command_was_successful(claim, executed)]
+                if missing:
+                    violations.append({"code": "ungrounded_receipt_verification", "missing_commands": missing, "detail": "R10 receipt claims verification commands with zero matching exit=0 executions in events.jsonl"})
 
     ui_enforced, ui_violations = evaluate_pre_review_ui_gate(
         brief_path=brief, brief_text=brief_text, owned_paths=owned_paths, changed_files=changed_files,

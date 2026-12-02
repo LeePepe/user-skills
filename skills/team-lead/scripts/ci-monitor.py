@@ -170,6 +170,7 @@ def _receipt(
     checks: Sequence[str] = (),
 ) -> None:
     lines = ["# R10 CI Monitor Receipt", ""]
+    successful_statuses = {"PR_MERGED", "PR_CHECKS_GREEN", "WORKFLOW_SUCCESS"}
     for key in (
         "status",
         "conclusion",
@@ -187,7 +188,12 @@ def _receipt(
         "cancelled_checks",
     ):
         if key in fields:
-            lines.append(f"- `{key}`: {fields[key]}")
+            value = fields[key]
+            if key == "status" and value in successful_statuses:
+                value = f"{value} (exit=0)"
+            elif key == "status" and value in {"PR_CHECK_CANCELLED", "WORKFLOW_CANCELLED"}:
+                value = f"{value} (exit=1; cancellation is not a check failure)"
+            lines.append(f"- `{key}`: {value}")
     if checks:
         lines.extend(["", "## Checks", "", *[f"- {check}" for check in checks]])
     if failed_log:

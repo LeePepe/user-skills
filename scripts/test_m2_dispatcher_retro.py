@@ -304,6 +304,14 @@ class M2DispatcherRetroTests(unittest.TestCase):
             result = run_cli("check-write-path", "--path", path, "--json")
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertTrue(json.loads(result.stdout)["allowed"])
+        m1_ok = run_cli("check-write-path", "--path", "handoff/retro-x/spec.md", "--dispatch-role", "team_lead", "--json")
+        self.assertEqual(m1_ok.returncode, 0, m1_ok.stderr)
+        self.assertTrue(json.loads(m1_ok.stdout)["allowed"])
+        for bad_role in ("writer", "reviewer", "code_reviewer"):
+            bad = run_cli("check-write-path", "--path", "handoff/retro-x/spec.md", "--dispatch-role", bad_role, "--json")
+            self.assertEqual(bad.returncode, 1, (bad_role, bad.stdout, bad.stderr))
+            self.assertFalse(json.loads(bad.stdout)["allowed"])
+            self.assertIn("M2 dispatch-boundary violation", bad.stderr + bad.stdout)
         with tempfile.TemporaryDirectory() as tmp:
             link = Path(tmp) / "escape"
             link.symlink_to(ROOT / "skills/m2-dispatcher/SKILL.md")

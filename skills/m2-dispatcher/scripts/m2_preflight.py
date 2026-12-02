@@ -279,48 +279,44 @@ def _write_zone(raw: str) -> str | None:
             return zone
     return None
 def _check_write_path(args: argparse.Namespace) -> int:
+    role = (args.dispatch_role or "").strip().lower()
+    if role and role not in {"team_lead", "tl", "m1", "m1-tl", "steering"}:
+        msg = f"M2 dispatch-boundary violation: M2 may only start/wake M1 (team_lead), never '{args.dispatch_role}'; M1 owns Writer/Reviewer dispatch and conflict resolution."
+        if args.json: _emit({"ok": False, "allowed": False, "dispatch_role": redact_text(args.dispatch_role), "error": msg, "reference": REFERENCE}, True)
+        sys.stderr.write(f"m2_preflight: {msg}\nReference: {REFERENCE} · {EVAL_REFERENCE}\n"); return 1
     zone = _write_zone(args.path)
     if zone:
-        _emit({"ok": True, "allowed": True, "path": redact_text(args.path), "matched_zone": zone}, args.json)
-        return 0
-    message = "M2 write-boundary violation: M2 may only write handoff/**, /tmp/**, or .copilot/session-state/**; dispatch M1 TL/Writer for repo code/test/config edits."
-    if args.json:
-        _emit({"ok": False, "allowed": False, "error": message, "reference": REFERENCE}, True)
-    sys.stderr.write(f"m2_preflight: {message}\nReference: {REFERENCE} · {EVAL_REFERENCE}\n")
-    return 1
+        payload = {"ok": True, "allowed": True, "path": redact_text(args.path), "matched_zone": zone, **({"dispatch_role": role} if role else {})}
+        _emit(payload, args.json); return 0
+    message = "M2 write-boundary violation: M2 may only write handoff/**, /tmp/**, or .copilot/session-state/** and start M1 (team_lead); M1 owns repo code/test/config edits and conflict resolution."
+    if args.json: _emit({"ok": False, "allowed": False, "error": message, "reference": REFERENCE}, True)
+    sys.stderr.write(f"m2_preflight: {message}\nReference: {REFERENCE} · {EVAL_REFERENCE}\n"); return 1
 def _check_ui_closeout(args: argparse.Namespace) -> int:
     handoff = Path(args.handoff_dir).expanduser()
     if not is_safe_local_dir(handoff):
-        if args.json:
-            _emit({"ok": False, "error_code": "UI_CLOSEOUT_GATE_FAILED", "missing": ["handoff_dir_missing"], "guidance": REFERENCE, "reference": REFERENCE}, True)
+        if args.json: _emit({"ok": False, "error_code": "UI_CLOSEOUT_GATE_FAILED", "missing": ["handoff_dir_missing"], "guidance": REFERENCE, "reference": REFERENCE}, True)
         return _fail(f"handoff directory is missing/unreadable: {handoff}")
     sys.path.insert(0, str(SCRIPT_REPO_ROOT / "skills/team-lead/scripts")); from ui_closeout_guard import check_m2_ui_closeout
     payload = check_m2_ui_closeout(handoff_dir=handoff, receipt_path=Path(args.receipt).expanduser() if args.receipt else None, brief_path=Path(args.brief).expanduser() if args.brief else None)
     _emit(payload, args.json)
     if not payload["ok"]:
-        sys.stderr.write(f"m2_preflight: UI closeout gate failed ({', '.join(payload.get('missing') or [])})\nReference: {REFERENCE} · {EVAL_REFERENCE}\n")
-        return 1
+        sys.stderr.write(f"m2_preflight: UI closeout gate failed ({', '.join(payload.get('missing') or [])})\nReference: {REFERENCE} · {EVAL_REFERENCE}\n"); return 1
     return 0
 def _parser() -> argparse.ArgumentParser:
     parser = _M2PreflightArgumentParser(prog="m2_preflight.py")
     sub = parser.add_subparsers(dest="command", required=True, parser_class=_M2PreflightArgumentParser)
     ledger = sub.add_parser("ledger-delta"); add_compat(ledger); ledger.add_argument("--handoff-dir", required=True)
-    ledger.add_argument("--since-line", type=int)
-    ledger.add_argument("--tail", type=int, default=20)
+    ledger.add_argument("--since-line", type=int); ledger.add_argument("--tail", type=int, default=20)
     ledger.add_argument("--task-offset", type=int, default=0, help="offset into the non-terminal-first task snapshot")
-    ledger.add_argument("--no-save", action="store_true")
-    ledger.add_argument("--json", action="store_true")
+    ledger.add_argument("--no-save", action="store_true"); ledger.add_argument("--json", action="store_true")
     supersede = sub.add_parser("supersede-goal"); add_compat(supersede); supersede.add_argument("--old-handoff", required=True)
-    supersede.add_argument("--new-goal", required=True)
-    supersede.add_argument("--reason", default="superseded by M2 pivot")
-    supersede.add_argument("--apply", action="store_true")
-    supersede.add_argument("--json", action="store_true")
+    supersede.add_argument("--new-goal", required=True); supersede.add_argument("--reason", default="superseded by M2 pivot")
+    supersede.add_argument("--apply", action="store_true"); supersede.add_argument("--json", action="store_true")
     write = sub.add_parser("check-write-path"); add_compat(write); write.add_argument("--path", required=True)
-    write.add_argument("--json", action="store_true")
+    write.add_argument("--dispatch-role", default=None); write.add_argument("--json", action="store_true")
     ui_closeout = sub.add_parser("check-ui-closeout", aliases=["check-ui-dispatch"]); add_compat(ui_closeout); ui_closeout.add_argument("--handoff-dir", required=True)
     ui_closeout.add_argument("--receipt", "--receipt-file", dest="receipt", default=None)
-    ui_closeout.add_argument("--brief", "--brief-file", dest="brief", default=None)
-    ui_closeout.add_argument("--json", action="store_true")
+    ui_closeout.add_argument("--brief", "--brief-file", dest="brief", default=None); ui_closeout.add_argument("--json", action="store_true")
     facts_parser = sub.add_parser("facts", aliases=["inspect-facts"]); add_compat(facts_parser)
     facts_parser.add_argument("--worktrees", "--worktree", action="store_true"); facts_parser.add_argument("--diff-stat", action="store_true"); facts_parser.add_argument("--json-file")
     facts_parser.add_argument("--key-path", "--query-key", dest="key_path"); facts_parser.add_argument("--cwd", default=None); facts_parser.add_argument("--json", action="store_true")

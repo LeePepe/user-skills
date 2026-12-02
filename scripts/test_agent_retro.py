@@ -356,6 +356,45 @@ class AgentRetroTests(unittest.TestCase):
         self.assertFalse(by_name["done-goal"]["active_lease"])
         self.assertEqual(AR._active_leases(records), {"m2-dispatcher"})
 
+    def test_m2_non_m1_dispatch_and_m1_sync_blocking_dispatch_detection(self):
+        now = datetime.now(timezone.utc).isoformat()
+        m2_events = [
+            {"type": "session.start", "timestamp": now, "data": {"sessionId": "m2-bad-dispatch", "role": "m2-dispatcher"}},
+            {"type": "tool.execution_complete", "timestamp": now, "data": {
+                "toolName": "bash",
+                "arguments": {"command": "skills/team-lead/scripts/herdr-dispatch.sh --role writer --name w1"},
+                "result": {"content": "ok"},
+            }},
+        ]
+        m2_rows = AR._metric_scan(m2_events, [], {})
+        r2 = next(row for row in m2_rows if row["metric"] == "R2_m2_direct_code_edit")
+        self.assertTrue(any("non-M1 role 'writer'" in item for item in r2["evidence"]))
+
+        m1_sync_events = [
+            {"type": "session.start", "timestamp": now, "data": {"sessionId": "m1-sync-block", "role": "m1"}},
+            {"type": "tool.execution_complete", "timestamp": now, "data": {
+                "toolName": "task",
+                "arguments": {"agent_type": "general-purpose", "mode": "sync", "prompt": "fix bug"},
+                "durationMs": 22000,
+                "result": {"content": "done"},
+            }},
+        ]
+        m1_rows = AR._metric_scan(m1_sync_events, [], {})
+        r3 = next(row for row in m1_rows if row["metric"] == "R3_m1_inline_overwork")
+        self.assertTrue(any("synchronous subagent dispatch" in item for item in r3["evidence"]))
+
+        m1_bg_events = [
+            {"type": "session.start", "timestamp": now, "data": {"sessionId": "m1-bg-healthy", "role": "m1"}},
+            {"type": "tool.execution_complete", "timestamp": now, "data": {
+                "toolName": "task",
+                "arguments": {"agent_type": "general-purpose", "mode": "background", "prompt": "fix bug"},
+                "durationMs": 50,
+                "result": {"content": "spawned"},
+            }},
+        ]
+        m1_bg_rows = AR._metric_scan(m1_bg_events, [], {})
+        self.assertNotIn("R3_m1_inline_overwork", {row["metric"] for row in m1_bg_rows})
+
     def test_e4_scope_version_cohorts_and_active_lease_exclusion(self):
         now = datetime.now(timezone.utc).isoformat()
         events = [{"type": "tool.execution_complete", "timestamp": now, "data": {"sessionId": "goal-a", "goalId": "goal-a", "toolName": "bash", "arguments": {"command": "pytest tests/a.py"}, "shellExecution": {"exitCode": 0}, "result": {"content": "ok"}}}]

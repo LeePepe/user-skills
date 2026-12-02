@@ -126,6 +126,40 @@ class TeamLeadAgentRetroLockTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout)
         self.assertNotIn("ungrounded_receipt_verification", {item["code"] for item in report["violations"]})
 
+    def test_receipt_success_claims_require_exit_zero_and_exact_trace(self) -> None:
+        module = load_module(FEEDBACK_GUARD, "feedback_exact_exit_replay")
+        root, brief, receipt, _ = self.fixture_repo(1, role="writer")
+        base = receipt.read_text(encoding="utf-8")
+        claim = "- `pytest -q tests/test_demo.py` — PASS"
+
+        receipt.write_text(base + claim + "\n", encoding="utf-8")
+        report, result = self.run_guard(root, brief, receipt)
+        codes = {item["code"] for item in report["violations"]}
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("unverifiable_receipt_exit_code", codes)
+        self.assertIn("ungrounded_receipt_verification", codes)
+
+        receipt.write_text(base + claim + " (exit=0)\n", encoding="utf-8")
+        report, result = self.run_guard(root, brief, receipt)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("ungrounded_receipt_verification", {item["code"] for item in report["violations"]})
+
+        events = root / "events.jsonl"
+        event_start = {"data": {"type": "tool.execution_start", "toolCallId": "demo", "input": {"command": "pytest -q tests/test_demo.py"}}}
+        event_done = {"data": {"type": "tool.execution_complete", "toolCallId": "demo", "success": False, "result": {"exitCode": 0, "content": "completed with exit code 0"}}}
+        events.write_text(json.dumps(event_start) + "\n" + json.dumps(event_done) + "\n", encoding="utf-8")
+        report, result = self.run_guard(root, brief, receipt, "--events-jsonl", str(events))
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("ungrounded_receipt_verification", {item["code"] for item in report["violations"]})
+
+        event_done["data"]["success"] = True
+        events.write_text(json.dumps(event_start) + "\n" + json.dumps(event_done) + "\n", encoding="utf-8")
+        report, result = self.run_guard(root, brief, receipt, "--events-jsonl", str(events))
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertNotIn("unverifiable_receipt_exit_code", {item["code"] for item in report["violations"]})
+        self.assertNotIn("ungrounded_receipt_verification", {item["code"] for item in report["violations"]})
+        self.assertEqual(module._receipt_verification_commands(base + claim + " (exit=0)\n"), ["pytest -q tests/test_demo.py"])
+
     def test_ci_monitor_cancelled_and_failure_replay(self) -> None:
         module = load_module(CI_MONITOR, "ci_monitor_replay")
         args = lambda receipt, exit_on_green: type("Args", (), {
@@ -147,6 +181,7 @@ class TeamLeadAgentRetroLockTests(unittest.TestCase):
         result, code = module.monitor_pr(args(receipt, True), run=cancelled_then_success, sleep=lambda _: None, now=lambda: 0)
         self.assertEqual(code, 0)
         self.assertEqual(result["status"], "PR_CHECKS_GREEN")
+        self.assertIn("status`: PR_CHECKS_GREEN (exit=0)", receipt.read_text(encoding="utf-8"))
 
         def genuine_failure(command):
             if command[:3] == ["gh", "pr", "view"]:
@@ -162,10 +197,12 @@ class TeamLeadAgentRetroLockTests(unittest.TestCase):
                 return json.dumps({"state": "OPEN", "headRefOid": "abc", "statusCheckRollup": [{"name": "required", "conclusion": "CANCELLED", "isRequired": True}], "url": "url"})
             raise AssertionError(command)
 
-        result, code = module.monitor_pr(args(self.scratch / "cancelled.md", True), run=required_cancelled, sleep=lambda _: None, now=lambda: 0)
+        cancelled_receipt = self.scratch / "cancelled.md"
+        result, code = module.monitor_pr(args(cancelled_receipt, True), run=required_cancelled, sleep=lambda _: None, now=lambda: 0)
         self.assertEqual(code, 1)
         self.assertEqual(result["status"], "PR_CHECK_CANCELLED")
         self.assertNotEqual(result["status"], "PR_CHECK_FAILED")
+        self.assertIn("status`: PR_CHECK_CANCELLED (exit=1; cancellation is not a check failure)", cancelled_receipt.read_text(encoding="utf-8"))
 
         workflow_args = type("WorkflowArgs", (), {
             "receipt": str(self.scratch / "workflow.md"), "run_id": "run", "trigger": False,

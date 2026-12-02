@@ -23,6 +23,9 @@ IGNORED_PARTS = {".build", ".git", "DerivedData", "node_modules"}
 XCODE_EXACT_NAMES = {"project.yml", "project.yaml", "Project.swift", "Workspace.swift", "Tuist.swift", "Podfile", "Cartfile"}
 NEUTRAL_NAMES = {"AGENTS.md", "CLAUDE.md", "LICENSE", "LICENSE.md", "README", "README.md"}
 NEUTRAL_SUFFIXES = {".md", ".markdown", ".rst", ".adoc"}
+SUMMARY_MAX_BYTES = 16_000
+SUMMARY_SAMPLE_LIMIT = 12
+SUMMARY_TEXT_LIMIT = 120
 
 
 def git(repo: Path, *args: str) -> bytes:
@@ -35,10 +38,107 @@ def nul_paths(output: bytes) -> set[str]:
 
 class _SelfDisclosingXcodeParser(argparse.ArgumentParser):
     def error(self, message: str) -> None:
-        print(f"classify_changes: {' '.join(message.split())}", file=sys.stderr)
-        print("Fix: classify_changes.py --repo <repo> [--base <ref> --head <ref> | --range <a..b>] [--json]", file=sys.stderr)
+        detail = " ".join(message.split())
+        if len(detail) > 240:
+            detail = detail[:237] + "..."
+        print(f"classify_changes: {detail}", file=sys.stderr)
+        print("Fix: classify_changes.py --repo <repo> [--base <ref> --head <ref> | --range <a..b>] [--summary]", file=sys.stderr)
         print("Reference: skills/xcode-cli/references/command-routing.md · skills/xcode-cli/references/build-cases.json", file=sys.stderr)
         raise SystemExit(2)
+
+
+def _clip(value: object, limit: int = SUMMARY_TEXT_LIMIT) -> str:
+    text = str(value)
+    return text if len(text) <= limit else text[: limit - 3] + "..."
+
+
+def _sample(values: object) -> list[str]:
+    if not isinstance(values, list):
+        return []
+    return [_clip(value) for value in values[:SUMMARY_SAMPLE_LIMIT]]
+
+
+def _summary_preview_health(health: object) -> dict[str, object]:
+    if not isinstance(health, dict):
+        return {}
+    return {
+        "status": health.get("status"),
+        "has_preview_host_target": health.get("has_preview_host_target"),
+        "preview_host_target_count": len(health.get("preview_host_targets", [])) if isinstance(health.get("preview_host_targets"), list) else 0,
+        "config_file_count": len(health.get("config_files", [])) if isinstance(health.get("config_files"), list) else 0,
+        "missing_package_count": len(health.get("missing_packages", [])) if isinstance(health.get("missing_packages"), list) else 0,
+        "invalid_signing_package_count": len(health.get("invalid_signing_packages", [])) if isinstance(health.get("invalid_signing_packages"), list) else 0,
+        "enable_debug_dylib_yes": health.get("enable_debug_dylib_yes"),
+        "local_signing_valid": health.get("local_signing_valid"),
+        "triggered_case": health.get("triggered_case"),
+    }
+
+
+def _summary_result(result: dict[str, object]) -> dict[str, object]:
+    """Return bounded facts for logs and agent handoffs."""
+    changed = result.get("changedFiles", [])
+    package_files = result.get("packageFiles", [])
+    neutral = result.get("neutralFiles", [])
+    xcode_inputs = result.get("xcodeInputs", [])
+    output: dict[str, object] = {
+        "summary": True,
+        "route": result.get("route"),
+        "changedFileCount": len(changed) if isinstance(changed, list) else 0,
+        "changedFiles": _sample(changed),
+        "changedFilesOmitted": max(0, len(changed) - SUMMARY_SAMPLE_LIMIT) if isinstance(changed, list) else 0,
+        "packageFileCount": len(package_files) if isinstance(package_files, list) else 0,
+        "packageFiles": _sample(package_files),
+        "packageFilesOmitted": max(0, len(package_files) - SUMMARY_SAMPLE_LIMIT) if isinstance(package_files, list) else 0,
+        "packageRoots": _sample(result.get("packageRoots")),
+        "neutralFileCount": len(neutral) if isinstance(neutral, list) else 0,
+        "neutralFiles": _sample(neutral),
+        "neutralFilesOmitted": max(0, len(neutral) - SUMMARY_SAMPLE_LIMIT) if isinstance(neutral, list) else 0,
+        "xcodeInputCount": len(xcode_inputs) if isinstance(xcode_inputs, list) else 0,
+        "xcodeInputs": [
+            {"path": _clip(item.get("path")), "reason": _clip(item.get("reason"))}
+            for item in xcode_inputs[:SUMMARY_SAMPLE_LIMIT]
+            if isinstance(item, dict)
+        ] if isinstance(xcode_inputs, list) else [],
+        "xcodeInputsOmitted": max(0, len(xcode_inputs) - SUMMARY_SAMPLE_LIMIT) if isinstance(xcode_inputs, list) else 0,
+        "matchedBuildCaseIds": [
+            _clip(item.get("id")) for item in result.get("matchedBuildCases", [])[:SUMMARY_SAMPLE_LIMIT]
+            if isinstance(item, dict)
+        ] if isinstance(result.get("matchedBuildCases"), list) else [],
+        "previewHostHealth": _summary_preview_health(result.get("previewHostHealth")),
+        "verifyGateHealth": {
+            key: result.get("verifyGateHealth", {}).get(key)
+            for key in (
+                "tier", "has_verify_script", "uses_incremental_layer_selection",
+                "has_derived_data_or_build_lock", "prepush_blocks_on_unconditional_xcodebuild",
+            )
+            if isinstance(result.get("verifyGateHealth"), dict) and key in result["verifyGateHealth"]
+        },
+    }
+    if isinstance(result.get("verifyGateHealth"), dict) and isinstance(result["verifyGateHealth"].get("previewHostHealth"), dict):
+        output["verifyGateHealth"]["previewHostHealth"] = _summary_preview_health(result["verifyGateHealth"]["previewHostHealth"])
+    encoded_size = len(json.dumps(output, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+    if encoded_size + 1 < SUMMARY_MAX_BYTES:
+        return output
+    return {
+        "summary": True,
+        "route": result.get("route"),
+        "changedFileCount": output["changedFileCount"],
+        "packageFileCount": output["packageFileCount"],
+        "neutralFileCount": output["neutralFileCount"],
+        "xcodeInputCount": output["xcodeInputCount"],
+        "matchedBuildCaseIds": output["matchedBuildCaseIds"],
+        "previewHostHealth": output["previewHostHealth"],
+        "verifyGateHealth": output["verifyGateHealth"],
+        "truncated": True,
+    }
+
+
+def _emit_json(payload: dict[str, object], summary: bool = False) -> None:
+    output = _summary_result(payload) if summary and "route" in payload else payload
+    if summary:
+        print(json.dumps(output, ensure_ascii=False, separators=(",", ":")))
+    else:
+        print(json.dumps(output, indent=2, sort_keys=True))
 
 
 def commit_ref(repo: Path, ref: str) -> str:
@@ -724,12 +824,16 @@ def self_test_preview_host(cases_file: Path = DEFAULT_CASES_FILE) -> dict[str, o
 def main(argv: list[str] | None = None) -> int:
     parser = _SelfDisclosingXcodeParser(description=__doc__)
     parser.add_argument("paths", nargs="*", help="Explicit repo-relative paths, or a single repository directory")
-    parser.add_argument("--repo", "--repo-dir", "--worktree", "--cwd", help="Git repository root or subdirectory")
+    parser.add_argument(
+        "--repo", "--repo-dir", "--worktree", "--cwd", "--dir", "--handoff-dir", "--handoff-root",
+        dest="repo", help="Git repository root or compatible handoff directory alias",
+    )
     parser.add_argument("--base", "--base-ref", help="Base ref; defaults to origin/main or main on a clean branch")
     parser.add_argument("--head", "--head-ref", help="Head ref for committed changes (default HEAD)")
     parser.add_argument("--range", "--diff-range", dest="diff_range", help="Explicit a..b snapshot diff or a...b merge-base diff")
     parser.add_argument("--committed-only", action="store_true", help="Exclude staged, unstaged, and untracked changes")
     parser.add_argument("--json", action="store_true", help="Compatibility flag; output is always JSON")
+    parser.add_argument("--summary", action="store_true", help="Emit bounded compact JSON facts (<16KB) for handoffs")
     parser.add_argument("--check-verify-gate", action="store_true", help="Inspect local/pre-push Apple gate health without running builds")
     parser.add_argument("--cases-file", default=str(DEFAULT_CASES_FILE), help="Path to build-cases.json drawer")
     parser.add_argument("--flow-map", action="store_true", help="Print Dual-Entry flow-map JSON and budget health")
@@ -752,18 +856,18 @@ def main(argv: list[str] | None = None) -> int:
     cases_path = Path(args.cases_file).resolve()
     if args.flow_map or args.paths == ["flow-map"]:
         payload = build_flow_map(cases_path)
-        print(json.dumps(payload, indent=2, sort_keys=True))
+        _emit_json(payload, summary=args.summary)
         return 0 if payload.get("ok") else 1
     if args.self_test_preview_host:
         payload = self_test_preview_host(cases_path)
-        print(json.dumps(payload, indent=2, sort_keys=True))
+        _emit_json(payload, summary=args.summary)
         return 0 if payload.get("ok") else 1
     if args.register_case:
         if not args.id or not args.title or not args.fix_rule:
             parser.error("--register-case requires --id, --title, and --fix-rule")
         routes = [item.strip() for item in args.routes.split(",") if item.strip()]
         result = register_build_case(cases_path, args.id, args.title, routes, args.symptom, args.fix_command, args.fix_rule)
-        print(json.dumps(result, indent=2, sort_keys=True))
+        _emit_json(result, summary=args.summary)
         return 0
 
     try:
@@ -773,7 +877,7 @@ def main(argv: list[str] | None = None) -> int:
         else:
             paths = sorted(set(args.paths)) if args.paths else changed_paths(repo, args.base, args.head or "HEAD", args.diff_range, args.committed_only)
             payload = classify(repo, paths, cases_file=cases_path)
-        print(json.dumps(payload, indent=2, sort_keys=True))
+        _emit_json(payload, summary=args.summary)
         return 0
     except (subprocess.CalledProcessError, OSError, ValueError) as error:
         detail = error.stderr.decode(errors="replace") if isinstance(error, subprocess.CalledProcessError) and error.stderr else str(error)

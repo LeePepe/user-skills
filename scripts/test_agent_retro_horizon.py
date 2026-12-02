@@ -94,6 +94,41 @@ class AgentRetroV2Tests(unittest.TestCase):
             valid = AR._cross_skill_contract_check(root)
             self.assertTrue(valid["ok"], valid)
 
+    def test_cross_skill_contract_follows_facade_cli_parser(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "skills"
+            (root / "caller").mkdir(parents=True)
+            parser_dir = root / "callee" / "scripts" / "contract_core"
+            parser_dir.mkdir(parents=True)
+            (root / "caller" / "SKILL.md").write_text(
+                "python3 skills/callee/scripts/skill_contract.py audit --skill agent-retro --strict\n",
+                encoding="utf-8",
+            )
+            (root / "callee" / "scripts" / "skill_contract.py").write_text(
+                "from contract_core.core_cli import *\n", encoding="utf-8",
+            )
+            (parser_dir / "core_cli.py").write_text(
+                "import argparse\n"
+                "def build_parser():\n"
+                "    parser = argparse.ArgumentParser()\n"
+                "    commands = parser.add_subparsers()\n"
+                "    audit = commands.add_parser('audit')\n"
+                "    audit.add_argument('--skill')\n"
+                "    audit.add_argument('--strict', action='store_true')\n"
+                "    return parser\n",
+                encoding="utf-8",
+            )
+            valid = AR._cross_skill_contract_check(root)
+            self.assertTrue(valid["ok"], valid)
+
+            (root / "caller" / "SKILL.md").write_text(
+                "python3 skills/callee/scripts/skill_contract.py audit --skill agent-retro --bogus\n",
+                encoding="utf-8",
+            )
+            broken = AR._cross_skill_contract_check(root)
+            self.assertFalse(broken["ok"])
+            self.assertTrue(any("unknown flag --bogus" in item for item in broken["findings"]))
+
     def test_warehouse_signals_use_real_schema_and_counter_case(self):
         with tempfile.TemporaryDirectory() as tmp:
             db_path = Path(tmp) / "warehouse.db"

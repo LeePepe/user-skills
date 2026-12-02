@@ -78,6 +78,27 @@ class ClassifyChangesTests(unittest.TestCase):
         self.git("checkout", "--quiet", "main")
         self.assertEqual(self.payload()["route"], "none")
 
+    def test_compatibility_directory_aliases_and_bounded_summary(self) -> None:
+        aliases = ("--dir", "--handoff-dir", "--handoff-root")
+        for alias in aliases:
+            with self.subTest(alias=alias):
+                result = self.cli(alias, str(self.repo), "--summary")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertLess(len(result.stdout.encode("utf-8")), CLASSIFIER.SUMMARY_MAX_BYTES)
+                summary = json.loads(result.stdout)
+                self.assertTrue(summary["summary"])
+                self.assertEqual(summary["route"], "none")
+
+        paths = [f"generated/{index:05d}/Unknown.swift" for index in range(2500)]
+        result = self.cli("--repo", str(self.repo), "--summary", *paths)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertLess(len(result.stdout.encode("utf-8")), CLASSIFIER.SUMMARY_MAX_BYTES)
+        summary = json.loads(result.stdout)
+        self.assertEqual(summary["route"], "xcode")
+        self.assertEqual(summary["changedFileCount"], len(paths))
+        self.assertEqual(summary["xcodeInputCount"], len(paths))
+        self.assertGreater(summary["xcodeInputsOmitted"], 0)
+
     def test_dirty_scope_and_committed_only_preserve_distinct_modes(self) -> None:
         self.write("Sources/Core.swift", "let value = 1\n")
         self.commit()
@@ -121,6 +142,14 @@ class ClassifyChangesTests(unittest.TestCase):
         self.assertEqual(self.payload()["route"], "none")
         self.write("Sources/Core.swift", "let value = 1\n")
         self.assertEqual(self.payload()["route"], "swiftpm")
+
+    def test_summary_counter_case_keeps_parser_errors_bounded(self) -> None:
+        result = self.cli("--summary", "--unknown-flag-" + ("x" * 10000))
+        self.assertEqual(result.returncode, 2)
+        self.assertEqual(result.stdout, "")
+        self.assertEqual(len(result.stderr.splitlines()), 3)
+        self.assertLess(len(result.stderr.encode("utf-8")), 1000)
+        self.assertIn("--summary", result.stderr)
 
     def test_parser_and_git_failures_self_disclose_in_three_lines(self) -> None:
         cases = [

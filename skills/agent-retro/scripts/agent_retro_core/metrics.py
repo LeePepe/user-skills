@@ -59,6 +59,58 @@ def _parent_child_duplicate_reads(groups: dict[str, list[dict[str, Any]]]) -> li
     return duplicates
 
 
+_SUBAGENT_DISPATCH_TOOLS = {"task", "subagent", "spawn_agent", "delegate", "agent"}
+
+
+def _event_duration_ms(event: dict[str, Any]) -> int:
+    for key in ("durationMs", "duration_ms", "elapsedMs"):
+        val = _field(event, key)
+        try:
+            if val is not None:
+                return int(val)
+        except (TypeError, ValueError):
+            pass
+    return 0
+
+
+def _m2_non_m1_dispatches(sid: str, tools: list[dict[str, Any]]) -> list[str]:
+    hits: list[str] = []
+    for event in tools:
+        tool = _tool_name(event)
+        cmd = _command(event)
+        args = _arguments(event)
+        if "herdr-dispatch.sh" in cmd:
+            m = re.search(r"--role(?:=|\s+)([A-Za-z0-9_-]+)", cmd, re.I)
+            if m and m.group(1).lower() not in {"team_lead", "tl", "m1", "m1-tl", "steering"}:
+                hits.append(f"{sid}: M2 dispatched non-M1 role '{m.group(1)}'")
+        elif tool in _SUBAGENT_DISPATCH_TOOLS:
+            role_arg = str(args.get("role") or args.get("agent_type") or args.get("subagent_type") or "").lower()
+            if role_arg in {"writer", "code-review", "reviewer", "general-purpose"}:
+                hits.append(f"{sid}: M2 spawned direct subagent '{role_arg}' instead of M1")
+    return hits
+
+
+def _m1_sync_blocking_dispatches(sid: str, tools: list[dict[str, Any]]) -> list[str]:
+    hits: list[str] = []
+    for event in tools:
+        tool = _tool_name(event)
+        cmd = _command(event)
+        args = _arguments(event)
+        dur = _event_duration_ms(event)
+        if tool in _SUBAGENT_DISPATCH_TOOLS:
+            mode = str(args.get("mode") or "").lower()
+            bg = args.get("background", args.get("run_in_background", args.get("async")))
+            wait_flag = args.get("wait")
+            if mode == "sync" or bg is False or wait_flag is True:
+                hits.append(f"{sid}: synchronous subagent dispatch ({tool} mode={mode or 'sync'}) blocked M1 turn")
+            elif dur >= 15_000 and mode != "background" and bg is not True:
+                hits.append(f"{sid}: subagent dispatch ({tool}) blocked M1 turn for {dur // 1000}s")
+        elif "herdr-dispatch.sh" in cmd and re.search(r"--role(?:=|\s+)(?:writer|writer_escalated|reviewer|code_reviewer)\b", cmd, re.I):
+            if "--wait" in cmd and dur >= 15_000:
+                hits.append(f"{sid}: synchronous herdr-dispatch.sh --wait blocked M1 turn for {dur // 1000}s")
+    return hits
+
+
 def _event_path(event: dict[str, Any]) -> str:
     args = _arguments(event)
     return str(args.get("path") or args.get("file") or _field(event, "path", "file") or "")
@@ -237,8 +289,9 @@ def _metric_scan(events: list[dict[str, Any]], handoffs: list[dict[str, Any]], s
             observations.append(_observation("R1_m3_prompt_prelock", "role", 1, [f"{sid}: prompt/pre-lock wording"], sessions=1))
         if role == "m2":
             direct = [e for e in tools if _tool_name(e) in {"edit", "create", "apply_patch", "write"} and _is_code_path(str(_arguments(e).get("path") or _field(e, "path") or ""))]
-            if direct:
-                observations.append(_observation("R2_m2_direct_code_edit", "role", len(direct), [f"{sid}: {_tool_name(e)} {_arguments(e).get('path', '')}" for e in direct], sessions=1))
+            m2_violations = [f"{sid}: {_tool_name(e)} {_arguments(e).get('path', '')}" for e in direct] + _m2_non_m1_dispatches(sid, tools)
+            if m2_violations:
+                observations.append(_observation("R2_m2_direct_code_edit", "role", len(m2_violations), m2_violations, sessions=1))
         subagent_events = [e for e in seq if _event_type(e) in {"subagent.started", "subagent.completed"}]
         writer_spawned = any(
             "writer" in _text(_data(e)).lower()
@@ -246,9 +299,14 @@ def _metric_scan(events: list[dict[str, Any]], handoffs: list[dict[str, Any]], s
             or ("herdr-dispatch.sh" in _command(e) and "--role writer" in _command(e))
             for e in subagent_events + seq
         )
-        if role == "m1" and (len(files) > 3 or (assistant_turns > 60 and not writer_spawned)):
-            evidence = [f"{sid}: {len(files)} mutating source files"] if len(files) > 3 else [f"{sid}: {assistant_turns} assistant turns without Writer"]
-            observations.append(_observation("R3_m1_inline_overwork", "role", max(len(files), assistant_turns), evidence, skill="team-lead", sessions=1))
+        m1_sync_hits = _m1_sync_blocking_dispatches(sid, tools) if role == "m1" else []
+        if role == "m1" and (len(files) > 3 or (assistant_turns > 60 and not writer_spawned) or m1_sync_hits):
+            evidence = list(m1_sync_hits)
+            if len(files) > 3:
+                evidence.append(f"{sid}: {len(files)} mutating source files")
+            elif assistant_turns > 60 and not writer_spawned:
+                evidence.append(f"{sid}: {assistant_turns} assistant turns without Writer")
+            observations.append(_observation("R3_m1_inline_overwork", "role", max(len(files), len(m1_sync_hits), assistant_turns if (assistant_turns > 60 and not writer_spawned) else 1), evidence, skill="team-lead", sessions=1))
         if len(skills) > 3 and allowed("R4_session_skill_pollution", sid):
             observations.append(_observation("R4_session_skill_pollution", "role", len(skills), [f"{sid}: {', '.join(sorted(skills)[:6])}"], sessions=1))
         reviewer_models = [str(_field(e, "selectedModel", "model", "usageModel", "reviewerModel", "reviewer_model") or "") for e in seq]

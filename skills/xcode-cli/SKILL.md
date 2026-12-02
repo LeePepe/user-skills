@@ -21,6 +21,9 @@ Use the narrowest command-line layer that owns the changed files.
    python3 <skill-dir>/scripts/classify_changes.py --repo <repo> --base <base>
    ```
 
+   For bounded agent handoffs, add `--summary` (aliases `--dir`, `--handoff-dir`,
+   and `--handoff-root` are accepted for the repository directory).
+
    Without `--base`, staged/unstaged/untracked files define the scope; a clean
    tree automatically compares the `origin/main` (fallback `main`) merge-base
    to `HEAD`. Use explicit refs/ranges to override; `--committed-only` excludes
