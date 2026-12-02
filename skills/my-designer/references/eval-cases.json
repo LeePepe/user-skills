@@ -555,7 +555,7 @@
         "counter-case",
         "valve-1"
       ],
-      "cmd": "python3 -m unittest scripts.test_my_designer_retro.MyDesignerRetroTests.test_saber_9row_recipe_6dim_dual_track_8symptom_menu_and_3layer_funnel",
+      "cmd": "python3 -m unittest scripts.test_my_designer_retro.MyDesignerRetroTests.test_saber_9row_recipe_6dim_dual_track_8symptom_menu_and_3layer_funnel scripts.test_my_designer_retro.SaberContractReviewTests",
       "expect_exit": 0,
       "expect_stdout_contains": [
         "OK"

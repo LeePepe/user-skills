@@ -181,9 +181,13 @@ def lookup_saber_symptoms(keyword: str) -> list[dict[str, Any]]:
     return matched
 
 
+_NAMED_STYLE_ATOM = (
+    r"(?:brutalis(?:t|m)|glassmorph(?:ic|ism)|neumorph(?:ic|ism)|skeuomorph(?:ic|ism)"
+    r"|y2k|vaporwave|cyberpunk|memphis|bauhaus|art\s+deco|claymorph(?:ic|ism)|retro\s+arcade"
+    r"|swiss(?:\s+editorial)?(?:\s+grid)?|minimalis(?:t|m)|flat\s+design|liquid\s+glass)"
+)
 STYLE_MASHUP_RE = re.compile(
-    r"(?i)\bbrutalis(?:t|m)\s*(?:\+|/|&|,|\band\b|\bwith\b)\s*glassmorph(?:ic|ism)\s*(?:\+|/|&|,|\band\b|\bwith\b)\s*y2k\b"
-    r"|\bglassmorph(?:ic|ism)\s*(?:\+|/|&|,|\band\b|\bwith\b)\s*brutalis(?:t|m)\s*(?:\+|/|&|,|\band\b|\bwith\b)\s*y2k\b"
+    rf"(?i)\b{_NAMED_STYLE_ATOM}\s*(?:\+|/|&|\band\b|\bwith\b|\bvs\.?\b)\s*{_NAMED_STYLE_ATOM}\b"
 )
 NEGATION_PREFIX_RE = re.compile(
     r"(?i)(?:\b(?:no|never|forbid(?:den|s)?|prohibit(?:ed|s)?|ban(?:ned|s)?|avoid|without|do\s+not|must\s+not|reject)\b|严禁|禁止|避免|不要|不得)"
@@ -198,18 +202,148 @@ SABER_OPT_IN_RE = re.compile(
     r"(?im)(?:^#{1,6}\s*[^\n]*(?:9-Row|Nine-Row|Speak\s+Design|Saber\s+Recipe)[^\n]*$"
     r"|^\s*(?:[-*]\s*)?\*\*WHAT\*\*\s*[:：]|^\s*WHAT\s*[:：][^\n]+\n[^\n]*\bSTYLE\s*[:：])"
 )
+ZERO_TRUNC_OVERLAP_RE = re.compile(
+    r"(?i)\b(?:zero|no|0|without|forbid(?:den)?|never|free\s+of)\s+"
+    r"(?:(?:numeric|cjk|text|leaf|subtree|aabb)[/\s]+)*(?:truncation|ellipsis|overlap|collision)\b"
+    r"(?:\s*(?:/|and|or)\s*(?:aabb\s+)?(?:truncation|overlap|collision))?"
+    r"|\b(?:truncation|(?:aabb\s+)?overlap)\s*(?:==|=|:)\s*(?:0|false|none)\b"
+    r"|(?:零|无|禁止)(?:截断|重叠)"
+)
+POSITIVE_TRUNC_OVERLAP_RE = re.compile(
+    r"(?i)\b(?:allow(?:s|ed|ing)?|permit(?:s|ted)?|accept(?:s|able)?|has|with)\s+"
+    r"(?:text\s+|cjk\s+|numeric\s+)?(?:truncation|(?:aabb\s+)?overlap)\b"
+    r"|\b(?:truncation|(?:aabb\s+)?overlap)\s+(?:is\s+)?(?:allowed|present|acceptable|permitted)\b"
+    r"|\b(?:truncation|(?:aabb\s+)?overlap)\s*[:=]\s*(?:[1-9]\d*(?:\.\d+)?|0\.\d*[1-9]\d*)\b"
+    r"|(?:允许|存在|保留)(?:文字|文本|数值)?(?:截断|重叠)"
+)
+LOCAL_REFINEMENT_RE = re.compile(
+    r"(?i)\b(?:local|incremental|targeted|scoped|surgical|iterative)\s+(?:refinement|edit|update|patch|modification|tweak|change)s?\b"
+    r"|\b(?:refine|patch|modify|tweak|adjust|replace)\b[^.\n]{0,40}\b(?:only|existing|single|button|control|header|padding)\b"
+    r"|局部精修|局部修改|增量修改|局部调整"
+)
+INTERACTIVE_CONTROL_RE = re.compile(
+    r"(?i)\b(?:interactive\s+(?:controls?|buttons?)|buttons?|toggles?|sliders?|pickers?|steppers?|tap|drag|gestures?|controls?|sheets?|drawers?|expand)\b"
+)
+NATIVE_PLATFORM_RE = re.compile(
+    r"(?i)\b(?:ios|macos|ipados|iphone|ipad|apple|SwiftUI|PreviewHostKit|UIKit|AppKit|NavigationSplitView|NavigationStack)\b"
+    r"|\bnative\s+(?:app|screen|view|task)\b|\bplatform\s*[:：]\s*(?:mobile|desktop|native)\b"
+)
+WEB_ONLY_PLATFORM_RE = re.compile(r"(?i)\b(?:platform\s*[:：]\s*web|web\s+(?:app|screen|view|task))\b")
+DYNAMIC_SENSORY_RE = re.compile(
+    r"(?i)\b(?:dynamic|sensory|motion|spring|haptics?|audio|animations?|animated|gestures?|physics|choreograph|transitions?|reveal|stagger)\b"
+)
+STATIC_ONLY_MOTION_RE = re.compile(
+    r"(?im)^\s*(?:[-*]\s*)?MOTION\s*[:：]\s*(?:N/?A|none|static(?:\s+only)?)\s*$"
+)
 
 
 def _has_unnegated_match(text: str, pattern: re.Pattern[str]) -> str | None:
     for raw_line in text.splitlines():
         if "design-contract-allow" in raw_line:
             continue
-        m = pattern.search(raw_line)
-        if m:
-            prefix = raw_line[: m.start()]
-            if not NEGATION_PREFIX_RE.search(prefix):
-                return raw_line.strip()[:200]
+        for clause in re.split(r";|[.!?](?=\s|$)|\b(?:but|however|yet)\b", raw_line):
+            for m in pattern.finditer(clause):
+                if not NEGATION_PREFIX_RE.search(clause[:m.start()]):
+                    return raw_line.strip()[:200]
     return None
+
+
+def _validate_wcag_contrast(content: str) -> tuple[bool, list[str]]:
+    """Bind declared contrast numbers to their nearest body/large role, not neighboring clauses."""
+    declared: dict[str, list[float]] = {"body": [], "large": []}
+    failures: list[str] = []
+    roles = re.compile(r"(?i)\blarge(?:[- ]text)?\b|大字|\b(?:body|normal|copy|caption|label)\b|正文")
+    numbers = re.compile(r"(?<![\w.])(?P<op>>=|≥|<=|≤|[><=])?\s*(?P<value>\d+(?:\.\d+)?)(?P<ratio>\s*:\s*1\b)?")
+    for clause in re.split(r"[,;\n()|]", content):
+        if not re.search(r"(?i)contrast|wcag|body|large|正文|大字", clause):
+            continue
+        role_matches = list(roles.finditer(clause))
+        values = [m for m in numbers.finditer(clause) if m["ratio"] or m["op"]]
+        for i, match in enumerate(values):
+            # Ignore WCAG version numbers and the denominator of a previous ratio.
+            if re.search(r"(?i)wcag\s*$|\d\s*:\s*$", clause[:match.start()]):
+                continue
+            candidates = []
+            lo = values[i - 1].end() if i else 0
+            hi = values[i + 1].start() if i + 1 < len(values) else len(clause)
+            for role in role_matches:
+                if lo <= role.start() and role.end() <= match.start():
+                    candidates.append((match.start() - role.end(), role.group()))
+                elif match.end() <= role.start() and role.end() <= hi:
+                    candidates.append((role.start() - match.end(), role.group()))
+            if candidates:
+                name = min(candidates, key=lambda item: item[0])[1].lower()
+                role = "large" if name.startswith("large") or name == "大字" else "body"
+            elif re.search(r"(?i)contrast\s*[:=]?\s*$", clause[:match.start()]):
+                role = "body"
+            else:
+                continue
+            value, minimum = float(match["value"]), (3.0 if role == "large" else 4.5)
+            declared[role].append(value)
+            if value < minimum or match["op"] in {"<", "<=", "≤"}:
+                failures.append(f"{role} contrast {match.group().strip()} does not guarantee >={minimum}:1")
+    aa = bool(re.search(r"(?i)\bwcag(?:\s+2\.\d)?\s+aa\b", content))
+    has_pair = all(declared.values())
+    return bool((aa or has_pair) and not failures), failures
+
+
+def _has_zero_typography(content: str) -> bool:
+    claims = " ".join(m.group() for m in ZERO_TRUNC_OVERLAP_RE.finditer(content))
+    return bool(
+        re.search(r"(?i)truncation|ellipsis|截断", claims)
+        and re.search(r"(?i)overlap|collision|重叠", claims)
+        and not _has_unnegated_match(content, POSITIVE_TRUNC_OVERLAP_RE)
+    )
+
+
+def _validate_single_named_style(content: str, mashup_line: str | None) -> bool:
+    """Require a named style declaration and forbid multi-style mashups."""
+    if mashup_line:
+        return False
+    declarations = re.findall(
+        r"(?im)^\s*(?:[-*]\s*)?(?:STYLE|Named\s+Style|Style\s+Direction)\s*[:：-]\s*([^\n]+)", content,
+    )
+    styles = set()
+    for clause in declarations:
+        head = re.split(r"(?i)\b(?:ref(?:erence)?\s*[ab12]?\b|conflict\s*(?:pre-?check|check))|[.;]", clause)[0]
+        head = re.sub(r"(?i)^(?:1\s+named\s+style|named\s+style)\s*[:：=-]?\s*", "", head).strip().rstrip(" +/&, ")
+        if not head or head.lower() in {"n/a", "none", "tbd", "todo"}:
+            return False
+        parts = re.split(r"\s*(?:\+|/|&|\band\b|\bwith\b|\bvs\.?\b)\s*", head, flags=re.I)
+        if len(parts) != 1:
+            return False
+        styles.add(head.lower())
+    return len(styles) == 1
+
+
+def _has_populated_tunable_tokens_table(content: str) -> bool:
+    """Validate token data within its own section; unrelated neighboring tables cannot satisfy it."""
+    title = re.compile(r"(?i)(?:in-app\s+(?:tunable|fine-tuning)\s+tokens?|tunable\s+tokens?)")
+    for marker in title.finditer(content):
+        tail = content[marker.end():marker.end() + 2400]
+        # Stop at the next section or Recipe row, retaining only this token declaration.
+        tail = re.split(r"(?m)^#{1,6}\s+|^\s*[-*]\s+(?:[A-Z]{3,}|[A-Z][a-z]+\s+[^:]+):", tail)[0]
+        lines = [line.strip() for line in tail.splitlines() if line.strip()]
+        cells = lambda row: [cell.strip().strip("`") for cell in row.strip("|").split("|")]
+        populated = lambda cell: bool(cell and cell.lower() not in {"-", "—", "tbd", "todo", "n/a", "none", "..."})
+        for i in range(len(lines) - 2):
+            headers = cells(lines[i])
+            if not lines[i].startswith("|") or not any(re.search(r"(?i)token|parameter", h) for h in headers):
+                continue
+            if not re.fullmatch(r"\|\s*[-:]+(?:\s*\|\s*[-:]+)+\s*\|?", lines[i + 1]):
+                continue
+            for row in lines[i + 2:]:
+                if not row.startswith("|"):
+                    break
+                data = cells(row)
+                if len(data) == len(headers) and all(populated(c) for c in data) and any(re.search(r"\d", c) for c in data[1:]):
+                    return True
+        if re.search(
+            r"(?im)^\s*[-*]\s*[A-Za-z_][\w.]*\s*:\s*default\s*[:=]?\s*\d+(?:\.\d+)?"
+            r"[^\n]*(?:range|min|max)[^\n]*\d+(?:\.\d+)?", tail,
+        ):
+            return True
+    return False
 
 
 def audit_saber_dual_track(
@@ -221,6 +355,7 @@ def audit_saber_dual_track(
 ) -> dict[str, Any]:
     """Evaluate 6-Dimension Dual-Track Verification (Hard Structural Gate vs Soft Ratio Advisory)."""
     opt_in = bool(strict_saber or SABER_OPT_IN_RE.search(content))
+    content = content.replace("**", "").replace("`", "")
     hard_violations: list[dict[str, Any]] = []
     soft_advisories: list[dict[str, Any]] = []
 
@@ -252,13 +387,10 @@ def audit_saber_dual_track(
     has_color_roles = bool(
         re.search(r"(?i)\bcanvas\b", content)
         and re.search(r"(?i)\bstructure\b", content)
-        and re.search(r"(?i)\b(?:single\s+accent|accent)\b", content)
+        and re.search(r"(?i)\bsingle\s+accent\b", content)
     )
-    has_wcag = bool(
-        re.search(r"(?i)\bwcag(?:\s*aa)?\b", content)
-        or (re.search(r"4\.5\s*:\s*1", content) and re.search(r"3(?:\.0)?\s*:\s*1", content))
-    )
-    has_named_style = bool(re.search(r"(?i)(?:\bstyle\s*[:：-]\s*\S+|\bnamed\s+style\b|\bstyle\s+direction\b)", content))
+    has_wcag, wcag_sub_threshold = _validate_wcag_contrast(content)
+    has_named_style = _validate_single_named_style(content, mashup_line)
     has_ref = bool(re.search(r"(?i)(?:\bref(?:erence)?\s*[ab12]?\s*[:：-]|\bconcrete\s+reference\b|\bref\s+a\b)", content))
     has_both_ref_ab = bool(re.search(r"(?i)\bref\s*a\b", content) and re.search(r"(?i)\bref\s*b\b", content))
     has_ref_conflict_check = bool(
@@ -269,33 +401,34 @@ def audit_saber_dual_track(
         and re.search(r"(?i)\bbody\b", content)
         and re.search(r"(?i)\blabel\b", content)
     )
-    has_no_truncation = bool(
-        re.search(r"(?i)(?:zero\s+truncation|no\s+truncation|zero\s+(?:numeric/cjk\s+)?truncation|aabb|no\s+overlap|零截断|无截断)", content)
-    )
+    has_no_truncation = _has_zero_typography(content)
     has_reduced_motion = bool(re.search(r"(?i)(?:prefers-reduced-motion|reduced[- ]motion|reduce\s+motion|减弱动态)", content))
     has_pose_change = bool(re.search(r"(?i)(?:pose|state\s+change|spring|choreograph|姿态|状态位移)", content))
-    is_local_refinement = bool(re.search(r"(?i)(?:local\s+refinement|local\s+edit|refine\s+only|targeted\s+refinement|局部精修|局部修改)", content))
+    is_local_refinement = bool(_has_unnegated_match(content, LOCAL_REFINEMENT_RE))
     has_preserve = bool(re.search(r"(?i)(?:\bpreserve\s*[:：-]|\bpreserve\s+boundary\b|##\s*preserve\b|protect\s+what\s+already\s+works)", content))
+    has_interactive_controls = bool(_has_unnegated_match(content, INTERACTIVE_CONTROL_RE))
     has_discoverability_states = bool(
         re.search(r"(?i)\bdefault\b", content)
         and re.search(r"(?i)\bactive\b", content)
         and re.search(r"(?i)\bdisabled\b", content)
     )
-    is_dynamic_native = not bool(re.search(r"(?i)\bplatform\s*[:：]\s*web\b", content)) or bool(
-        re.search(r"(?i)(?:dynamic|sensory|native|ios|macos|swiftui)", content)
-    )
-    has_tunable_tokens = bool(
-        re.search(r"(?i)(?:in-app\s+(?:tunable|fine-tuning)\s+tokens?|tunable\s+tokens?|expose\s*(?:->|→)\s*tune\s*(?:->|→)\s*save\s*(?:->|→)\s*lock\s+in)", content)
-    )
+    is_native_scope = bool(NATIVE_PLATFORM_RE.search(content)) and not bool(WEB_ONLY_PLATFORM_RE.search(content))
+    work_text = re.sub(r"(?im)^\s*(?:[-*]\s*)?MOTION\s*[:：]", "", content)
+    work_text = re.sub(r"(?i)prefers-reduced-motion|reduced[- ]motion|dynamic\s+type", "", work_text)
+    is_dynamic_sensory = bool(_has_unnegated_match(work_text, DYNAMIC_SENSORY_RE))
+    static_motion = bool(STATIC_ONLY_MOTION_RE.search(content)) and not is_dynamic_sensory
+    is_dynamic_native = is_native_scope and is_dynamic_sensory
+    has_tunable_tokens = _has_populated_tunable_tokens_table(content)
 
     if opt_in:
         if not (has_color_roles and has_wcag):
+            detail = f" ({'; '.join(wcag_sub_threshold)})" if wcag_sub_threshold else ""
             hard_violations.append({
                 "dimension": "color",
                 "code": "SABER_HARD_COLOR_ROLES_OR_WCAG_MISSING",
                 "tier": "hard_structural_gate",
                 "file": source,
-                "message": "Color hard gate: must declare Canvas / Structure / Single Accent roles and WCAG AA contrast (>=4.5:1 body, >=3:1 large text).",
+                "message": f"Color hard gate: must declare Canvas / Structure / Single Accent roles and WCAG AA contrast (>=4.5:1 body, >=3:1 large text){detail}.",
                 "reference_drawer": "skills/my-designer/references/appearance-ledger.md",
             })
         if not (has_named_style and has_ref) or (has_both_ref_ab and not has_ref_conflict_check):
@@ -313,10 +446,10 @@ def audit_saber_dual_track(
                 "code": "SABER_HARD_TYPOGRAPHY_HIERARCHY_MISSING",
                 "tier": "hard_structural_gate",
                 "file": source,
-                "message": "Typography hard gate: must declare Headline / Body / Label hierarchy and zero truncation/AABB overlap.",
+                "message": "Typography hard gate: must declare Headline / Body / Label hierarchy and explicit zero truncation/AABB overlap.",
                 "reference_drawer": "skills/my-designer/references/breathing-and-clarity.md",
             })
-        if not (has_reduced_motion and has_pose_change):
+        if not static_motion and not (has_reduced_motion and has_pose_change):
             hard_violations.append({
                 "dimension": "motion",
                 "code": "SABER_HARD_MOTION_CONTRACT_MISSING",
@@ -325,13 +458,13 @@ def audit_saber_dual_track(
                 "message": "Motion hard gate: must declare pose/state change and prefers-reduced-motion fallback.",
                 "reference_drawer": "skills/my-designer/references/interaction-layering.md",
             })
-        if not has_discoverability_states or (is_local_refinement and not has_preserve) or not has_preserve:
+        if (has_interactive_controls and not has_discoverability_states) or (is_local_refinement and not has_preserve):
             hard_violations.append({
                 "dimension": "interaction_and_refine",
                 "code": "SABER_HARD_PRESERVE_OR_DISCOVERABILITY_MISSING",
                 "tier": "hard_structural_gate",
                 "file": source,
-                "message": "Interaction & Refine hard gate: must include a Preserve boundary list and declare Default/Active/Disabled discoverability states.",
+                "message": "Interaction & Refine hard gate: local refinements must include a Preserve boundary list, and interactive controls must declare Default/Active/Disabled discoverability states.",
                 "reference_drawer": "skills/my-designer/references/interaction-layering.md",
             })
         if is_dynamic_native and not has_tunable_tokens:
@@ -340,7 +473,7 @@ def audit_saber_dual_track(
                 "code": "SABER_HARD_IN_APP_TUNABLE_TOKENS_MISSING",
                 "tier": "hard_structural_gate",
                 "file": source,
-                "message": "In-App Tune hard gate: dynamic/sensory native tasks must declare an In-App Tunable Tokens table (Expose -> Tune -> Save -> Lock in).",
+                "message": "In-App Tune hard gate: dynamic/sensory native tasks must declare a populated In-App Tunable Tokens table (Expose -> Tune -> Save -> Lock in).",
                 "reference_drawer": "skills/my-designer/references/interaction-layering.md",
             })
 
@@ -466,11 +599,12 @@ def build_audit_spec_saber_summary(
     """Aggregate Saber dual-track results across one or more spec files for command_audit_spec."""
     saber_hard: list[dict[str, Any]] = []
     saber_soft: list[dict[str, Any]] = []
-    saber_mode = bool(saber_gates)
+    explicit_strict = bool(saber_gates)
+    any_saber_active = explicit_strict
     extra_drawers: list[str] = []
     for source_path, text in specs:
-        rep = audit_saber_dual_track(text, source_path, strict_saber=saber_mode, skip_layer2_native_demo=skip_layer2_native_demo)
-        saber_mode = saber_mode or bool(rep["saber_mode_active"])
+        rep = audit_saber_dual_track(text, source_path, strict_saber=explicit_strict, skip_layer2_native_demo=skip_layer2_native_demo)
+        any_saber_active = any_saber_active or bool(rep["saber_mode_active"])
         saber_hard.extend(rep["hard_violations"])
         saber_soft.extend(rep["soft_advisories"])
         for hv in rep["hard_violations"]:
@@ -478,7 +612,7 @@ def build_audit_spec_saber_summary(
             if rd and rd not in extra_drawers:
                 extra_drawers.append(rd)
     summary = {
-        "saber_mode_active": saber_mode,
+        "saber_mode_active": any_saber_active,
         "gate_tier": "hard_structural_gate" if saber_hard else "soft_advisory_exit_0",
         "hard_violations": saber_hard,
         "soft_advisories": saber_soft,
