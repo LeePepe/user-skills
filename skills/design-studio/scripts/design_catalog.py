@@ -41,6 +41,7 @@ NAVIGATION = _load_sibling_module("design_studio_navigation_demo", ROOT / "scrip
 CHOOSER = _load_sibling_module("design_studio_gallery_chooser", ROOT / "scripts" / "gallery_chooser.py")
 PROMPTS = _load_sibling_module("design_studio_gallery_prompts", ROOT / "scripts" / "gallery_prompts.py")
 RAG = _load_sibling_module("design_studio_rag", ROOT / "scripts" / "design_rag.py")
+SABER = _load_sibling_module("design_studio_saber_palette_scaffold", ROOT / "scripts" / "saber_palette_scaffold.py")
 DEFAULT_CATALOG = ROOT / "scripts" / "data" / "catalog.json"
 DEFAULT_MARKDOWN = ROOT / "references" / "toolchain-20-matrix.md"
 DEFAULT_EVAL_CASES = ROOT / "references" / "eval-cases.json"
@@ -571,10 +572,14 @@ def render_matrix_markdown(catalog):
         "",
         "## CLI Recipes (`Top-3` On-Demand Retrieval)",
         "",
+        "- **Saber 60-30-10 & Cross-Domain Refs**: `--measure-palette` classifies `canvas` (~60%), `structure` (~30%), and `single_accent` (~10%) with `soft_advisory_exit_0` ratio advisories; `--ref-role composition|surface_color` tags physical/non-app `Ref A` vs `Ref B`; `--platform html-explore` scaffolds single-file `v01..v04` Layer 1 prototypes.",
+        "",
         "```bash",
         'python3 skills/design-studio/scripts/design_catalog.py search --query "滑动确认"',
         "python3 skills/design-studio/scripts/design_catalog.py recommend --platform web --surface-mode Operate",
         'python3 skills/design-studio/scripts/design_catalog.py record-use --id MP-002 --context "checkout" --rating liked',
+        'python3 skills/design-studio/scripts/design_catalog.py vault-ingest --text "Swiss museum catalogue grid" --ref-role composition --no-jev --dry-run',
+        "python3 skills/design-studio/scripts/design_catalog.py scaffold-gallery --platform html-explore --goal <goal>",
         "```",
         "",
     ]
@@ -962,8 +967,11 @@ def command_vault_ingest(args):
         palette_target = args.image if args.measure_palette is True else args.measure_palette
         if not palette_target:
             raise ValueError("--measure-palette requires --image or an explicit screenshot path")
-    measured_palette = measure_image_palette(palette_target) if palette_target else None
+    raw_palette = measure_image_palette(palette_target) if palette_target else None
+    palette_analysis = SABER.classify_palette_roles(raw_palette) if palette_target else None
+    measured_palette = palette_analysis["annotated_palette"] if palette_analysis else None
     archetype_ref = getattr(args, "archetype_ref", None)
+    ref_meta = SABER.ref_role_descriptor(getattr(args, "ref_role", None))
 
     try:
         sources = []
@@ -1039,8 +1047,13 @@ def command_vault_ingest(args):
             }
             if measured_palette:
                 entry["measured_palette"] = measured_palette
+            if palette_analysis:
+                entry["palette_roles"] = palette_analysis["palette_roles"]
+                entry["measured_ratio"] = palette_analysis["measured_ratio"]
             if archetype_ref:
                 entry["archetype_ref"] = archetype_ref
+            if ref_meta:
+                entry.update(ref_meta)
             if image_assets:
                 entry["image_assets"] = image_assets
             if source_urls:
@@ -1078,8 +1091,14 @@ def command_vault_ingest(args):
     }
     if measured_palette is not None:
         out["measured_palette"] = measured_palette
+        out["palette_roles"] = palette_analysis["palette_roles"]
+        out["measured_ratio"] = palette_analysis["measured_ratio"]
+        out["measured_percentages"] = palette_analysis["measured_percentages"]
+        out["advisories"] = palette_analysis["advisories"]
     if archetype_ref:
         out["archetype_ref"] = archetype_ref
+    if ref_meta:
+        out.update(ref_meta)
     if image_assets:
         out["image_assets"] = image_assets
     if source_urls:
@@ -1721,8 +1740,11 @@ def command_scaffold_gallery(args):
                  "content": getattr(args, 'screen_content', '') or f'{args.goal} key screen · {focal[p]}',
                  "selected": False, "starred": False, "notes": ""}
                 for i, (p, fold, arch) in enumerate(codebook, 1)]
-    platform = 'desktop' if args.platform == 'macos' else ('mobile' if args.platform in {'ios', 'ipados'} else args.platform)
-    manifest = {"schema": "tenfold-gallery/v1", "mode": "screen", "count": count, "goal": args.goal, "round": args.round, "platform": platform, "frame_mode": ('macos' if platform == 'desktop' else platform), "category": getattr(args,'category','') or f'r{args.round}', "category_title": getattr(args,'category_title','') or '', "frame": {"width": 390, "height": 844} if platform == "mobile" else {"width": 1280, "height": 800}, "session_anti_patterns": anti_patterns, "style_overrides": overrides, "direction": getattr(args, "direction", "") or "", "screen_content": getattr(args, "screen_content", "") or "", "variants": variants}
+    is_html_explore = args.platform == 'html-explore'
+    platform = 'web' if is_html_explore else ('desktop' if args.platform == 'macos' else ('mobile' if args.platform in {'ios', 'ipados'} else args.platform))
+    if is_html_explore:
+        SABER.enrich_html_explore_variants(variants)
+    manifest = {"schema": "tenfold-gallery/v1", "mode": "screen", "count": count, "goal": args.goal, "round": args.round, "platform": platform, "frame_mode": ('macos' if platform == 'desktop' else platform), **({"funnel_layer": "layer1-html-explore", "requested_platform": "html-explore", "quota_formula": "2+1+1", "single_file_html": True, "threejs_ready": True} if is_html_explore else {}), "category": getattr(args,'category','') or f'r{args.round}', "category_title": getattr(args,'category_title','') or '', "frame": {"width": 390, "height": 844} if platform == "mobile" else {"width": 1280, "height": 800}, "session_anti_patterns": anti_patterns, "style_overrides": overrides, "direction": getattr(args, "direction", "") or "", "screen_content": getattr(args, "screen_content", "") or "", "variants": variants}
     for variant in variants:
         variant['summary'] = CHOOSER._summary_for(manifest, variant)
     prompts = PROMPTS.prepare(manifest, getattr(args, 'prompts_dir', None))
@@ -1730,13 +1752,16 @@ def command_scaffold_gallery(args):
     destination.mkdir(parents=True, exist_ok=False)
     PROMPTS.write(destination, prompts)
     save(destination / "manifest.json", manifest)
-    (destination / "tokens.css").write_text(_gallery_tokens(), encoding="utf-8")
+    tokens_css = _gallery_tokens()
+    (destination / "tokens.css").write_text(tokens_css, encoding="utf-8")
     css = (ROOT / "assets" / "tenfold-gallery.css").read_text(encoding="utf-8")
     (destination / "screen.css").write_text(css, encoding="utf-8")
     current_meta = {"p0": "current", "axis_y": "accordion", "archetype": (archetypes[0] if archetypes else "VS-005"), "content": getattr(args, 'screen_content', '') or f'{args.goal} key screen'}
-    (destination / "current.html").write_text(_gallery_html(f"{args.goal} current", "current", platform, current_meta, anti_patterns, overrides), encoding="utf-8")
+    cur_html = _gallery_html(f"{args.goal} current", "current", platform, current_meta, anti_patterns, overrides)
+    (destination / "current.html").write_text(SABER.render_single_file_html_explore(cur_html, tokens_css=tokens_css, screen_css=css, variant=current_meta) if is_html_explore else cur_html, encoding="utf-8")
     for variant in variants:
-        (destination / f"{variant['id']}.html").write_text(_gallery_html(f"{args.goal} {variant['id']}", variant["id"], platform, variant, anti_patterns, overrides), encoding="utf-8")
+        var_html = _gallery_html(f"{args.goal} {variant['id']}", variant["id"], platform, variant, anti_patterns, overrides)
+        (destination / f"{variant['id']}.html").write_text(SABER.render_single_file_html_explore(var_html, tokens_css=tokens_css, screen_css=css, variant=variant) if is_html_explore else var_html, encoding="utf-8")
     index = _gallery_index(manifest)
     (destination / "index.html").write_text(index, encoding="utf-8")
     _mount_blog(destination, args, manifest)
@@ -1802,7 +1827,9 @@ def command_vault_search(args):
         for item in vdata.get("inspirations", []):
             if args.dimension and item.get("primary_dimension") != args.dimension and args.dimension not in item.get("secondary_dimensions", []):
                 continue
-            blob = " ".join(str(item.get(k, "")) for k in ("id", "name", "source_prompt_zh", "canonical_prompt", "primary_dimension", "sub_category"))
+            if getattr(args, "ref_role", None) and item.get("ref_role") not in {args.ref_role, "both"}:
+                continue
+            blob = " ".join(str(item.get(k, "")) for k in ("id", "name", "source_prompt_zh", "canonical_prompt", "primary_dimension", "sub_category", "ref_role", "ref_slot"))
             score = similarity(args.query, blob) if args.query else 1.0
             if score >= args.threshold:
                 existing = seen.get(item["id"])
@@ -1817,6 +1844,7 @@ def command_vault_search(args):
                         "desktop_macos_implementation": item.get("desktop_macos_implementation", ""),
                         "mobile_ios_implementation": item.get("mobile_ios_implementation", item.get("mobile_implementation", "")),
                         "native_guardrails": item.get("native_guardrails", item.get("token_guardrails", "")),
+                        **({k: item[k] for k in ("ref_role", "ref_slot", "palette_roles", "measured_ratio") if k in item}),
                         **({"web_implementation": item.get("web_implementation", ""), "html_recipe_ref": item.get("html_recipe_ref", "")} if plat == "web" else {}),
                     }
     ranked = sorted(seen.values(), key=lambda x: (-x["score"], x["id"]))[: args.top]
@@ -1837,6 +1865,7 @@ def command_vault_search(args):
         "schema": "design-vault-search/v2",
         "platforms_queried": platforms,
         "dimension_filter": args.dimension,
+        **({"ref_role_filter": args.ref_role} if getattr(args, "ref_role", None) else {}),
         "progressive_disclosure": {
             "hig_files_to_load": hig_routes[:8],
             "apple_native_primitives": native_primitives[:10],
@@ -1902,18 +1931,12 @@ def _resolve_cli_aliases(args, root_parser=None):
 
 def command_rag_query(args, query_override=None):
     q = query_override if query_override is not None else getattr(args, "rag_query", None) or getattr(args, "query", None)
-    top_k = getattr(args, "top_k", None)
-    if top_k is None:
-        top_k = getattr(args, "top", 5) or 5
+    top_k = getattr(args, "top_k", None) or getattr(args, "top", 5) or 5
     payload = RAG.run_design_vault_rag(
-        q,
-        vault_dir=Path(getattr(args, "vault_dir", DEFAULT_VAULT_DIR)),
-        dim_prefixes=DIMENSION_PREFIXES,
-        platform=getattr(args, "platform", None),
-        dimension=getattr(args, "dimension", None),
-        top_k=top_k,
-        use_jev=bool(getattr(args, "use_jev", False)),
-        corpus_scope=getattr(args, "corpus_scope", "design-vault"),
+        q, vault_dir=Path(getattr(args, "vault_dir", DEFAULT_VAULT_DIR)), dim_prefixes=DIMENSION_PREFIXES,
+        platform=getattr(args, "platform", None), dimension=getattr(args, "dimension", None),
+        ref_role=getattr(args, "ref_role", None), top_k=top_k,
+        use_jev=bool(getattr(args, "use_jev", False)), corpus_scope=getattr(args, "corpus_scope", "design-vault"),
     )
     print(json.dumps(payload, ensure_ascii=False, indent=2))
     return 0
@@ -2109,6 +2132,7 @@ def parser():
     root.add_argument("--json", action="store_true", help="Emit structured JSON output")
     root.add_argument("--platform", type=normalize_platform, default=None)
     root.add_argument("--dimension", choices=sorted(DIMENSIONS), default=None)
+    root.add_argument("--ref-role", type=SABER.normalize_ref_role, default=None)
     root.add_argument("--surface-mode", dest="surface_mode", type=normalize_surface_mode, default=None)
     root.add_argument("--surface", dest="surface_arg", type=normalize_surface_or_platform, default=None)
     root.add_argument("--catalog", default=str(DEFAULT_CATALOG))
@@ -2141,6 +2165,7 @@ def parser():
     search.add_argument("--kind", choices=["all", "tool", "pattern"], default="all")
     search.add_argument("--platform", type=normalize_platform)
     search.add_argument("--dimension", choices=sorted(DIMENSIONS), default=None)
+    search.add_argument("--ref-role", type=SABER.normalize_ref_role, default=None)
     search.add_argument("--surface-mode", dest="surface_mode", type=normalize_surface_mode)
     search.add_argument("--surface", dest="surface_arg", type=normalize_surface_or_platform, default=None)
     search.add_argument("--threshold", type=float, default=0.25)
@@ -2209,15 +2234,17 @@ def parser():
                          help="Measure screenshot hex palette via BAMA measure.swift or PNG fallback")
     vingest.add_argument("--archetype-ref", default=None,
                          help="Optional style archetype or cross-domain remix reference (e.g. VS-005)")
+    vingest.add_argument("--ref-role", type=SABER.normalize_ref_role, default=None,
+                         help="Cross-domain reference role: composition (Ref A) | surface_color (Ref B) | both")
     vingest.add_argument("--html-recipe-ref", default=None)
     vingest.add_argument("--no-split", action="store_true")
     vingest.add_argument("--dry-run", action="store_true")
 
     gallery = sub.add_parser("scaffold-gallery")
     gallery.add_argument("--goal", "--goal-id", dest="goal", required=True)
-    gallery.add_argument("--round", "-r", dest="round", type=int, required=True)
+    gallery.add_argument("--round", "-r", dest="round", type=int, default=1)
     gallery.add_argument("--platform", "--surface", dest="platform",
-                         choices=["desktop", "macos", "mobile", "ios", "ipados", "web"], required=True)
+                         choices=["desktop", "macos", "mobile", "ios", "ipados", "web", "html-explore"], required=True)
     gallery.add_argument("--category", default="")
     gallery.add_argument("--category-title", default="")
     gallery.add_argument("--prompts-dir", help="Directory of exact Designer-authored <variant>-prompt.md files; validated before writes")
@@ -2256,6 +2283,7 @@ def parser():
     vsearch.add_argument("--query", "-q", dest="query", default="")
     vsearch.add_argument("--platform", "--surface", dest="platform", type=normalize_vault_platform)
     vsearch.add_argument("--dimension", choices=sorted(DIMENSIONS))
+    vsearch.add_argument("--ref-role", type=SABER.normalize_ref_role, default=None)
     vsearch.add_argument("--threshold", type=float, default=0.15)
     vsearch.add_argument("--top", "-k", dest="top", type=int, default=5)
 

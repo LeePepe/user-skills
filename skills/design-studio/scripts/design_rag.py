@@ -175,6 +175,7 @@ def _enrich_hit(
         "motion": motion,
         "measured_palette": swatches[:8],
         "hex_palette": hex_palette[:12],
+        **({k: raw_card[k] for k in ("ref_role", "ref_slot", "palette_roles", "measured_ratio") if raw_card.get(k)}),
     })
     enriched = dict(hit)
     enriched["id"] = redact_text(cid)
@@ -182,6 +183,9 @@ def _enrich_hit(
     enriched["motion"] = enriched_meta["motion"]
     enriched["measured_palette"] = enriched_meta["measured_palette"]
     enriched["hex_palette"] = enriched_meta["hex_palette"]
+    for extra_key in ("ref_role", "ref_slot", "palette_roles", "measured_ratio"):
+        if extra_key in enriched_meta:
+            enriched[extra_key] = enriched_meta[extra_key]
     enriched["metadata"] = enriched_meta
     return redact_payload(enriched)
 
@@ -236,6 +240,7 @@ def run_design_vault_rag(
     dim_prefixes: dict[str, str],
     platform: str | None = None,
     dimension: str | None = None,
+    ref_role: str | None = None,
     top_k: int = 5,
     use_jev: bool = False,
     corpus_scope: str = DESIGN_CORPUS_SCOPE,
@@ -247,12 +252,19 @@ def run_design_vault_rag(
     norm_plat = None if platform in (None, "", "shared") else str(platform).strip().lower()
     resolved_vault = _validate_design_vault_target(vault_dir, corpus_scope)
     docs = load_design_vault_corpus(resolved_vault, platform=norm_plat)
+    card_index = _index_vault_cards(resolved_vault, norm_plat)
     if dimension:
         want_dim = dimension.strip().lower()
         docs = [
             d for d in docs
             if want_dim == str(d.metadata.get("primary_dimension") or "").lower()
             or want_dim in {t.lower() for t in d.tags}
+        ]
+    if ref_role:
+        want_role = str(ref_role).strip().lower()
+        docs = [
+            d for d in docs
+            if (card_index.get(_parse_doc_id(d.doc_id)) or {}).get("ref_role") in {want_role, "both"}
         ]
     bounded_k = max(1, min(int(top_k), 25))
     rag_res = hybrid_search(
@@ -264,7 +276,6 @@ def run_design_vault_rag(
         use_jev=bool(use_jev),
         jev_fn=jev_fn,
     )
-    card_index = _index_vault_cards(resolved_vault, norm_plat)
     doc_meta_by_id = {d.doc_id: dict(d.metadata) for d in docs}
     enriched_hits = [_enrich_hit(h, card_index, doc_meta_by_id, dim_prefixes) for h in rag_res.get("hits", [])]
     payload: dict[str, Any] = {
@@ -275,6 +286,7 @@ def run_design_vault_rag(
         "query": rag_res.get("query", q_clean),
         "platform_filter": norm_plat,
         "dimension_filter": dimension,
+        **({"ref_role_filter": ref_role} if ref_role else {}),
         "top_k": bounded_k,
         "backend": rag_res.get("backend", "fts5"),
         "jev_reranked": bool(rag_res.get("jev_reranked", False)),
