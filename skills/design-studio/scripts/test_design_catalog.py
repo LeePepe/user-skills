@@ -1795,6 +1795,21 @@ class PreviewSelectionResetTests(unittest.TestCase):
         self.assertEqual(err_cli.returncode, 2)
         self.assertIn("skills/design-studio/references/remotion-video.md", err_cli.stderr)
 
+    def test_taste_evolution_loop_jev_score_criteria_and_normalization(self):
+        spec = importlib.util.spec_from_file_location("design_studio_taste_loop", SCRIPT.with_name("taste_evolution_loop.py"))
+        taste = importlib.util.module_from_spec(spec); sys.modules[spec.name] = taste; spec.loader.exec_module(taste)
+        calls = []
+        fake_jev = lambda **kw: calls.append(kw) or {"answers": {"promotion": {"choice": "PROMOTE_POSITIVE_ARCHETYPE"}, "confidence": {"noul": 0.9}, "score": {"score": 3}}}
+        harvested = {"positive_preferences": [{"kind": "note", "variant_id": "v01", "text": "compact hierarchy", "count": 2, "sources": []}], "rejections": [], "visual_tracebacks": []}
+        clustered = taste.cluster(harvested, jev_fn=fake_jev)
+        self.assertEqual((calls[0]["questions"]["score"]["type"], calls[0]["questions"]["score"]["criteria"]), ("score", ["none", "low", "medium", "high"]))
+        self.assertEqual(clustered["candidates"][0]["decision"]["score"], 1.0)
+        for raw, exp in [(0, 0.0), (1, round(1 / 3, 6)), (2, round(2 / 3, 6)), (3, 1.0), (1.5, 0.5), (0.8, 0.8)]:
+            m = {"default": {"answers": {"promotion": {"choice": "PROMOTE_POSITIVE_ARCHETYPE"}, "confidence": {"noul": 0.9}, "score": {"score": raw}}}}
+            self.assertEqual(taste.cluster(harvested, mock_jev_json=m)["candidates"][0]["decision"]["score"], exp)
+        for bad in (-0.1, 3.1, 4, True):
+            with self.assertRaises(ValueError): taste.cluster(harvested, mock_jev_json={"default": {"answers": {"promotion": {"choice": "PROMOTE_POSITIVE_ARCHETYPE"}, "confidence": {"noul": 0.9}, "score": {"score": bad}}}})
+
 
 if __name__ == "__main__":
     unittest.main()
