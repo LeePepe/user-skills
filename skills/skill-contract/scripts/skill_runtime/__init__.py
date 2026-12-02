@@ -14,6 +14,7 @@ from .cli_contract import (
     is_valid_skill_slug,
     normalize_herdr_agent_role,
     parse_herdr_origin_tag,
+    redact_obj,
     redact_payload,
     redact_text,
     split_routed_prompt_sections,
@@ -55,7 +56,7 @@ __all__ = [
     "is_valid_skill_slug", "load_design_vault_corpus", "load_handoff_corpus",
     "normalize_herdr_agent_role", "parse_herdr_origin_tag",
     "load_markdown_vault_corpus", "put_cached", "read_copilot_sessions",
-    "redact_payload", "redact_text", "resolve_skill_version", "safe_read_text",
+    "redact_obj", "redact_payload", "redact_text", "resolve_skill_version", "safe_read_text",
     "split_routed_prompt_sections", "stat_watermark_cache", "strip_herdr_origin_comments",
     "tokenize_cjk_and_latin", "verify_commit_exists",
 ]
