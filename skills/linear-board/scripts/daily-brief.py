@@ -10,7 +10,7 @@ from typing import Any, Callable
 SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
-from daily_brief_core.buddies_secretary import _goal_objectives, _humanize_summary, _objective_for, _truncate_boundary, build_secretary_markdown, collect_and_render_buddies_secretary, publish_buddy_brief
+from daily_brief_core.buddies_secretary import _extract_m3_board_in_flight, _goal_objectives, _humanize_summary, _objective_for, _truncate_boundary, build_secretary_markdown, collect_and_render_buddies_secretary, publish_buddy_brief
 CST = timezone(timedelta(hours=8))
 OWNER_ID = "0680d5e4-720a-4724-a1d4-b9660c0d1495"
 MULTICA_DEFAULT_SERVER_URL = "http://192.168.31.17:18080"
@@ -431,7 +431,7 @@ def _reference_urls(items: list[dict[str, Any]]) -> dict[str, str]:
     return urls
 
 def _trim_unclosed_parens(text: str) -> str:
-    for o, c in (("(", ")"), ("（", "）")):
+    for o, c in (("(", ")"), ("（", "）"), ("[", "]")):
         while text.count(o) > text.count(c):
             idx = text.rfind(o)
             if idx < 0: break
@@ -716,6 +716,7 @@ def render_brief(target: date, linear: list[dict[str, Any]], commits: list[dict[
     entries: dict[str, dict[str, Any]] = {}
     by_identifier = {str(issue.get("identifier")): issue for issue in linear if issue.get("identifier")}
     issue_urls = _reference_urls([*linear, *commits, *events, *(prs or []), *(ledger_active or [])])
+    m3_has_hub, m3_in_flight = _extract_m3_board_in_flight(linear)
     for index, issue in enumerate(linear):
         if _closed_issue(issue) or _brief_issue(issue) or _is_container_issue(issue): continue
         title_str = str(issue.get("title") or "")
@@ -725,7 +726,7 @@ def render_brief(target: date, linear: list[dict[str, Any]], commits: list[dict[
         labels = " ".join(str(x.get("name", "")) for x in label_nodes)
         group = None
         if _needs_decision(issue, labels, state): group = "needs"
-        elif state in {"in progress", "in review", "started", "inprogress", "in_review"}: group = "active"
+        elif not m3_has_hub and state in {"in progress", "in review", "started", "inprogress", "in_review"}: group = "active"
         elif (state in {"todo", "backlog"} and issue.get("priority") in {1, 2}) or re.match(rf"\[Daily Learn {re.escape(target.isoformat())}\]", title_str): group = "planned"
         if group:
             key = str(issue.get("identifier") or issue.get("id") or f"linear-{index}")
@@ -737,6 +738,31 @@ def render_brief(target: date, linear: list[dict[str, Any]], commits: list[dict[
                             "summary": summary_text, "action": action_link,
                             "ref": key, "repo": _reference_context(issue, (issue.get("project") or {}).get("name", "")),
                             "topics": [_area((issue.get("project") or {}).get("name", ""), issue).casefold()], "stages": []}
+    if m3_has_hub:
+        hub_url = str((by_identifier.get("TIA-463") or {}).get("url") or issue_urls.get("TIA-463") or "https://linear.app/tianpeili/issue/TIA-463")
+        issue_urls.setdefault("TIA-463", hub_url)
+        for m3_idx, m3_item in enumerate(m3_in_flight):
+            ident = m3_item["issue"]
+            bound = by_identifier.get(ident) if ident else None
+            if bound and (_closed_issue(bound) or _brief_issue(bound) or _is_container_issue(bound)): continue
+            topic = m3_item["topic_id"]
+            bound_title = _clean_todo_title(bound.get("title")) if bound else ""
+            summary_text = bound_title if bound_title else (_truncate_boundary(f"{topic}: {m3_item['stage_summary']}", 25) if topic and m3_item["stage_summary"] else (topic or ident or "M3 在途任务"))
+            ref = ident or "TIA-463"
+            key = ident or f"m3:{topic or m3_item['session_id'] or m3_idx}"
+            target_url = str((bound or {}).get("url") or issue_urls.get(ident) or (f"https://linear.app/tianpeili/issue/{ident}" if ident else hub_url))
+            if ident and target_url: issue_urls.setdefault(ident, target_url)
+            stage_label = " · ".join(v for v in (m3_item["host"], m3_item["stage_summary"]) if v)
+            repo = _reference_context(bound or {"title": topic}, ((bound or {}).get("project") or {}).get("name") or topic)
+            parts = ([_item(_issue_context(bound), "Linear TIA")] if bound else []) + [_item(f"{topic or ref} [{m3_item['host'] or 'M3'}] {m3_item['stage_summary']} {target_url}".strip(), "M3 TIA-463")]
+            if key in entries:
+                entries[key]["parts"].extend(parts)
+                if stage_label and stage_label not in entries[key]["stages"]: entries[key]["stages"].append(stage_label)
+                if topic: entries[key]["topics"].append(topic.casefold())
+            else:
+                entries[key] = {"group": "active", "parts": parts, "summary": summary_text, "action": _link(target_url, "打开"),
+                                "ref": ref, "repo": repo, "topics": [_area(topic, bound or {"title": topic}).casefold(), *( [topic.casefold()] if topic else [] )],
+                                "stages": [stage_label] if stage_label else []}
     rank = {"needs": 0, "active": 1, "planned": 2}
     for item in ledger_active or []:
         identifier = item.get("identifier", "")
@@ -744,7 +770,7 @@ def render_brief(target: date, linear: list[dict[str, Any]], commits: list[dict[
         if bound_issue and (_closed_issue(bound_issue) or _brief_issue(bound_issue) or _is_container_issue(bound_issue)): continue
         if _is_container_issue(item): continue
         group = item.get("group", "needs")
-        if group not in rank: continue
+        if group not in rank or (m3_has_hub and group == "active"): continue
         key = identifier or f"ledger:{item.get('goal', '')}"
         if key not in entries:
             parts = [_item(_issue_context(bound_issue), "Linear TIA")] if bound_issue else []
@@ -1142,24 +1168,10 @@ def generate(target: date, *, dev_root: Path, handoff_root: Path, client: Any = 
         if groomer_mod is not None:
             resolved_groomed_top3 = groomer_mod.load_groomed_top3_state(target_date=target)
             if not resolved_groomed_top3:
-                collected, groom_warnings = groomer_mod.collect_backlog_issues(
-                    linear_rows=linear,
-                    linear_client=client,
-                    linear_scope_cache=scope_cache,
-                    include_multica=True,
-                    multica_server_url=multica_server_url,
-                    multica_workspace_id=multica_workspace_id,
-                    runner=multica_runner or groomer_mod._default_runner,
-                    dry_run=dry_run,
-                )
+                collected, groom_warnings = groomer_mod.collect_backlog_issues(linear_rows=linear, linear_client=client, linear_scope_cache=scope_cache, include_multica=True,
+                    multica_server_url=multica_server_url, multica_workspace_id=multica_workspace_id, runner=multica_runner or groomer_mod._default_runner, dry_run=dry_run)
                 groom_warnings = list(groom_warnings)
-                groom_res = groomer_mod.groom_backlog(
-                    collected,
-                    target_date=target,
-                    top_k=3,
-                    jev_fn=jev_runner,
-                    write_state=not dry_run,
-                )
+                groom_res = groomer_mod.groom_backlog(collected, target_date=target, top_k=3, jev_fn=jev_runner, write_state=not dry_run)
                 resolved_groomed_top3 = list(groom_res.get("top3_push_candidates") or [])
     issue_urls = _reference_urls([*linear, *commits, *events, *(prs or []), *(ledger_active or [])]); buddies_section, buddies_daily = collect_and_render_buddies_secretary(target, linear, commits, events, prs, ledger_active, dev_root=dev_root, aidash_jobs_root=aidash_jobs_root, digest_buffer_path=digest_buffer_path, patrol_digest=patrol_digest, issue_urls=issue_urls)
     plan_a_markdown, todos = render_brief(target, linear, commits, events, w1 + w2 + w3 + w4, prs, ledger_active, jev_runner=jev_runner, groomed_top3=resolved_groomed_top3, buddies_section=buddies_section, dev_root=dev_root)
@@ -1175,40 +1187,23 @@ def generate(target: date, *, dev_root: Path, handoff_root: Path, client: Any = 
             with _proposal_lock(): issue = propose(client, _brief_title(target), markdown, parent, f"daily-brief-{target.isoformat()}")
             if not isinstance(issue, dict) or not issue.get("id"): raise ValueError("Publication not confirmed")
         except Exception:
-            ok = False
-            warning = "Linear publication failed; brief was not published"
-            warnings.append(warning)
-            markdown += f"\n**Publication warning:** {warning}\n"
+            ok = False; warning = "Linear publication failed; brief was not published"
+            warnings.append(warning); markdown += f"\n**Publication warning:** {warning}\n"
         else:
             try:
                 if hasattr(client, "archive_issue"):
                     sync_mod = _load_linear_module(dry_run=False)
                     if sync_mod is not None and hasattr(sync_mod, "archive_completed_issues"):
-                        archive_result = sync_mod.archive_completed_issues(
-                            client, team_key="TIA", retention_days=2, max_active_issues=150, mode="auto"
-                        )
-            except Exception:
-                pass
+                        archive_result = sync_mod.archive_completed_issues(client, team_key="TIA", retention_days=2, max_active_issues=150, mode="auto")
+            except Exception: pass
     if publish_multica:
         try:
             with _proposal_lock():
-                multica_result = publish_multica_brief(
-                    target,
-                    title=_brief_title(target),
-                    dual_zone_markdown=dual_zone_markdown,
-                    server_url=multica_server_url,
-                    workspace_id=multica_workspace_id,
-                    assignee_id=multica_assignee_id,
-                    status=multica_status,
-                    dry_run=dry_run,
-                    multica_runner=multica_runner,
-                )
-            if not dry_run and (not isinstance(multica_result, dict) or not multica_result.get("ok")):
-                raise ValueError("Multica publication not confirmed")
+                multica_result = publish_multica_brief(target, title=_brief_title(target), dual_zone_markdown=dual_zone_markdown, server_url=multica_server_url,
+                    workspace_id=multica_workspace_id, assignee_id=multica_assignee_id, status=multica_status, dry_run=dry_run, multica_runner=multica_runner)
+            if not dry_run and (not isinstance(multica_result, dict) or not multica_result.get("ok")): raise ValueError("Multica publication not confirmed")
         except Exception:
-            ok = False
-            warning = "Multica publication failed; brief was not published to Multica"
-            warnings.append(warning)
+            ok = False; warnings.append("Multica publication failed; brief was not published to Multica")
     if isinstance(issue, dict): issue_urls.update(_reference_urls([issue]))
     brief_issue = issue or next((i for i in linear if f"daily-brief-{target.isoformat()}" in str(i.get("description") or "") or i.get("title") == _brief_title(target)), None)
     secretary_markdown = build_secretary_markdown(_brief_title(target), todos, buddies_section, linear_issue=brief_issue, issue_urls=issue_urls)

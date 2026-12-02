@@ -1783,6 +1783,182 @@ class BuddiesSecretaryTests(unittest.TestCase):
         self.assertLessEqual(len(re.findall(r"\]\(", us_ref_cell)), 4)
         self.assertIn("`+2`", us_ref_cell)
 
+    def test_m3_board_tia463_in_flight_replaces_stale_linear_in_progress_and_parses_devices_json(self):
+        m3_state = {
+            "schema": "m2-cross-device-sync/v1",
+            "updated_at": "2026-11-29T05:55:00+08:00",
+            "devices": {
+                "leedeMac-Mini": {
+                    "updated_at": "2026-11-29T05:55:00+08:00",
+                    "in_flight": [
+                        {
+                            "slot_id": "vitalstride",
+                            "topic_id": "vitalstride",
+                            "session_id": "m2-vitalstride-r1",
+                            "pane_id": "wHN:p1",
+                            "issue": "TIA-1168",
+                            "summary": "TK1 (in_progress) | 运动底栏",
+                            "scope": "non-work",
+                        },
+                        {
+                            "slot_id": "sapphire-notification",
+                            "topic_id": "sapphire-notification",
+                            "session_id": "bing-growth-sapphire-app",
+                            "pane_id": "",
+                            "issue": "TIA-990",
+                            "summary": "检查通知开关",
+                            "scope": "work",
+                        },
+                        {
+                            "slot_id": "m2-saber-ios-design-r1",
+                            "topic_id": "Personal",
+                            "session_id": "m2-saber-ios-design-r1",
+                            "pane_id": "wKY:p1",
+                            "issue": "TIA-1167",
+                            "summary": "T1 (in_review)",
+                            "scope": "non-work",
+                        },
+                    ],
+                    "recent_completed": [
+                        {
+                            "slot_id": "aidash-aidata",
+                            "topic_id": "aidash-aidata",
+                            "target_repo": "AIDash",
+                            "issue": "TIA-1123",
+                            "summary": "完成 AIDash 数仓快照修复",
+                            "scope": "non-work",
+                        },
+                        {
+                            "slot_id": "sapphire-done",
+                            "topic_id": "bing-growth-sapphire-app",
+                            "target_repo": "bing-growth-sapphire-app",
+                            "issue": "TIA-78",
+                            "summary": "Work completed",
+                            "scope": "work",
+                        },
+                    ],
+                },
+                "MacBook-Pro": {
+                    "updated_at": "2026-11-29T05:50:00+08:00",
+                    "in_flight": [
+                        {
+                            "slot_id": "skills-design",
+                            "topic_id": "skills-design",
+                            "session_id": "user-skills",
+                            "pane_id": "",
+                            "issue": "",
+                            "summary": "收敛 my-designer 视觉门禁",
+                            "scope": "non-work",
+                        },
+                        {
+                            "slot_id": "learning-and-blog",
+                            "topic_id": "learning-and-blog",
+                            "session_id": "m2-learning-r1",
+                            "pane_id": "wKJ:p1",
+                            "issue": "TIA-1164",
+                            "summary": "TK1 (in_progress)",
+                            "scope": "non-work",
+                        },
+                    ],
+                },
+            },
+        }
+        hub_desc = (
+            "<!-- GTT-M2-SYNC-HUB:v1 -->\n\n"
+            "<details>\n<summary>Machine-Readable Cross-Device State</summary>\n\n"
+            "<!-- M2-SYNC-STATE-START -->\n\n```json\n"
+            + json.dumps(m3_state, ensure_ascii=False, indent=2)
+            + "\n```\n\n<!-- M2-SYNC-STATE-END -->\n</details>\n"
+        )
+        hub_issue = issue("TIA-463", "[M2-Sync] 跨设备总账本", "In Progress", "started", description=hub_desc)
+        bound_vs = issue("TIA-1168", "[Goal] vs-workout-bar: 运动底栏与心率实时联动", "In Progress", "started", project={"name": "VitalStride"})
+        bound_saber = issue("TIA-1167", "[Goal] saber-design-skills-v1: Saber 设计体系沉淀", "In Review", "started", project={"name": "user-skills"})
+        bound_learn = issue("TIA-1164", "[Goal] learn-swift-6: Swift 6 并发隔离实践", "In Progress", "started", project={"name": "Personal"})
+        stale_linear_1 = issue("TIA-1004", "[Goal] mydes-vis-261126", "In Progress", "started", project={"name": "user-skills"})
+        stale_linear_2 = issue("TIA-974", "[Goal] pr-auto-review", "In Review", "started", project={"name": "user-skills"})
+        needs_issue = issue("TIA-1150", "确认 VitalStride 配色方案", "In Review", "started", labels={"nodes": [{"name": "Needs Decision"}]})
+        stale_ledger_active = [
+            {"goal": "old-untracked-goal", "task": "T1", "title": "陈旧未关本地台账", "state": "in_progress", "stage": "Writer", "group": "active", "ledger": "file:///tmp/old/ledger.md"},
+            {"goal": "blocked-handoff-goal", "task": "T2", "title": "台账待拍板项", "state": "blocked", "stage": "TL", "group": "needs", "ledger": "file:///tmp/blocked/ledger.md"},
+        ]
+
+        linear_rows = [hub_issue, bound_vs, bound_saber, bound_learn, stale_linear_1, stale_linear_2, needs_issue]
+        section, sec_payload = self.collect(linear=linear_rows, ledger_active=stale_ledger_active)
+        self.assert_valid_section(section)
+        buddy_spaces = {row["space"]: row for row in sec_payload["buddies"]}
+        self.assertIn("AIDash", buddy_spaces)
+        self.assertIn("VitalStride", buddy_spaces)
+        self.assertNotIn("检查通知开关", section)
+        self.assertNotIn("Work completed", section)
+
+        markdown, todos = daily_brief.render_brief(self.target, linear_rows, [], [], [], ledger_active=stale_ledger_active, buddies_section=section)
+        self.assertEqual(daily_brief.validate_markdown(markdown), [])
+
+        needs_todos = [row for row in todos if row["group"] == "needs"]
+        active_todos = [row for row in todos if row["group"] == "active"]
+        self.assertEqual(len(needs_todos), 2)
+        self.assertEqual(len(active_todos), 4)
+
+        todo_section = markdown.split("---", 1)[0]
+        self.assertNotIn("TIA-1004", todo_section)
+        self.assertNotIn("mydes-vis-261126", todo_section)
+        self.assertNotIn("TIA-974", todo_section)
+        self.assertNotIn("pr-auto-review", todo_section)
+        self.assertNotIn("old-untracked-goal", todo_section)
+        self.assertNotIn("TIA-990", todo_section)
+        self.assertIn("blocked-handoff-goal", str(needs_todos))
+
+        active_refs = [row["ref"] for row in active_todos]
+        self.assertTrue(any("TIA-1168" in ref for ref in active_refs))
+        self.assertTrue(any("TIA-1167" in ref for ref in active_refs))
+        self.assertTrue(any("TIA-1164" in ref for ref in active_refs))
+        self.assertTrue(any("TIA-463" in ref for ref in active_refs))
+        self.assertIn("`leedeMac-Mini · TK1 (in_progress) 运动底栏`", todo_section)
+        self.assertIn("`leedeMac-Mini · T1 (in_review)`", todo_section)
+        self.assertIn("`MacBook-Pro · 收敛 my-designer 视觉门禁`", todo_section)
+
+        sec_md = secretary.build_secretary_markdown(
+            daily_brief._brief_title(self.target),
+            todos,
+            section,
+            linear_issue=issue("TIA-1200", daily_brief._brief_title(self.target)),
+        )
+        self.assertIn("`leedeMac-Mini · TK1 (in_progress) 运动底栏`", sec_md)
+        self.assertIn("`MacBook-Pro · TK1 (in_progress)`", sec_md)
+        self.assertEqual(sum(1 for ln in sec_md.splitlines() if ln.startswith("- **[")), 6)
+
+    def test_m3_board_section_2_2_markdown_table_fallback_parses_non_work_rows_only(self):
+        table_only_desc = (
+            "<!-- GTT-M2-SYNC-HUB:v1 -->\n\n"
+            "## 💼 Part 1 · Work（工作业务 M2）\n\n"
+            "### 1.2 ⏳ Work 各设备在途与常驻监督（In-Flight & Retained）\n\n"
+            "| 设备 (`Host`) | M2 话题 (`Topic`) | 会话 / Pane | 关联单据 | 当前推进阶段 (`M1 Stage`) | 最近心跳 (`CST`) |\n"
+            "| -- | -- | -- | -- | -- | -- |\n"
+            "| `MacBook-Pro` | `sapphire-china-bugs` | `m2-sapphire-r1` | [TIA-801](https://linear.app/tianpeili/issue/TIA-801) | `T1 (in_progress)` | `05:50` |\n\n"
+            "---\n\n"
+            "## 🛠️ Part 2 · Non-Work（非工作 / 个人与基建 M2）\n\n"
+            "### 2.2 ⏳ Non-Work 各设备在途与继续推进（In-Flight & Continuing）\n\n"
+            "| 设备 (`Host`) | M2 话题 (`Topic`) | 会话 / Pane | 关联单据 | 当前推进阶段 (`M1 Stage`) | 最近心跳 (`CST`) |\n"
+            "| -- | -- | -- | -- | -- | -- |\n"
+            "| `leedeMac-Mini` | `CyclingApp` | `m2-cycling-r1` | [TIA-1171](https://linear.app/tianpeili/issue/TIA-1171) | `TK2 (in_progress) · 路线海拔图` | `05:55` |\n"
+            "| `MacBook-Pro` | `skills-workflow` | `m2-wf-r1` | — | `T1 (in_review)` | `05:52` |\n"
+        )
+        hub_issue = issue("TIA-463", "[M2-Sync] 跨设备总账本", "In Progress", "started", description=table_only_desc)
+        cycling_issue = issue("TIA-1171", "[Goal] cycling-elevation: 骑行路线海拔曲线", "In Progress", "started", project={"name": "CyclingApp"})
+        stale_issue = issue("TIA-1005", "[Goal] stale-todo-item: 历史遗留未关单据", "In Progress", "started", project={"name": "AIDash"})
+
+        markdown, todos = daily_brief.render_brief(self.target, [hub_issue, cycling_issue, stale_issue], [], [], [])
+        self.assertEqual(daily_brief.validate_markdown(markdown), [])
+        active_todos = [row for row in todos if row["group"] == "active"]
+        self.assertEqual(len(active_todos), 2)
+        todo_section = markdown.split("---", 1)[0]
+        self.assertIn("[TIA-1171](https://linear.app/test/TIA-1171)", todo_section)
+        self.assertIn("骑行路线海拔曲线", todo_section)
+        self.assertIn("`leedeMac-Mini · TK2 (in_progress) · 路线海拔图`", todo_section)
+        self.assertIn("`MacBook-Pro · T1 (in_review)`", todo_section)
+        self.assertNotIn("TIA-801", todo_section)
+        self.assertNotIn("TIA-1005", todo_section)
+
 
 if __name__ == "__main__":
     unittest.main()
