@@ -87,22 +87,54 @@
     },
     {
       "id": "EV-004",
-      "title": "L0 progressive-disclosure routing and sibling skill boundaries remain intact",
+      "title": "L0 progressive-disclosure routing and Saber interaction patterns remain intact",
       "tags": [
-        "contract"
+        "contract",
+        "saber-patterns"
       ],
+      "cmd": "python3 skills/ios-concurrency-swiftui/scripts/audit_concurrency_swiftui.py inspect-pattern --pattern in-app-tune",
+      "expect_exit": 0,
+      "expect_json_subset": {
+        "ok": true,
+        "pattern": "in-app-tune",
+        "rule_id": "CS-011",
+        "compile_guard": "#if DEBUG"
+      },
       "file": "skills/ios-concurrency-swiftui/SKILL.md",
       "must_contain": [
         "references/concurrency-and-swiftui-cards.md",
         "## When-to-Read L1",
         "必跑 L2",
-        "audit_concurrency_swiftui.py"
+        "audit_concurrency_swiftui.py",
+        "Expose -> Tune -> Save -> Lock in"
       ],
       "registered_at": "2026-11-19",
       "must_not_contain": [
         "../ios-"
       ]
+    },
+    {
+      "id": "EV-005",
+      "title": "Enforce #if DEBUG compilation guard on DebugTuningStore/DebugTuningDrawer (CS-011) and verify direct-manipulation contract",
+      "tags": [
+        "saber-patterns",
+        "in-app-tune",
+        "direct-manipulation"
+      ],
+      "cmd": "python3 skills/ios-concurrency-swiftui/scripts/audit_concurrency_swiftui.py audit-source --strict --snippet '#if DEBUG\n@Observable @MainActor final class DebugTuningStore { var springResponse = 0.3 }\n#endif\nstruct TunedView: View { var body: some View { Text(\"ok\") } }'",
+      "expect_exit": 0,
+      "expect_json_subset": {
+        "ok": true,
+        "finding_count": 0
+      },
+      "negative_cmd": "python3 skills/ios-concurrency-swiftui/scripts/audit_concurrency_swiftui.py audit-source --strict --snippet '@Observable @MainActor final class DebugTuningStore { var springResponse = 0.3 }'",
+      "expect_fail_exit": 2,
+      "negative_stderr_contains": [
+        "CS-011",
+        "apple-design-and-game-feel"
+      ],
+      "registered_at": "2026-12-02"
     }
   ],
-  "updated": "2026-11-19"
+  "updated": "2026-12-02"
 }

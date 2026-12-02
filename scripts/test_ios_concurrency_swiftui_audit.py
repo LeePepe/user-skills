@@ -79,6 +79,36 @@ class IOSConcurrencySwiftUIAuditTests(unittest.TestCase):
         self.assertFalse(payload["ok"])
         self.assertIn("CS-003", {finding["rule_id"] for finding in payload["findings"]})
 
+    def test_debug_tuning_guard_and_pattern_inspection(self) -> None:
+        guarded = self.run_audit(
+            "--snippet",
+            "#if DEBUG\n@Observable @MainActor final class DebugTuningStore { var response = 0.3 }\n#endif\n",
+            "--strict",
+        )
+        self.assertEqual(guarded.returncode, 0, guarded.stderr)
+        self.assertEqual(json.loads(guarded.stdout)["finding_count"], 0)
+
+        unguarded = self.run_audit(
+            "--snippet",
+            "@Observable @MainActor final class DebugTuningStore { var response = 0.3 }\n",
+            "--strict",
+        )
+        self.assertEqual(unguarded.returncode, 2)
+        payload = json.loads(unguarded.stderr)
+        self.assertIn("CS-011", {finding["rule_id"] for finding in payload["findings"]})
+
+        for pattern in ("in-app-tune", "direct-manipulation"):
+            proc = subprocess.run(
+                [sys.executable, str(AUDITOR), "inspect-pattern", "--pattern", pattern],
+                cwd=REPO_ROOT,
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            data = json.loads(proc.stdout)
+            self.assertTrue(data["ok"])
+            self.assertEqual(data["pattern"], pattern)
+
 
 if __name__ == "__main__":
     unittest.main()
