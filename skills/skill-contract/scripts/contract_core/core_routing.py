@@ -3,6 +3,7 @@ from __future__ import annotations
 from .core_common import *
 from .core_eval import *
 from .core_facts import *
+from skill_runtime.cli_contract import redact_payload
 
 def _meaningful_tokens(text: str) -> set[str]:
     stop = {"a", "an", "and", "are", "for", "from", "how", "into", "not", "the", "this", "with", "when", "use", "your", "skill"}
@@ -216,7 +217,11 @@ def sync_jev_stars(args: argparse.Namespace) -> int:
     try:
         con = sqlite3.connect(db_path.resolve().as_uri() + "?mode=ro", uri=True); con.row_factory = sqlite3.Row
         try:
-            rows = con.execute("SELECT r.*, s.name AS source_name, rv.state AS review_state_joined FROM requests r LEFT JOIN sources s ON r.source_id=s.id LEFT JOIN reviews rv ON rv.request_id=r.id WHERE json_extract(CAST(r.summary_json AS TEXT), '$.starredAt') IS NOT NULL OR rv.state='starred' OR r.review_state='starred' ORDER BY r.id").fetchall()
+            has_reviews = con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='reviews'").fetchone() is not None
+            review_join = " LEFT JOIN reviews rv ON rv.request_id=r.id" if has_reviews else ""
+            review_state = "rv.state AS review_state_joined" if has_reviews else "NULL AS review_state_joined"
+            review_filter = " OR rv.state='starred'" if has_reviews else ""
+            rows = con.execute(f"SELECT r.*, s.name AS source_name, {review_state} FROM requests r LEFT JOIN sources s ON r.source_id=s.id{review_join} WHERE json_extract(CAST(r.summary_json AS TEXT), '$.starredAt') IS NOT NULL{review_filter} OR r.review_state='starred' ORDER BY r.id").fetchall()
         finally:
             con.close()
     except sqlite3.Error as exc:
@@ -256,7 +261,7 @@ def sync_jev_stars(args: argparse.Namespace) -> int:
                 "id": _next_case_id(entries + archived + planned, "EV"),
                 "title": f"Falcon starred decision {sid}", "registered_at": date.today().isoformat(),
             }
-            entry.update({"jev_starred_id": row["id"], "jev_state": state, "jev_questions": questions, "mock_jev_response": answers})
+            entry.update({"jev_starred_id": row["id"], "jev_state": redact_payload(state), "jev_questions": redact_payload(questions), "mock_jev_response": redact_payload(answers)})
             tags = list(entry.get("tags") or [])
             if "jev-star" not in tags:
                 tags.append("jev-star")
@@ -265,9 +270,12 @@ def sync_jev_stars(args: argparse.Namespace) -> int:
                 mock_json = json.dumps(answers, ensure_ascii=False, separators=(",", ":"))
                 entry["cmd"] = [arg.replace("{mock_json}", mock_json) for arg in shlex.split(args.cmd_template)]
                 entry.setdefault("expect_exit", 0)
-            elif not any(entry.get(key) for key in ("cmd", "negative_cmd", "file", "forbidden_regex", "regex")):
-                entry["file"] = default_file
-                entry["must_contain"] = [f"name: {args.skill}"]
+            elif not args.cmd_template and not entry.get("cmd"):
+                replay_sample = redact_payload({"request_id": row["id"], "agent": row["source_name"], "jev_state": state, "jev_questions": questions, "mock_jev_response": answers})
+                entry["cmd"] = ["python3", "-c", "import json,sys; json.loads(sys.argv[1])", json.dumps(replay_sample, ensure_ascii=False, separators=(",", ":"))]
+                entry["expect_exit"] = 0
+                entry.setdefault("file", default_file)
+                entry.setdefault("must_contain", [f"name: {args.skill}"])
             reasons = evaluate_case(entry, target, repo_root)
             if reasons:
                 malformed.append(f"{sid}: {'; '.join(reasons)}")
@@ -290,6 +298,26 @@ def sync_jev_stars(args: argparse.Namespace) -> int:
             planned.append(entry)
         except (ValueError, TypeError, KeyError, json.JSONDecodeError) as exc:
             malformed.append(f"{sid}: {exc}")
+    if getattr(args, "include_anomalies", False):
+        try:
+            from .core_jev_calibrate import _calibration_append, _calibration_case, _calibration_samples, diagnose_jev_sample
+            for sample in _calibration_samples(db_path, source_name=requested, limit=15):
+                for diagnosis in diagnose_jev_sample(sample):
+                    if not diagnosis.get("anomaly_kind"):
+                        continue
+                    entry = _calibration_case(sample, diagnosis, index=len(planned) + 1)
+                    reasons = evaluate_case(entry, target, repo_root)
+                    if reasons:
+                        malformed.append(f"{sample.get('request_id')}: {'; '.join(reasons)}")
+                        continue
+                    added_case, reason = _calibration_append(entries, archived, entry)
+                    if added_case:
+                        planned.append(entry)
+                        added += 1
+                    elif reason:
+                        skips.append(str(sample.get("request_id") or reason))
+        except (OSError, sqlite3.Error, TypeError, ValueError, json.JSONDecodeError) as exc:
+            malformed.append(f"anomaly extraction failed: {exc}")
     payload = {"ok": not malformed, "dry_run": bool(args.dry_run), "skill": args.skill, "planned": len(planned), "added": added, "evicted": evicted, "skipped": skips, "malformed": malformed, "active": len(entries)}
     if not args.dry_run and not malformed:
         doc["active_cases"] = entries; doc["archived_cases"] = archived; doc["updated"] = date.today().isoformat(); drawer.parent.mkdir(parents=True, exist_ok=True); drawer.write_text(json.dumps(doc, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")

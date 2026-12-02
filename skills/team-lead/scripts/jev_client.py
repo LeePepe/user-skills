@@ -44,6 +44,8 @@ def _native_questions(questions: dict[str, dict[str, Any]]) -> dict[str, dict[st
                     "prompt", "Choose one option."
                 )
                 native["criteria"] = {str(choice): str(choice) for choice in choices}
+        if native.get("type") == "score" and "criteria" not in native:
+            native["criteria"] = ["none", "low", "medium", "high"]
         formatted[name] = native
     return formatted
 
@@ -92,7 +94,25 @@ ROLE_SOURCE_KEY_FALLBACKS: dict[str, tuple[str, ...]] = {
     "knowledge-digest": ("deep-research",),
     "design-studio": ("my-designer",),
     "retro-loop": ("shared-ci", "team-lead", "goal-task"),
+    "agent-retro": ("team-lead", "goal-task"),
 }
+
+
+def normalize_score(value: Any) -> float | None:
+    """Normalize Falcon score tiers and 0..3 values to a 0..1 probability."""
+    if isinstance(value, dict):
+        value = value.get("score", value.get("value"))
+    if isinstance(value, str):
+        tiers = {"none": 0.0, "low": 1 / 3, "medium": 2 / 3, "high": 1.0}
+        if value.strip().lower() in tiers:
+            return tiers[value.strip().lower()]
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    if number > 1.0 and number <= 3.0:
+        number /= 3.0
+    return number if 0.0 <= number <= 1.0 else None
 
 
 def _read_skill_source_key(directory: Path, agent_role: str) -> str | None:

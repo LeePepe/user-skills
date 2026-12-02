@@ -404,9 +404,9 @@ def _run_jev(selected: list[dict[str, Any]], *, enabled: bool, mock: dict[str, A
     if module is None or not hasattr(module, "jev_decide"):
         return {"used": False, "bounded_seconds": 1.5, "decision": fallback, "fallback": "client_unavailable"}
     questions = {"choice": {"type": "choice", "options": [str(x.get("upstream_skill", "unknown")) for x in selected]},
-                 "noul": {"type": "number", "instructions": "Probability this is novel and actionable, 0 to 1."}}
+                 "noul": {"type": "noul", "instructions": "Probability this is novel and actionable, 0 to 1."}}
     try:
-        decision = module.jev_decide({"candidates": selected[:3]}, questions, agent_role="explorer",
+        decision = module.jev_decide({"candidates": selected[:3]}, questions, agent_role="agent-retro",
                                      timeout_sec=1.5, mock_response=mock)
     except (OSError, ValueError, TypeError):
         decision = None

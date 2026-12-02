@@ -208,6 +208,24 @@
       "cmd": "python3 -m unittest scripts/test_retro_handoff_drop_probe.py",
       "expect_exit": 0,
       "registered_at": "2026-11-28"
+    },
+    {
+      "id": "EV-013",
+      "title": "Positive Falcon health route emits a bounded JSON report",
+      "tags": ["jev", "falcon-health", "positive-replay"],
+      "cmd": "python3 skills/skill-retro/scripts/skill_retro.py falcon-health --json",
+      "expect_exit": 0,
+      "expect_stdout_contains": ["falcon-jev-health/v1"],
+      "registered_at": "2026-12-02"
+    },
+    {
+      "id": "EV-014",
+      "title": "Counter-case: unknown Falcon health route remains self-disclosing",
+      "tags": ["jev", "negative", "counter-case"],
+      "negative_cmd": "python3 skills/skill-retro/scripts/skill_retro.py falcon-health --definitely-invalid-flag",
+      "expect_fail_exit": 2,
+      "negative_stderr_contains": ["progressive-evolution-playbook.md"],
+      "registered_at": "2026-12-02"
     }
   ]
 }

@@ -5,7 +5,7 @@ description: "3-stage Skill Progressive Self-Evolution: sub-second wide-probe sc
 # Skill Retro（三段式渐进式自演进：Fast Probe -> Jev Triage -> `1 M2 -> K (0..3) Parallel M1 TLs -> M2 Rollup`）
 
 `skill-retro` runs a 3-stage loop so Owner never reads raw traces and agents never over-correct global rules from single-scene anecdotes:
-1. **Stage 1 · Sub-Second Probe (`probe [--skill <name>] [--aspect <dim>] --fast`)**: Supports **Global Sweep Mode** (`<1s` across all skills) and **Direct Single-Skill Mode (`--skill <name>`)** (millisecond probe of only that skill, bypassing global scan).
+1. **Stage 1 · Sub-Second Probe (`probe [--skill <name>] [--aspect <dim>] --fast`)**: Supports global and direct scans; optional `--falcon-db` adds zero-token Jev health signals.
 2. **Stage 2 · Cheap Worker + Jev Triage (`--role explorer` / `--role mechanical` under `1 M2` + `triage [--skill <name>] [--pick-top 3 | --pick-one] --use-jev`)**: Executed by **1 Cheap Probe Worker** (`worker` tier `mai-code-2-flash` / `gpt-5.6-luna` + `jev_client.py` `jev_decide`, `0` steering tokens) under **1 M2 Coordinator** with **ZERO Owner approval gate before fixing** and a **`0..3` Honest Upper Cap (`--pick-top 3` max, NEVER a forced quota)**: `K == 0` reports `HEALTHY_NO_ISSUES` (`0` M1 TLs spawned); `K = 1..3` disjoint skills emit isolated M1 Goal specs (`handoff/skill-retro-<skill>/spec.md`) + `m2_dispatch_plan`.
 3. **Stage 3 · `1 M2 -> K (0..3) Parallel M1 TLs -> Rollup to Single M2` (`1 Skill = 1 Independent M1 TL`)**: Deep reasoning belongs to **M1**! The **single M2** spawns **`K` parallel M1 TLs** (`skill-retro-<sk>-goal-tl-r1`, isolated in `~/Development/worktrees/skill-retro-<sk>`). If healthy after deep reasoning, **M1 TL writes `HEALTHY_NO_ISSUES` without spawning Writer or Reviewer**; if a real fix is confirmed, M1 TL runs `Writer -> Reviewer` (filtering blind-review claims through `skill_retro.py verify-findings`), merges its PR, and all `K` M1 TLs roll up receipts (`FIXED_AND_MERGED` | `HEALTHY_NO_ISSUES` | `CROSS_SKILL_RELAY`) to the **single M2** via `skill_retro.py rollup` for `[Skill Retro YYYY-MM-DD]`.
 
@@ -22,6 +22,8 @@ description: "3-stage Skill Progressive Self-Evolution: sub-second wide-probe sc
 | Decoupled Context Uptake check | `references/uptake_map.json` (Script-Only Data Drawer — query via L2 CLI, never full-file view) | `python3 skills/skill-retro/scripts/skill_retro.py uptake-check [--skill <name>] [--target-dir <dir>] --json` |
 | Rollup `K` M1 receipts to single M2 | `references/progressive-evolution-playbook.md` | `python3 skills/skill-retro/scripts/skill_retro.py rollup --handoff-root ~/Development/handoff --json` |
 | verification | `references/eval-cases.json` (Script-Only Regression Drawer: run via `skill_contract.py eval`, do not view) | `python3 skills/skill-contract/scripts/skill_contract.py eval --skill skill-retro --strict` |
+
+Falcon `falcon-health`/`jev-health` report anomalies; probe/triage accept --falcon-db
 
 ## Role-Based Routing (Role-to-Stage Cost Split)
 

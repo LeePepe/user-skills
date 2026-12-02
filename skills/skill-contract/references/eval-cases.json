@@ -247,21 +247,26 @@
     },
     {
       "id": "EV-015",
-      "title": "Positive Replay: unscoped audit and OS-native Swift app repo pass custom-theme-plumbing gate",
+      "title": "Positive Replay: calibrate-jev diagnoses a noul grey-zone sample",
       "tags": [
-        "audit",
-        "positive-replay",
-        "system-theme",
-        "valve-1"
+        "jev-calibrate",
+        "noul_grey_zone",
+        "positive-replay"
       ],
-      "cmd": "python3 -I -B scripts/test_skill_contract_system_theme.py SkillContractSystemThemeTests.test_positive_replay_clean_os_native_swift_app_passes_strict_audit",
+      "cmd": [
+        "python3",
+        "skills/skill-contract/scripts/skill_contract.py",
+        "calibrate-jev",
+        "--replay-json",
+        "{\"jev_questions\":{\"noul\":{\"type\":\"noul\"}},\"mock_jev_response\":{\"noul\":0.5}}",
+        "--json"
+      ],
       "expect_exit": 0,
-      "file": "skills/skill-contract/references/valves-and-metabolism.md",
-      "must_contain": [
-        "custom-theme-plumbing",
-        "skills/my-designer/references/appearance-ledger.md"
-      ],
-      "registered_at": "2026-11-27"
+      "expect_json_subset": {
+        "ok": true,
+        "anomaly_kind": "noul_grey_zone"
+      },
+      "registered_at": "2026-12-02"
     },
     {
       "id": "EV-016",
@@ -291,20 +296,25 @@
     },
     {
       "id": "EV-017",
-      "title": "Layer A soft advisories: malformed-code-fence, ast-namespace-pollution, boilerplate-table-decay, vacuous-good-snippet, and fake-prose-echo-test stay soft_advisory_exit_0",
+      "title": "Counter-case: calibrate-jev reports an explicit missing Falcon database",
       "tags": [
-        "audit",
-        "counter-case",
+        "jev-calibrate",
         "negative",
-        "hygiene",
-        "valve-3"
+        "counter-case"
       ],
-      "forbidden_regex": "^\\s*```(?![`])[A-Za-z0-9_-]+[ \\t]+\\S.*?```(?![`])\\s*$",
-      "bad_snippet": "```bash swift build --package-path Packages/Feature swift test --package-path Packages/Feature ```",
-      "good_snippet": "```bash\nswift build --package-path Packages/Feature\nswift test --package-path Packages/Feature\n```",
-      "cmd": "python3 -I -B scripts/test_skill_contract_retro_locks.py SkillContractRetroLocksTests.test_layer_a_soft_advisories_malformed_fence_namespace_and_table_decay SkillContractRetroLocksTests.test_vacuous_good_snippet_and_fake_prose_echo_test_soft_advisories",
-      "expect_exit": 0,
-      "registered_at": "2026-11-28"
+      "negative_cmd": [
+        "python3",
+        "skills/skill-contract/scripts/skill_contract.py",
+        "calibrate-jev",
+        "--db-path",
+        "/tmp/skill-contract-falcon-missing.sqlite",
+        "--json"
+      ],
+      "expect_fail_exit": 1,
+      "negative_stdout_contains": [
+        "db_not_found"
+      ],
+      "registered_at": "2026-12-02"
     }
   ],
   "trigger_evals": [

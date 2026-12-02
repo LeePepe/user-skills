@@ -1343,15 +1343,15 @@ def run_safe_gc(
 def _extract_prob(raw: Any, field: str) -> float | None:
     if isinstance(raw, Mapping):
         raw = raw.get(field, raw.get("value"))
+    if field == "score" and isinstance(raw, str) and raw.strip().lower() in {"none", "low", "medium", "high"}: return {"none": 0.0, "low": 1 / 3, "medium": 2 / 3, "high": 1.0}[raw.strip().lower()]
     if isinstance(raw, bool) or raw is None:
         return None
     try:
         val = float(raw)
     except (TypeError, ValueError):
         return None
-    if not math.isfinite(val) or val < 0.0 or val > 1.0:
-        return None
-    return val
+    if field == "score" and 1.0 < val <= 3.0: val /= 3.0
+    return val if math.isfinite(val) and 0.0 <= val <= 1.0 else None
 
 
 def evaluate_hygiene_with_jev(
@@ -1394,7 +1394,7 @@ def evaluate_hygiene_with_jev(
             "instructions": "Probability from 0.0 to 1.0 that these residual hygiene anomalies are actionable (>0.70 wakes Owner issue).",
         },
         "urgency_score": {
-            "type": "score",
+            "type": "score", "criteria": ["none", "low", "medium", "high"],
             "instructions": "Score urgency from 0.0 (low) to 1.0 (high risk of merge conflict or lost local work).",
         },
     }

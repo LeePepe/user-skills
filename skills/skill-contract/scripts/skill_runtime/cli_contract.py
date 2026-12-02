@@ -10,6 +10,7 @@ from typing import Any
 
 REFERENCE = "skills/skill-contract/references/valves-and-metabolism.md"
 _HOME_PATH = re.compile(r"/" + "Users/" + r"[^/\\s]+")
+_PRIVATE_PATH = re.compile(r"(?:(?:file://)?/(?:Users|home)/[^/\\s]+|file:///Volumes/[^/\\s]+|/Volumes/[^/\\s]+)")
 _SECRET = re.compile(r"(?i)\b(?:ghp_[A-Za-z0-9_\-]+|lin_api_[A-Za-z0-9_\-]+|sk-[A-Za-z0-9_\-]+)\b")
 _BEARER = re.compile(r"(?i)(Bearer\s+)[A-Za-z0-9._~+\-/]+=*")
 
@@ -101,7 +102,8 @@ class SelfDisclosingArgumentParser(argparse.ArgumentParser):
 
 
 def redact_text(value: str) -> str:
-    value = _HOME_PATH.sub("~", str(value))
+    value = _PRIVATE_PATH.sub("~", str(value))
+    value = _HOME_PATH.sub("~", value)
     value = _SECRET.sub("<redacted>", value)
     return _BEARER.sub(r"\1<redacted>", value)
 
@@ -116,6 +118,9 @@ def redact_payload(value: Any) -> Any:
     if isinstance(value, dict):
         return {key: redact_payload(item) for key, item in value.items()}
     return value
+
+
+redact_obj = redact_payload
 
 
 def _encoded(value: Any) -> str:

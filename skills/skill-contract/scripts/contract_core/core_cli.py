@@ -4,6 +4,7 @@ from .core_common import *
 from .core_eval import *
 from .core_facts import *
 from .core_routing import *
+from .core_jev_calibrate import *
 
 def _add_output_flags(command: argparse.ArgumentParser) -> None:
     command.add_argument("--json", action="store_true", help="Emit machine-readable JSON (the default output format).")
@@ -54,7 +55,12 @@ def parser() -> argparse.ArgumentParser:
     desc_p.add_argument("--skill", required=True); _add_repo_aliases(desc_p); desc_p.add_argument("--mock-jev-json", default=None); desc_p.add_argument("--strict", action="store_true"); _add_output_flags(desc_p)
 
     star_p = sub.add_parser("sync-jev-stars")
-    star_p.add_argument("--skill", required=True); _add_repo_aliases(star_p); star_p.add_argument("--db-path", default=None); star_p.add_argument("--source-name", default=None); star_p.add_argument("--cmd-template", default=None); star_p.add_argument("--dry-run", action="store_true"); _add_output_flags(star_p)
+    star_p.add_argument("--skill", required=True); _add_repo_aliases(star_p); star_p.add_argument("--db-path", "--falcon-db", dest="db_path", default=None); star_p.add_argument("--source-name", default=None); star_p.add_argument("--cmd-template", default=None); star_p.add_argument("--include-anomalies", action="store_true"); star_p.add_argument("--dry-run", action="store_true"); _add_output_flags(star_p)
+
+    calibrate_p = sub.add_parser("calibrate-jev", aliases=["replay-jev"])
+    calibrate_p.add_argument("--skill", default=None); _add_repo_aliases(calibrate_p); calibrate_p.add_argument("--db-path", "--falcon-db", dest="db_path", default=None); calibrate_p.add_argument("--source-name", default=None)
+    calibrate_p.add_argument("--replay-json", default=None); calibrate_p.add_argument("--inject-eval", action="store_true"); calibrate_p.add_argument("--limit", type=int, default=5)
+    calibrate_p.add_argument("--min-samples", type=int, default=5); calibrate_p.add_argument("--grey-threshold", type=float, default=0.25); calibrate_p.add_argument("--dry-run", action="store_true"); calibrate_p.add_argument("--strict", action="store_true"); _add_output_flags(calibrate_p)
 
     uptake_p = sub.add_parser("uptake-eval")
     uptake_p.add_argument("--skill", "--skills", dest="skill", action="append", default=None); uptake_p.add_argument("--triggered-skills", default=None); uptake_p.add_argument("--target-dir", "--worktree", "--repo", "--root", "--dir", "--path", dest="target_dir", default=None)
@@ -184,6 +190,8 @@ def main() -> int:
         "eval-target": run_eval_target,
         "description-eval": description_eval,
         "sync-jev-stars": sync_jev_stars,
+        "calibrate-jev": calibrate_jev,
+        "replay-jev": calibrate_jev,
         "uptake-eval": uptake_eval,
         "audit": audit,
         "version": version_cmd,

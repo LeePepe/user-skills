@@ -175,6 +175,7 @@ def _add_common_source_args(p: argparse.ArgumentParser) -> None:
     p.add_argument('--dev-root', type=Path, default=DEFAULT_DEV_ROOT)
     p.add_argument('--icloud-sync-dir', type=Path, default=None)
     p.add_argument('--telemetry-shards-dir', type=Path, default=None)
+    p.add_argument('--falcon-db', '--db-path', dest='falcon_db', type=Path, default=None, help='Optional read-only Falcon SQLite database.')
     p.add_argument('--isolated-fixtures', action='store_true', default=False, help='Treat custom --handoff-root as isolated test fixture mode and disable default home telemetry sources.')
     p.add_argument('--days', type=int, default=30)
     p.add_argument('--limit-sessions', type=int, default=DEFAULT_MAX_COPILOT_SESSIONS_SCAN, help='Bound recent Copilot session scanning (default 60).')
@@ -186,7 +187,7 @@ def _add_common_source_args(p: argparse.ArgumentParser) -> None:
 
 def main(argv: list[str] | None=None) -> int:
     args_list = list(sys.argv[1:] if argv is None else argv)
-    known_subcommands = {'probe', 'triage', 'diagnose', 'verify-findings', 'uptake-check', 'emit-briefs', 'emit-relay', 'record-m1-receipt', 'rollup', 'skill-retro', 'roi', 'skill-roi'}
+    known_subcommands = {'probe', 'triage', 'falcon-health', 'jev-health', 'diagnose', 'verify-findings', 'uptake-check', 'emit-briefs', 'emit-relay', 'record-m1-receipt', 'rollup', 'skill-retro', 'roi', 'skill-roi'}
     if not args_list or args_list[0] in {'-h', '--help'}:
         top = _SelfDisclosingArgumentParser(prog='skill_retro.py', description='3-Stage Skill Progressive Self-Evolution: Fast Probe -> Cheap Worker + Jev Triage -> 1 M2 -> K (0..3) Parallel M1 TLs -> M2 Rollup.')
         top.add_argument('command', nargs='?', choices=sorted(known_subcommands), help='Subcommand: probe | triage | diagnose | verify-findings | uptake-check | emit-briefs | emit-relay | record-m1-receipt | rollup | roi')
@@ -250,9 +251,23 @@ def main(argv: list[str] | None=None) -> int:
         p.add_argument('--fast', action='store_true', default=True, help='Sub-second watermark/signal scan (default True).')
         p.add_argument('--deep', dest='fast', action='store_false', help='Force full session/DB scan during probe.')
         ns = p.parse_args(rest)
-        out = probe_skills(skill=ns.skill, aspect=ns.aspect, fast=ns.fast, summary=ns.summary, warehouse_db=ns.warehouse_db, copilot_db=ns.copilot_db, copilot_sessions_dir=ns.copilot_sessions_dir, usage_jsonl=ns.usage_jsonl, trace_export_path=ns.trace_export, handoff_root=ns.handoff_root, skills_root=ns.skills_root, dev_root=ns.dev_root, telemetry_shards_dir=ns.telemetry_shards_dir, days=ns.days)
+        out = probe_skills(skill=ns.skill, aspect=ns.aspect, fast=ns.fast, summary=ns.summary, warehouse_db=ns.warehouse_db, copilot_db=ns.copilot_db, copilot_sessions_dir=ns.copilot_sessions_dir, usage_jsonl=ns.usage_jsonl, trace_export_path=ns.trace_export, handoff_root=ns.handoff_root, skills_root=ns.skills_root, dev_root=ns.dev_root, telemetry_shards_dir=ns.telemetry_shards_dir, days=ns.days, falcon_db=ns.falcon_db)
         _emit_json(out, summary=ns.summary, force_full=ns.full_output)
         return 0
+    if cmd in {'falcon-health', 'jev-health'}:
+        p = _SelfDisclosingArgumentParser(prog=f'skill_retro.py {cmd}')
+        p.add_argument('--falcon-db', '--db-path', dest='falcon_db', type=Path, default=None)
+        p.add_argument('--skill', default=None)
+        p.add_argument('--min-samples', type=int, default=5)
+        p.add_argument('--grey-threshold', type=float, default=0.25)
+        p.add_argument('--strict', action='store_true', default=False)
+        p.add_argument('--summary', '--compact', action='store_true', default=False)
+        p.add_argument('--full', '--no-truncate', '--verbose', dest='full_output', action='store_true', default=False)
+        p.add_argument('--json', action='store_true', default=True)
+        ns = p.parse_args(rest)
+        out = probe_falcon_jev_health(ns.falcon_db, min_samples=ns.min_samples, grey_threshold=ns.grey_threshold, skill=ns.skill, strict=ns.strict)
+        _emit_json(out, summary=ns.summary, force_full=ns.full_output)
+        return 1 if not out.get('ok') and (ns.strict or ns.falcon_db is not None) else 0
     if cmd == 'triage':
         p = _SelfDisclosingArgumentParser(prog='skill_retro.py triage')
         _add_common_source_args(p)
@@ -268,7 +283,7 @@ def main(argv: list[str] | None=None) -> int:
         p.add_argument('--relay-requirement', default='', help='Requirement text for --relay-to.')
         ns = p.parse_args(rest)
         relays_list = [{'from_skill': ns.skill or '', 'to_skill': ns.relay_to, 'requirement': ns.relay_requirement}] if ns.relay_to else None
-        out = triage_skills(skill=ns.skill, aspect=ns.aspect, pick_one=ns.pick_one, pick_top=ns.pick_top, use_jev=ns.use_jev, mock_jev_json=ns.mock_jev_json, emit_briefs_dir=ns.emit_briefs, coupled_with=ns.coupled_with, relays=relays_list, summary=ns.summary, warehouse_db=ns.warehouse_db, copilot_db=ns.copilot_db, copilot_sessions_dir=ns.copilot_sessions_dir, usage_jsonl=ns.usage_jsonl, trace_export_path=ns.trace_export, handoff_root=ns.handoff_root, skills_root=ns.skills_root, dev_root=ns.dev_root, telemetry_shards_dir=ns.telemetry_shards_dir, days=ns.days)
+        out = triage_skills(skill=ns.skill, aspect=ns.aspect, pick_one=ns.pick_one, pick_top=ns.pick_top, use_jev=ns.use_jev, mock_jev_json=ns.mock_jev_json, emit_briefs_dir=ns.emit_briefs, coupled_with=ns.coupled_with, relays=relays_list, summary=ns.summary, warehouse_db=ns.warehouse_db, copilot_db=ns.copilot_db, copilot_sessions_dir=ns.copilot_sessions_dir, usage_jsonl=ns.usage_jsonl, trace_export_path=ns.trace_export, handoff_root=ns.handoff_root, skills_root=ns.skills_root, dev_root=ns.dev_root, telemetry_shards_dir=ns.telemetry_shards_dir, days=ns.days, falcon_db=ns.falcon_db)
         _emit_json(out, summary=ns.summary, force_full=ns.full_output)
         return 0
     if cmd == 'emit-relay':
@@ -379,7 +394,7 @@ def main(argv: list[str] | None=None) -> int:
     eff_aspects = ns.aspects
     triage_meta: dict[str, Any] | None = None
     if (ns.pick_one or ns.pick_top is not None or ns.mode == 'auto') and (not target_skill):
-        triage_meta = triage_skills(skill=None, aspect=ns.aspects, pick_one=True if ns.pick_top is None else False, pick_top=ns.pick_top, use_jev=ns.use_jev, mock_jev_json=ns.mock_jev_json, warehouse_db=ns.warehouse_db, copilot_db=ns.copilot_db, copilot_sessions_dir=ns.copilot_sessions_dir, usage_jsonl=ns.usage_jsonl, trace_export_path=ns.trace_export, handoff_root=ns.handoff_root, skills_root=ns.skills_root, dev_root=ns.dev_root, telemetry_shards_dir=ns.telemetry_shards_dir, days=ns.days)
+        triage_meta = triage_skills(skill=None, aspect=ns.aspects, pick_one=True if ns.pick_top is None else False, pick_top=ns.pick_top, use_jev=ns.use_jev, mock_jev_json=ns.mock_jev_json, warehouse_db=ns.warehouse_db, copilot_db=ns.copilot_db, copilot_sessions_dir=ns.copilot_sessions_dir, usage_jsonl=ns.usage_jsonl, trace_export_path=ns.trace_export, handoff_root=ns.handoff_root, skills_root=ns.skills_root, dev_root=ns.dev_root, telemetry_shards_dir=ns.telemetry_shards_dir, days=ns.days, falcon_db=ns.falcon_db)
         if ns.pick_top is not None and int(ns.pick_top) > 1 and (ns.emit_briefs is not None):
             multi_selected = list(triage_meta.get('selected_skills') or [])
             combined_briefs: list[dict[str, Any]] = []
