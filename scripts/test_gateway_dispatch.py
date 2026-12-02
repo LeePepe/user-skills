@@ -71,7 +71,7 @@ elif args[:2] == ["agent", "prompt"]:
             }
             result = subprocess.run(
                 [
-                    str(DISPATCH), "--name", name, "--kind", kind, "--cwd", str(tmp),
+                    str(DISPATCH), "--name", name, *(("--kind", kind) if kind else ()), "--cwd", str(tmp),
                     "--prompt", "test", "--role", role, *extra, *(("--", *agent_args) if agent_args else ()),
                 ],
                 env=env, capture_output=True, text=True,
@@ -188,6 +188,60 @@ elif args[:2] == ["agent", "prompt"]:
         self.assertEqual(payload["logical_group"], "group/designer")
         self.assertEqual(payload["resolved_model"], "gpt-6.1-sol")
         self.assertNotIn("group/coding", result.stdout)
+
+    def test_primary_designer_profiles_and_fresh_eyes_routing(self):
+        import re
+
+        text = PROFILES.read_text(encoding="utf-8")
+        group = text.split("    designer:\n", 1)[1].split("\ntiers:", 1)[0]
+        self.assertIn("default_vendor_family: [google]", group)
+        self.assertIn("primary_models: [gemini-4-argon, gemini-4-neon]", group)
+        blocks = re.findall(r"\n      designer:\n((?:        - [^\n]+\n)+)", text)
+        self.assertEqual(len(blocks), 2)
+        for block in blocks:
+            self.assertEqual(re.findall(r"model: ([^,]+),", block), ["gemini-4-argon", "gemini-4-neon"])
+            for line in block.splitlines():
+                self.assertIn("effort: high, context: long_context", line)
+                self.assertIn("--reasoning-effort high --context long_context", line)
+        self.assertEqual(text.count("fresh_eyes: {cli: codex, model: gpt-6-astra, vendor: openai"), 2)
+        self.assertIn('fallback_models: {codex: "gpt-6-astra", copilot: "grok-4.7"}', text)
+        for role in ("fresh_eyes", "fresh-eyes", "design_reviewer", "designer_cross_reviewer"):
+            with self.subTest(role=role):
+                result = self.run_dispatch(role, kind=None, online="1", name="goal-design-eyes-r1")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                payload = json.loads(result.stdout)
+                self.assertEqual(payload["resolved_kind"], "codex")
+                self.assertEqual(payload["logical_group"], "group/design-reviewing")
+                self.assertEqual(payload["resolved_model"], "gpt-6-astra")
+                self.assertIn('"model_reasoning_effort=\\"high\\""', result.mock_log)
+                self.assertIn('"model_context_window=1000000"', result.mock_log)
+                self.assertIn('"-s", "read-only"', result.mock_log)
+                self.assertEqual(payload["agent_role"], "reviewer")
+                self.assertNotIn('model_provider=', result.mock_log)
+
+    def test_fresh_eyes_fallback_stays_cross_vendor_and_rejects_collisions(self):
+        for online in ("0", "1"):
+            with self.subTest(online=online):
+                result = self.run_dispatch("fresh_eyes", kind="copilot", online=online,
+                                           extra=("--exclude-vendor", "google"))
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(json.loads(result.stdout)["resolved_model"], "grok-4.7")
+                self.assertIn('"--reasoning-effort", "high"', result.mock_log)
+                self.assertIn('"--context", "long_context"', result.mock_log)
+                native = self.run_dispatch("fresh_eyes", kind="codex", online=online,
+                                           agent_args=("--model", "magpie/group/design-reviewing"))
+                self.assertEqual(native.returncode, 0, native.stderr)
+                self.assertEqual(json.loads(native.stdout)["resolved_model"], "gpt-6-astra")
+        for kind, vendor in (("codex", "openai"), ("copilot", "xai")):
+            result = self.run_dispatch("fresh_eyes", kind=kind, extra=("--exclude-vendor", vendor))
+            self.assertEqual(result.returncode, 2)
+            self.assertIn("is excluded", result.stderr)
+            self.assertEqual(result.mock_log, "")
+        for kind, args in (("claude", ()), ("copilot", ("--model", "gemini-4-argon")),
+                           ("codex", ("--model", "magpie/group/designer"))):
+            result = self.run_dispatch("fresh_eyes", kind=kind, agent_args=args)
+            self.assertEqual(result.returncode, 2)
+            self.assertEqual(result.mock_log, "")
 
     def test_writer_online_and_offline(self):
         online = self.run_dispatch("writer", online="1")
