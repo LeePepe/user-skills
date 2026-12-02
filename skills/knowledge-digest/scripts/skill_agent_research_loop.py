@@ -219,7 +219,12 @@ def _iter_source_files(collected_dir: Path) -> list[tuple[Path, str, str]]:
             continue
         seen_slugs.add(path.stem)
         results.append((path, path.stem, path.read_text(encoding="utf-8", errors="replace")))
-    for rdir in (collected_dir / "repos", DEFAULT_VENDOR_REPOS_DIR):
+    repo_dirs = (
+        (collected_dir / "repos", DEFAULT_VENDOR_REPOS_DIR)
+        if collected_dir == DEFAULT_COLLECTED_TOOLS_DIR
+        else (collected_dir / "repos",)
+    )
+    for rdir in repo_dirs:
         if not rdir.is_dir():
             continue
         for repo in sorted(rdir.glob("*")):

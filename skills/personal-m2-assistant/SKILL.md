@@ -36,6 +36,11 @@ description: 个人跨 M2 唯一入口：将自然语言拆解到业务话题 M2
 - 真静默要求最后 8 行无 `background /tasks`、`Working`、`Thinking`、`Running`、`Waiting for` 等活动标记；Goal TL 仍 `in_progress` 时继续监督。`--status`、`--watch`、`--plan` 输出 `table_plus_bullets` 风格 `unified_rollup_markdown`：进行中表格、空闲待命项目符号、仅在多波次有依赖时显示 Wave 依赖；人类 Markdown 隐藏 pane ID，JSON 的 `in_flight_details` 与 `remote_devices` 保留机器字段。
 - `--cleanup-duplicates` 仅清理安全重复 idle M2；保护 `HERDR_PANE_ID`、`w1:p1`、`w2J:p1`、Cindy/大总管及 working/blocked 窗格。Context Eviction 仅在旧 Goal 完成、无 review/Owner decision 且 Jev 同时确认同 Goal 概率低于 0.35 与旧上下文为噪声时成立。
 - `m2-board-hook.sh` 的 `agentStop` / `sessionEnd` hook 以锁、指纹和 60s 节流避免空转；Linear 同步按设备分片保留 Work / Non-Work、Backlog 与最近完成。
+- **Cindy Buddy 回传桥接与幂等状态机（`cindy_bridge.py`）**：
+  - 支持 `--source-cindy-session-id`（及 `--source-cindy-device-id local`、`--source-cindy-workspace-kind dialogue`、`--verify-cindy-source`、`--deliver-cindy-report`）；未提供来源会话时标注 `cindy_callback_status="unconfigured"`，绝不猜测或把 Herdr Agent/Pane ID（`m2-*-r1`、`wK7:p1`）当作 Cindy Session ID，且本机 Buddy 始终锁定 `local`（不因远程客户端查看而切走）。
+  - 严禁读写 `cindy-*.db` SQLite；一律经宿主支持的 `cindy_helper` MCP HTTP 桥接执行 `list_tools(name="send_to_session")` → `call_tool(name="send_to_session")`。
+  - 严格区分 `accepted`/`resumed`/`already-active`、`queued`（`delivery_state="pending"`，仅已入队未处理）、`unknown`（`DELIVERY_UNKNOWN` 先经 `list_session_queue` / `get_chat_history` / `delivery_id` 对账再决定重发）与 `failed`（保留 `retryable`）；按 `event_key = "{plan_id}:{slot_id}:r{run_seq}:{terminal_status}"` 幂等去重。
+  - `--watch` 对瞬时列表缺失启用 `herdr agent get <target>` 兜底与 `missing_polls` 容忍；探测超时显式置 `all_settled=false` / `watch_timed_out=true`；进入 `idle`/`done`/`blocked`/`missing` 时自动向来源 Cindy 会话投递回传或告警。
 
 ## CLI
 
