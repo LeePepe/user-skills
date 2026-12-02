@@ -865,15 +865,15 @@ if [[ "$KIND" == "copilot" ]]; then
   done
   [[ "$prev_was_add_dir" -eq 1 ]] && die_usage "--add-dir requires a directory path"
   AGENT_ARGS=("${SANITIZED_AGENT_ARGS[@]+"${SANITIZED_AGENT_ARGS[@]}"}")
-  if [[ "$HAS_ALLOW_OR_DENY" -eq 0 ]]; then
-    AGENT_ARGS+=(
-      --allow-tool write
-      --allow-tool shell
-      --allow-tool url
-      --deny-tool "shell(rm -rf /:*)"
-      --deny-tool "shell(herdr server stop:*)"
-    )
-  fi
+  case "$ROLE" in
+    code_reviewer|planner_reviewer|explorer|research_primary|fresh_eyes)
+      # Match readonly_receipt_flags: permit R10 writes, never unrestricted shell.
+      AGENT_ARGS+=(--allow-tool write --allow-tool url --allow-tool "shell(git:*)" --allow-tool "shell(gh:*)" --allow-tool "shell(python3:*)" --allow-tool "shell(shasum:*)"
+        --deny-tool "shell(git commit:*)" --deny-tool "shell(git push:*)" --deny-tool "shell(git merge:*)"
+        --deny-tool "shell(git rebase:*)" --deny-tool "shell(git reset:*)" --deny-tool "shell(git checkout:*)" --deny-tool "shell(herdr server stop:*)")
+      ;;
+    *) if [[ "$HAS_ALLOW_OR_DENY" -eq 0 ]]; then AGENT_ARGS+=(--allow-tool write --allow-tool shell --allow-tool url --deny-tool "shell(rm -rf /:*)" --deny-tool "shell(herdr server stop:*)"); fi ;;
+  esac
   # Always keep the static baseline, then append caller --add-dir values and
   # colon-separated HERDR_EXTRA_ADD_DIRS. Exact-string dedupe preserves both
   # symlink and /private literals (Copilot realpath-dedupes the pair later;
