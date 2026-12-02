@@ -34,7 +34,7 @@
 ### 1.2 设计驱动开发与三档弹性执行模式
 
 - **三层设计契约**：上游 `shared-design-system/ai/DESIGN-CONTRACT.md` → 项目 `docs/design-contract.md`（四态＋双外观）→ 静态门禁 `shared-ci/scripts/context/design_contract.py`。`Steering` 加载 `my-designer` 产出 `design.md`（`writes: handoff-only`），`Writer` 直接在产品代码中实现（Zero Demo）。
-- **三档弹性模式**：**Inline Mode**（`≤3` 文件轻量直改，TL 在独立 Worktree 内直接改完验证）· **Single-Stream Mode**（同 Goal 共用 1 个分支，派 1 个 `Writer` 连续推进，收口 1 次跨厂商审查）· **Parallel Wave Mode**（无冲突并发子 Worktree 验证后本地 `keep` 合回）。
+- **非阻塞后台派发与冲突自治**：M2 只改文档并启 M1；M1 负责任务拆分与冲突判定，选用 `herdr-dispatch.sh` 或 CLI 原生子任务但**必须保证 `background`（异步后台）模式**，派发即释放 Turn（**Single-Stream Mode** 派 1 个 `Writer` · **Parallel Wave Mode** 无冲突并发子 Worktree 验证后本地 `keep` 合回）。
 - **冻结与裁决**：同目标内顺带文件遗漏或非公共接口微调且不触四红线时追加 `EVT=RULING`；第 1 轮 V5 `FAIL` 原写者修，第 2 轮升档 `writer_escalated`，仍败转 `blocked`。
 - **CLI 原生 Goal 引擎挂载与 Sticky TL**：`ledger.md` 为跨进程事实源，同步挂载 Codex `create_goal`/`update_goal`、Copilot `sql` `todos`/`todo_deps` 或 Claude `TodoWrite`。Sticky TL 会话内追问自动继承合同，只读诊断上限 `≤3` 次。
 

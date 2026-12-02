@@ -13,9 +13,9 @@
 
 ## 双阶段与双入口衔接（Phase 0 共创设计 → Phase 1 自治执行）
 
-Phase 0 仅探查、对齐并冻结 `spec.md`，不创建业务 Worktree/派 Writer。Owner GO 后，`M2-Dispatcher` 只写 `spec.md`／`design.md` 与 handoff；代码经 `herdr-dispatch.sh --new-workspace --role team_lead --name <goal>-goal-tl-r1 --kind claude` 派独立 Worktree 的 `Steering` 或叶子 `Writer`。同步宿主运行 `goal-supervisor.py watch --interval 15 --max-wait 600 --json`。子会话导出 `HERDR_SPAWN_ORIGIN`、`HERDR_AGENT_ROLE`、`HERDR_PARENT_PANE`；提示词含 herdr-origin:v1。
+Phase 0 仅探查、对齐并冻结 `spec.md`，不创建业务 Worktree/派 Writer。Owner GO 后，`M2-Dispatcher` 只写文档（`spec.md`／`design.md` 与 handoff），**只启 M1**（`herdr-dispatch.sh --new-workspace --role team_lead --name <goal>-goal-tl-r1`），后续修改与冲突由 M1 负责。同步宿主运行 `goal-supervisor.py watch --interval 15 --max-wait 600 --json`。子会话导出 `HERDR_SPAWN_ORIGIN`、`HERDR_AGENT_ROLE`、`HERDR_PARENT_PANE`；提示词含 herdr-origin:v1。
 
-**Single-Steering per Goal rule:** M2 只开一个 `<goal>-goal-tl-r1`，已存在则复用／唤醒。当前 TL 为唯一主控，never spawns a second `Steering` 或独立 `Planner`；仅派叶子 `Writer`／`Reviewer`，高噪声探查可派只读 `Explorer`。
+**Single-Steering per Goal rule:** M2 只开一个 `<goal>-goal-tl-r1`，已存在则复用／唤醒。当前 TL 为唯一主控，never spawns a second `Steering` 或独立 `Planner`；选用 `herdr-dispatch.sh` 或原生子任务时**必须保证 `background` 模式**并释放 Turn，仅派叶子 `Writer`／`Reviewer`，高噪声探查可派只读 `Explorer`。
 <a id="design-routing-machine-split"></a>
 <a id="bot-与-cli-的设计路由-owner-2026-10-24"></a>
 
@@ -40,13 +40,13 @@ Phase 0 UI/UX 由 `Steering` 加载 `my-designer`（`L0 -> L1 -> L2`）写 `desi
 ### 两级完成与清理边界（`1 Goal = 1 分支 / 最多 1 PR` + 本地 `keep / drop`）
 
 - **1-Hop Communication & Lifecycle Ownership**：独立 Goal TL 存在时，Bot 只沟通、唤醒、解卡并在 `GOAL_DONE` 时回收 TL pane/workspace；TL 独占下属 Subagent 的派发、更新与回收。
-- **同 Goal 共用分支与按需子 Worktree**：同 Goal 下多个 Tasks 默认在同一分支连续 commit；仅在多 Writer 真并发或实验探索时建临时子 Worktree，验证后本地 `keep`（merge）合回 Goal 分支并立即清理临时 Worktree。
-- **Writer 干完即退与 `PR_MERGED` 清理**：`Writer` 完成本地验证与交付后即退出并关闭自己的任务 pane。临时子 Worktree 已本地 `keep` 合回或最终 PR 已读回 `PR_MERGED` 后，通过 Layer 0 `ci-monitor.py pr` 与 `git-gc.py task-clean`（执行 `git worktree remove "$TASK_WORKTREE"`、`git worktree prune` 与 `git branch -D "$TASK_BRANCH"`）清理。未合并／暂停（HOLD）或 dirty Worktree 保留并报告 Owner。
-- **Goal / `GOAL_DONE`**：ledger 记录 `EVT=GOAL_DONE` 后，关窗与 Worktree 处置分开验收。**A（MUST）**：关闭该 Goal 的 TL pane 并清空其 herdr workspace（`herdr workspace close "$GOAL_WORKSPACE"`；TL 可延迟自闭 pane，未自闭则协调 Bot 回退关闭），不触碰 `w1`、Owner 会话或活动 Goal。**B（与 A 正交）**：未合并、HOLD 或 dirty Worktree 保留并报告 Owner；保留 Worktree MUST NOT 阻断 A。
+- **同 Goal 共用分支与按需子 Worktree**：同 Goal 下多 Tasks 默认同分支连续 commit；仅多 Writer 真并发或实验探索时建临时子 Worktree，验证后本地 `keep` 合回并清理。
+- **Writer 干完即退与 `PR_MERGED` 清理**：`Writer` 交付后即退并关任务 pane。子 Worktree 已 `keep` 合回或 PR 已 `PR_MERGED` 后，用 `ci-monitor.py pr` 与 `git-gc.py task-clean`（`git worktree remove "$TASK_WORKTREE"`、`git worktree prune`、`git branch -D "$TASK_BRANCH"`）清理。未合并／暂停（HOLD）或 dirty Worktree 保留并报 Owner。
+- **Goal / `GOAL_DONE`**：ledger 记 `EVT=GOAL_DONE` 后，关窗与 Worktree 处置分开验收。**A（MUST）**：关闭 TL pane 并清空 workspace（`herdr workspace close "$GOAL_WORKSPACE"`；TL 可延迟自闭，未自闭则 Bot 回退关闭），不触碰 `w1`、Owner 会话或活动 Goal。**B（与 A 正交）**：未合并、HOLD 或 dirty Worktree 保留并报 Owner；保留 Worktree MUST NOT 阻断 A。
 
 ### 会话粘性、上下文污染度阈值与原生 Goal 引擎挂载
 
-- **Sticky TL & Context-Noise Threshold**：活动 ledger 下追问继承合同。`≤8` 文件由 Steering 直读；跨仓／全量盘点／长日志 `>8` 文件派只读 `Explorer`（`<15` 行摘要＋R10）。`≤3` 文件直改，大范围／耗时实现交 `Writer`。
+- **Sticky TL & Context-Noise Threshold**：活动 ledger 下追问继承合同。`≤8` 文件由 Steering 直读；跨仓／全量盘点／长日志 `>8` 文件派只读 `Explorer`（`<15` 行摘要＋R10）。代码修改由 M1 以 `background` 派 `Writer`（`≤3` 文件收尾由 `agent-retro` 软巡检）。
 - **Native Goal Continuation Binding**：`ledger.md`、brief 与 Git 为唯一事实源，客户端 Goal／Todo 仅作投影。验收＋R10 后 complete；阻塞／V3 两轮失败标 `blocked`。
 
 ## 每个 Goal 的责任线、Skill 路由与网关角色
@@ -64,7 +64,7 @@ Phase 0 UI/UX 由 `Steering` 加载 `my-designer`（`L0 -> L1 -> L2`）写 `desi
 
 | 角色 | 逻辑组 / 档位 | 谁开 | 生命周期 |
 |---|---|---|---|
-| Steering / Team lead (`team_lead`) | `group/steering` (`strong`: `gemini-4-carbon`/`gemini-4-argon`/`gpt-6.1-sol`) | Owner / 协调者 bot | 整个 Goal（探查、规划、Spec/Design、`≤3` 文件直改、调度与 `EVT=RULING`） |
+| Steering / Team lead (`team_lead`) | `group/steering` (`strong`: `gemini-4-carbon`/`gemini-4-argon`/`gpt-6.1-sol`) | Owner / 协调者 bot | 整个 Goal（探查、规划、Spec/Design、`≤3` 文件收尾、冲突判定与 `EVT=RULING`） |
 | Designer (`designer`) | `group/designer` (`mid`; `gemini-4-argon` + `grok-4.7`) | Steering | 仅 UI Demo 阶段独立产出 10 个原型 Prompt；不改 Spec/Design 或生产代码 |
 | 写者（`writer`） / 升档写者（`writer_escalated`） | `group/coding` (`worker`: `gpt-5.6-luna`/`mai-code-2`/`mai-code-2-flash`) / `group/coding-escalated` (`mid`: `gpt-6.1-sol`) | Steering | 按 Designer Prompt 实现 HTML 原型与生产代码（`writer_escalated` 仅限 V3 第 2 轮） |
 | 代码 Reviewer (`code_reviewer`) | `group/reviewing` (`mid`: `gemini-4-argon`/`gpt-6.1-sol`，**与写者不同家**） | Steering | Goal 收口单次审查（若仓库 CI 已有 `codex-review-target` 则直接复用） |
@@ -85,5 +85,5 @@ git -C "$MAIN_REPO" worktree remove "$TASK_WORKTREE" && git -C "$MAIN_REPO" work
 
 1. **优先调用 [`scripts/herdr-dispatch.sh`](../scripts/herdr-dispatch.sh)**：校验 `--name`、`NEW_PANE_ID`；分屏必传 `--direction right|down`，禁裸 `--current`。自动注入信任路径、去重 `--add-dir`（Parent ≥ Child），处理 `agent_pane_busy` 与 5s stall。`--` 后仅传 `[AGENT_ARG]...`，不重复传 CLI 二进制名。
 2. **5s Foreground-to-Background Rule**：Prompt 仅传 brief／R10 路径；`>5s` 编译／全量测试走异步或短时间片，Writer 禁 `gh run watch`／`sleep >= 30`。同 PR／Owned Paths 追问经 `goal-queue.py steer` 直达 Writer；超界用 `set-status --status handback` 退 TL。CI 默认走 Layer 0（0 Token），后台 `ci-monitor.py workflow|pr`，仅失败诊断回退 `pr_monitor`。required job 失败即 Fail-Fast，进行中 Run 读取 job logs 而非 `gh run view --log-failed`。
-3. **Tier A/A′ 解卡与 R10 对账**：`working` 读 visible 40 行，`idle`／`done` 读 recent-unwrapped 80 行。`blocked` 立即核对 visible：Tier A 仅临时目录／`/Volumes/SSD`／`extra_add_dirs`；Tier A′ 仅命令白名单允许 Enter 并记 `EVT=UNBLOCK`，详见配方。敏感／破坏性操作 hold，记 `EVT=NEED_GO`／`NEED_OWNER_DECISION`；禁 `--yolo`。完成以磁盘 R10 与 Git SHA 为准。
-4. **结束与 UI 门禁**：R10／`DONE` 后关 pane；Worktree 与 GOAL_DONE 关窗按上文独立验收，禁 `herdr server stop`。UI 内环跑 `shared-ci/scripts/context/design_contract.py`（`--audit-code`、`--audit-l10n`、`--check-edge-clipping`、`--audit-geometry`），不走 `xcode-cli`。
+3. **Tier A/A′ 解卡与 R10 对账**：`working` 读 visible 40 行，`idle`／`done` 读 recent-unwrapped 80 行。`blocked` 立即核对 visible：Tier A 仅临时目录／`/Volumes/SSD`／`extra_add_dirs`；Tier A′ 仅命令白名单允许 Enter 并记 `EVT=UNBLOCK`。敏感／破坏性操作 hold，记 `EVT=NEED_GO`／`NEED_OWNER_DECISION`；禁 `--yolo`。完成以磁盘 R10 与 Git SHA 为准。
+4. **结束与 UI 门禁**：R10／`DONE` 后关 pane；Worktree 与 GOAL_DONE 关窗独立验收，禁 `herdr server stop`。UI 内环跑 `shared-ci/scripts/context/design_contract.py`（`--audit-code`、`--audit-l10n`、`--check-edge-clipping`、`--audit-geometry`），不走 `xcode-cli`。

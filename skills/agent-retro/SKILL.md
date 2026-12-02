@@ -48,7 +48,7 @@ description: v2.1.3 6-layer Multi-Agent Trajectory Retro (role, handoff, invoke,
 ## 6-Layer Multi-Agent Trajectory Metrics（`role,handoff,invoke,exec,friction,horizon`）
 
 - **`role` (`L-Role` · Role Purity & Boundary)**:
-  - `R1_m3_prompt_prelock` -> `personal-m2-assistant` | `R2_m2_direct_code_edit` -> `m2-dispatcher` | `R3_m1_inline_overwork` (`>3` files or `>60` turns without Writer) -> `team-lead` | `R4_session_skill_pollution` (`>3` domain skills) -> `m2-dispatcher` | `R5_reviewer_same_vendor` -> `code-review` / `team-lead`.
+  - `R1_m3_prompt_prelock` -> `personal-m2-assistant` | `R2_m2_direct_code_edit` (non-handoff edit or non-M1 dispatch) -> `m2-dispatcher` | `R3_m1_inline_overwork` (`>3` files, sync subagent dispatch, or `>60` turns without Writer) -> `team-lead` | `R4_session_skill_pollution` (`>3` domain skills) -> `m2-dispatcher` | `R5_reviewer_same_vendor` -> `code-review` / `team-lead`.
 - **`handoff` (`L-Handoff` · Cross-Agent Handoff & State Closure)**:
   - `H1_zombie_drifted_goals` -> `m2-dispatcher` | `H2_initial_sha_false_lock` (`INPUT_BLOCKED` on 0-diff initial dispatch) -> `team-lead` | `H3_r10_receipt_gap_or_dirty_schema` -> `team-lead` | `H4_compaction_and_handoff_loss` (compaction, `>=3x` full-file re-reads, reasoning-action mismatch, handoff withholding) -> `m2-dispatcher` / `team-lead`.
 - **`invoke` (`L-Invoke` · Skill Invocation & ACI Hygiene)**:

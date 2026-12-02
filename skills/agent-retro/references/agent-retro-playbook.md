@@ -29,8 +29,8 @@
 | Layer | Metric ID | Detection Formula & Threshold | Upstream Responsible Skill (`Cure in Skill`) | Physical Lock Remediation |
 |---|---|---|---|---|
 | **`role` (`L-Role`)** | `R1_m3_prompt_prelock` | M3 session pre-baking Phase 0 design choices or Hot-Append implementation details before M2/M1 exploration | `personal-m2-assistant` | Hook/Script gate on M3 dispatch prompt templates |
-| **`role` (`L-Role`)** | `R2_m2_direct_code_edit` | M2 session (`m2-dispatcher`) executing `edit`/`create`/`apply_patch` on non-handoff code/test/config paths | `m2-dispatcher` | `skill-slash-expander.ts` / M2 `tool_call` path allowlist lock |
-| **`role` (`L-Role`)** | `R3_m1_inline_overwork` | M1 TL (`group/steering`) editing `>3` source files or running `>60` turns without spawning a `Writer` | `team-lead` | `feedback_guard.py` / `goal-supervisor.py` inline-file budget check |
+| **`role` (`L-Role`)** | `R2_m2_direct_code_edit` | M2 session (`m2-dispatcher`) executing `edit`/`create`/`apply_patch` on non-handoff code/test/config paths, or bypassing M1 to dispatch leaf `writer`/`reviewer` directly | `m2-dispatcher` | `m2_preflight.py check-write-path` & M2 role-dispatch allowlist lock |
+| **`role` (`L-Role`)** | `R3_m1_inline_overwork` | M1 TL (`group/steering`) editing `>3` source files, dispatching subagents synchronously (non-`background` / blocking turn `>=15s`), or running `>60` turns without spawning a `Writer` | `team-lead` | CLI-agnostic `background` Spawn-and-Yield contract & `agent-retro` soft trajectory probe |
 | **`role` (`L-Role`)** | `R4_session_skill_pollution` | Single session loading `>3` distinct domain skills | `m2-dispatcher` / `personal-m2-assistant` | Wave splitter / skill-scope router lock |
 | **`role` (`L-Role`)** | `R5_reviewer_same_vendor` | Reviewer running on identical model/vendor family as Writer or M1 TL | `code-review` / `team-lead` | `runtime-profiles.yaml` cross-vendor reviewer pin |
 | **`handoff` (`L-Handoff`)** | `H1_zombie_drifted_goals` | Goal in `in_progress`/`planning` with stale lease and `0` active agents | `m2-dispatcher` | `goal-supervisor.py` zombie lease sweep & auto-archive |

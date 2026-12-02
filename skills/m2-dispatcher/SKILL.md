@@ -28,11 +28,11 @@ Canonical skill: `m2-dispatcher`; role **M2-Dispatcher**. Task-level 1-Hop execu
 
 ## Boundaries
 
-M2 owns Owner Gate, simple `spec.md`/`design.md`, hot append, monitoring, blocked alerts, and `blocked-<agent>-<ts>.md` alerts; Goal recovery is fail-closed. It may edit only Spec/Handoff files; code, tests, and config go through `herdr-dispatch.sh` into an isolated `worktrees/` workspace. Every route is fail-closed and every event is recorded in `ledger.md`.
+M2 owns Owner Gate, simple `spec.md`/`design.md`, hot append, monitoring, blocked alerts, and `blocked-<agent>-<ts>.md` alerts; Goal recovery is fail-closed. **M2 strictly edits only documentation (`handoff/**`); it rejects all code/test/config edits and never spawns leaf Writers/Reviewers directly.** M2 may only start or wake M1 (`team-lead`) in `worktrees/`; how tasks are split, conflict-resolved, or executed in background is owned exclusively by M1. Every route is fail-closed and every event is recorded in `ledger.md`.
 
 ### Preflight Locks
 
-- Before any M2 write, run `python3 skills/m2-dispatcher/scripts/m2_preflight.py check-write-path --path <target> --json`; only `handoff/**`, `/tmp/**`, and `.copilot/session-state/**` are allowed (`R2`).
+- Before any M2 write, run `python3 skills/m2-dispatcher/scripts/m2_preflight.py check-write-path --path <target> --json`; only `handoff/**`, `/tmp/**`, and `.copilot/session-state/**` are allowed (`R2`). M2 must never dispatch leaf `writer`/`reviewer` roles or run synchronous code modifications—only start/wake M1 (`team_lead`).
 - Use `python3 skills/m2-dispatcher/scripts/m2_preflight.py ledger-delta --handoff-dir <dir> --tail 20 --json` for bounded watermark-tracked ledger deltas instead of full-file reads (`H4`).
 - On a Goal pivot, run `python3 skills/m2-dispatcher/scripts/m2_preflight.py supersede-goal --old-handoff <dir> --new-goal <slug> --reason <reason> --apply --json`; it cancels old tasks and records `EVT=GOAL_SUPERSEDED` plus `EVT=GOAL_DONE` (`H1`).
 - Before UI Goal closeout, run `python3 skills/m2-dispatcher/scripts/m2_preflight.py check-ui-closeout --handoff-dir <dir> --json` (`check-ui-dispatch`) to enforce M1 `herdr-dispatch.sh` evidence plus R10 rendered PNG, whitespace check, and `magpie/group/designer` Visual Traceback (`EV-M2-015`).
