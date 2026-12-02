@@ -189,8 +189,17 @@ elif args[:2] == ["agent", "prompt"]:
         self.assertEqual(payload["resolved_model"], "gpt-6.1-sol")
         self.assertNotIn("group/coding", result.stdout)
 
+    def assert_reviewer_receipt_permissions(self, args):
+        allowed = {args[i + 1] for i, arg in enumerate(args[:-1]) if arg == "--allow-tool"}
+        denied = {args[i + 1] for i, arg in enumerate(args[:-1]) if arg == "--deny-tool"}
+        self.assertEqual(allowed, {"write", "url", "shell(git:*)", "shell(gh:*)", "shell(python3:*)", "shell(shasum:*)"})
+        self.assertTrue({f"shell(git {verb}:*)" for verb in ("commit", "push", "merge", "rebase", "reset", "checkout")} <= denied)
+        self.assertIn("shell(herdr server stop:*)", denied)
+        self.assertNotIn("shell", allowed)
+
     def test_primary_designer_profiles_and_fresh_eyes_routing(self):
         import re
+        import shlex
 
         text = PROFILES.read_text(encoding="utf-8")
         group = text.split("    designer:\n", 1)[1].split("\ntiers:", 1)[0]
@@ -205,6 +214,13 @@ elif args[:2] == ["agent", "prompt"]:
                 self.assertIn("--reasoning-effort high --context long_context", line)
         self.assertEqual(text.count("fresh_eyes: {cli: codex, model: gpt-6-astra, vendor: openai"), 2)
         self.assertIn('fallback_models: {codex: "gpt-6-astra", copilot: "grok-4.7"}', text)
+        readonly = re.search(r'readonly_receipt_flags: &(\w+) ("[^\n]+")', text)
+        self.assertIsNotNone(readonly)
+        self.assert_reviewer_receipt_permissions(shlex.split(json.loads(readonly.group(2))))
+        fallback_profiles = [line.split("fallback:", 1)[1] for line in text.splitlines() if "fresh_eyes: {cli: codex" in line]
+        for fallback in fallback_profiles:
+            self.assertIn("flags: *" + readonly.group(1), fallback)
+        self.assertLess(PROFILES.stat().st_size, 34500)
         for role in ("fresh_eyes", "fresh-eyes", "design_reviewer", "designer_cross_reviewer"):
             with self.subTest(role=role):
                 result = self.run_dispatch(role, kind=None, online="1", name="goal-design-eyes-r1")
@@ -223,9 +239,11 @@ elif args[:2] == ["agent", "prompt"]:
         for online in ("0", "1"):
             with self.subTest(online=online):
                 result = self.run_dispatch("fresh_eyes", kind="copilot", online=online,
-                                           extra=("--exclude-vendor", "google"))
+                                           extra=("--exclude-vendor", "google"),
+                                           agent_args=("--allow-tool", "url") if online == "1" else ())
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(json.loads(result.stdout)["resolved_model"], "grok-4.7")
+                self.assert_reviewer_receipt_permissions(json.loads(result.mock_log.splitlines()[0]))
                 self.assertIn('"--reasoning-effort", "high"', result.mock_log)
                 self.assertIn('"--context", "long_context"', result.mock_log)
                 native = self.run_dispatch("fresh_eyes", kind="codex", online=online,
