@@ -43,6 +43,36 @@ def load_uptake_registry(uptake_map_path: Path | None=None) -> tuple[dict[str, l
                 checks_by_id[cid] = dict(entry)
     return (skill_map, checks_by_id)
 
+_WALK_FILES_CACHE: dict[tuple[Path, float], list[tuple[str, Path]]] = {}
+
+def _walk_all_files_cached(root: Path) -> list[tuple[str, Path]]:
+    resolved = root.resolve()
+    try:
+        root_mtime = resolved.stat().st_mtime
+    except OSError:
+        root_mtime = 0.0
+    key = (resolved, root_mtime)
+    cached = _WALK_FILES_CACHE.get(key)
+    if cached is not None:
+        return cached
+    items: list[tuple[str, Path]] = []
+    try:
+        for dirpath, dirnames, filenames in os.walk(root):
+            dirnames[:] = [d for d in dirnames if d not in _UPTAKE_SKIP_DIRS]
+            rel_dir = Path(dirpath).relative_to(root)
+            rel_prefix = '' if rel_dir == Path('.') else rel_dir.as_posix() + '/'
+            for fname in filenames:
+                cand = Path(dirpath) / fname
+                if _safe_is_file(cand):
+                    items.append((rel_prefix + fname, cand))
+    except OSError:
+        return []
+    items.sort(key=lambda item: item[0])
+    if len(_WALK_FILES_CACHE) > 8:
+        _WALK_FILES_CACHE.clear()
+    _WALK_FILES_CACHE[key] = items
+    return items
+
 def _discover_target_files(root: Path, globs: Sequence[str] | None) -> list[tuple[str, Path]]:
     """Return sorted `(rel_posix_path, abs_path)` matching any glob in `globs` under `root`."""
     if not _probe_readable_dir(root):
@@ -51,6 +81,7 @@ def _discover_target_files(root: Path, globs: Sequence[str] | None) -> list[tupl
     if not patterns:
         patterns = ['**/*']
     matched: dict[str, Path] = {}
+    wildcard_patterns: list[str] = []
     for pattern in patterns:
         direct_candidate = root / pattern
         if '*' not in pattern and '?' not in pattern and ('[' not in pattern):
@@ -58,22 +89,17 @@ def _discover_target_files(root: Path, globs: Sequence[str] | None) -> list[tupl
                 rel = direct_candidate.relative_to(root).as_posix()
                 matched[rel] = direct_candidate
             continue
-        for cand in _safe_glob(root, pattern, recursive='**' in pattern):
-            try:
-                rel = cand.relative_to(root).as_posix()
-            except ValueError:
-                continue
-            if any((part in _UPTAKE_SKIP_DIRS for part in Path(rel).parts)):
-                continue
-            matched[rel] = cand
+        wildcard_patterns.append(pattern)
+    if wildcard_patterns:
+        for rel, cand in _walk_all_files_cached(root):
+            rel_path = Path(rel)
+            for pat in wildcard_patterns:
+                norm_pat = pat[3:] if pat.startswith('**/') else pat
+                if fnmatch.fnmatch(rel, pat) or fnmatch.fnmatch(rel, norm_pat) or rel_path.match(pat):
+                    matched[rel] = cand
+                    break
     if not matched and (not all(('*' in p or '?' in p or '[' in p for p in patterns))):
-        for cand in _safe_glob(root, '*', recursive=True):
-            try:
-                rel = cand.relative_to(root).as_posix()
-            except ValueError:
-                continue
-            if any((part in _UPTAKE_SKIP_DIRS for part in Path(rel).parts)):
-                continue
+        for rel, cand in _walk_all_files_cached(root):
             if any((fnmatch.fnmatch(rel, pat) or fnmatch.fnmatch(Path(rel).name, pat) for pat in patterns)):
                 matched[rel] = cand
     return sorted(matched.items(), key=lambda item: item[0])
