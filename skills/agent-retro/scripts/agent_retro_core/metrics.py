@@ -217,6 +217,30 @@ def _i3_recovered_progressively(tools: list[dict[str, Any]], index: int, failing
     return False
 
 
+def _handoff_in_sampling_window(record: dict[str, Any], source: dict[str, Any]) -> bool:
+    """Do not let old handoff names pull sampled events into historical records."""
+    if not source:
+        return True
+    raw_sample = source.get("min_session_ts") or source.get("min_sampled_session_epoch")
+    if not raw_sample:
+        return True
+    try:
+        sample_epoch = float(raw_sample)
+    except (TypeError, ValueError):
+        parsed = _parse_time(raw_sample)
+        sample_epoch = parsed.timestamp() if parsed else 0.0
+    raw_record = record.get("ledger_mtime", record.get("directory_mtime", record.get("mtime", record.get("timestamp"))))
+    try:
+        record_epoch = float(raw_record or 0)
+    except (TypeError, ValueError):
+        parsed = _parse_time(raw_record)
+        record_epoch = parsed.timestamp() if parsed else 0.0
+    if not sample_epoch or not record_epoch:
+        return True
+    bounded = bool(source.get("sampling_bounded") or source.get("bounded_sessions") or source.get("sessions_scanned"))
+    return not bounded or record_epoch >= sample_epoch
+
+
 def _metric_scan(events: list[dict[str, Any]], handoffs: list[dict[str, Any]], source: dict[str, Any],
                  profile_sessions: set[str] | None = None) -> list[dict[str, Any]]:
     observations: list[dict[str, Any]] = []
@@ -237,7 +261,10 @@ def _metric_scan(events: list[dict[str, Any]], handoffs: list[dict[str, Any]], s
         ))
     indexed_events = [(event, _event_blob(event), _goal_key(event)) for event in events]
     event_blobs = {id(event): blob for event, blob, _ in indexed_events}
-    handoff_names = {record["name"].lower() for record in handoffs}
+    handoff_names = {
+        record["name"].lower() for record in handoffs
+        if _handoff_in_sampling_window(record, source)
+    }
     scope_lookup: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for event, blob, goal in indexed_events:
         if goal:
