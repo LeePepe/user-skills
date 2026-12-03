@@ -1,7 +1,7 @@
 {
   "schema": "skill-eval-cases/v1",
   "version": 3,
-  "updated": "2026-11-28",
+  "updated": "2026-12-03",
   "active_cases": [
     {
       "id": "EV-001",
@@ -223,6 +223,65 @@
         "skills/personal-m2-assistant/references/eval-cases.json"
       ],
       "registered_at": "2026-11-28"
+    },
+    {
+      "id": "EV-013",
+      "title": "status subcommand and --plan --message 汇总 short-circuit to supervision_status without Owner Gate",
+      "tags": [
+        "status-subcommand",
+        "subcommand-only",
+        "counter-case"
+      ],
+      "cmd": "python3 skills/personal-m2-assistant/scripts/m2-router.py --plan --message '汇总' --no-herdr --no-dsh --hub-issue-json '{\"identifier\":\"TIA-463\",\"description\":\"\"}' --json",
+      "expect_exit": 0,
+      "expect_json_subset": {
+        "ok": true,
+        "short_circuited_from_plan": true,
+        "command_style": "subcommand_only",
+        "sync_linear_on_status": true
+      },
+      "expect_stdout_contains": [
+        "Unified M2 Rollup"
+      ],
+      "negative_cmd": "python3 skills/personal-m2-assistant/scripts/m2-router.py unknown-subcommand",
+      "expect_fail_exit": 2,
+      "negative_stderr_contains": [
+        "unrecognized arguments: unknown-subcommand",
+        "skills/personal-m2-assistant/references/eval-cases.json"
+      ],
+      "registered_at": "2026-12-02"
+    },
+    {
+      "id": "EV-014",
+      "title": "auto_cindy_when_from_cindy resolves transport=cindy, excludes M3 session, and locks M1-in-Herdr redline",
+      "tags": [
+        "cindy-native-m2",
+        "auto_cindy_when_from_cindy",
+        "m1-herdr-redline"
+      ],
+      "cmd": "python3 skills/personal-m2-assistant/scripts/m2-router.py --plan --message '继续检查 AIDash 指标并讨论方案' --source-cindy-session-id 1216bc8b-0dcb-448d-b394-289347b9455e --mock-cindy-mcp-json '{\"list_sessions\":{\"ok\":true,\"sessions\":[{\"session_id\":\"1216bc8b-0dcb-448d-b394-289347b9455e\",\"title\":\"M3 总管\",\"phase\":\"running\",\"working_dir\":\"~/Development\"},{\"session_id\":\"9a77e120-4411-4b22-8f00-112233445566\",\"title\":\"[M2] AIDash\",\"phase\":\"finished\",\"working_dir\":\"~/Development/AIDash\",\"sessionUrl\":\"cindy://session/9a77e120-4411-4b22-8f00-112233445566\"}]}}' --no-herdr --no-dsh --no-sync-linear --mock-jev-json '{}' --json",
+      "expect_exit": 0,
+      "expect_stdout_contains": [
+        "\"transport\": \"cindy\"",
+        "\"transport_resolution\": \"auto_cindy_when_from_cindy\"",
+        "\"session_id\": \"9a77e120-4411-4b22-8f00-112233445566\"",
+        "\"m2_status\": \"EXISTING_M2\""
+      ],
+      "file": "skills/personal-m2-assistant/SKILL.md",
+      "must_contain": [
+        "auto_cindy_when_from_cindy",
+        "M1 必须始终在 Herdr 中运行",
+        "herdr-dispatch.sh",
+        "严禁把 M1 开在 Cindy 会话里",
+        "cindy.send_to_session.create",
+        "cindy.send_to_session.jump"
+      ],
+      "negative_cmd": "python3 skills/personal-m2-assistant/scripts/m2-router.py --plan --message 'check' --source-cindy-session-id m2-aidash-r1 --no-herdr --no-dsh --json",
+      "expect_fail_exit": 2,
+      "negative_stdout_contains": [
+        "herdr_agent_id_rejected"
+      ],
+      "registered_at": "2026-12-03"
     }
   ],
   "trigger_evals": [

@@ -30,6 +30,8 @@ Canonical skill: `m2-dispatcher`; role **M2-Dispatcher**. Task-level 1-Hop execu
 
 M2 owns Owner Gate, simple `spec.md`/`design.md`, hot append, monitoring, blocked alerts, and `blocked-<agent>-<ts>.md` alerts; Goal recovery is fail-closed. **M2 strictly edits only documentation (`handoff/**`); it rejects all code/test/config edits and never spawns leaf Writers/Reviewers directly.** M2 may only start or wake M1 (`team-lead`) in `worktrees/`; how tasks are split, conflict-resolved, or executed in background is owned exclusively by M1. Every route is fail-closed and every event is recorded in `ledger.md`.
 
+- **Cindy 原生 M2 会话与 M1-in-Herdr 硬性红线（`auto_cindy_when_from_cindy`）**：当从 Cindy M3 经 `personal-m2-assistant` 发起派发时（`auto_cindy_when_from_cindy` / `--transport cindy`），**仅 M3 -> M2 这一层开启或复用本机 Cindy 原生 M2 会话**，供 Owner 在 Cindy 会话内与 M2 深入共创讨论 `spec.md` / `design.md`。**🚨 硬性红线：M1 必须始终在 Herdr 中运行！一旦在 Cindy M2 中获得 Owner 拍板进入代码实现，Cindy M2 必须调用 `herdr-dispatch.sh`（如 `herdr-dispatch.sh --new-workspace --role team_lead --name <goal>-goal-tl-r1`）在独立 git worktree 中启动或唤醒 Herdr M1 Team Lead 执行，严禁使用 `cindy_helper.send_to_session` 或任何方式把 M1（或 Writer/Reviewer）开在 Cindy 会话里！**
+
 ### Preflight Locks
 
 - Before any M2 write, run `python3 skills/m2-dispatcher/scripts/m2_preflight.py check-write-path --path <target> --json`; only `handoff/**`, `/tmp/**`, and `.copilot/session-state/**` are allowed (`R2`). M2 must never dispatch leaf `writer`/`reviewer` roles or run synchronous code modifications—only start/wake M1 (`team_lead`).

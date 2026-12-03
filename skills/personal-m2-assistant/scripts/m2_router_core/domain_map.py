@@ -212,18 +212,21 @@ def _matching_topic_sessions(
     effective_topic_id = _text((topic or {}).get("topic_id") or target.get("topic_id")).casefold()
     explicit_unmapped = not topic and effective_topic_id in {"", NEW_UNMAPPED_DOMAIN.lower()}
     session_id = _text(target.get("session_id") or target.get("sessionId"))
+    target_cwd = _expand_cwd(_text((topic or {}).get("cwd") or target.get("cwd"))).rstrip("/")
     candidates = []
     for session in sessions:
         repo_match = bool(repo) and _clean_target_name(session.get("target_repo")).casefold() == repo.casefold()
+        sess_cwd = _expand_cwd(_text(session.get("cwd"))).rstrip("/")
+        cwd_match = bool(target_cwd and sess_cwd and sess_cwd.casefold() == target_cwd.casefold())
         label = _text(session.get("workspace_label")).casefold()
         ws_id = _text(session.get("workspace_id"))
         space_match = bool(label and label in allowed_spaces)
         workspace_match = bool(target_workspace_id and ws_id == target_workspace_id)
-        if label and label not in allowed_spaces:
+        if label and label not in allowed_spaces and not (session.get("source") == "cindy" and cwd_match):
             continue
         if target_workspace_id and ws_id and ws_id != target_workspace_id and not space_match:
             continue
-        if repo_match or space_match or workspace_match or (explicit_unmapped and not repo and session_id == session["session_id"]):
+        if repo_match or cwd_match or space_match or workspace_match or (explicit_unmapped and not repo and session_id == session["session_id"]):
             candidates.append(session)
     if effective_topic_id in {"", NEW_UNMAPPED_DOMAIN.lower()}:
         return candidates

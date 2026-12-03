@@ -403,7 +403,8 @@ ROLLUP_METADATA_KEYS = (
     "m1_progress", "m1_stage_summary", "_handoff_discovered",
     "agent_session", "agent_session_id", "recent_session_context",
     "last_session_activity_at", "ledger_updated_at", "active_summary_source",
-    "workspace_id", "workspace_label", "space", "transport", "cindy_callback",
+    "workspace_id", "workspace_label", "space", "transport", "source",
+    "session_url", "wake_kind", "transport_resolution", "cindy_callback",
     "host", "hostname", "local_hostname", "device", "device_name", "machine",
 )
 

@@ -9,6 +9,7 @@ description: 个人跨 M2 唯一入口：将自然语言拆解到业务话题 M2
 ## 触发与边界
 
 - `/personal-m2-assistant <跨 M2 指令>` 与 `/m2 <跨 M2 指令>`（由 [`skill-slash-expander.ts`](../m2-dispatcher/scripts/skill-slash-expander.ts) 展开）。
+- **汇总状态直查子命令（`subcommand_only` + `sync_linear_on_status=true`）**：支持 `/personal-m2-assistant status`（以及 `--status`、`汇总`、`查状态`、`汇总状态`、`状态汇总`、`查看状态`，含 `/m2 status` / `/m2 汇总` 转发），仅通过子参数触发，不新增独立顶层 slash 命令；触发时跳过 `--plan` 与 `ask_user` Owner Gate，直接执行 `python3 skills/personal-m2-assistant/scripts/m2-router.py --status --sync-linear`（默认同步 Linear `TIA-463`），输出 `unified_rollup_markdown`。
 - **M3 只管按业务话题直接转发，绝不预设 `Hot-Append` 或越权替 M2 拆 Goal**。是否同页面微调走 `Hot-Append`，还是独立新 Feature（新建 `handoff/<goal-2>/spec.md` + 独立 TL/Task/PR），完全由 `M2-Dispatcher` 判定。
 - **M3 负责补全 Context 与改写 `sub_prompt`**：
   - `sub_prompt`（`[Dispatched instruction]`）：将 Owner 简短/多目标口语拆解并改写为针对该 M2 的清晰、自包含中文指令（无论执行还是 Phase 0 讨论，均保留目标专属 `sub_prompt`，不将未拆分的总 `message` 混发给多个 Agent）。
@@ -19,7 +20,7 @@ description: 个人跨 M2 唯一入口：将自然语言拆解到业务话题 M2
 
 ## Owner Gate 与 Phase 0
 
-1. `--plan` 只读发现、Jev/Falcon、Magpie 与缓存，不创建会话、关闭窗格或投递消息；默认展开所有 `~` 路径。
+1. `--plan` 只读发现、Jev/Falcon、Magpie 与缓存，不创建会话、关闭窗格或投递消息；默认展开所有 `~` 路径。当子参数为 `status` / `--status` / `汇总` / `查状态` / `汇总状态`（`is_status_subcommand_query` 命中 `subcommand_only`）时，直接短路至 `supervision_status(..., sync_linear=True)`（`sync_linear_on_status=true`），跳过 `--plan` 拆解与 `ask_user` Owner Gate 并直接输出 `unified_rollup_markdown`。
 2. 计划输出 `plan.json`、`preview_markdown` 与终端 `preview_text`，同步 Linear Team TIA；使用 `ask_user` 请求 Owner 确认或修改。
 3. 仅 Owner 明确批准后运行 `--apply --plan-file <plan.json> --approve`；缺少 `--approve` 必须 fail-closed。
 4. 当消息包含“先讨论”“讨论一下”“先聊聊”“看看有哪些”“先调研”“不改代码”等探索意图时，`--plan` 设置 `phase0_discussion_only=true`，保留 M3 针对各目标拆解改写后的 `sub_prompt`（无专属 `sub_prompt` 时回退原消息），不预锁架构、指标层级或 `Hot-Append`。函数 `is_exploratory_discussion_message` 是确定性入口；“请直接修改代码”不匹配。
@@ -36,15 +37,18 @@ description: 个人跨 M2 唯一入口：将自然语言拆解到业务话题 M2
 - 真静默要求最后 8 行无 `background /tasks`、`Working`、`Thinking`、`Running`、`Waiting for` 等活动标记；Goal TL 仍 `in_progress` 时继续监督。`--status`、`--watch`、`--plan` 输出 `table_plus_bullets` 风格 `unified_rollup_markdown`：进行中表格、空闲待命项目符号、仅在多波次有依赖时显示 Wave 依赖；人类 Markdown 隐藏 pane ID，JSON 的 `in_flight_details` 与 `remote_devices` 保留机器字段。
 - `--cleanup-duplicates` 仅清理安全重复 idle M2；保护 `HERDR_PANE_ID`、`w1:p1`、`w2J:p1`、Cindy/大总管及 working/blocked 窗格。Context Eviction 仅在旧 Goal 完成、无 review/Owner decision 且 Jev 同时确认同 Goal 概率低于 0.35 与旧上下文为噪声时成立。
 - `m2-board-hook.sh` 的 `agentStop` / `sessionEnd` hook 以锁、指纹和 60s 节流避免空转；Linear 同步按设备分片保留 Work / Non-Work、Backlog 与最近完成。
-- **Cindy Buddy 回传桥接与幂等状态机（`cindy_bridge.py`）**：
-  - 支持 `--source-cindy-session-id`（及 `--source-cindy-device-id local`、`--source-cindy-workspace-kind dialogue`、`--verify-cindy-source`、`--deliver-cindy-report`）；未提供来源会话时标注 `cindy_callback_status="unconfigured"`，绝不猜测或把 Herdr Agent/Pane ID（`m2-*-r1`、`wK7:p1`）当作 Cindy Session ID，且本机 Buddy 始终锁定 `local`（不因远程客户端查看而切走）。
-  - 严禁读写 `cindy-*.db` SQLite；一律经宿主支持的 `cindy_helper` MCP HTTP 桥接执行 `list_tools(name="send_to_session")` → `call_tool(name="send_to_session")`。
-  - 严格区分 `accepted`/`resumed`/`already-active`、`queued`（`delivery_state="pending"`，仅已入队未处理）、`unknown`（`DELIVERY_UNKNOWN` 先经 `list_session_queue` / `get_chat_history` / `delivery_id` 对账再决定重发）与 `failed`（保留 `retryable`）；按 `event_key = "{plan_id}:{slot_id}:r{run_seq}:{terminal_status}"` 幂等去重。
-  - `--watch` 对瞬时列表缺失启用 `herdr agent get <target>` 兜底与 `missing_polls` 容忍；探测超时显式置 `all_settled=false` / `watch_timed_out=true`；进入 `idle`/`done`/`blocked`/`missing` 时自动向来源 Cindy 会话投递回传或告警。
+- **Cindy 原生 M2 会话与 Buddy 回传桥接（`auto_cindy_when_from_cindy` / `cindy_bridge.py`）**：
+  - **`--transport` 与自动选路（`auto_cindy_when_from_cindy`）**：`--transport` 支持 `("auto", "herdr", "cindy", "dsh", "stdout")`。当 `transport="auto"` 且调用方来自 Cindy（传了 `--source-cindy-session-id`、`--auto-detect-cindy-source` 或处于 Cindy MCP 环境）时，自动将目标 M2 `transport` 解析为 `"cindy"`；非 Cindy 终端调用仍默认 `"herdr"`。
+  - **🚨 Owner 硬性红线（`Cindy M3 -> Cindy M2 -> Herdr M1`）**：**仅 M3 -> M2 这一层在从 Cindy 发起时开为/复用本机 Cindy 原生 M2 会话**（便于 Owner 在 Cindy 会话内与 M2 深入讨论 `spec.md` / `design.md`）；**一旦在 Cindy M2 中拍板进入代码实现，M1 必须始终在 Herdr 中运行（Cindy M2 必须调用 `herdr-dispatch.sh` 在独立 git worktree 启动 M1 Team Lead），严禁把 M1 开在 Cindy 会话里！**
+  - **Cindy 原生 M2 发现、替换与派发**：通过 `cindy_helper.call_tool(name="list_sessions", args={"limit": 50})` 发现本机已有 Cindy M2（`[M2] <space>` / `topic_id` / `working_dir`），**无条件排除发起方 M3 自身的 `source_cindy_session_id` 及 `M3`/`大总管`/`总管` 会话**；复用 Jev Context Eviction（`REPLACE_STALE_M2` 新建干净 Cindy M2 并可经 `archive_sessions` 归档旧会话，严禁对 Cindy 会话调 `herdr pane close`）。`NEW_M2` 走 `create` 模式（严禁传 `target_session_id`，传 `title="[M2] <space>"`, `working_dir`, `device="local"`, `message="/m2-dispatcher\n\n..."` → `cindy.send_to_session.create`）；`EXISTING_M2` 走 `jump` 模式（传 `target_session_id` → `cindy.send_to_session.jump`）。
+  - **严禁读写 `cindy-*.db` SQLite**；未提供来源会话时置 `cindy_callback_status="unconfigured"`，绝不把 Herdr Agent/Pane ID（`m2-*-r1`、`wK7:p1`）当作 Cindy Session ID，且本机始终锁定 `local`。严格区分 `accepted`/`resumed`/`already-active`、`queued`（`delivery_state="pending"`）、`unknown`（`DELIVERY_UNKNOWN` 先经 `delivery_id` / `list_session_queue` / `get_chat_history` 对账再决定重发）与 `failed`，按 `event_key = "{plan_id}:{slot_id}:r{run_seq}:{terminal_status}"` 幂等去重。
+  - `--watch` 同时支持 Herdr（`herdr agent get <target>` 兜底）与 Cindy M2（轮询 `get_task_digest` + `list_session_queue` + `get_chat_history` + `handoff/<goal>/ledger.md` M1 状态，免 `pane_id` 白名单防误删）；进入 `idle`/`done`/`blocked`/`missing` 时自动向来源 Cindy M3 回传报告并附带 Cindy M2 的 `Session URL`（`sessionUrl`）。
 
 ## CLI
 
 ```bash
+python3 skills/personal-m2-assistant/scripts/m2-router.py --status --sync-linear
+python3 skills/personal-m2-assistant/scripts/m2-router.py status --json
 python3 skills/personal-m2-assistant/scripts/m2-router.py --plan \
   --message '先检查通知开关，再写篇学习博客' --json
 python3 skills/personal-m2-assistant/scripts/m2-router.py --rag-query 'notification toggle spec' \
@@ -57,7 +61,7 @@ python3 skills/personal-m2-assistant/scripts/m2-router.py --watch \
   --plan-file /tmp/m2-plan.json --watch-target sapphire-notification --interval 15 --max-wait 2400 --json
 ```
 
-常用离线参数：`--targets-json`、`--mock-jev-json`、`--mock-magpie-json`、`--domain-map-file`、`--handoff-root`、`--rag-top-k`、`--preview-md-file`、`--transport stdout`、`--no-herdr`、`--no-dsh`。完整参数以 `--help` 为准。
+常用离线参数：`--targets-json`、`--mock-jev-json`、`--mock-magpie-json`、`--mock-cindy-mcp-json`、`--domain-map-file`、`--handoff-root`、`--rag-top-k`、`--preview-md-file`、`--transport cindy|herdr|dsh|stdout`、`--no-herdr`、`--no-dsh`。完整参数以 `--help` 为准。
 
 ## 相关节点与验证
 
