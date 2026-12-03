@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Render and optionally publish the personal Linear daily brief."""
 from __future__ import annotations
-import argparse, importlib.util, json, math, os, re, subprocess, sys
+import argparse, importlib.util, json, math, os, re, subprocess, sys, time
 from contextlib import contextmanager
 from functools import lru_cache
 from datetime import date, datetime, timedelta, timezone
@@ -10,7 +10,7 @@ from typing import Any, Callable
 SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
-from daily_brief_core.buddies_secretary import _extract_m3_board_in_flight, _goal_objectives, _humanize_summary, _objective_for, _truncate_boundary, build_secretary_markdown, collect_and_render_buddies_secretary, publish_buddy_brief
+from daily_brief_core.buddies_secretary import _extract_m3_board_in_flight, _goal_objectives, _humanize_summary, _is_superseded_or_noise, _objective_for, _truncate_boundary, build_secretary_markdown, collect_and_render_buddies_secretary, publish_buddy_brief
 CST = timezone(timedelta(hours=8))
 OWNER_ID = "0680d5e4-720a-4724-a1d4-b9660c0d1495"
 MULTICA_DEFAULT_SERVER_URL = "http://192.168.31.17:18080"
@@ -20,7 +20,7 @@ MULTICA_OWNER_EMAIL = "lee@multica.local"
 DEFAULT_PARENT = ""
 DEFAULT_PROJECT = "user-skills"
 DEFAULT_MILESTONE = "Skills Workflow"
-PERSONAL_REPOS = ("user-skills", "VoxPocket", "AIDash", "shared-design-system", "Financial", "leepepe.github.io")
+PERSONAL_REPOS = ("VitalStride", "CyclingApp", "VoxPocket", "AIDash", "Financial", "shared-design-system", "user-skills", "leepepe.github.io")
 EXCLUDED_TERMS = ("work business", "bing", "workplace", "webiq", "sapphire", "flightbook", "china-backport", "devsync")
 LEDGER_TOKENS = ("work", "sapphire", "flightbook", "webiq", "bing", "devsync", "china-backport")
 CONTAINER_ISSUE_PREFIX_RE = re.compile(r"^\s*\[(?:Epic|Root|M2-Sync)\]", re.I)
@@ -119,18 +119,23 @@ def _issue_is_completed(issue: dict[str, Any], target: date) -> bool:
     completed = str(issue.get("completedAt") or "")
     if completed: return _date_in(completed, target)
     return (state == "completed" or name == "done") and _date_in(str(issue.get("updatedAt") or ""), target)
+def _call_with_retry(fn: Callable[[], Any], *, enabled: bool) -> Any:
+    delays = (0.5, 1.5) if enabled else ()
+    for attempt in range(len(delays) + 1):
+        try: return fn()
+        except Exception:
+            if attempt >= len(delays): raise
+            time.sleep(delays[attempt])
 def collect_linear(client: Any, target: date, *, scope_cache: dict[str, Any] | None = None) -> tuple[list[dict[str, Any]], list[str]]:
     if client is None: return [], ["Linear source unavailable; no issue data was fabricated"]
-    try: issues = client.list_issues("TIA", limit=None)
+    try: issues = _call_with_retry(lambda: client.list_issues("TIA", limit=None), enabled=type(client).__name__ == "GraphQLClient")
     except Exception: return [], ["Linear source unavailable; no issue data was fabricated"]
-    cache = scope_cache if scope_cache is not None else {}
-    warnings: list[str] = []
+    cache, warnings = (scope_cache if scope_cache is not None else {}), []
     for issue in issues:
         if _scope_complete(issue):
             for key in (issue.get("id"), issue.get("identifier")):
                 if key: cache[str(key)] = issue
-    eligible = [i for i in issues if isinstance(i, dict) and not _excluded_issue(i, client, cache, warnings)]
-    return eligible, warnings
+    return [i for i in issues if isinstance(i, dict) and not _excluded_issue(i, client, cache, warnings)], warnings
 def _run(command: list[str], *, timeout: int = 15, runner: Callable[..., Any] = subprocess.check_output) -> str:
     return str(runner(command, text=True, stderr=subprocess.DEVNULL, timeout=timeout))
 def collect_git(dev_root: Path, target: date, *, runner: Callable[..., Any] = subprocess.check_output) -> tuple[list[dict[str, str]], list[str]]:
@@ -138,40 +143,34 @@ def collect_git(dev_root: Path, target: date, *, runner: Callable[..., Any] = su
     start, end = f"{target} 00:00 +0800", f"{target + timedelta(days=1)} 00:00 +0800"
     for name in PERSONAL_REPOS:
         repo = dev_root / name
-        if not (repo / ".git").exists():
-            warnings.append(f"Git source unavailable: {name}")
-            continue
+        if not (repo / ".git").exists(): warnings.append(f"Git source unavailable: {name}"); continue
         try: out = _run(["git", "-C", str(repo), "log", "--all", "--since-as-filter", start, "--until", end, "--format=%H%x09%h%x09%s%x09%cI"], runner=runner)
         except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired): warnings.append(f"Git source unavailable: {name}"); continue
         for line in out.splitlines():
             parts = line.split("\t", 3)
-            if len(parts) == 4 and _date_in(parts[3], target): rows.append({"repo": name, "sha": parts[1], "subject": parts[2], "timestamp": parts[3]})
+            if len(parts) == 4 and _date_in(parts[3], target) and not _is_superseded_or_noise(parts[2]): rows.append({"repo": name, "sha": parts[1], "subject": parts[2], "timestamp": parts[3]})
     return rows, warnings
 def _repo_name(repo: str) -> str:
     return re.split(r"\s+", str(repo or "").strip(), maxsplit=1)[0].rstrip("/").rsplit("/", 1)[-1]
 def collect_prs(repos: tuple[str, ...], target: date, *, runner: Callable[..., Any] = subprocess.check_output) -> tuple[list[dict[str, Any]], list[str]]:
-    rows, warnings = [], []
+    rows, warnings, live = [], [], runner is subprocess.check_output
     for repo in repos:
         try:
-            raw = _run(["gh", "api", "--paginate", "--slurp", f"repos/{repo}/pulls?state=closed&per_page=100"], runner=runner)
-            data = json.loads(raw)
+            list_cmd = ["gh", "api", f"repos/{repo}/pulls?state=closed&sort=updated&direction=desc&per_page=100"] if live else ["gh", "api", "--paginate", "--slurp", f"repos/{repo}/pulls?state=closed&per_page=100"]
+            data = json.loads(_call_with_retry(lambda: _run(list_cmd, timeout=25 if live else 15, runner=runner), enabled=live))
             if isinstance(data, list) and data and all(isinstance(page, list) for page in data): data = [item for page in data for item in page]
             if not isinstance(data, list) or any(not isinstance(pr, dict) for pr in data): raise ValueError("Invalid PR pages")
         except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired, ValueError): warnings.append(f"PR source unavailable: {repo}"); continue
         seen = set()
         for pr in data:
-            if not _date_in(pr.get("merged_at"), target): continue
-            number = pr.get("number")
-            if number in seen: continue
-            seen.add(number)
-            detail = {}
+            if not _date_in(pr.get("merged_at"), target) or (number := pr.get("number")) in seen: continue
+            seen.add(number); detail = {}
             try:
                 if not isinstance(number, int): raise ValueError("Missing PR number")
-                detail = json.loads(_run(["gh", "api", f"repos/{repo}/pulls/{number}"], runner=runner))
+                detail = json.loads(_call_with_retry(lambda n=number: _run(["gh", "api", f"repos/{repo}/pulls/{n}"], timeout=20 if live else 15, runner=runner), enabled=live))
                 if not isinstance(detail, dict) or any(detail.get(k) is None for k in ("additions", "deletions", "changed_files")): raise ValueError("Missing PR metrics")
             except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired, ValueError):
-                warnings.append(f"PR metrics unavailable: {repo}")
-                detail = {"_metrics_unavailable": True}
+                warnings.append(f"PR metrics unavailable: {repo}"); detail = {"_metrics_unavailable": True}
             rows.append({"repo": repo, "number": number, "title": pr.get("title", ""), "url": pr.get("html_url", ""), "_metrics_unavailable": bool(detail.get("_metrics_unavailable")), **{k: detail.get(k) for k in ("additions", "deletions", "changed_files")}})
     return rows, warnings
 
@@ -223,6 +222,9 @@ def _ledger_snapshot(path: Path, target: date, client: Any, cache: dict[str, Any
     header, warnings = _ledger_header(lines), []
     bound = re.search(r"\bTIA-\d+\b", header.get("linear issue", header.get("linear", "")))
     identifier = bound[0] if bound else ""
+    has_yday = any((m_ev := EVENT_RE.match(ln)) and (st := _timestamp(m_ev["stamp"])) is not None and st.date() == target - timedelta(days=1) for ln in lines)
+    inferred_done = bool(re.search(r"(?im)^\s*(?:[-*+]\s*)?(?:state|status)\s*:\s*(?:done|completed|canceled|cancelled)\b", "\n".join(lines[:15])) or any("EVT=GOAL_DONE" in ln or ("EVT=GOAL_STATE" in ln and re.search(r"\b(?:done|completed|canceled|cancelled)\b", ln, re.I)) for ln in lines))
+    if bound and identifier not in cache and inferred_done and not has_yday: return None, []
     if identifier:
         scope = _scope_lookup(identifier, client, cache, warnings)
         if scope is None or _excluded_issue(scope, client, cache, warnings): return None, warnings
@@ -276,7 +278,7 @@ def collect_handoff(handoff_root: Path, target: date, *, client: Any = None, sco
         warnings.extend(warns)
         if snapshot is None: continue
         events = snapshot["events"]
-        rollup.extend(event for event in events if _date_in(event["timestamp"], target - timedelta(days=1)) and event["EVT"].upper() in {"DONE", "PR_MERGED", "GOAL_DONE"})
+        rollup.extend(event for event in events if _date_in(event["timestamp"], target - timedelta(days=1)) and event["EVT"].upper() in {"DONE", "PR_MERGED", "GOAL_DONE"} and not _is_superseded_or_noise(event.get("note", "")))
         goal_events = [event for event in events if event["EVT"].upper().startswith("GOAL_") or (not event.get("task") and (event.get("state") or event.get("status")))]
         latest = goal_events[-1] if goal_events else {}
         inferred_state = {"GOAL_STARTED": "in_progress", "GOAL_IN_PROGRESS": "in_progress", "GOAL_IN_REVIEW": "in_review", "GOAL_DONE": "done"}.get(latest.get("EVT", "").upper(), snapshot["header"].get("state", snapshot["header"].get("status", "")))
@@ -498,16 +500,16 @@ def _area(project: str, item: dict[str, Any]) -> str:
     if destination.casefold() not in generic | {"user-skills"}: context = destination + " " + context
     for token in LAYERS[layer][2]:
         if re.search(r"(?<![a-z0-9])" + re.escape(token) + r"(?![a-z0-9])", context.casefold()):
-            return {"voxpocket": "VoxPocket", "aidash": "AIDash", "financial": "Financial", "vitalstride": "VitalStride", "webiqsearch": "WebIQSearch", "nas": "Nas", "nascontrol": "NasControl"}.get(token, destination if destination.casefold() == token else token)
+            return {"voxpocket": "VoxPocket", "aidash": "AIDash", "financial": "Financial", "vitalstride": "VitalStride", "cyclingapp": "CyclingApp", "webiqsearch": "WebIQSearch", "nas": "Nas", "nascontrol": "NasControl"}.get(token, destination if destination.casefold() == token else token)
     return destination if destination.casefold() not in generic else _plain(item.get("goal") or item.get("title") or item.get("identifier") or "完成事项")
 
 def _completed_sources(yesterday: date, linear: list[dict[str, Any]], commits: list[dict[str, Any]], events: list[dict[str, Any]], prs: list[dict[str, Any]]) -> list[tuple[str, dict[str, Any], str]]:
     sources = [((item.get("project") or {}).get("name") or "Personal", item, "Linear")
-               for item in linear if _issue_is_completed(item, yesterday) and not _brief_issue(item) and not _is_container_issue(item) and not _excluded_text([str(item.get("title") or ""), str((item.get("project") or {}).get("name") or "")], root_self=True)]
-    sources += [(_repo_name(item["repo"]), item, "Git") for item in commits if not item.get("timestamp") or _date_in(item["timestamp"], yesterday)]
-    sources += [(_repo_name(item["repo"]), item, "PR") for item in prs if not item.get("merged_at") or _date_in(item["merged_at"], yesterday)]
+               for item in linear if _issue_is_completed(item, yesterday) and not _brief_issue(item) and not _is_container_issue(item) and not _is_superseded_or_noise(f"{item.get('title') or ''} {item.get('description') or ''}") and not _excluded_text([str(item.get("title") or ""), str((item.get("project") or {}).get("name") or "")], root_self=True)]
+    sources += [(_repo_name(item["repo"]), item, "Git") for item in commits if (not item.get("timestamp") or _date_in(item["timestamp"], yesterday)) and not _is_superseded_or_noise(item.get("subject", ""))]
+    sources += [(_repo_name(item["repo"]), item, "PR") for item in prs if (not item.get("merged_at") or _date_in(item["merged_at"], yesterday)) and not _is_superseded_or_noise(item.get("title", ""))]
     sources += [(item.get("goal", "Handoff"), item, "ledger") for item in events
-                if (not item.get("timestamp") or _date_in(item["timestamp"], yesterday)) and item.get("EVT", "DONE").upper() in {"DONE", "PR_MERGED", "GOAL_DONE"}]
+                if (not item.get("timestamp") or _date_in(item["timestamp"], yesterday)) and item.get("EVT", "DONE").upper() in {"DONE", "PR_MERGED", "GOAL_DONE"} and not _is_superseded_or_noise(f"{item.get('note') or ''} {item.get('title') or ''}")]
     return sources
 
 @lru_cache(maxsize=1)
@@ -718,7 +720,14 @@ def render_brief(target: date, linear: list[dict[str, Any]], commits: list[dict[
     entries: dict[str, dict[str, Any]] = {}
     by_identifier = {str(issue.get("identifier")): issue for issue in linear if issue.get("identifier")}
     issue_urls = _reference_urls([*linear, *commits, *events, *(prs or []), *(ledger_active or [])])
-    m3_has_hub, m3_in_flight = _extract_m3_board_in_flight(linear)
+    goal_objectives = _goal_objectives(dev_root)
+    linear_titles: dict[str, str] = {}
+    for item in linear:
+        ident = str(item.get("identifier") or "")
+        cleaned_t = re.sub(r"^\s*\[(?:Goal|Epic)\]\s*[A-Za-z0-9_-]+\s*[:：]\s*", "", str(item.get("title") or "")).strip()
+        if re.search(r"[一-龥]", cleaned_t) and re.fullmatch(r"TIA-\d+", ident):
+            linear_titles[ident] = cleaned_t
+    m3_has_hub, m3_in_flight = _extract_m3_board_in_flight(linear, by_identifier=by_identifier, goal_objectives=goal_objectives)
     for index, issue in enumerate(linear):
         if _closed_issue(issue) or _brief_issue(issue) or _is_container_issue(issue): continue
         title_str = str(issue.get("title") or "")
@@ -748,13 +757,14 @@ def render_brief(target: date, linear: list[dict[str, Any]], commits: list[dict[
             bound = by_identifier.get(ident) if ident else None
             if bound and (_closed_issue(bound) or _brief_issue(bound) or _is_container_issue(bound)): continue
             topic = m3_item["topic_id"]
-            bound_title = _clean_todo_title(bound.get("title")) if bound else ""
-            summary_text = bound_title if bound_title else (_truncate_boundary(f"{topic}: {m3_item['stage_summary']}", 25) if topic and m3_item["stage_summary"] else (topic or ident or "M3 在途任务"))
+            readable, bound_title = str(m3_item.get("readable_summary") or "").strip(), (_clean_todo_title(bound.get("title")) if bound else "")
+            summary_text = readable or bound_title or (_truncate_boundary(f"{topic}: {m3_item['stage_summary']}", 25) if topic and m3_item["stage_summary"] and not re.match(r"^(?:T|TK)\d+\s*\(", m3_item["stage_summary"], re.I) else (topic or ident or "M3 在途任务"))
             ref = ident or "TIA-463"
             key = ident or f"m3:{topic or m3_item['session_id'] or m3_idx}"
             target_url = str((bound or {}).get("url") or issue_urls.get(ident) or (f"https://linear.app/tianpeili/issue/{ident}" if ident else hub_url))
             if ident and target_url: issue_urls.setdefault(ident, target_url)
             stage_label = " · ".join(v for v in (m3_item["host"], m3_item["stage_summary"]) if v)
+            pane_hint = str(m3_item.get("pane_id") or m3_item.get("session_id") or topic or "").strip()
             repo = _reference_context(bound or {"title": topic}, ((bound or {}).get("project") or {}).get("name") or topic)
             parts = ([_item(_issue_context(bound), "Linear TIA")] if bound else []) + [_item(f"{topic or ref} [{m3_item['host'] or 'M3'}] {m3_item['stage_summary']} {target_url}".strip(), "M3 TIA-463")]
             if key in entries:
@@ -762,10 +772,12 @@ def render_brief(target: date, linear: list[dict[str, Any]], commits: list[dict[
                 entries[key]["parts"].extend(parts)
                 if stage_label and stage_label not in entries[key]["stages"]: entries[key]["stages"].append(stage_label)
                 if topic: entries[key]["topics"].append(topic.casefold())
+                if pane_hint and not entries[key].get("m3_pane"): entries[key]["m3_pane"] = pane_hint
+                if topic and not entries[key].get("m3_topic"): entries[key]["m3_topic"] = topic
             else:
                 entries[key] = {"group": "active", "parts": parts, "summary": summary_text, "action": _link(target_url, "打开"),
                                 "ref": ref, "repo": repo, "topics": [_area(topic, bound or {"title": topic}).casefold(), *( [topic.casefold()] if topic else [] )],
-                                "stages": [stage_label] if stage_label else []}
+                                "stages": [stage_label] if stage_label else [], "m3_pane": pane_hint, "m3_topic": topic}
     rank = {"needs": 0, "active": 1, "planned": 2}
     for item in ledger_active or []:
         identifier = item.get("identifier", "")
@@ -826,16 +838,10 @@ def render_brief(target: date, linear: list[dict[str, Any]], commits: list[dict[
             action = entry["action"] or _code(f"@bot {number}")
             lines.append(f"- [ ] **[{number}] {summary}** · {action} · {reference}")
             todos.append({"number": number, "text": " · ".join(dict.fromkeys(entry["parts"])), "summary": summary,
+                          "full_summary": _plain(entry["summary"]) or _plain(summary),
                           "action": action, "ref": refs, "group": group, "stages": list(dict.fromkeys(entry["stages"])),
-                          **{key: entry[key] for key in ("next_hop_kind", "next_hop_priority", "decision_source", "groomed_top3", "groomed_rank", "groomed_identifier") if key in entry}})
+                          **{key: entry[key] for key in ("next_hop_kind", "next_hop_priority", "decision_source", "groomed_top3", "groomed_rank", "groomed_identifier", "m3_pane", "m3_topic") if key in entry}})
     if not todos: lines.append("- 无已核实待办。")
-    goal_objectives = _goal_objectives(dev_root)
-    linear_titles: dict[str, str] = {}
-    for item in linear:
-        ident = str(item.get("identifier") or "")
-        cleaned_t = re.sub(r"^\s*\[(?:Goal|Epic)\]\s*[A-Za-z0-9_-]+\s*[:：]\s*", "", str(item.get("title") or "")).strip()
-        if re.search(r"[一-龥]", cleaned_t) and re.fullmatch(r"TIA-\d+", ident):
-            linear_titles[ident] = cleaned_t
     rollup_records: list[dict[str, Any]] = []
 
     def _find_matching_record(layer_idx: int, c_proj: str, tias: set[str], pr_keys: set[str], shas: set[str], goal_key: str, *, match_goal: bool) -> dict[str, Any] | None:
@@ -901,20 +907,21 @@ def render_brief(target: date, linear: list[dict[str, Any]], commits: list[dict[
                 existing_tia["prs"] = sorted(set(existing_tia.get("prs", [])) | set(detail["prs"]))
                 existing_tia["shas"] = sorted(set(existing_tia.get("shas", [])) | set(detail["shas"]))
     for pr in prs or []:
+        if _is_superseded_or_noise(pr.get("title", "")): continue
         repo = _reference_context(pr, pr["repo"])
         number = str(pr.get("number") or str(pr.get("url", "")).rstrip("/").rsplit("/", 1)[-1])
         ref = _link(pr.get("url"), f"#{number}" if number.isdigit() else "PR") or (_linked_text(f"#{number}", issue_urls, repo) if number.isdigit() else "PR")
         metrics = ", ".join(f"{k}={pr[k]}" for k in ("additions", "deletions", "changed_files") if pr.get(k) is not None)
         _upsert_rollup("pr", _repo_name(pr["repo"]), pr, ref, pr.get("title"), [_code(metrics)] if metrics else None)
     for issue in linear:
-        if not _issue_is_completed(issue, yesterday) or _brief_issue(issue): continue
+        if not _issue_is_completed(issue, yesterday) or _brief_issue(issue) or _is_container_issue(issue) or _is_superseded_or_noise(f"{issue.get('title') or ''} {issue.get('description') or ''}"): continue
         project = (issue.get("project") or {}).get("name") or "Personal"
         identifier = str(issue.get("identifier") or issue.get("id") or "Linear")
         ref = _linked_text(identifier, issue_urls) if REFERENCE_RE.search(identifier) else _link(issue.get("url"), identifier) or _code(identifier)
         _upsert_rollup("linear", project, issue, ref, issue.get("title"))
     for event in reversed(events):
         event_note = str(event.get("note") or "")
-        if re.search(r"(?i)\bstatus=HEALTHY_NO_ISSUES\b", event_note):
+        if re.search(r"(?i)\bstatus=HEALTHY_NO_ISSUES\b", event_note) or _is_superseded_or_noise(f"{event_note} {event.get('title') or ''}"):
             continue
         ref = str(event.get("identifier") or event.get("task") or event.get("id") or event.get("EVT", "event"))
         repo = _reference_context(event, event.get("goal", ""))
@@ -922,6 +929,7 @@ def render_brief(target: date, linear: list[dict[str, Any]], commits: list[dict[
         result = event.get("note") or event.get("title") or event.get("EVT", "完成")
         _upsert_rollup("event", event.get("goal", "Handoff"), event, link, result)
     for commit in commits:
+        if _is_superseded_or_noise(commit.get("subject", "")): continue
         _upsert_rollup("commit", _repo_name(commit["repo"]), commit, _code(commit["sha"]), str(commit.get("subject") or ""))
     rollup: list[list[tuple[str, str, str]]] = [[] for _ in LAYERS]
     for rec in rollup_records:
@@ -1307,6 +1315,9 @@ def validate_markdown(markdown: str) -> list[str]:
         for prefix, position in zip(prefixes, positions):
             if position is None: errors.append(f"secretary subsection missing: {prefix.lstrip('*')}")
         if any(position is None for position in positions) is False and positions != sorted(positions): errors.append("secretary subsections must remain in fixed order")
+        radar_pos = next((index for index, line in enumerate(section_lines) if line.startswith("**🧭 /workflow-hub 全域推进与 Backlog 雷达")), None)
+        if radar_pos is not None and positions[0] is not None and positions[1] is not None and not (positions[0] < radar_pos < positions[1]):
+            errors.append("workflow-hub radar subsection must appear between Buddy daily and scheduled jobs")
     # Code spans and fenced blocks are literal text: link-looking references inside
     # them are not clickable. Inspect line-local spans to avoid crossing newlines.
     in_fence = False

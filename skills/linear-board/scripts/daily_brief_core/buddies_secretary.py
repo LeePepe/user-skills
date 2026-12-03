@@ -1,5 +1,5 @@
 from __future__ import annotations
-import contextlib, importlib.util, json, os, re, sqlite3
+import contextlib, importlib.util, json, os, re, sqlite3, subprocess
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path; from typing import Any, Iterable; from urllib.parse import urlsplit
 CST = timezone(timedelta(hours=8))
@@ -8,7 +8,7 @@ PR_RE = re.compile(r"(?:https://github\.com/([^/\s()]+/[^/\s()]+)/pull/(\d+)|(?<
 WORK_RE = re.compile(r"(?i)(?:sapphire[-_ ]|flightbook|webiq[-_ ]|china[-_ ]backport|work[-_ ]business|work-recruitment|bing-growth|devsync|intern\s*招聘|招聘|info-teams|info-email|my-pr-supervisor)")
 JOB_IDS = ("spec-code-drift-patrol", "local-herdr-worktree-gc", "skills-roi-diagnostic", "agent-retro-diagnostic", "backlog-grooming-and-push", "design-taste-evolution", "autopilot-health-watchdog")
 AIDASH_JOB_IDS = ("aidata-digest", "daily-learning", "linear-bot-bridge", "teams-digest")
-SUPERSEDED_RE = re.compile(r"(?i)\b(?:outcome\s*=\s*superseded|superseded_by\s*=|status\s*=\s*canceled|status\s*=\s*cancelled)\b")
+SUPERSEDED_RE = re.compile(r"(?i)(?:(?<![A-Za-z0-9_])(?:outcome\s*=\s*supersed\w*|superseded_by\s*=|status\s*=\s*cancel(?:ed|led)?)(?![A-Za-z0-9_])|historical\s+zombie\s+goal(?:\s+cleaned\s+up)?|zombie\s+goal\s+cleaned\s+up)")
 CINDY_BOT_ID = "bot_1796018800000_buddiesdaily"
 CINDY_SESSION_ID = "68f5d5e2-0600-4b8d-9b88-202611300600"
 CINDY_DELIVERY_INFO = {"bot_id": CINDY_BOT_ID, "canonical_session_id": CINDY_SESSION_ID}
@@ -170,9 +170,14 @@ def _jev_refine(text: str) -> str:
 def _humanize_summary(text: str, goal_objective: str = "", limit: int = 80) -> str:
     raw = _summary(text, 1000)
     is_slug = bool(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{2,}", raw))
+    if goal_objective and re.search(r"[一-龥]", goal_objective):
+        cleaned_obj = _humanize_summary(goal_objective, "", limit)
+        if re.search(r"[一-龥]{4,}", cleaned_obj):
+            return _truncate_boundary(cleaned_obj, limit)
     if goal_objective:
         cleaned_obj = _humanize_summary(goal_objective, "", limit)
-        return _truncate_boundary(cleaned_obj, limit)
+        if cleaned_obj and cleaned_obj != "完成交付" and (is_slug or "🌟" in cleaned_obj or re.search(r"[一-龥]{4,}", cleaned_obj)):
+            return _truncate_boundary(cleaned_obj, limit)
     if is_slug and not re.search(r"[一-龥]", raw):
         return "完成交付"
     cleaned = re.sub(r"(?i)^(?:feat|fix|refactor|perf|chore|docs|test|ci|build)\s*(?:\([^)]+\))?!?:\s*", "", raw)
@@ -183,9 +188,25 @@ def _humanize_summary(text: str, goal_objective: str = "", limit: int = 80) -> s
     cleaned = re.sub(r"\(\s*\)", "", cleaned).strip(" -·:：,，;")
     if not cleaned:
         return _truncate_boundary(goal_objective or "完成交付", limit)
-    if not re.search(r"[一-龥]", cleaned):
+    if not re.search(r"[一-龥]{3,}", cleaned):
         lowered = cleaned.casefold()
         phrase_rules = (
+            (r"^absorb 18 apple/swift/ux/qa vault contracts.*$", "🌟 亮点：吸收 18 项 Apple/Swift/UX/QA 知识库契约并跨独立 Agent 落盘"),
+            (r"^cindy buddy return bridge, delivery state machine.*$", "🌟 亮点：打通 Cindy Buddy 双向回传桥接、投递状态机与看门狗自愈"),
+            (r"^add falcon sqlite jev probe and grey-zone calibration.*$", "新增 Falcon SQLite Jev 探针与灰区校准回路"),
+            (r"^harden m2 context eviction, falcon source keys.*$", "加固 M2 上下文驱逐保护、Falcon 密钥与跨设备槽位隔离"),
+            (r"^saber design system evolution\s*(?:&|and)\s*gemini 4\s*/\s*astra routing.*$", "🌟 亮点：完成 Saber 设计系统演进与 Gemini 4 / Astra 路由升级"),
+            (r"^m2 doc-only m1-only boundary\s*(?:&|and)\s*cli-agnostic background m1 dispatch.*$", "收敛 M2 纯文档边界与 CLI 无关后台 M1 派发"),
+            (r"^consolidate skills, add agent-bootstrap\s*(?:&|and)\s*wire vault paths.*$", "整合技能体系、新增 agent-bootstrap 并打通知识库路径"),
+            (r"^source daily brief in progress exclusively from tia-463 m3 board.*$", "日报在途跟进直连 TIA-463 M3 实时看板"),
+            (r"^single-row 4-orb picker dock\s*(?:&|and)\s*testflight watch hr integration.*$", "🌟 亮点：落地单行 4-Orb 动作底栏并打通 TestFlight 手表心率"),
+            (r"^exercisepickerview scroll hijack fix\s*(?:&|and)\s*dynamic system safe-area keyboard.*$", "修复动作选择页滚动劫持与动态键盘安全区"),
+            (r"^(?:execute 3-layer progressive funnel on cyclingapp.*|saber 60-30-10 today readiness redesign.*)$", "🌟 亮点：落地骑行页三层渐进式漏斗重设计"),
+            (r"^update skills/my-designer/skill\.md,?\s*preserve the native pre.*$", "更新 my-designer 技能契约并守住原生预览边界"),
+            (r"^revert\s+(?:pr\s*)?.*layout regressions.*warm.*palette.*$", "恢复宽松卡片骨架并收紧骑行页暖色盘对比度"),
+            (r"^axis 1 today structure\s*\+\s*warm 60-30-10.*$", "推进骑行页暖色盘 60-30-10 结构审查与调优"),
+            (r"^add subcommand_only status rollup with default linear sync.*$", "新增 subcommand_only 状态汇总与默认 Linear 同步"),
+            (r"^add four-tier score criteria and normalize jev scores.*$", "补齐四档评分量表并归一化 Jev 分数至 [0,1]"),
             (r"^add clickable links and prevent 404 learning pages$", "新增可点击链接并修复学习页面 404"), (r"^add non-intrusive macos/ios qa explorer skill(?: and| &) my-designer bridge$", "新增非侵入式 macOS/iOS QA 探索技能与 my-designer 桥接"),
             (r"^add qa runtime introspection hook & menubar ax ids$", "新增 QA runtime introspection hook 与 MenuBar AX ID"), (r"^close (\d+) live qa bugs across (.+)$", r"修复 \1 项线上 QA 缺陷（\2）"),
             (r"^stage 3 6d retro\s*[—–-]\s*(.+)$", r"完成三阶段 6D 自演进复盘与去重加固"), (r"^publish (\d{4}-\d{2}-\d{2}) learning articles?\s*(?:\([^)]*\))?\s*knowledge-vault$", r"发布 \1 学习文章并沉淀卡片"),
@@ -227,7 +248,7 @@ def _load_map() -> list[dict[str, Any]]:
     except (OSError, ValueError): return []
     return [t for g in payload.get("groups", []) if isinstance(g, dict) for t in g.get("topics", []) if isinstance(t, dict) and str(t.get("group") or "") != "work-business"]
 _DOMAIN_MAP = _load_map()
-SKILL_ENGINEERING_RE = re.compile(r"(?i)(?<![A-Za-z0-9])(?:us-[a-z0-9-]+|wf\d*[a-z0-9_-]*|user-skills|skills-[a-z0-9-]+|apple-qa-explorer|my-designer|design-studio|skill-retro|agent-retro|retro-loop|team-lead|m2-dispatcher|personal-m2-assistant|linear-board|workflow-hub|howto|repo-kit|skill-contract|code-review|codebase-design|issue-brief|xcode-cli)(?![A-Za-z0-9])")
+SKILL_ENGINEERING_RE = re.compile(r"(?i)(?<![A-Za-z0-9])(?:us-[a-z0-9-]+|wf\d*[a-z0-9_-]*|user-skills|skills-[a-z0-9-]+|swift-vault-skill-[a-z0-9-]+|jev-falcon-[a-z0-9-]+|m3-jev-[a-z0-9-]+|saber-design-[a-z0-9-]+|apple-qa-explorer|my-designer|design-studio|skill-retro|agent-retro|retro-loop|team-lead|m2-dispatcher|personal-m2-assistant|linear-board|workflow-hub|howto|repo-kit|skill-contract|code-review|codebase-design|issue-brief|xcode-cli)(?![A-Za-z0-9])")
 SHARED_FOUNDATION_REPOS = {"shared-design-system", "shared-ci", "shared-telemetry", "raven", "agent-herdr"}
 LEARN_BLOG_RE = re.compile(r"(?i)(?:(?<![A-Za-z0-9])learn-[a-z0-9-]+|\[daily learn\b|(?<![A-Za-z0-9])daily learn\b|knowledge-vault|leepepe\.github\.io/learn|写博客|发博客|技术博客|学习卡片)")
 REFLESS_BASELINE_NOISE_RE = re.compile(r"(?:^完成交付$|本轮开始时的工作区基线|工作区基线|历史日期由健康巡检回读|^基线快照$|^初始基线$)")
@@ -343,28 +364,64 @@ def _clean_m3_stage(value: Any) -> str:
     text = re.sub(r"\s+", " ", text).strip(" -·:：,，;/\\")
     if not text or text in {"—", "-"} or re.search(r"(?:当前无|暂无).*(?:在途|M2)", text): return ""
     return _truncate_boundary(text, 48)
-def _extract_m3_board_in_flight(linear: Iterable[dict[str, Any]] | None) -> tuple[bool, list[dict[str, str]]]:
-    hubs = [item for item in (linear or []) if _is_m3_hub_issue(item)]
+def _extract_m3_board_in_flight(linear: Iterable[dict[str, Any]] | None, *, by_identifier: dict[str, dict[str, Any]] | None = None, goal_objectives: dict[str, dict[str, Any]] | None = None) -> tuple[bool, list[dict[str, str]]]:
+    linear_list = [item for item in (linear or []) if isinstance(item, dict)]
+    hubs = [item for item in linear_list if _is_m3_hub_issue(item)]
     if not hubs: return False, []
+    by_id = dict(by_identifier or {str(item.get("identifier")): item for item in linear_list if item.get("identifier")})
+    objectives = goal_objectives or {"by_slug": {}, "by_tia": {}, "by_pr": {}}
     hub = next((h for h in hubs if str(h.get("identifier") or "") == "TIA-463"), hubs[0])
     desc = str(hub.get("description") or "")
     state = _parse_m2_sync_state(desc)
     rows: list[dict[str, str]] = []; seen: set[tuple[str, str]] = set()
-    def append_row(host: str, topic: str, session_id: str, issue_raw: str, stage_raw: str, scope: str = "") -> None:
+    def _readable_m3_summary(ident: str, topic_clean: str, stage: str) -> str:
+        bound = by_id.get(ident) if ident else None
+        if isinstance(bound, dict):
+            raw_title = _plain(bound.get("title") or "")
+            cleaned_title = re.sub(r"^\s*\[Goal\]\s*[A-Za-z0-9][A-Za-z0-9_.-]*(?:[:：]\s*|\s+[—–-]\s+|\s+(?=\S))", "", raw_title, flags=re.I).strip()
+            if not cleaned_title or cleaned_title.startswith(("(", "（")):
+                cleaned_title = re.sub(r"^\s*\[Goal\]\s*", "", raw_title, flags=re.I).strip()
+            if cleaned_title and re.search(r"[一-龥]", cleaned_title):
+                return cleaned_title
+            obj = _objective_for(bound, objectives)
+            if obj and re.search(r"[一-龥]", obj):
+                return _humanize_summary(obj, "", limit=40)
+            if cleaned_title:
+                return _humanize_summary(cleaned_title, obj, limit=40)
+        if ident and ident in objectives.get("by_tia", {}):
+            obj = str(objectives["by_tia"][ident].get("objective") or "").strip()
+            if obj:
+                return _humanize_summary(obj, "", limit=40)
+        stage_tail = re.sub(r"^(?:[A-Za-z0-9_-]+\s*\([a-z_]+\)\s*(?:\|\s*)?)+", "", stage, flags=re.I).strip(" -·:：,，;")
+        if stage_tail and re.search(r"[一-龥]", stage_tail):
+            return _truncate_boundary(stage_tail, 40)
+        if stage_tail:
+            humanized_tail = _humanize_summary(stage_tail, "", limit=40)
+            if humanized_tail and humanized_tail != "完成交付":
+                return f"{topic_clean}: {humanized_tail}" if topic_clean and not humanized_tail.casefold().startswith(topic_clean.casefold()) else humanized_tail
+        topic_labels = {"learning-and-blog": "学习与写博客卡片沉淀", "skills-design": "设计技能契约更新", "skills-workflow": "工作流技能编排推进", "skills-retro-story": "技能复盘与叙事演进"}
+        if topic_clean.casefold() in topic_labels:
+            return topic_labels[topic_clean.casefold()]
+        return ""
+    def append_row(host: str, topic: str, session_id: str, issue_raw: str, stage_raw: str, scope: str = "", pane_id: str = "") -> None:
         if _is_m3_work_scope(scope, topic, session_id, issue_raw, stage_raw): return
+        if _is_superseded_or_noise(f"{topic} {session_id} {issue_raw} {stage_raw}"): return
         m_tia = re.search(r"\bTIA-\d+\b", str(issue_raw or ""))
         ident = m_tia.group(0) if m_tia and m_tia.group(0) != "TIA-463" else ""
         stage = _clean_m3_stage(stage_raw)
+        if re.fullmatch(r"(?:[A-Za-z0-9_-]+\s*\((?:done|completed|canceled|cancelled)\)\s*(?:\|\s*)?)+", stage, re.I): return
         topic_clean = _plain(topic).strip(" -—")
         if topic_clean in {"—", "-"}: topic_clean = ""
         host_clean = _plain(host).strip(" -—")
         if host_clean in {"—", "-"}: host_clean = ""
         session_clean = _plain(session_id).strip(" -—")
+        pane_clean = _plain(pane_id).strip(" -—")
         if not (topic_clean or ident or stage): return
         dedup_key = ("issue", ident) if ident else ("topic", f"{topic_clean.casefold()}:{stage.casefold() or session_clean.casefold()}")
         if dedup_key in seen: return
         seen.add(dedup_key)
-        rows.append({"host": host_clean, "topic_id": topic_clean, "session_id": session_clean, "issue": ident, "stage_summary": stage})
+        rows.append({"host": host_clean, "topic_id": topic_clean, "session_id": session_clean, "pane_id": pane_clean,
+                     "issue": ident, "stage_summary": stage, "readable_summary": _readable_m3_summary(ident, topic_clean, stage)})
     has_structured_in_flight = False
     if state is not None:
         devices = state.get("devices")
@@ -375,13 +432,15 @@ def _extract_m3_board_in_flight(linear: Iterable[dict[str, Any]] | None) -> tupl
                 for entry in (shard.get("in_flight") if isinstance(shard.get("in_flight"), list) else []):
                     if isinstance(entry, dict):
                         append_row(str(host), str(entry.get("topic_id") or entry.get("slot_id") or ""), str(entry.get("session_id") or entry.get("target") or ""),
-                                   str(entry.get("issue") or ""), str(entry.get("summary") or entry.get("m1_stage_summary") or entry.get("title") or ""), str(entry.get("scope") or ""))
+                                   str(entry.get("issue") or ""), str(entry.get("summary") or entry.get("m1_stage_summary") or entry.get("title") or ""),
+                                   str(entry.get("scope") or ""), str(entry.get("pane_id") or ""))
         if isinstance(state.get("in_flight"), list):
             has_structured_in_flight = True
             for entry in state["in_flight"]:
                 if isinstance(entry, dict):
                     append_row(str(entry.get("host") or ""), str(entry.get("topic_id") or entry.get("slot_id") or ""), str(entry.get("session_id") or entry.get("target") or ""),
-                               str(entry.get("issue") or ""), str(entry.get("summary") or entry.get("m1_stage_summary") or entry.get("title") or ""), str(entry.get("scope") or ""))
+                               str(entry.get("issue") or ""), str(entry.get("summary") or entry.get("m1_stage_summary") or entry.get("title") or ""),
+                               str(entry.get("scope") or ""), str(entry.get("pane_id") or ""))
     if not has_structured_in_flight:
         in_sec = False
         for raw_line in desc.split("<details>", 1)[0].splitlines():
@@ -412,6 +471,7 @@ def _hub_structured_rows(hub: dict[str, Any]) -> list[dict[str, Any]]:
                 if not isinstance(entry, dict) or _is_m3_work_scope(entry.get("scope"), entry.get("topic_id"), entry.get("target_repo"), entry.get("slot_id"), entry.get("summary"), entry.get("title")): continue
                 summary = _plain(entry.get("summary") or entry.get("title") or "")
                 if not summary or summary.startswith(("{", "[")) or '"label"' in summary or '"workspace_label"' in summary: continue
+                if _is_superseded_or_noise(summary) or re.fullmatch(r"(?:[A-Za-z0-9_-]+\s*\([a-z_]+\)\s*(?:\|\s*)?)+", summary, re.I): continue
                 ident = str(entry.get("issue") or "")
                 has_own_tia = bool(re.fullmatch(r"TIA-\d+", ident))
                 hub_ident = str(hub.get("identifier") or "")
@@ -423,7 +483,7 @@ def _hub_structured_rows(hub: dict[str, Any]) -> list[dict[str, Any]]:
                 rows.append(merged)
     return rows
 def _low_signal_summary(text: str) -> bool:
-    return bool(re.search(r"(?i)(?:tl 已在 herdr|live work-status\.json refreshed|rebuilt & reinstalled|刷新 work-status 实时数仓快照|完成本地应用重编译安装|skill-retro-[\w-]+|apple-qa-explorer skill built|3 regex boundary findings|merged pr|pr\s+#?\d*\s*merged|all tasks done|r10 at receipts/|quiet-monitor:|status=(?:FIXED_AND_MERGED|HEALTHY_NO_ISSUES|PR_MERGED)|writer\s+r\d+\s+commit|^\s*\.\s*$)", text))
+    return bool(re.search(r"(?i)(?:tl 已在 herdr|live work-status\.json refreshed|rebuilt & reinstalled|刷新 work-status 实时数仓快照|完成本地应用重编译安装|skill-retro-[\w-]+|apple-qa-explorer skill built|3 regex boundary findings|merged pr|pr\s+#?\d*\s*merged|all tasks done|r10 at receipts/|quiet-monitor:|status=(?:FIXED_AND_MERGED|HEALTHY_NO_ISSUES|PR_MERGED)|writer\s+r\d+\s+commit|(?:^|[;\s])commit\s+[0-9a-f]{6,}|pre-review-check,\s*audit,\s*eval,\s*verify|strict\s+audit/eval\s+\d+\s+advisories|historical\s+zombie\s+goal\s+cleaned\s+up|zombie\s+goal\s+cleaned\s+up|^\s*\.\s*$)", text))
 def _buddy_rows(target: date, linear: list[dict[str, Any]], commits: list[dict[str, Any]], events: list[dict[str, Any]], prs: list[dict[str, Any]], ledger_active: list[dict[str, Any]], issue_urls: dict[str, str], aidash_jobs_root: Path | None, goal_objectives: dict[str, dict[str, Any]] | None = None, linear_titles: dict[str, str] | None = None) -> list[dict[str, Any]]:
     goal_objectives = goal_objectives or {"by_slug": {}, "by_tia": {}, "by_pr": {}}
     linear_titles = linear_titles or {}
@@ -434,14 +494,15 @@ def _buddy_rows(target: date, linear: list[dict[str, Any]], commits: list[dict[s
         for item in items:
             if not isinstance(item, dict): continue
             text = str(item.get("note") or item.get("subject") or item.get("title") or item.get("summary") or item.get("goal") or item.get("goal_id") or "完成交付")
-            item_tier = 1 if _is_superseded_or_noise(text) else (12 if _low_signal_summary(text) and not is_pr_source else tier)
+            if _is_superseded_or_noise(text): continue
+            item_tier = 12 if _low_signal_summary(text) and not is_pr_source else tier
             candidates.append((item_tier, {**item, "_buddy_text": text, "_is_pr_source": is_pr_source, "_is_active_source": is_active_source}))
     add((item for item in linear if _is_linear_done(item, yesterday)), 30)
     add((item for item in prs if not item.get("merged_at") or _on_date(item.get("merged_at"), yesterday)), 45, is_pr_source=True)
     for item in events:
         if item.get("timestamp") and not _on_date(item.get("timestamp"), yesterday): continue
         event_text = " ".join(str(item.get(key) or "") for key in ("EVT", "note", "title", "summary", "ref", "pr"))
-        if re.search(r"(?i)\bstatus=HEALTHY_NO_ISSUES\b", event_text): continue
+        if re.search(r"(?i)\bstatus=HEALTHY_NO_ISSUES\b", event_text) or _is_superseded_or_noise(event_text): continue
         event_kind = str(item.get("EVT") or "").upper()
         tier = 35 if event_kind == "PR_MERGED" or re.search(r"(?<!\w)#\d+", event_text) else 28 if event_kind in {"DONE", "GOAL_DONE"} else 20
         add([item], tier)
@@ -458,15 +519,32 @@ def _buddy_rows(target: date, linear: list[dict[str, Any]], commits: list[dict[s
         raw_space = _space(item)
         if not raw_space: continue
         space = _consolidate_buddy_space(raw_space)
-        row = grouped.setdefault(space, {"space": space, "refs": [], "summaries": [], "slugs": set(), "has_yesterday": False})
+        row = grouped.setdefault(space, {"space": space, "refs": [], "summaries": [], "slugs": set(), "has_yesterday": False, "pr_count": 0, "high_impact_pr": False})
         if not item.get("_is_active_source"): row["has_yesterday"] = True
+        is_pr = bool(item.get("_is_pr_source"))
+        if is_pr:
+            row["pr_count"] += 1
+            if not item.get("_metrics_unavailable") and (int(item.get("changed_files") or 0) >= 6 or int(item.get("additions") or 0) >= 180):
+                row["high_impact_pr"] = True
         text, slug = str(item.get("_buddy_text") or "完成交付"), str(item.get("goal") or item.get("goal_id") or "")
+        pr_bonus = min(14, int(item.get("number") or 0) % 100 // 8 + (6 if re.search(r"(?i)(?:absorb 18|return bridge|saber design|4-orb|3-layer)", text) else 0)) if is_pr else 0
         for ref in _refs(item, issue_urls):
-            row["refs"].append((tier - 10 if re.match(r"^\[[0-9a-f]{7,40}\]\(", ref) else tier, ref))
-        summary = _humanize_summary(text, "" if item.get("_skip_hub_objective") else _objective_for(item, goal_objectives, linear_titles), limit=60)
-        row["summaries"].append((12 if _low_signal_summary(summary) else tier, summary))
+            is_pr_ref = ref.startswith("[#")
+            ref_tier = (tier + pr_bonus + (5 if is_pr_ref else 0)) if is_pr else (tier - 10 if re.match(r"^\[[0-9a-f]{7,40}\]\(", ref) else tier)
+            row["refs"].append((ref_tier, ref))
+        obj_hint = "" if item.get("_skip_hub_objective") else _objective_for(item, goal_objectives, linear_titles)
+        pr_direct = _humanize_summary(text, "", limit=65) if is_pr else ""
+        if is_pr and "🌟" in pr_direct:
+            summary = pr_direct
+        else:
+            summary = _humanize_summary(text, obj_hint, limit=65)
+            if is_pr and pr_direct and re.search(r"[一-龥]", pr_direct) and pr_direct != "完成交付" and pr_direct != summary:
+                row["summaries"].append((tier + pr_bonus - 2, pr_direct))
+        summary_tier = 12 if _low_signal_summary(summary) else (tier + pr_bonus + (6 if "🌟" in summary else 0))
+        row["summaries"].append((summary_tier, summary))
         if slug and text == slug: row["slugs"].add(summary)
     result = []
+    circled = ("①", "②", "③")
     for space in sorted(grouped, key=str.casefold):
         row = grouped[space]
         substantive = any(tier >= 15 for tier, _ in row["summaries"])
@@ -482,10 +560,18 @@ def _buddy_rows(target: date, linear: list[dict[str, Any]], commits: list[dict[s
             value = value.strip(" .。;；,，-")
             if not value or value in selected or value.casefold() in {item.casefold() for item in selected}: continue
             if any(value.casefold() in existing.casefold() or existing.casefold() in value.casefold() for existing in selected): continue
-            if len("；".join([*selected, value])) > 55 and selected: break
+            candidate_join = "；".join([*selected, _truncate_boundary(value, 55)])
+            if len(candidate_join) > 105 and selected: break
             selected.append(_truncate_boundary(value, 55))
-            if len(selected) >= 2: break
-        final_refs, final_summary = list(dict.fromkeys(value for _, value in refs))[:4], _truncate_boundary("；".join(selected) or "完成交付", 55)
+            if len(selected) >= 3: break
+        if selected and (row["pr_count"] >= 3 or (row["pr_count"] >= 2 and any("🌟" in s for s in selected))) and not any("🌟" in s for s in selected):
+            selected[0] = f"🌟 亮点：{selected[0]}"
+        if len(selected) >= 2:
+            numbered = [f"{circled[idx]} {item}" for idx, item in enumerate(selected[:3])]
+            final_summary = _truncate_boundary("；".join(numbered), 110)
+        else:
+            final_summary = _truncate_boundary(selected[0] if selected else "完成交付", 110)
+        final_refs = list(dict.fromkeys(value for _, value in refs))[:4]
         if not final_refs and REFLESS_BASELINE_NOISE_RE.search(final_summary): continue
         result.append({"space": space, "refs": final_refs, "summary": final_summary})
     return result
@@ -578,6 +664,110 @@ def _learning(target: date, dev_root: Path | None, aidash_jobs_root: Path | None
             url = url or _safe_url(item.get("source_uri") or item.get("source_url")) or learn_url or ("https://leepepe.github.io/learn/" if blog_root and (blog_root / "index.html").is_file() else "")
             rows.append({"title": _summary(item.get("title") or "Daily Learning", 55), "url": url, "tldr": _summary(item.get("tldr") or item.get("summary") or "学习输出已生成", 55), "category": "Daily Learning", "refs": []})
     return rows
+WORKFLOW_HUB_RADAR_DOMAINS: tuple[dict[str, Any], ...] = (
+    {"id": "vitalstride", "label": "VitalStride（运动健康 App）", "repos": ("VitalStride",),
+     "keywords": ("vitalstride", "vs-", "训练分化", "动作选择", "workout", "训练页"),
+     "fallback": "推进动作分化推荐与真机/TestFlight 训练流验收"},
+    {"id": "cyclingapp", "label": "CyclingApp（骑行 & Watch 伴侣）", "repos": ("CyclingApp",),
+     "keywords": ("cyclingapp", "cycling-", "骑行", "watch-nav", "海拔曲线"),
+     "fallback": "推进骑行暖色盘调优、海拔曲线与模拟器全视口回归"},
+    {"id": "aidash", "label": "AIDash（效能与遥测驾驶舱 · SW5）", "repos": ("AIDash",),
+     "keywords": ("aidash", "aidata", "双工作台", "驾驶舱", "遥测看板"),
+     "fallback": "推进 SW5 日报/配额态势卡片与 aidata L1–L5 指标闭环"},
+    {"id": "voxpocket", "label": "VoxPocket（随身语音 & WatchKit）", "repos": ("VoxPocket",),
+     "keywords": ("voxpocket", "vp-", "eventkit", "ekreminder", "提醒事项", "watchkit", "voxkit"),
+     "fallback": "随时可重启 R4 全端重设计或系统提醒事项双向同步"},
+    {"id": "financial", "label": "Financial（个人资产与账单顾问）", "repos": ("Financial",),
+     "keywords": ("financial", "bill-advisor", "portfolio-advisor", "asset-screener", "账单诊断", "全天候杠铃"),
+     "fallback": "可继续推进月度账单诊断与全天候杠铃持仓再平衡"},
+    {"id": "shared-foundations", "label": "Shared Foundations（SDS / 网关 · SW0/SW4）", "repos": ("shared-design-system", "shared-ci", "raven"),
+     "keywords": ("shared-design-system", "strata", "shared-ci", "raven", "falcon", "magpie", "saber-design-guardrails", "跨仓组件下沉"),
+     "fallback": "推进 Strata 跨端设计令牌对齐与 Falcon/Raven 网关巡检"},
+    {"id": "workflows-and-blog", "label": "Engineering Workflows & Blog（SW1–SW3）", "repos": ("user-skills", "leepepe.github.io"),
+     "keywords": ("user-skills", "workflow-hub", "自演化回路", "自进化", "leepepe.github.io", "个人技术博客", "skill-retro", "agent-retro", "personal-m2-assistant", "howto"),
+     "fallback": "推进 M3/M2/M1 自演化飞轮与个人技术博客知识库发布"},
+)
+def _git_head_timestamp(repo_dir: Path) -> datetime | None:
+    if not (repo_dir / ".git").exists(): return None
+    try:
+        out = subprocess.check_output(["git", "-C", str(repo_dir), "log", "-1", "--format=%cI"], text=True, stderr=subprocess.DEVNULL, timeout=5).strip()
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return _timestamp(out)
+def _is_radar_backlog_candidate(issue: dict[str, Any]) -> bool:
+    if _is_brief_self_issue(issue) or _is_m3_hub_issue(issue): return False
+    state = issue.get("state") or {}
+    st_type = str(state.get("type") or "").casefold()
+    st_name = str(state.get("name") or "").casefold()
+    if st_type in {"completed", "canceled", "cancelled"} or st_name in {"done", "canceled", "cancelled"}: return False
+    title = _plain(issue.get("title") or "")
+    proj = _plain((issue.get("project") or {}).get("name") or "")
+    if not title or title.casefold() == "test" or WORK_RE.search(f"{title} {proj}"): return False
+    if re.match(r"^\s*\[(?:Teams|Email(?:\s+Action)?|Agent Retro|Skill Retro|Daily Learn|Root)\b", title, re.I): return False
+    is_epic_or_roadmap = bool(re.match(r"^\s*\[(?:Epic|Roadmap|Backlog)\]", title, re.I))
+    is_backlog_state = st_type == "backlog" or st_name == "backlog"
+    return is_epic_or_roadmap or is_backlog_state
+def _workflow_hub_radar(target: date, linear_rows: list[dict[str, Any]], commits: list[dict[str, Any]], prs: list[dict[str, Any]], dev_root: Path | None, issue_urls: dict[str, str], use_host_sources: bool) -> list[dict[str, Any]]:
+    has_git_repos = bool(dev_root and any((dev_root / repo / ".git").exists() for domain in WORKFLOW_HUB_RADAR_DOMAINS for repo in domain["repos"]))
+    backlog_pool = [item for item in linear_rows if _is_radar_backlog_candidate(item)]
+    if not (use_host_sources or has_git_repos):
+        return []
+    rows: list[dict[str, Any]] = []
+    for domain in WORKFLOW_HUB_RADAR_DOMAINS:
+        latest_dt: datetime | None = None
+        repo_set = {r.casefold() for r in domain["repos"]}
+        if dev_root:
+            for repo_name in domain["repos"]:
+                ts = _git_head_timestamp(dev_root / repo_name)
+                if ts and (latest_dt is None or ts > latest_dt): latest_dt = ts
+        for c in commits:
+            if _repo(c.get("repo")).casefold() in repo_set and (ts := _timestamp(c.get("timestamp"))) and (latest_dt is None or ts > latest_dt):
+                latest_dt = ts
+        for p in prs:
+            if _repo(p.get("repo")).casefold() in repo_set and (ts := _timestamp(p.get("merged_at"))) and (latest_dt is None or ts > latest_dt):
+                latest_dt = ts
+        matched_issues: list[tuple[int, dict[str, Any]]] = []
+        for iss in backlog_pool:
+            title_proj = f"{iss.get('title') or ''} {(iss.get('project') or {}).get('name') or ''}".casefold()
+            desc_text = str(iss.get("description") or "").casefold()
+            title_hit = any(kw.casefold() in title_proj for kw in domain["keywords"])
+            desc_hit = False if re.match(r"^\s*\[Roadmap\]", str(iss.get("title") or ""), re.I) else any(kw.casefold() in desc_text for kw in domain["keywords"] if len(kw) >= 5)
+            if title_hit or desc_hit:
+                title_str = str(iss.get("title") or "")
+                rank = 0 if (title_hit and re.match(r"^\s*\[(?:Backlog|Epic)\]", title_str, re.I)) else (1 if title_hit else 2)
+                matched_issues.append((rank, iss))
+        for iss in linear_rows:
+            if _is_brief_self_issue(iss) or _is_m3_hub_issue(iss): continue
+            haystack = f"{iss.get('title') or ''} {(iss.get('project') or {}).get('name') or ''}".casefold()
+            if any(kw.casefold() in haystack for kw in domain["keywords"]):
+                for key in ("completedAt", "updatedAt"):
+                    ts = _timestamp(iss.get(key))
+                    if ts and ts.date() <= target and (latest_dt is None or ts > latest_dt):
+                        if key == "completedAt" or not has_git_repos:
+                            latest_dt = ts
+        if latest_dt is None:
+            days = None
+            status_text = "⏸️ 待盘点"
+        else:
+            days = max(0, (target - latest_dt.date()).days)
+            status_text = "🔥 推进中（昨日/今日有交付）" if days <= 1 else (f"⏳ 距上次推进 {days} 天" if days <= 5 else f"❄️ 已停滞 {days} 天")
+        matched_issues.sort(key=lambda pair: (pair[0], int(pair[1].get("priority") or 4), str(pair[1].get("identifier") or "")))
+        backlog_snippets: list[str] = []
+        seen_ids: set[str] = set()
+        for _, iss in matched_issues:
+            ident = str(iss.get("identifier") or "").strip()
+            if not ident or ident in seen_ids: continue
+            seen_ids.add(ident)
+            url = issue_urls.get(ident) or _issue_url(iss, ident) or f"https://linear.app/tianpeili/issue/{ident}"
+            issue_urls.setdefault(ident, url)
+            clean_t = re.sub(r"^\s*(?:\[(?:Backlog|Epic|Roadmap|Goal|VoxPocket|VitalStride|AIDash|CyclingApp)\]\s*)+", "", _plain(iss.get("title") or ""), flags=re.I)
+            clean_t = re.sub(r"^[A-Za-z0-9_.-]+:\s*", "", clean_t).strip()
+            clean_t = REFERENCE_RE.sub("", clean_t).strip(" -·:：")
+            backlog_snippets.append(f"{_link(ident, url)} {_truncate_boundary(clean_t or ident, 30)}")
+            if len(backlog_snippets) >= 2: break
+        next_step = "；".join(backlog_snippets) if backlog_snippets else f"👉 {domain['fallback']}"
+        rows.append({"id": domain["id"], "domain": domain["label"], "days_since": days, "status": status_text, "next_step": next_step})
+    return rows
 def collect_and_render_buddies_secretary(target: date, linear: Iterable[dict[str, Any]] | None = None, commits: Iterable[dict[str, Any]] | None = None, events: Iterable[dict[str, Any]] | None = None, prs: Iterable[dict[str, Any]] | None = None, ledger_active: Iterable[dict[str, Any]] | None = None, *, dev_root: Path | None = None, aidash_jobs_root: Path | None = None, digest_buffer_path: Path | None = None, patrol_digest: dict[str, Any] | None = None, issue_urls: dict[str, str] | None = None, use_host_sources: bool | None = None) -> tuple[str, dict[str, Any]]:
     linear_rows = [item for item in (linear or []) if isinstance(item, dict)]
     commit_rows = [item for item in (commits or []) if isinstance(item, dict)]
@@ -607,6 +797,7 @@ def collect_and_render_buddies_secretary(target: date, linear: Iterable[dict[str
             linear_titles[identifier] = title
     highlights = _highlights(yesterday, linear_rows, commit_rows, event_rows, pr_rows, issue_urls, goal_objectives, linear_titles, use_host_sources=bool(use_host_sources))
     buddies = _buddy_rows(target, linear_rows, commit_rows, event_rows, pr_rows, active_rows, issue_urls, aidash_jobs_root, goal_objectives, linear_titles)
+    radar = _workflow_hub_radar(target, linear_rows, commit_rows, pr_rows, dev_root, issue_urls, bool(use_host_sources) and host_defaults)
     learning = _learning(target, dev_root, aidash_jobs_root, linear_rows, issue_urls, bool(use_host_sources))
     jobs = _jobs(target, linear_rows, patrol_digest, digest_buffer_path, aidash_jobs_root, bool(use_host_sources))
     if learning and not any(row["job"] == "daily-learning" for row in jobs):
@@ -617,6 +808,9 @@ def collect_and_render_buddies_secretary(target: date, linear: Iterable[dict[str
         lines += [f"| `{_plain(row['space'])}` | {' / '.join(row['refs']) or '—'} | {_plain(row['summary'])} |" for row in buddies]
     else:
         lines.append("_无_")
+    if radar:
+        lines += ["", "**🧭 /workflow-hub 全域推进与 Backlog 雷达**", "", "| 领域 / 方向 | 推进状态（距上次更新） | 之前推进 / 可继续的 Backlog 与下一步 |", "|---|---|---|"]
+        lines += [f"| `{_plain(row['domain'])}` | {_plain(row['status'])} | {row['next_step']} |" for row in radar]
     lines += ["", f"**⏱️ 本机定时任务体检（{target:%m-%d} 00:00–06:00 CST）**", ""]
     if jobs:
         healthy_count = sum(1 for row in jobs if row["status"] == "✅ 成功")
@@ -633,7 +827,7 @@ def collect_and_render_buddies_secretary(target: date, linear: Iterable[dict[str
             lines.append(f"- **{_link(row['title'], row['url']) or _plain(row['title'])}**（{category}）：{_plain(row['tldr'])}")
     else:
         lines.append("_无_")
-    payload = {"target": target.isoformat(), "yesterday": yesterday.isoformat(), "highlights": highlights, "buddies": buddies, "jobs": jobs, "learning": learning, "use_host_sources": bool(use_host_sources)}
+    payload = {"target": target.isoformat(), "yesterday": yesterday.isoformat(), "highlights": highlights, "buddies": buddies, "workflow_hub_radar": radar, "jobs": jobs, "learning": learning, "use_host_sources": bool(use_host_sources)}
     return "\n".join(lines), payload
 def build_secretary_markdown(title_or_target: str | date, todos_or_title: list[dict[str, Any]] | str, buddies_or_todos: str | list[dict[str, Any]], buddies_section_or_issue: str | dict[str, Any] | None = None, linear_issue: dict[str, Any] | None = None, issue_urls: dict[str, str] | None = None) -> str:
     if isinstance(title_or_target, date):
@@ -660,7 +854,7 @@ def build_secretary_markdown(title_or_target: str | date, todos_or_title: list[d
             seq += 1
             orig_num = item.get("number", seq)
             num_badge = f"[{seq}]" if orig_num == seq else f"[{seq} · 原单 #{orig_num}]"
-            summary = _plain(item.get("summary") or item.get("text") or "待处理")
+            summary = _plain(item.get("full_summary") or item.get("summary") or item.get("text") or "待处理")
             refs = [item["ref"]] if isinstance(item.get("ref"), str) else (item.get("ref") if isinstance(item.get("ref"), list) else [])
             stage_items = [_plain(s) for s in (item.get("stages") or []) if _plain(s)] if group == "active" and isinstance(item.get("stages"), list) else []
             cleaned_refs = [linked_refs(c) for raw_ref in refs if (c := " / ".join(p.strip() for p in str(raw_ref).split(" / ") if p.strip() and (not stage_items or _plain(p.strip()) not in set(stage_items))))]
@@ -672,7 +866,16 @@ def build_secretary_markdown(title_or_target: str | date, todos_or_title: list[d
             direct_url = _safe_url(item.get("url")) or _safe_url(url_match.group(0) if url_match else "")
             if direct_url and not (re.search(r"\]\(" + re.escape(direct_url) + r"\)", ref_text) or (urlsplit(direct_url).hostname == "linear.app" and re.search(r"\[TIA-\d+\]\(", ref_text))):
                 ref_text = f"{ref_text} · {_link('打开', direct_url)}" if ref_text else _link("打开", direct_url)
-            lines.append(f"- **{num_badge} {_short(summary, 55)}**" + (f" · {ref_text}" if ref_text else ""))
+            if group == "needs":
+                guide = f"👉 点「打开」看原邮件，回复 `@bot {orig_num}` 批准执行" if "outlook.office.com" in direct_url else "👉 点单据查看阻塞点并拍板"
+            elif group == "active":
+                pane_hint = _plain(item.get("m3_pane") or item.get("m3_topic") or "")
+                guide = f"👉 在 Herdr `{pane_hint}` 窗格继续跟进" if pane_hint else "👉 在 Herdr 对应窗格继续跟进"
+            elif group == "planned":
+                guide = f"👉 回复 `@bot {orig_num}` 启动推进"
+            else:
+                guide = f"👉 回复 `@bot {orig_num}` 或在对应项目验收"
+            lines.append(f"- **{num_badge} {_short(summary, 55)}**" + (f" · {ref_text}" if ref_text else "") + f" · {guide}")
     if buddies_section: lines += ["", buddies_section.strip()]
     return "\n".join(lines).strip() + "\n"
 def _cindy_db_path(cindy_root: Path | None = None) -> Path | None:

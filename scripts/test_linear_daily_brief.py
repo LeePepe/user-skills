@@ -1977,6 +1977,168 @@ class BuddiesSecretaryTests(unittest.TestCase):
         self.assertEqual([row for row in empty_todos if row["group"] == "active"], [])
         self.assertNotIn("TIA-1171", empty_md.split("---", 1)[0])
 
+    def test_c1_personal_repos_transient_retry_and_zombie_superseded_blacklist(self):
+        self.assertEqual(
+            daily_brief.PERSONAL_REPOS,
+            ("VitalStride", "CyclingApp", "VoxPocket", "AIDash", "Financial", "shared-design-system", "user-skills", "leepepe.github.io"),
+        )
+        # Transient retry on live GraphQLClient and subprocess.check_output
+        attempts = {"linear": 0, "pr_list": 0}
+        class GraphQLClient:
+            def list_issues(self, key, *, limit):
+                attempts["linear"] += 1
+                if attempts["linear"] < 3:
+                    raise TimeoutError("transient wake network blip")
+                return [issue("TIA-1168", "VitalStride picker dock", "Done", "completed", completedAt="2026-11-28T10:00:00+08:00")]
+        with mock.patch.object(daily_brief.time, "sleep") as sleep_mock:
+            rows, warns = daily_brief.collect_linear(GraphQLClient(), self.target)
+            self.assertEqual(len(rows), 1)
+            self.assertFalse(warns)
+            self.assertEqual(sleep_mock.call_count, 2)
+
+            def flaky_check_output(cmd, **kwargs):
+                if "pulls?" in cmd[-1]:
+                    attempts["pr_list"] += 1
+                    if attempts["pr_list"] < 2:
+                        raise subprocess.TimeoutExpired(cmd, 25)
+                    return json.dumps([{"number": 545, "title": "feat: 4-orb dock", "html_url": "https://github.com/LeePepe/VitalStride/pull/545", "merged_at": "2026-11-28T11:00:00+08:00"}])
+                return json.dumps({"additions": 120, "deletions": 20, "changed_files": 4})
+
+            with mock.patch.object(daily_brief.subprocess, "check_output", flaky_check_output):
+                pr_rows, pr_warns = daily_brief.collect_prs(("LeePepe/VitalStride",), date(2026, 11, 28), runner=daily_brief.subprocess.check_output)
+            self.assertEqual(len(pr_rows), 1)
+            self.assertFalse(pr_warns)
+
+        # Zombie cleanup & truncated outcome=supersed… blacklist across handoff, rollup, next-hop, buddies, and M3 in_flight
+        zombie_event = {"goal": "sds-zombie", "repo": "LeePepe/shared-design-system", "EVT": "GOAL_DONE", "timestamp": "2026-11-28T12:00:00+08:00", "note": "Historical zombie goal cleaned up per Owner instruction"}
+        superseded_m3 = {
+            "schema": "m2-cross-device-sync/v1",
+            "devices": {
+                "leedeMac-Mini": {
+                    "in_flight": [
+                        {"slot_id": "vitalstride", "topic_id": "vitalstride", "session_id": "m2-vs", "pane_id": "wHN:p1", "issue": "TIA-924", "summary": "2026-11-28T19:16:29+08:00 | id=E4 | note=outcome=supersed…", "scope": "non-work"},
+                        {"slot_id": "done-slot", "topic_id": "user-skills", "session_id": "m2-us", "pane_id": "wKB:p1", "issue": "TIA-870", "summary": "T1-watchdog-aidata (done)", "scope": "non-work"},
+                    ]
+                }
+            },
+        }
+        hub = issue("TIA-463", "[M2-Sync] 跨设备总账本", "In Progress", "started", description=f"<!-- M2-SYNC-STATE-START -->```json\n{json.dumps(superseded_m3)}\n```<!-- M2-SYNC-STATE-END -->")
+        stale_924 = issue("TIA-924", "[Goal] vs-old-runner: 旧版 Runner 封装", "In Progress", "started", project={"name": "VitalStride"})
+        section, sec_payload = self.collect(linear=[hub, stale_924], events=[zombie_event])
+        self.assertEqual(sec_payload["buddies"], [])
+        self.assertNotIn("Historical zombie goal", section)
+        markdown, todos = daily_brief.render_brief(self.target, [hub, stale_924], [], [zombie_event], [], buddies_section=section)
+        self.assertEqual(daily_brief.validate_markdown(markdown), [])
+        self.assertEqual(todos, [])
+        self.assertNotIn("TIA-924", markdown)
+        self.assertNotIn("Historical zombie goal", markdown)
+
+    def test_c2_c3_actionable_todo_guides_readable_m3_titles_and_numbered_buddy_highlights(self):
+        ledger_dir = self.dev_root / "handoff/swift-vault-skill-impl"
+        ledger_dir.mkdir(parents=True, exist_ok=True)
+        (ledger_dir / "ledger.md").write_text(
+            "# Goal: swift-vault-skill-impl\n- 目标: 吸收 18 篇 Swift/Apple 知识库契约落盘技能包 / 验收: verify\n- Linear: TIA-1164\n",
+            encoding="utf-8",
+        )
+        m3_state = {
+            "schema": "m2-cross-device-sync/v1",
+            "devices": {
+                "leedeMac-Mini": {
+                    "in_flight": [
+                        {"slot_id": "learning-and-blog", "topic_id": "learning-and-blog", "session_id": "m2-learn", "pane_id": "wKJ:p1", "issue": "TIA-1164", "summary": "TK1 (in_progress)", "scope": "non-work"},
+                        {"slot_id": "skills-design", "topic_id": "skills-design", "session_id": "user-skills", "pane_id": "wM5:p1", "issue": "", "summary": "Update skills/my-designer/SKILL.md, preserve the native pre…", "scope": "non-work"},
+                    ]
+                }
+            },
+        }
+        hub = issue("TIA-463", "[M2-Sync] 跨设备总账本", "In Progress", "started", description=f"<!-- M2-SYNC-STATE-START -->```json\n{json.dumps(m3_state)}\n```<!-- M2-SYNC-STATE-END -->")
+        slug_only_bound = issue("TIA-1164", "[Goal] swift-vault-skill-dedup", "In Progress", "started", project={"name": "user-skills"})
+        mail_issue = issue(
+            "TIA-574",
+            "[Email Action] 修复必应 ITMS-90683 定位权限",
+            "Todo",
+            "unstarted",
+            description='<!-- GTT-EMAIL-ACTION:v1 {"email_item_id": "item-1", "plan_file": "/tmp/a.plan.json", "email_url": "https://outlook.office.com/mail/applink/read/id1", "brief_summary": "修复必应 ITMS-90683"} -->',
+            labels={"nodes": [{"name": "Needs Decision"}]},
+        )
+        prs = [
+            {"repo": "LeePepe/user-skills", "number": 316, "title": "feat(skills): absorb 18 Apple/Swift/UX/QA vault contracts across per-skill isolated agents", "url": "https://github.com/LeePepe/user-skills/pull/316", "merged_at": "2026-11-28T15:00:00+08:00", "changed_files": 18, "additions": 600},
+            {"repo": "LeePepe/user-skills", "number": 312, "title": "feat(personal-m2-assistant): Cindy Buddy return bridge, delivery state machine, and watchdog recovery", "url": "https://github.com/LeePepe/user-skills/pull/312", "merged_at": "2026-11-28T14:00:00+08:00", "changed_files": 8, "additions": 350},
+            {"repo": "LeePepe/VitalStride", "number": 545, "title": "feat(workout,fastlane): single-row 4-orb picker dock & TestFlight Watch HR integration", "url": "https://github.com/LeePepe/VitalStride/pull/545", "merged_at": "2026-11-28T16:00:00+08:00", "changed_files": 11, "additions": 740},
+            {"repo": "LeePepe/VitalStride", "number": 544, "title": "fix(workout): ExercisePickerView scroll hijack fix & dynamic system safe-area keyboard", "url": "https://github.com/LeePepe/VitalStride/pull/544", "merged_at": "2026-11-28T10:00:00+08:00", "changed_files": 4, "additions": 120},
+        ]
+        gate_event = {"goal": "swift-vault-skill-impl", "repo": "LeePepe/user-skills", "EVT": "DONE", "timestamp": "2026-11-28T15:05:00+08:00", "note": "Commit c6dfe20; pre-review-check, audit, eval, verify"}
+        section, sec_payload = self.collect(dev_root=self.dev_root, use_host_sources=False, linear=[hub, slug_only_bound, mail_issue], prs=prs, events=[gate_event])
+        buddies = {row["space"]: row["summary"] for row in sec_payload["buddies"]}
+        self.assertIn("① 🌟 亮点：吸收 18 项 Apple/Swift/UX/QA 知识库契约", buddies["skills-workflow"])
+        self.assertIn("② 🌟 亮点：打通 Cindy Buddy 双向回传桥接", buddies["skills-workflow"])
+        self.assertNotIn("pre-review-check", buddies["skills-workflow"])
+        self.assertIn("① 🌟 亮点：落地单行 4-Orb 动作底栏并打通 TestFlight 手表心率", buddies["VitalStride"])
+        self.assertIn("② 修复动作选择页滚动劫持与动态键盘安全区", buddies["VitalStride"])
+
+        markdown, todos = daily_brief.render_brief(self.target, [hub, slug_only_bound, mail_issue], [], [gate_event], [], prs=prs, buddies_section=section, dev_root=self.dev_root)
+        self.assertEqual(daily_brief.validate_markdown(markdown), [])
+        sec_md = secretary.build_secretary_markdown(daily_brief._brief_title(self.target), todos, section)
+        self.assertIn("👉 点「打开」看原邮件，回复 `@bot 1` 批准执行", sec_md)
+        self.assertIn("吸收 18 篇 Swift/Apple 知识库契约落盘技能包", sec_md)
+        self.assertNotIn("learning-and-blog: TK1", sec_md)
+        self.assertIn("👉 在 Herdr `wKJ:p1` 窗格继续跟进", sec_md)
+        self.assertIn("👉 在 Herdr `wM5:p1` 窗格继续跟进", sec_md)
+        self.assertIn("👉 回复 `@bot ", sec_md)
+
+    def test_c4_workflow_hub_radar_staleness_backlog_matching_and_section_order(self):
+        env = {
+            **os.environ,
+            "GIT_CONFIG_GLOBAL": os.devnull,
+            "GIT_CONFIG_NOSYSTEM": "1",
+            "GIT_AUTHOR_NAME": "Fixture",
+            "GIT_AUTHOR_EMAIL": "fixture@example.invalid",
+            "GIT_COMMITTER_NAME": "Fixture",
+            "GIT_COMMITTER_EMAIL": "fixture@example.invalid",
+        }
+        for repo_name, stamp in (
+            ("VitalStride", "2026-11-28T14:00:00+08:00"),
+            ("AIDash", "2026-11-26T10:00:00+08:00"),
+            ("VoxPocket", "2026-11-14T10:00:00+08:00"),
+            ("Financial", "2026-11-19T10:00:00+08:00"),
+        ):
+            repo_dir = self.dev_root / repo_name
+            repo_dir.mkdir(parents=True, exist_ok=True)
+            subprocess.run(["git", "init", "--quiet", str(repo_dir)], env=env, check=True, capture_output=True)
+            subprocess.run(
+                ["git", "-C", str(repo_dir), "-c", "commit.gpgsign=false", "commit", "--quiet", "--allow-empty", "-m", "seed"],
+                env={**env, "GIT_AUTHOR_DATE": stamp, "GIT_COMMITTER_DATE": stamp},
+                check=True,
+                capture_output=True,
+            )
+        linear_rows = [
+            issue("TIA-1158", "[Backlog] 训练分化偏好（三/四/五分化）智能推荐动作", "Backlog", "backlog", project={"name": "Personal Products & Home"}),
+            issue("TIA-478", "[Epic] VoxPocket R4 全端重设计 & WatchKit 接入", "In Progress", "started", project={"name": "Personal Products & Home"}),
+            issue("TIA-501", "[Backlog][VoxPocket] 接入系统提醒事项 EventKit 双向同步", "Backlog", "backlog", project={"name": "Personal Products & Home"}),
+            issue("TIA-1174", "[Backlog] 扩展自演化回路 ⑤/⑥/⑦：Shared 跨仓组件下沉与路由调优", "Backlog", "backlog", project={"name": "user-skills"}),
+        ]
+        section, payload = self.collect(dev_root=self.dev_root, use_host_sources=False, linear=linear_rows)
+        self.assert_valid_section(section)
+        self.assertIn("**🧭 /workflow-hub 全域推进与 Backlog 雷达**", section)
+        radar_by_id = {row["id"]: row for row in payload["workflow_hub_radar"]}
+        self.assertEqual(len(radar_by_id), 7)
+        self.assertIn("🔥 推进中", radar_by_id["vitalstride"]["status"])
+        self.assertIn("[TIA-1158](https://linear.app/test/TIA-1158)", radar_by_id["vitalstride"]["next_step"])
+        self.assertEqual(radar_by_id["aidash"]["status"], "⏳ 距上次推进 3 天")
+        self.assertEqual(radar_by_id["voxpocket"]["status"], "❄️ 已停滞 15 天")
+        self.assertIn("[TIA-478](https://linear.app/test/TIA-478)", radar_by_id["voxpocket"]["next_step"])
+        self.assertIn("[TIA-501](https://linear.app/test/TIA-501)", radar_by_id["voxpocket"]["next_step"])
+        self.assertEqual(radar_by_id["financial"]["status"], "❄️ 已停滞 10 天")
+        self.assertIn("👉", radar_by_id["financial"]["next_step"])
+
+        # Misordered radar section must be rejected by validate_markdown
+        markdown, _ = daily_brief.render_brief(self.target, [], [], [], [], buddies_section=section)
+        self.assertEqual(daily_brief.validate_markdown(markdown), [])
+        misplaced = markdown.replace("**🧭 /workflow-hub 全域推进与 Backlog 雷达**", "TEMP_RADAR").replace(
+            "**📚 今日学习链接", "**🧭 /workflow-hub 全域推进与 Backlog 雷达**\n\n**📚 今日学习链接"
+        ).replace("TEMP_RADAR", "")
+        self.assertTrue(any("workflow-hub radar subsection" in err for err in daily_brief.validate_markdown(misplaced)))
+
 
 if __name__ == "__main__":
     unittest.main()
