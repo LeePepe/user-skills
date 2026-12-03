@@ -437,8 +437,10 @@ def _parse_png_palette(path, top=6):
 
 
 def measure_image_palette(path, top=6, runner=None):
-    """Extract dominant hex palette from a screenshot via BAMA measure.swift or PNG fallback."""
-    img_path = Path(path)
+    """Extract dominant hex palette from a screenshot via BAMA measure.swift, PNG fallback, or hex swatch spec."""
+    if SABER.looks_like_palette_spec(path):
+        return SABER.parse_palette_spec(path)[:top]
+    img_path = Path(path).expanduser()
     if not img_path.is_file():
         raise ValueError(f"image not found for palette measurement: {path}")
     if runner is not None or BAMA_MEASURE_SWIFT.is_file():
@@ -448,11 +450,11 @@ def measure_image_palette(path, top=6, runner=None):
                 ["swift", str(BAMA_MEASURE_SWIFT), "palette", str(img_path)],
                 check=True, capture_output=True, text=True,
             )
-            entries = []
-            for line in completed.stdout.splitlines():
-                m = re.match(r"^\s*(#[0-9A-Fa-f]{6})\s+([0-9.]+)%", line)
-                if m:
-                    entries.append({"hex": m.group(1).upper(), "pct": float(m.group(2))})
+            entries = [
+                {"hex": m.group(1).upper(), "pct": float(m.group(2))}
+                for line in completed.stdout.splitlines()
+                if (m := re.match(r"^\s*(#[0-9A-Fa-f]{6})\s+([0-9.]+)%", line))
+            ]
             if entries:
                 return entries[:top]
         except (OSError, subprocess.CalledProcessError):
@@ -572,12 +574,13 @@ def render_matrix_markdown(catalog):
         "",
         "## CLI Recipes (`Top-3` On-Demand Retrieval)",
         "",
-        "- **Saber 60-30-10 & Cross-Domain Refs**: `--measure-palette` classifies `canvas` (~60%), `structure` (~30%), and `single_accent` (~10%) with `soft_advisory_exit_0` ratio advisories; `--ref-role composition|surface_color` tags physical/non-app `Ref A` vs `Ref B`; `--platform html-explore` scaffolds single-file `v01..v04` Layer 1 prototypes.",
+        "- **Saber 60-30-10 Material Separation & Cross-Domain Refs**: `--measure-palette` classifies `canvas` (~60% neutral base `#FAF8F5`/`#0E0D0C`), `structure` (~30% independent secondary material such as Warm Sandstone `#F2EFE9`/`#E2DDD3` + Charcoal `#272522` or Warm Basalt `#181614`/`#221F1C` + Warm Stone `#A8A096`), and `single_accent` (~10%) with `soft_advisory_exit_0` advisories (`palette-monochrome-tint-soup`, `palette-missing-secondary-contrast`); `--ref-role composition|surface_color` tags physical/non-app `Ref A` vs `Ref B`; `--platform html-explore` scaffolds single-file `v01..v04` Layer 1 prototypes.",
         "",
         "```bash",
         'python3 skills/design-studio/scripts/design_catalog.py search --query "滑动确认"',
         "python3 skills/design-studio/scripts/design_catalog.py recommend --platform web --surface-mode Operate",
         'python3 skills/design-studio/scripts/design_catalog.py record-use --id MP-002 --context "checkout" --rating liked',
+        'python3 skills/design-studio/scripts/design_catalog.py --measure-palette "#FAF8F5:60,#E2DDD3:30,#1E7A46:10"',
         'python3 skills/design-studio/scripts/design_catalog.py vault-ingest --text "Swiss museum catalogue grid" --ref-role composition --no-jev --dry-run',
         "python3 skills/design-studio/scripts/design_catalog.py scaffold-gallery --platform html-explore --goal <goal>",
         "```",
@@ -1050,6 +1053,7 @@ def command_vault_ingest(args):
             if palette_analysis:
                 entry["palette_roles"] = palette_analysis["palette_roles"]
                 entry["measured_ratio"] = palette_analysis["measured_ratio"]
+                entry["material_separation"] = palette_analysis["material_separation"]
             if archetype_ref:
                 entry["archetype_ref"] = archetype_ref
             if ref_meta:
@@ -1081,30 +1085,19 @@ def command_vault_ingest(args):
         for plat, vpath in vault_files.items():
             save(vpath, vaults[plat])
 
-    out = {
-        "schema": "design-vault-ingest/v2",
-        "dry_run": args.dry_run,
-        "created_count": len(created_cards),
-        "created_cards": created_cards,
-        "skipped_segments": skipped_segments,
-        "learned_keywords_updated": learned_written,
-    }
+    out = {"schema": "design-vault-ingest/v2", "dry_run": args.dry_run, "created_count": len(created_cards),
+           "created_cards": created_cards, "skipped_segments": skipped_segments, "learned_keywords_updated": learned_written}
     if measured_palette is not None:
-        out["measured_palette"] = measured_palette
-        out["palette_roles"] = palette_analysis["palette_roles"]
-        out["measured_ratio"] = palette_analysis["measured_ratio"]
-        out["measured_percentages"] = palette_analysis["measured_percentages"]
-        out["advisories"] = palette_analysis["advisories"]
+        out.update(measured_palette=measured_palette, palette_roles=palette_analysis["palette_roles"],
+                   measured_ratio=palette_analysis["measured_ratio"], measured_percentages=palette_analysis["measured_percentages"],
+                   material_separation=palette_analysis["material_separation"], advisories=palette_analysis["advisories"])
     if archetype_ref:
         out["archetype_ref"] = archetype_ref
     if ref_meta:
         out.update(ref_meta)
-    if image_assets:
-        out["image_assets"] = image_assets
-    if source_urls:
-        out["source_urls"] = source_urls
-    if html_recipe_ref:
-        out["html_recipe_ref"] = html_recipe_ref
+    for k, v in (("image_assets", image_assets), ("source_urls", source_urls), ("html_recipe_ref", html_recipe_ref)):
+        if v:
+            out[k] = v
     print(json.dumps(out, ensure_ascii=False, indent=2))
     return 0
 
@@ -1946,6 +1939,10 @@ def command(args):
     _resolve_cli_aliases(args)
     if getattr(args, "stats", False) or args.command in {"stats", "inspect-vault"}:
         return command_stats(args)
+    if args.command == "measure-palette" or (args.command is None and getattr(args, "measure_palette", None)):
+        target = getattr(args, "target", None) or getattr(args, "measure_palette", None) or getattr(args, "image", None)
+        print(json.dumps(SABER.run_measure_palette_target(target, image_loader=measure_image_palette), ensure_ascii=False, indent=2))
+        return 0
     if args.command is None and getattr(args, "rag_query", None) is not None:
         return command_rag_query(args, args.rag_query)
     if args.command is None and args.query:
@@ -2046,10 +2043,7 @@ def pattern_id(value):
 
 def normalize_platform(value):
     val = str(value).strip().lower()
-    if val == "macos":
-        return "desktop"
-    if val in {"ios", "ipados"}:
-        return "mobile"
+    val = "desktop" if val == "macos" else ("mobile" if val in {"ios", "ipados"} else val)
     if val not in PLATFORMS:
         raise argparse.ArgumentTypeError(f"expected platform in {sorted(PLATFORMS)} (or macos/ios)")
     return val
@@ -2057,10 +2051,7 @@ def normalize_platform(value):
 
 def normalize_vault_platform(value):
     val = str(value).strip().lower()
-    if val == "macos":
-        return "desktop"
-    if val in {"ios", "ipados"}:
-        return "mobile"
+    val = "desktop" if val == "macos" else ("mobile" if val in {"ios", "ipados"} else val)
     if val not in VAULT_PLATFORMS:
         raise argparse.ArgumentTypeError(f"expected vault platform in {sorted(VAULT_PLATFORMS)} (or macos/ios)")
     return val
@@ -2124,6 +2115,7 @@ def parser():
     root = _SelfDisclosingDesignParser()
     root.add_argument("--query", "-q", dest="query", default=None, help="Top-level query across catalog and vault")
     root.add_argument("--rag-query", dest="rag_query", default=None, help="Hybrid RAG query across design-vault cards")
+    root.add_argument("--measure-palette", dest="measure_palette", default=None, help="Measure 60-30-10 roles and hue-independence from an image or hex spec")
     root.add_argument("--stats", action="store_true", help="Emit L3 soft JSON summary facts across catalog, vault, and 2+1+1 archetypes")
     root.add_argument("--top", "-k", dest="top", type=int, default=3)
     root.add_argument("--top-k", dest="top_k", type=int, default=None, help="Top-K Hybrid RAG inspirations (default: 5)")
@@ -2295,6 +2287,10 @@ def parser():
         sp.add_argument("--eval-cases", default=str(DEFAULT_EVAL_CASES))
         sp.add_argument("--platform", "--surface", dest="platform", type=normalize_vault_platform, default=None)
         sp.add_argument("--json", action="store_true")
+    mp = sub.add_parser("measure-palette", help="Measure 60-30-10 roles and hue-independence from an image or hex spec")
+    mp.add_argument("target", nargs="?", default=None)
+    mp.add_argument("--image", "--spec", dest="measure_palette", default=None)
+    mp.add_argument("--json", action="store_true")
     return root
 
 
@@ -2302,10 +2298,10 @@ def main(argv=None) -> int:
     root_parser = parser()
     args = root_parser.parse_args(sys.argv[1:] if argv is None else argv)
     _resolve_cli_aliases(args, root_parser)
-    if args.command is None and not args.query and getattr(args, "rag_query", None) is None and not getattr(args, "stats", False):
+    if args.command is None and not any((args.query, getattr(args, "rag_query", None), getattr(args, "stats", False), getattr(args, "measure_palette", None))):
         root_parser.error(
-            "the following arguments are required: --query/-q, --rag-query, --stats, or command "
-            "(search, vault-search, classify, vault-ingest, scaffold-gallery, recommend, render, stats)"
+            "the following arguments are required: --query/-q, --rag-query, --measure-palette, --stats, or command "
+            "(search, vault-search, classify, vault-ingest, measure-palette, scaffold-gallery, recommend, render, stats)"
         )
     try:
         return command(args)
