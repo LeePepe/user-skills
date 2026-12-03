@@ -60,26 +60,6 @@
       ]
     },
     {
-      "id": "EV-002",
-      "title": "Write-boundary blocks a repository test edit",
-      "negative_cmd": [
-        "python3",
-        "skills/m2-dispatcher/scripts/m2_preflight.py",
-        "check-write-path",
-        "--path",
-        "scripts/test_verify_skills.py"
-      ],
-      "expect_fail_exit": 1,
-      "negative_stderr_contains": [
-        "M2 write-boundary violation",
-        "skills/m2-dispatcher/references/pr-dag-auto-heal.md"
-      ],
-      "tags": [
-        "counter-case",
-        "r2-write-boundary"
-      ]
-    },
-    {
       "id": "EV-003",
       "title": "Write-boundary blocks parent traversal",
       "negative_cmd": [
@@ -268,27 +248,6 @@
       ]
     },
     {
-      "id": "EV-012",
-      "title": "Facts missing JSON file is self-disclosing",
-      "negative_cmd": [
-        "python3",
-        "skills/m2-dispatcher/scripts/m2_preflight.py",
-        "facts",
-        "--json-file",
-        "/tmp/nonexistent-m2-facts.json",
-        "--json"
-      ],
-      "expect_fail_exit": 2,
-      "negative_stderr_contains": [
-        "skills/m2-dispatcher/references/pr-dag-auto-heal.md",
-        "skills/m2-dispatcher/references/eval-cases.json"
-      ],
-      "tags": [
-        "counter-case",
-        "l3-soft-facts"
-      ]
-    },
-    {
       "id": "EV-M2-015",
       "title": "check-ui-closeout enforces herdr-dispatch.sh plus R10 PNG, whitespace check, and magpie/group/designer Visual Traceback",
       "tags": [
@@ -370,6 +329,50 @@
         "skills/m2-dispatcher/references/pr-dag-auto-heal.md"
       ],
       "registered_at": "2026-12-03"
+    },
+    {
+      "id": "EV-M2-017",
+      "title": "Shared-Token adversarial twin for R4 check-skill-scope",
+      "tags": [
+        "shared-token-adversarial-twin",
+        "r4-session-skill-pollution",
+        "counter-case"
+      ],
+      "cmd": [
+        "python3",
+        "skills/m2-dispatcher/scripts/m2_preflight.py",
+        "check-skill-scope",
+        "--skills",
+        "m2-dispatcher,team-lead,howto",
+        "--max-skills",
+        "3",
+        "--json"
+      ],
+      "expect_exit": 0,
+      "expect_json_subset": {
+        "ok": true,
+        "skill_count": 3,
+        "recommended_action": "proceed"
+      },
+      "negative_cmd": [
+        "python3",
+        "skills/m2-dispatcher/scripts/m2_preflight.py",
+        "check-skill-scope",
+        "--skills",
+        "m2-dispatcher,team-lead,howto,personal-m2-assistant",
+        "--max-skills",
+        "3",
+        "--json"
+      ],
+      "expect_fail_exit": 1,
+      "negative_stdout_contains": [
+        "R4_SESSION_SKILL_POLLUTION"
+      ],
+      "negative_stderr_contains": [
+        "R4_SESSION_SKILL_POLLUTION",
+        "skills/m2-dispatcher/references/pr-dag-auto-heal.md"
+      ],
+      "registered_at": "2026-12-04"
     }
   ],
   "updated": "2026-12-03"

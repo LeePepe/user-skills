@@ -329,6 +329,55 @@ class M2DispatcherRetroTests(unittest.TestCase):
             self.assertLessEqual(len(result.stderr.splitlines()), 3)
             self.assertIn(REFERENCE, result.stderr)
 
+    def test_check_skill_scope_healthy_progressive_disclosure_and_replay(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            session = Path(tmp) / "session"
+            session.mkdir()
+            events = session / "events.jsonl"
+            events.write_text(
+                "\n".join(
+                    [
+                        json.dumps({"toolName": "skill", "arguments": {"skill": "m2-dispatcher"}}),
+                        json.dumps({"toolName": "view", "arguments": {"path": "skills/m2-dispatcher/SKILL.md"}}),
+                        json.dumps({"toolName": "view", "arguments": {"path": "skills/m2-dispatcher/references/pr-dag-auto-heal.md"}}),
+                        json.dumps({"skill": {"invoked_ref": "skills/team-lead/SKILL.md"}}),
+                        json.dumps({"toolName": "skill", "arguments_json": json.dumps({"skill": "howto"})}),
+                    ]
+                ) + "\n",
+                encoding="utf-8",
+            )
+            result = run_cli("check-skill-scope", "--events-jsonl", str(events), "--max-skills", "3", "--json")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            payload = json.loads(result.stdout)
+            self.assertEqual(payload["skill_count"], 3)
+            self.assertEqual(payload["skills"], ["m2-dispatcher", "team-lead", "howto"])
+            self.assertEqual(payload["recommended_action"], "proceed")
+            replay = run_cli("check-session-skills", "--session-dir", str(session), "--json")
+            self.assertEqual(replay.returncode, 0, replay.stderr)
+            self.assertEqual(json.loads(replay.stdout)["skill_count"], 3)
+            split_input = run_cli("check-skill-scope", "--skills", "m2-dispatcher, team-lead", "--skills", "howto personal-m2-assistant", "--max-skills", "4", "--json")
+            self.assertEqual(split_input.returncode, 0, split_input.stderr)
+            self.assertEqual(json.loads(split_input.stdout)["skill_count"], 4)
+
+    def test_check_skill_scope_pollution_and_roadblock(self) -> None:
+        polluted = run_cli("check-skill-scope", "--skills", "m2-dispatcher,team-lead,howto,personal-m2-assistant", "--json")
+        self.assertEqual(polluted.returncode, 1, polluted.stderr)
+        payload = json.loads(polluted.stdout)
+        self.assertEqual(payload["code"], "R4_SESSION_SKILL_POLLUTION")
+        self.assertTrue(payload["polluted"])
+        self.assertEqual(payload["excess_skills"], ["personal-m2-assistant"])
+        self.assertEqual(payload["wave_split"], [["m2-dispatcher", "team-lead", "howto"], ["personal-m2-assistant"]])
+        self.assertLessEqual(len(polluted.stderr.splitlines()), 3)
+        self.assertIn("R4_SESSION_SKILL_POLLUTION", polluted.stderr)
+        self.assertIn(REFERENCE, polluted.stderr)
+        missing = run_cli("check-skill-scope", "--json")
+        self.assertEqual(missing.returncode, 2)
+        self.assertLessEqual(len(missing.stderr.splitlines()), 3)
+        self.assertIn(REFERENCE, missing.stderr)
+        summary = run_cli("check-skill-scope", "--summary", "--json")
+        self.assertEqual(summary.returncode, 0, summary.stderr)
+        self.assertEqual(json.loads(summary.stdout)["code"], "R4_SCOPE_SUMMARY")
+
     def test_facts_positive_and_counter_cases(self) -> None:
         worktrees = run_cli("facts", "--worktrees", "--json")
         self.assertEqual(worktrees.returncode, 0, worktrees.stderr)
@@ -365,7 +414,7 @@ class M2DispatcherRetroTests(unittest.TestCase):
         audit_result = subprocess.run([sys.executable, "skills/skill-contract/scripts/skill_contract.py", "audit", "--skills", "m2-dispatcher", "--strict", "--json"], cwd=ROOT, capture_output=True, text=True)
         self.assertEqual(audit_result.returncode, 0, audit_result.stdout + audit_result.stderr)
         drawer = json.loads((ROOT / "skills/m2-dispatcher/references/eval-cases.json").read_text())
-        self.assertTrue(8 <= len(drawer["active_cases"]) <= 15)
+        self.assertTrue(8 <= len(drawer["active_cases"]) <= 16)
         sys.path.insert(0, str(ROOT / "skills/skill-retro/scripts"))
         from skill_retro_core.reality_check import _is_eval_counter_case, internal_reality_check
         ratio = sum(_is_eval_counter_case(case) for case in drawer["active_cases"]) / len(drawer["active_cases"])

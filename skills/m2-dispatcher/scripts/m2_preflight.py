@@ -9,8 +9,8 @@ from skill_runtime import (SelfDisclosingArgumentParser, atomic_write_json, comp
 from m2_ledger_delta import _event_id, _render_output, build_delta  # noqa: E402
 from m2_facts import add_compat, facts  # noqa: E402
 from m2_layer1_gate import run_check_layer1_gate  # noqa: E402
-REFERENCE = "skills/m2-dispatcher/references/pr-dag-auto-heal.md"
-EVAL_REFERENCE = "skills/m2-dispatcher/references/eval-cases.json"
+from m2_skill_scope import check_skill_scope  # noqa: E402
+REFERENCE = "skills/m2-dispatcher/references/pr-dag-auto-heal.md"; EVAL_REFERENCE = "skills/m2-dispatcher/references/eval-cases.json"
 _TERMINAL = {"done", "cancelled"}; _EVENT_RE = re.compile(r"\|\s*EVT=([^|\s]+)")
 TRACKED_TASK_FIELDS = {"feedback_ids", "acceptance_mapping", "acceptance_evidence", "superseded_by", "cancellation_authorization", "replacement_of"}; _ID_RE = re.compile(r"(?:^|\|\s*)id=([A-Za-z]+\d+)(?:\s*\||$)"); SCRIPT_REPO_ROOT = SCRIPT_DIR.parents[2].resolve()
 class _M2PreflightArgumentParser(SelfDisclosingArgumentParser):
@@ -26,7 +26,7 @@ def _fail(message: str) -> int:
 def _emit(payload: dict, as_json: bool) -> None:
     text = _render_output(payload, as_json)
     if len(text.encode("utf-8")) > 3900:
-        safe = json.loads(compact_json_dumps(payload, max_bytes=3700, preserve_keys=("ok", "goal", "old_goal", "new_goal", "cancelled_tasks", "error_code", "required_event", "missing", "guidance", "reference")))
+        safe = json.loads(compact_json_dumps(payload, max_bytes=3700, preserve_keys=("ok", "goal", "old_goal", "new_goal", "cancelled_tasks", "error_code", "required_event", "missing", "guidance", "reference", "code", "skills", "skill_count", "max_skills", "excess_skills", "wave_split", "recommended_action", "polluted")))
         text = _render_output(safe, as_json)
     print(text)
 def _split_row(line: str) -> list[str] | None:
@@ -302,6 +302,7 @@ def _check_ui_closeout(args: argparse.Namespace) -> int:
     return 0
 def _parser() -> argparse.ArgumentParser:
     parser = _M2PreflightArgumentParser(prog="m2_preflight.py")
+    add_compat(parser); parser.add_argument("--json", action="store_true")
     sub = parser.add_subparsers(dest="command", required=True, parser_class=_M2PreflightArgumentParser)
     ledger = sub.add_parser("ledger-delta"); add_compat(ledger); ledger.add_argument("--handoff-dir", required=True)
     ledger.add_argument("--since-line", type=int); ledger.add_argument("--tail", type=int, default=20)
@@ -320,11 +321,14 @@ def _parser() -> argparse.ArgumentParser:
     facts_parser = sub.add_parser("facts", aliases=["inspect-facts"]); add_compat(facts_parser)
     facts_parser.add_argument("--worktrees", "--worktree", action="store_true"); facts_parser.add_argument("--diff-stat", action="store_true"); facts_parser.add_argument("--json-file")
     facts_parser.add_argument("--key-path", "--query-key", dest="key_path"); facts_parser.add_argument("--cwd", default=None); facts_parser.add_argument("--json", action="store_true")
+    skill_scope = sub.add_parser("check-skill-scope", aliases=["check-session-skills"]); add_compat(skill_scope)
+    skill_scope.add_argument("--skills", action="append", default=[]); skill_scope.add_argument("--events-jsonl", "--events", dest="events_jsonl", default=None)
+    skill_scope.add_argument("--session-dir", "--dir", "--handoff-dir", "--handoff-root", dest="session_dir", default=None)
+    skill_scope.add_argument("--max-skills", type=int, default=3); skill_scope.add_argument("--json", action="store_true")
     return parser
 def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
-    if args.command == "ledger-delta":
-        return _ledger_delta(args)
+    if args.command == "ledger-delta": return _ledger_delta(args)
     if args.command == "supersede-goal":
         if args.apply:
             old = Path(args.old_handoff).expanduser()
@@ -335,12 +339,10 @@ def main(argv: list[str] | None = None) -> int:
                 fcntl.flock(handle.fileno(), fcntl.LOCK_EX); result = _supersede_goal(args); fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
                 return result
         return _supersede_goal(args)
-    if args.command in {"check-ui-closeout", "check-ui-dispatch"}:
-        return _check_ui_closeout(args)
-    if args.command in {"check-layer1-gate", "check-taste-gate"}:
-        return run_check_layer1_gate(args, _emit, _fail)
-    if args.command in {"facts", "inspect-facts"}:
-        return facts(args, _emit, _cli_fail)
+    if args.command in {"check-ui-closeout", "check-ui-dispatch"}: return _check_ui_closeout(args)
+    if args.command in {"check-layer1-gate", "check-taste-gate"}: return run_check_layer1_gate(args, _emit, _fail)
+    if args.command in {"facts", "inspect-facts"}: return facts(args, _emit, _cli_fail)
+    if args.command in {"check-skill-scope", "check-session-skills"}: return check_skill_scope(args, _emit)
     return _check_write_path(args)
 if __name__ == "__main__":
     raise SystemExit(main())
