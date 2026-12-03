@@ -21,10 +21,14 @@ from ui_closeout_guard import PLAYBOOK_GUIDANCE, evaluate_pre_review_ui_gate  # 
 from fact_collectors import add_cli_parsers, run_cli_command  # noqa: E402
 from feedback_guard_cache import run_cached  # noqa: E402
 from receipt_grounding import (  # noqa: E402
+    _discover_events_jsonl,
+    _receipt_cancelled_failure_conflict,
+    _receipt_status_claims,
     _receipt_success_statuses_missing_exit_zero,
     _receipt_verification_claims,
     _receipt_verification_commands,
     _successful_event_commands,
+    _successful_event_statuses,
 )
 
 FEEDBACK_SCHEMA_VERSION = 1
@@ -598,6 +602,18 @@ def _normalize_owned_token(raw: str) -> str:
         return ""
     return token.rstrip("/") if not token.endswith("/**") else token
 
+
+def _owned_paths_for_worktree(owned_paths: Sequence[str], worktree: Path) -> list[str]:
+    """Relativize absolute brief paths when the brief and worktree use different mounts."""
+    normalized: list[str] = []
+    for path in owned_paths:
+        match = re.search(r"(?:^|/)(skills|scripts)/", path)
+        if match:
+            path = path[match.start() + (1 if path[match.start()] == "/" else 0):]
+        if path not in normalized:
+            normalized.append(path)
+    return normalized
+
 def _matches_owned_path(rel_path: str, owned_patterns: Sequence[str]) -> bool:
     norm_file = PurePosixPath(rel_path.lstrip("./")).as_posix()
     for raw_pat in owned_patterns:
@@ -628,7 +644,16 @@ def _is_populated_token(val: str) -> bool:
     return bool(cleaned) and cleaned.lower() not in _PLACEHOLDER_VALS
 
 def _receipt_failed(text: str) -> bool:
-    return bool(re.search(r"(?im)^[\s>*-]*[*`]*\s*(?:verification(?:\s+commands?)?|v5(?:\s+verdict)?|verdict|status)[\s*`]*[:|=-][\s*`\"']*(?:fail(?:ed|ure)?|error|blocked|cancelled)\b", text))
+    for match in re.finditer(
+        r"(?im)^[\s>*-]*[*`]*\s*(?:verification(?:\s+commands?)?|v5(?:\s+verdict)?|verdict|status)[\s*`]*[:|=-][\s*`\"']*([^\n]+)",
+        text,
+    ):
+        value = match.group(1).strip()
+        if re.match(r"(?:PR_CHECK_CANCELLED|WORKFLOW_CANCELLED)\b", value, re.IGNORECASE):
+            continue
+        if re.match(r"(?:fail(?:ed|ure)?|error|blocked|cancelled)\b", value, re.IGNORECASE):
+            return True
+    return False
 
 def validate_r10_receipt(receipt_text: str) -> list[str]:
     """Check required R10 receipt sections/fields (real Commit SHA, actual Role + Model, non-empty Verification/V5)."""
@@ -847,7 +872,7 @@ def run_pre_review_check(
     if not brief.is_file():
         return {"ok": False, "violations": [{"code": "missing_brief", "detail": str(brief)}]}
     brief_text = brief.read_text(encoding="utf-8")
-    owned_paths = extract_owned_paths_from_brief(brief_text)
+    owned_paths = _owned_paths_for_worktree(extract_owned_paths_from_brief(brief_text), wt)
     if not owned_paths:
         violations.append({"code": "empty_owned_paths", "detail": f"No Owned Paths parsed from {brief}"})
 
@@ -1045,6 +1070,7 @@ def run_pre_review_check(
         })
 
     receipt_claims = _receipt_verification_claims(receipt_text) if receipt_path is not None else []
+    receipt_statuses = _receipt_status_claims(receipt_text) if receipt_path is not None else []
     missing_exit_claims = [command for command, has_exit_zero in receipt_claims if not has_exit_zero]
     missing_exit_statuses = _receipt_success_statuses_missing_exit_zero(receipt_text) if receipt_path is not None else []
     if missing_exit_claims or missing_exit_statuses:
@@ -1054,32 +1080,48 @@ def run_pre_review_check(
             "missing_statuses": missing_exit_statuses,
             "detail": "R10 success claims must include an explicit exit=0 marker before they can be accepted",
         })
+    if _receipt_cancelled_failure_conflict(receipt_text):
+        violations.append({
+            "code": "cancelled_check_marked_failed",
+            "detail": "CANCELLED CI checks must remain distinct from PR_CHECK_FAILED in the R10 receipt",
+        })
 
-    if receipt_claims:
-        claims = [command for command, _ in receipt_claims]
-        if events_jsonl is None:
-            violations.append({
-                "code": "ungrounded_receipt_verification",
-                "missing_commands": claims,
-                "detail": "R10 receipt verification claims require an events.jsonl trace with matching exit=0 executions",
-            })
-        else:
-            events_file = events_jsonl.expanduser().resolve()
-            if not events_file.is_file():
-                violations.append({
-                    "code": "missing_events_jsonl",
-                    "detail": f"Trace events JSONL file does not exist: {events_file}",
-                })
+    events_file = events_jsonl.expanduser().resolve() if events_jsonl is not None else _discover_events_jsonl(wt, receipt_path)
+    if receipt_claims or any(status in {"PR_MERGED", "PR_CHECKS_GREEN", "WORKFLOW_SUCCESS"} for status in receipt_statuses):
+        if events_file is None:
+            if receipt_claims:
                 violations.append({
                     "code": "ungrounded_receipt_verification",
-                    "missing_commands": claims,
+                    "missing_commands": [command for command, _ in receipt_claims],
                     "detail": "R10 receipt verification claims require an events.jsonl trace with matching exit=0 executions",
                 })
-            else:
+            if any(status in {"PR_MERGED", "PR_CHECKS_GREEN", "WORKFLOW_SUCCESS"} for status in receipt_statuses):
+                violations.append({
+                    "code": "ungrounded_receipt_status",
+                    "missing_statuses": [status for status in receipt_statuses if status in {"PR_MERGED", "PR_CHECKS_GREEN", "WORKFLOW_SUCCESS"}],
+                    "detail": "R10 monitor status claims require an events.jsonl trace with the same successful status",
+                })
+        elif not events_file.is_file():
+            violations.append({
+                "code": "missing_events_jsonl",
+                "detail": f"Trace events JSONL file does not exist: {events_file}",
+            })
+            if receipt_claims:
+                violations.append({
+                    "code": "ungrounded_receipt_verification",
+                    "missing_commands": [command for command, _ in receipt_claims],
+                    "detail": "R10 receipt verification claims require an events.jsonl trace with matching exit=0 executions",
+                })
+        else:
+            if receipt_claims:
                 executed = _successful_event_commands(events_file)
-                missing = [claim for claim in claims if not _command_was_successful(claim, executed)]
+                missing = [claim for claim, _ in receipt_claims if not _command_was_successful(claim, executed)]
                 if missing:
                     violations.append({"code": "ungrounded_receipt_verification", "missing_commands": missing, "detail": "R10 receipt claims verification commands with zero matching exit=0 executions in events.jsonl"})
+            successful_statuses = set(_successful_event_statuses(events_file))
+            missing_statuses = [status for status in receipt_statuses if status in {"PR_MERGED", "PR_CHECKS_GREEN", "WORKFLOW_SUCCESS"} and status not in successful_statuses]
+            if missing_statuses:
+                violations.append({"code": "ungrounded_receipt_status", "missing_statuses": missing_statuses, "detail": "R10 monitor status claims do not match a successful status event in events.jsonl"})
 
     ui_enforced, ui_violations = evaluate_pre_review_ui_gate(
         brief_path=brief, brief_text=brief_text, owned_paths=owned_paths, changed_files=changed_files,

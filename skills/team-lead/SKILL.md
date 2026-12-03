@@ -78,7 +78,7 @@ description: "Goal/Task work must load this skill: coordinate Steering -> Writer
 - **R6 1-Hop 扁平调度**：`Steering` 统一派发，下属禁递归派发；简报写 `briefs/<task>.md`，prompt 仅传路径，下属写 R10 回 `<15` 行结论。
 - **R7 一致性 & R8 状态租约**：核对 `Owned Paths` 与接口；Task `planned → ready → in_progress → done`（或 `in_review → changes_requested`、`blocked`／`cancelled`），Goal `planning → in_progress → accepting → done`，超时按 git＋R10 接手。
 - **R9 本地 `keep / drop` 单出口**：串行同分支 commit；并发子 Worktree 验证后 `keep` 合回清理（败则 `drop`），全 Goal 提 1 个 PR。
-- **R10 回执、Pre-Review 门禁 & R11 探查**：R10 记 SHA、验证与模型；命令逐项标 `exit=0` 并配 `--events-jsonl` 成功轨迹，`PR_MERGED`／`PR_CHECKS_GREEN` 只接受明确 `exit=0`，取消态独立记账；派审前跑 `skills/team-lead/scripts/feedback_guard.py pre-review-check --worktree <wt> --brief <brief.md> [--receipt <r10.md>]`（[`eval-cases.json`](references/eval-cases.json) 经 `skill_contract.py eval` 跑，禁直读）；`>8` 文件派只读 `Explorer`。每次只沟通一层 Agent；Bot 管唤醒解卡与 `GOAL_DONE` 关窗。
+- **R10 回执、Pre-Review 门禁 & R11 探查**：记 SHA、验证与模型；命令标 `exit=0` 并配 `--events-jsonl`（或当前会话／工作树发现的 `events.jsonl`），`PR_MERGED`／`PR_CHECKS_GREEN` 须有同轨迹成功证据，`CANCELLED` 不得记作 `PR_CHECK_FAILED`；派审前跑 `skills/team-lead/scripts/feedback_guard.py pre-review-check --worktree <wt> --brief <brief.md> [--receipt <r10.md>]`（[`eval-cases.json`](references/eval-cases.json) 经 `skill_contract.py eval` 跑，禁直读）；`>8` 文件派只读 `Explorer`；管 `GOAL_DONE` 关窗。
 
 ## 限定审查
 

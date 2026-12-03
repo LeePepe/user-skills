@@ -192,7 +192,8 @@ def _receipt(
             if key == "status" and value in successful_statuses:
                 value = f"{value} (exit=0)"
             elif key == "status" and value in {"PR_CHECK_CANCELLED", "WORKFLOW_CANCELLED"}:
-                value = f"{value} (exit=1; cancellation is not a check failure)"
+                exit_code = fields.get("exit_code", 1)
+                value = f"{value} (exit={exit_code}; cancellation is not a check failure)"
             lines.append(f"- `{key}`: {value}")
     if checks:
         lines.extend(["", "## Checks", "", *[f"- {check}" for check in checks]])
@@ -283,6 +284,7 @@ def monitor_workflow(
             fields = {
                 "status": status, "conclusion": conclusion, "run_id": run_id, "repo": args.repo,
                 "workflow": args.workflow, "candidate_sha": last_view.get("headSha", "n/a"),
+                "exit_code": 0 if status == "WORKFLOW_CANCELLED" else 1,
                 "build_number": _extract_build_number(logs), "last_released_tag_sha": _marker_sha(args.repo, args.marker_tag, run),
                 "url": last_view.get("url", "n/a"),
                 "execution_layer": "Layer-0 deterministic script (0 LLM tokens)",
@@ -560,7 +562,7 @@ def monitor_pr(
             cancelled_names = [str(check.get("name") or check.get("context") or "unnamed") for check in cancelled]
             required = any(bool(check.get("isRequired")) for check in cancelled)
             fields = {"status": "PR_CHECK_CANCELLED", "conclusion": "cancelled", "pr": args.pr, "repo": args.repo,
-                      "url": view.get("url", "n/a"), "cancelled_checks": cancelled_names,
+                      "url": view.get("url", "n/a"), "cancelled_checks": cancelled_names, "exit_code": 1 if required else 0,
                       "execution_layer": "Layer-0 deterministic script (0 LLM tokens)"}
             _receipt(args.receipt, fields, checks=states)
             return {**fields, "receipt": args.receipt}, 1 if required else 0

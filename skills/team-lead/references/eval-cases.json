@@ -1,7 +1,7 @@
 {
   "schema": "skill-eval-cases/v2",
   "skill": "team-lead",
-  "updated": "2026-12-02",
+  "updated": "2026-12-04",
   "trigger_evals": [
     {
       "query": "plan and execute a multi-task feature Goal with Steering Writer Reviewer and PR delivery",
@@ -36,6 +36,13 @@
       "registered_at": "2026-11-29",
       "archived_at": "2026-12-02",
       "reason": "One-In-One-Out: generic diff-stat replay is covered by EV-016 summary/CLI regression; replace with executable Gemini 4 / Astra routing."
+    },
+    {
+      "id": "EV-010",
+      "title": "feedback_guard.py diff-check reports whitespace as a soft advisory",
+      "registered_at": "2026-11-25",
+      "archived_at": "2026-12-04",
+      "reason": "One-In-One-Out: replace generic advisory replay with the E4 receipt-grounding Shared-Token Adversarial Twin."
     }
   ],
   "active_cases": [
@@ -147,20 +154,6 @@
       ],
       "negative_cmd": "python3 skills/m2-dispatcher/scripts/autopilot_watchdog.py check --target invalid-target --no-escalate",
       "registered_at": "2026-11-22"
-    },
-    {
-      "id": "EV-010",
-      "title": "feedback_guard.py diff-check reports whitespace as a soft advisory",
-      "tags": [
-        "feedback-guard",
-        "diff-check",
-        "soft-advisory"
-      ],
-      "cmd": "python3 skills/team-lead/scripts/feedback_guard.py diff-check --worktree .",
-      "expect_exit": 0,
-      "negative_cmd": "python3 skills/team-lead/scripts/feedback_guard.py diff-check --unknown-flag",
-      "expect_fail_exit": 2,
-      "registered_at": "2026-11-25"
     },
     {
       "id": "EV-011",
@@ -291,6 +284,21 @@
         "skills/team-lead/references/ledger.md"
       ],
       "registered_at": "2026-11-30"
+    },
+    {
+      "id": "EV-019",
+      "title": "feedback_guard receipt grounding keeps cancellation separate from successful monitor claims",
+      "tags": [
+        "feedback-guard",
+        "receipt-grounding",
+        "shared-token-adversarial-twin",
+        "counter-case"
+      ],
+      "cmd": "python3 -c 'import sys; sys.path.insert(0,\"skills/team-lead/scripts\"); import receipt_grounding as g; s=\"status: PR_CHECK_CANCELLED (exit=0; cancellation is not a check failure)\"; assert g._receipt_status_claims(s)==[\"PR_CHECK_CANCELLED\"]; assert not g._receipt_cancelled_failure_conflict(s); assert g._receipt_verification_commands(\"| `pytest -q tests/test_demo.py` | PASS (exit=0) |\")==[\"pytest -q tests/test_demo.py\"]'",
+      "expect_exit": 0,
+      "negative_cmd": "python3 -c 'import sys; sys.path.insert(0,\"skills/team-lead/scripts\"); import receipt_grounding as g; assert not g._receipt_cancelled_failure_conflict(\"status: PR_CHECK_CANCELLED\\nstatus: PR_CHECK_FAILED\")'",
+      "expect_fail_exit": 1,
+      "registered_at": "2026-12-04"
     },
     {
       "id": "EV-018",

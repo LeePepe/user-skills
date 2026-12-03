@@ -160,6 +160,49 @@ class TeamLeadAgentRetroLockTests(unittest.TestCase):
         self.assertNotIn("ungrounded_receipt_verification", {item["code"] for item in report["violations"]})
         self.assertEqual(module._receipt_verification_commands(base + claim + " (exit=0)\n"), ["pytest -q tests/test_demo.py"])
 
+    def test_receipt_status_grounding_and_cancelled_shared_token_twin(self) -> None:
+        module = load_module(FEEDBACK_GUARD, "feedback_receipt_status_replay")
+        root, brief, receipt, _ = self.fixture_repo(1, role="writer")
+        receipt.write_text(
+            receipt.read_text(encoding="utf-8")
+            + "| `pytest -q tests/test_demo.py` | PASS (exit=0) |\n"
+            + "| status | PR_MERGED (exit=0) |\n",
+            encoding="utf-8",
+        )
+        events = root / "events.jsonl"
+        events.write_text(
+            json.dumps({"data": {"type": "tool.execution_start", "toolCallId": "demo", "input": {"command": "pytest -q tests/test_demo.py"}}})
+            + "\n"
+            + json.dumps({"data": {"type": "tool.execution_complete", "toolCallId": "demo", "success": True, "result": {"exitCode": 0, "content": "status: PR_MERGED (exit=0)"}}})
+            + "\n",
+            encoding="utf-8",
+        )
+        report, result = self.run_guard(root, brief, receipt, "--events-jsonl", str(events), "--no-cache")
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertNotIn("ungrounded_receipt_verification", {item["code"] for item in report["violations"]})
+        self.assertNotIn("ungrounded_receipt_status", {item["code"] for item in report["violations"]})
+        self.assertEqual(module._receipt_verification_commands(receipt.read_text(encoding="utf-8")), ["pytest -q tests/test_demo.py"])
+
+        receipt.write_text(receipt.read_text(encoding="utf-8").replace("PR_MERGED", "PR_CHECKS_GREEN"), encoding="utf-8")
+        report, result = self.run_guard(root, brief, receipt, "--events-jsonl", str(events))
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("ungrounded_receipt_status", {item["code"] for item in report["violations"]})
+
+        cancelled = "status: PR_CHECK_CANCELLED (exit=0; cancellation is not a check failure)\\nstatus: PR_CHECK_FAILED (exit=1)\\n"
+        self.assertTrue(module._receipt_cancelled_failure_conflict(cancelled))
+        receipt.write_text(receipt.read_text(encoding="utf-8") + cancelled, encoding="utf-8")
+        report, result = self.run_guard(root, brief, receipt, "--events-jsonl", str(events))
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("cancelled_check_marked_failed", {item["code"] for item in report["violations"]})
+
+        events.unlink()
+        with mock.patch.dict(os.environ, {"COPILOT_AGENT_SESSION_ID": "missing-session-for-replay"}):
+            ungrounded = module.run_pre_review_check(
+                worktree=root, brief_path=brief, receipt_path=receipt, base_ref="HEAD~1",
+            )
+        self.assertFalse(ungrounded["ok"])
+        self.assertIn("ungrounded_receipt_verification", {item["code"] for item in ungrounded["violations"]})
+
     def test_ci_monitor_cancelled_and_failure_replay(self) -> None:
         module = load_module(CI_MONITOR, "ci_monitor_replay")
         args = lambda receipt, exit_on_green: type("Args", (), {
