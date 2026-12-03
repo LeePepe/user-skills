@@ -3,11 +3,13 @@
 
 from __future__ import annotations
 
+import argparse
 import json
 from pathlib import Path
 import re
 import subprocess
-from typing import Any, Mapping
+import sys
+from typing import Any, Mapping, Sequence
 
 REFERENCE_DOC = "skills/repo-kit/references/repo-bound-skills-and-gates.md"
 PR_FACTS_FIELDS = (
@@ -179,3 +181,38 @@ def build_pr_facts_report(
     if strict and counts["failed"]:
         return payload, 1, "PR has failing checks (--strict)."
     return payload, 0, None
+
+
+class _SelfDisclosingParser(argparse.ArgumentParser):
+    def error(self, message: str) -> None:
+        sys.stderr.write(
+            f"[repo-kit] CLI error: {message}\n"
+            "  Fix: run pr-facts with --pr <N>, --url <PR URL>, or a positional PR number.\n"
+            f"  Reference: {REFERENCE_DOC}\n"
+        )
+        raise SystemExit(2)
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = _SelfDisclosingParser(prog="pr_facts.py", description="Read-only GitHub pull-request facts.")
+    parser.add_argument("pr_number", nargs="?", help="Positive PR number.")
+    parser.add_argument("--pr", dest="pr", help="Positive PR number.")
+    parser.add_argument("--url", help="GitHub pull request URL.")
+    parser.add_argument("--repo", help="owner/repo or a local git directory.")
+    parser.add_argument("--strict", action="store_true", help="Exit 1 when the PR has failing checks.")
+    parser.add_argument("--json", action="store_true", default=True)
+    ns = parser.parse_args(list(sys.argv[1:] if argv is None else argv))
+    if ns.pr is not None and ns.pr_number is not None:
+        parser.error("provide PR number once, via --pr or positional argument")
+    selector = ns.pr if ns.pr is not None else ns.pr_number
+    report, exit_code, stderr_message = build_pr_facts_report(
+        pr=selector, url=ns.url, repo=ns.repo, strict=ns.strict
+    )
+    print(json.dumps(report, ensure_ascii=False, indent=2))
+    if stderr_message:
+        sys.stderr.write(f"[repo-kit] {stderr_message}\n  Reference: {REFERENCE_DOC}\n")
+    return exit_code
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -115,8 +115,18 @@ def collect_worktree_facts(repo_dir: Path, *, summary: bool = False) -> dict[str
     return _compact(report, summary=summary)
 
 
+class _SelfDisclosingParser(argparse.ArgumentParser):
+    def error(self, message: str) -> None:
+        sys.stderr.write(
+            f"[repo-kit] CLI error: {message}\n"
+            "  Fix: run worktree-facts with --repo <dir> --json (or --summary/--full).\n"
+            f"  Reference: {REFERENCE_DOC}\n"
+        )
+        raise SystemExit(2)
+
+
 def _parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description="Facts-only Git worktree inspection.")
+    parser = _SelfDisclosingParser(description="Facts-only Git worktree inspection.")
     parser.add_argument("--repo", "--repo-dir", "--worktree", "--target-dir", type=Path, default=None)
     parser.add_argument("--cwd", type=Path, default=None)
     parser.add_argument("--summary", "--compact", action="store_true")

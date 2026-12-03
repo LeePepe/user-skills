@@ -1,8 +1,8 @@
-# Repo-Bound Skills、跨仓门禁审计（`RG-001..006`）、UI 门禁、发布读回与 Runner 规范
+# Repo-Bound Skills、跨仓门禁（`RG-001..006`）、UI、发布与 Runner 规范
 
-> 本文件是 `repo-kit` 的按需 L1 参考：提供 `repo_gate_auditor.py` 六类跨仓门禁漂移与四维提速对照表、`tech-context.md` 与 Repo-Bound Skills 边界模板、UI 层 `design_contract.py` 门禁挂载、Ring 6 `release_sync.py` 发布读回，以及 self-hosted runner 注册 SOP。
+> `repo-kit` L1 参考：六类跨仓门禁、四维提速、`tech-context.md` / Repo-Bound Skills 边界、UI `design_contract.py`、Ring 6 发布读回与 runner SOP。
 
-`RG-001` 只作用于 `active_engineering` 仓库；第三方上游克隆/未修改 fork 使用 `exempt_third_party_upstream`，无合同仓库使用 `exempt_non_contract`。
+`RG-001` 只作用于 `active_engineering`；第三方上游克隆/未修改 fork 为 `exempt_third_party_upstream`，无合同仓库为 `exempt_non_contract`。
 
 ## 1. `repo_gate_auditor.py` 六类跨仓门禁漂移与四维提速
 
@@ -24,11 +24,11 @@ python3 skills/repo-kit/scripts/repo_gate_auditor.py loop-check --dev-root ~/Dev
 | `RG-005` | `hook_path_or_ci_drift` | `core.hooksPath` 未配置/指向缺失或不可执行的 `pre-push`，或 `ci.yml` 未调 `scripts/verify` / `shared-ci/quality.yml` | 执行 `git config core.hooksPath .githooks`（或 `scripts/hooks`）并确保 `ci.yml` 同入口调用（`angle_d_tiered_fast_fail`） |
 | `RG-006` | `shared_ci_pin_drift` | 仓库固定 `shared-ci` SHA 落后于本机 `shared-ci` HEAD，或仍用旧版 `AGENTS.md` 行内 pin 而缺 `.github/repo-contract.json` | 升级 `.github/repo-contract.json` 与 workflow caller 至最新 `shared-ci` SHA（`angle_b_watermark_cache`） |
 
-`scan`/`check`/`audit`/`bottlenecks`/`loop-check` 会在缩进 JSON 超过 15,000 字节（`COMPACT_JSON_BYTES`）时自动保留契约顶层统计键与完整 `actionable_proposals` 归属字段（`skill`、`layer`、`ref`、`metric_id`、有界 `title`/`plain_reason`/`action`），按需裁剪 `repos`、`scan_errors`、`healthy_repo_names`、`bottleneck_repos` 并附 `*_truncated` 省略计数；`--summary` 或 `--compact` 强制摘要，`--full` 保留完整输出。默认审计使用临时目录中的 60 秒文件 stat/SHA watermark，`--no-cache` 可绕过。
+`scan`/`check`/`audit`/`bottlenecks`/`loop-check` 对缩进 JSON 超过 15,000 字节（`COMPACT_JSON_BYTES`）自动压缩：保留顶层统计与 `actionable_proposals` 的 `skill`、`layer`、`ref`、`metric_id`、有界文本，裁剪 `repos`、`scan_errors`、`healthy_repo_names`、`bottleneck_repos` 并附 `*_truncated` 计数；`--summary`/`--compact` 强制压缩，`--full` 保留明细。审计使用临时 60 秒 stat/SHA watermark，`--no-cache` 绕过。
 
 ### Swift 公共底座唯一真源（`shared-dedup`）
 
-`CANONICAL_SHARED_KITS` 是唯一真源映射：`LokiKit → shared-telemetry`、`PreviewHostKit/VoxPocketKit → shared-swift-kits`、`DesignKit/Strata → shared-design-system`。运行 `shared-dedup --dev-root ~/Development --json` 会扫描直接子仓库（跳过 `.git`、`.build` 等生成目录），输出：
+`CANONICAL_SHARED_KITS` 是唯一真源映射：`LokiKit → shared-telemetry`、`PreviewHostKit/VoxPocketKit → shared-swift-kits`、`DesignKit/Strata → shared-design-system`。运行 `shared-dedup --dev-root ~/Development --json` 会扫描直接子仓库（跳过 `.git`、`.build` 等生成目录）；`--summary`/`--compact` 压缩，`--full` 明细，`--no-cache` 绕过 60 秒缓存。输出：
 
 - `canonical_sources`：每个 kit 的 canonical 仓库、相对路径、存在性与内容摘要。
 - `duplicate_packages`：本地同名包及 `diverged_files`，逐文件列出 canonical 与 duplicate SHA-256（缺失文件也会列出）。
@@ -37,7 +37,7 @@ python3 skills/repo-kit/scripts/repo_gate_auditor.py loop-check --dev-root ~/Dev
 
 `scan` 的 JSON 也暴露 `canonical_shared_kits`，因此门禁和去重审计使用同一份映射表。
 
-`pr-facts`（别名 `pr-status`）只读汇总 PR 与检查事实；默认软提示，`--strict` 才因失败检查返回非零。默认审计使用临时目录中的 60 秒文件 stat/SHA watermark，`--no-cache` 可绕过。
+`pr-facts`（别名 `pr-status`）只读汇总 PR 与检查事实；默认软提示，`--strict` 才因失败检查返回非零。
 
 ### Shared-First & Auto-Sync Diagnosis
 
@@ -51,7 +51,7 @@ python3 skills/repo-kit/scripts/repo_gate_auditor.py sync-all --repos app-a,app-
 
 - `sync-all` 取 `shared-ci` 当前完整 HEAD SHA 与该提交的 `templates/{scripts/verify,githooks/pre-push,repo-contract.json}`，不执行未提交模板。默认只输出 `sync_plan`、`repos_scanned`、`needs_sync_count` 和目标 SHA；不改盘，退出 0。
 - `--apply` 补缺失入口并设 `0o755`，修复已有入口的执行权限，创建缺失合同或仅替换顶层 `shared_ci` pin（保留其余 JSON 与末尾换行）。已有自定义入口内容不覆盖；异常 JSON／符号链接拒绝写入，退出 2。返回 `applied`、`synced_count`、`synced_repos`；重复执行无漂移。
-- `sync-all` 排除提供方自身；只修上述 `RG-001` / `RG-006`，不自动改业务 gate、workflow caller、`core.hooksPath` 或 provider cache。计划验收后仍须完成 init/adopt 的合同接线与仓内验证，不能视为全门禁已绿。
+- `sync-all` 排除提供方自身；只修 `RG-001` / `RG-006`，不自动改业务 gate、workflow caller、`core.hooksPath` 或 provider cache。验收后仍须完成 init/adopt 合同接线与仓内验证，不能视为全门禁已绿。
 - 所有根目录发现默认跳过 `worktree-archives`、`user-skills-worktrees`、`worktrees`、`*-archives` / archived 容器、符号链接、云端占位及无 `origin` remote 的本地试验仓；`--include-local-only` 仅开启后者。显式 `--repo` / `--repos` 定向选择仍保留本地审计能力，不受自动发现过滤影响。
 - 兼容既有嵌入调用：Python `scan_repositories()` 仍默认包含 local-only；生产 CLI 显式传 `include_local_only=False`，API 调用者也可传该值启用活跃仓过滤。
 

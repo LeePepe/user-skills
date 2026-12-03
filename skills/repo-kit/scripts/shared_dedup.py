@@ -8,8 +8,16 @@ import hashlib
 import json
 import os
 import re
+import sys
+import tempfile
+import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Sequence
+
+REFERENCE_DOC = "skills/repo-kit/references/repo-bound-skills-and-gates.md"
+COMPACT_JSON_BYTES = 15_000
+CACHE_TTL_SECONDS = 60.0
+CACHE_PATH = Path(tempfile.gettempdir()) / "repo-kit-shared-dedup-cache.json"
 
 CANONICAL_SHARED_KITS: dict[str, str] = {
     "LokiKit": "shared-telemetry",
@@ -27,7 +35,9 @@ _CANONICAL_KIT_PATHS: dict[str, str] = {
 }
 _DEDUP_IGNORED_DIRS = {
     ".build", ".git", ".swiftpm", "DerivedData", "node_modules", "worktrees",
-    "worktree-archives", "build", "Build", "artifacts",
+    "worktree-archives", "build", "Build", "artifacts", ".venv", "venv", "target",
+    ".tox", ".mypy_cache", ".pytest_cache", "dist", "Pods", "Carthage", "vendor",
+    "data", "logs", "archive", "archives", "archived",
 }
 _BRIDGE_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"PreviewHost.*Bridge.*\.swift$", re.IGNORECASE),
@@ -59,7 +69,12 @@ def _iter_dedup_files(root: Path) -> list[Path]:
     if not root.is_dir():
         return files
     for current, dirs, names in os.walk(root, topdown=True):
-        dirs[:] = sorted(name for name in dirs if name not in _DEDUP_IGNORED_DIRS and not name.startswith("."))
+        dirs[:] = sorted(
+            name for name in dirs
+            if name not in _DEDUP_IGNORED_DIRS
+            and not name.startswith(".")
+            and not name.endswith(("-archives", "-archived", "-worktrees"))
+        )
         current_path = Path(current)
         files.extend(
             current_path / name
@@ -69,7 +84,62 @@ def _iter_dedup_files(root: Path) -> list[Path]:
     return files
 
 
-def _sha256_file(path: Path) -> str:
+def _iter_package_paths(repo: Path, kit: str) -> list[Path]:
+    paths: list[Path] = []
+    if not repo.is_dir():
+        return paths
+    for current, dirs, _ in os.walk(repo, topdown=True):
+        dirs[:] = sorted(
+            name for name in dirs
+            if name not in _DEDUP_IGNORED_DIRS
+            and not name.startswith(".")
+            and not name.endswith(("-archives", "-archived", "-worktrees"))
+        )
+        current_path = Path(current)
+        for name in dirs:
+            if name == kit:
+                candidate = current_path / name
+                if _is_swift_package_root(candidate, repo, kit):
+                    paths.append(candidate)
+    return paths
+
+
+def _load_cache(*, no_cache: bool) -> dict[str, Any]:
+    if no_cache:
+        return {"files": {}}
+    try:
+        data = json.loads(CACHE_PATH.read_text(encoding="utf-8"))
+        if data.get("created_at", 0) + CACHE_TTL_SECONDS < time.time():
+            return {"files": {}}
+        return data if isinstance(data.get("files"), dict) else {"files": {}}
+    except (OSError, ValueError, TypeError):
+        return {"files": {}}
+
+
+def _save_cache(cache: dict[str, Any], *, no_cache: bool) -> None:
+    if no_cache:
+        return
+    cache = {"created_at": time.time(), "files": cache.get("files", {})}
+    temporary = CACHE_PATH.with_suffix(f".{os.getpid()}.tmp")
+    try:
+        temporary.write_text(json.dumps(cache, separators=(",", ":")), encoding="utf-8")
+        temporary.replace(CACHE_PATH)
+    except OSError:
+        try:
+            temporary.unlink()
+        except OSError:
+            pass
+
+
+def _sha256_file(path: Path, cache: dict[str, Any] | None = None) -> str:
+    try:
+        stat = path.stat()
+    except OSError:
+        return ""
+    key = str(path)
+    cached = (cache or {}).get("files", {}).get(key)
+    if cached and cached.get("mtime_ns") == stat.st_mtime_ns and cached.get("size") == stat.st_size:
+        return str(cached.get("sha256", ""))
     digest = hashlib.sha256()
     try:
         with path.open("rb") as handle:
@@ -77,17 +147,20 @@ def _sha256_file(path: Path) -> str:
                 digest.update(chunk)
     except OSError:
         return ""
-    return digest.hexdigest()
+    sha = digest.hexdigest()
+    if cache is not None:
+        cache.setdefault("files", {})[key] = {"mtime_ns": stat.st_mtime_ns, "size": stat.st_size, "sha256": sha}
+    return sha
 
 
-def _package_snapshot(path: Path) -> dict[str, str]:
+def _package_snapshot(path: Path, *, cache: dict[str, Any] | None = None) -> dict[str, str]:
     snapshot: dict[str, str] = {}
     for file_path in _iter_dedup_files(path):
         try:
             relative = file_path.relative_to(path).as_posix()
         except ValueError:
             continue
-        snapshot[relative] = _sha256_file(file_path)
+        snapshot[relative] = _sha256_file(file_path, cache)
     return snapshot
 
 
@@ -112,24 +185,30 @@ def _shared_dedup_repositories(dev_root: Path) -> list[Path]:
         return []
     repos: list[Path] = []
     for entry in sorted(dev_root.iterdir(), key=lambda item: item.name.lower()):
-        if entry.name.startswith(".") or entry.name in {"handoff", "handoffs", "worktrees", "artifacts", "workflow-evidence"}:
+        if (
+            entry.name.startswith(".")
+            or entry.name in {"handoff", "handoffs", "worktrees", "artifacts", "workflow-evidence"}
+            or entry.name in {"archive", "archives", "archived"}
+            or entry.name.endswith(("-archives", "-archived", "-worktrees"))
+        ):
             continue
         if entry.is_dir() and not entry.is_symlink() and not _is_dataless_or_external(entry):
             repos.append(entry.resolve())
     return repos
 
 
-def build_shared_dedup_report(*, dev_root: Path | None = None) -> dict[str, Any]:
+def build_shared_dedup_report(*, dev_root: Path | None = None, no_cache: bool = False) -> dict[str, Any]:
     """Audit canonical Swift kits, package forks, and local PreviewHost bridges."""
     root = (dev_root or Path.home() / "Development").expanduser().resolve()
     repos = _shared_dedup_repositories(root)
+    cache = _load_cache(no_cache=no_cache)
     repo_by_name = {repo.name: repo for repo in repos}
     canonical_sources: dict[str, dict[str, Any]] = {}
     for kit, canonical_repo in CANONICAL_SHARED_KITS.items():
         repo = repo_by_name.get(canonical_repo)
         relative_path = _CANONICAL_KIT_PATHS[kit]
         package_path = repo / relative_path if repo else None
-        snapshot = _package_snapshot(package_path) if package_path and package_path.is_dir() else {}
+        snapshot = _package_snapshot(package_path, cache=cache) if package_path and package_path.is_dir() else {}
         canonical_sources[kit] = {
             "repo": canonical_repo,
             "path": relative_path,
@@ -144,17 +223,13 @@ def build_shared_dedup_report(*, dev_root: Path | None = None) -> dict[str, Any]
         canonical_path = canonical / _CANONICAL_KIT_PATHS[kit] if canonical else None
         if not canonical_path or not canonical_path.is_dir():
             continue
-        canonical_snapshot = _package_snapshot(canonical_path)
+        canonical_snapshot = _package_snapshot(canonical_path, cache=cache)
         for repo in repos:
-            package_paths = sorted(
-                path for path in repo.rglob(kit)
-                if path.is_dir() and not any(part in _DEDUP_IGNORED_DIRS for part in path.parts)
-                and _is_swift_package_root(path, repo, kit)
-            )
+            package_paths = sorted(_iter_package_paths(repo, kit))
             for duplicate_path in package_paths:
                 if repo.name == canonical_repo and duplicate_path.resolve() == canonical_path.resolve():
                     continue
-                duplicate_snapshot = _package_snapshot(duplicate_path)
+                duplicate_snapshot = _package_snapshot(duplicate_path, cache=cache)
                 diverged_files = [
                     {"path": relative, "canonical_sha256": canonical_snapshot.get(relative), "duplicate_sha256": duplicate_snapshot.get(relative)}
                     for relative in sorted(set(canonical_snapshot) | set(duplicate_snapshot))
@@ -167,6 +242,7 @@ def build_shared_dedup_report(*, dev_root: Path | None = None) -> dict[str, Any]
                     "repo": repo.name,
                     "path": duplicate_path.relative_to(repo).as_posix(),
                     "file_count": len(duplicate_snapshot),
+                    "diverged_files_count": len(diverged_files),
                     "diverged_files": diverged_files,
                 })
 
@@ -215,7 +291,7 @@ def build_shared_dedup_report(*, dev_root: Path | None = None) -> dict[str, Any]
             "instruction": "replace the local PreviewHost bridge with the canonical PreviewHostKit SPM dependency",
         })
     remediation_plan = base_steps + migration_steps
-    return {
+    report = {
         "ok": True,
         "schema": "repo-kit-shared-dedup/v1",
         "skill": "repo-kit",
@@ -230,12 +306,84 @@ def build_shared_dedup_report(*, dev_root: Path | None = None) -> dict[str, Any]
         "repos_scanned": len(repos),
         "duplicate_packages_count": len(duplicate_packages),
         "local_bridge_copies_count": len(local_bridge_copies),
+        "reference": REFERENCE_DOC,
     }
+    _save_cache(cache, no_cache=no_cache)
+    return report
+
+
+def _json_size(payload: dict[str, Any]) -> int:
+    return len(json.dumps(payload, ensure_ascii=False, indent=2).encode("utf-8"))
+
+
+def _compact_shared_dedup_report(
+    payload: dict[str, Any], *, force: bool = False, full: bool = False
+) -> dict[str, Any]:
+    if full or (not force and _json_size(payload) <= COMPACT_JSON_BYTES):
+        return payload
+    compacted = dict(payload)
+    compacted["summary_compacted"] = True
+    raw_packages = list(payload.get("duplicate_packages", []))
+    raw_plan = list(payload.get("dedup_plan", []))
+    for limit in (32, 16, 8, 4, 0):
+        packages = []
+        for item in raw_packages:
+            entry = dict(item)
+            files = list(entry.get("diverged_files", []))
+            entry["diverged_files_count"] = int(entry.get("diverged_files_count", len(files)))
+            entry["diverged_files"] = files[:limit]
+            if len(files) > limit:
+                entry["diverged_files_truncated"] = len(files) - limit
+            packages.append(entry)
+        compacted["duplicate_packages"] = packages
+        if len(raw_packages) > len(packages):
+            compacted["duplicate_packages_truncated"] = len(raw_packages) - len(packages)
+        if _json_size(compacted) <= COMPACT_JSON_BYTES:
+            return compacted
+    # Keep the contract keys while bounding plans and verbose bridge details.
+    for limit in (32, 16, 8, 4, 0):
+        compacted["dedup_plan"] = raw_plan[:limit]
+        compacted["remediation_plan"] = raw_plan[:limit]
+        compacted["dedup_plan_truncated"] = max(0, len(raw_plan) - limit)
+        compacted["remediation_plan_truncated"] = max(0, len(raw_plan) - limit)
+        if _json_size(compacted) <= COMPACT_JSON_BYTES:
+            return compacted
+    bridges = list(payload.get("local_bridge_copies", []))
+    compacted["local_bridge_copies"] = bridges[:8]
+    compacted["local_bridge_copies_truncated"] = max(0, len(bridges) - 8)
+    return compacted
+
+
+class _SelfDisclosingParser(argparse.ArgumentParser):
+    def error(self, message: str) -> None:
+        sys.stderr.write(
+            f"[repo-kit] CLI error: {message}\n"
+            "  Fix: run shared-dedup with --dev-root <dir> --json (or --summary/--full).\n"
+            f"  Reference: {REFERENCE_DOC}\n"
+        )
+        raise SystemExit(2)
 
 
 def render_shared_dedup_cli(argv: list[str]) -> str:
-    parser = argparse.ArgumentParser(prog="repo_gate_auditor.py shared-dedup")
+    parser = _SelfDisclosingParser(prog="repo_gate_auditor.py shared-dedup")
     parser.add_argument("--dev-root", "--root", "--dir", dest="dev_root", type=Path, default=None)
+    parser.add_argument("--summary", "--compact", action="store_true")
+    parser.add_argument("--full", action="store_true")
+    parser.add_argument("--no-cache", action="store_true")
     parser.add_argument("--json", action="store_true", default=True)
     args = parser.parse_args(argv)
-    return json.dumps(build_shared_dedup_report(dev_root=args.dev_root), ensure_ascii=False, indent=2)
+    report = build_shared_dedup_report(dev_root=args.dev_root, no_cache=args.no_cache)
+    return json.dumps(
+        _compact_shared_dedup_report(report, force=args.summary, full=args.full),
+        ensure_ascii=False,
+        indent=2,
+    )
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    print(render_shared_dedup_cli(list(sys.argv[1:] if argv is None else argv)))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
