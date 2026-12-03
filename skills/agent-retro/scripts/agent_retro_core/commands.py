@@ -12,40 +12,6 @@ _JSON_PREVIEW_BYTES = 16_000
 _SUMMARY_OUTPUT = 8_000
 
 
-def _compact_value(value: Any, *, depth: int = 0, list_limit: int = 8,
-                   string_limit: int = 420, map_limit: int = 24) -> Any:
-    if isinstance(value, str):
-        if len(value) <= string_limit:
-            return value
-        return value[: max(0, string_limit - 16)] + "... [truncated]"
-    if isinstance(value, list):
-        return [_compact_value(item, depth=depth + 1, list_limit=list_limit,
-                               string_limit=string_limit, map_limit=map_limit)
-                for item in value[:list_limit]]
-    if isinstance(value, dict):
-        items = list(value.items())
-        if depth > 0 and len(items) > map_limit:
-            items = items[:map_limit]
-        return {str(key): _compact_value(item, depth=depth + 1, list_limit=list_limit,
-                                         string_limit=string_limit, map_limit=map_limit)
-                for key, item in items}
-    return value
-
-
-def _compact_payload(payload: Any, *, list_limit: int, string_limit: int,
-                     map_limit: int, summary: bool) -> Any:
-    compact = _compact_value(payload, list_limit=list_limit, string_limit=string_limit,
-                             map_limit=map_limit)
-    if isinstance(compact, dict):
-        compact["truncated"] = True
-        if isinstance(payload, dict) and isinstance(payload.get("horizon"), list):
-            compact["total_horizon_sessions"] = len(payload["horizon"])
-        if isinstance(payload, dict) and isinstance(payload.get("observations"), list):
-            compact["total_observations"] = len(payload["observations"])
-        if summary:
-            compact["summary"] = True
-    return compact
-
 
 def _bounded_json(payload: Any, *, budget: int, summary: bool) -> str:
     raw = json.dumps(payload, ensure_ascii=False, separators=(",", ":"), default=str)
@@ -53,28 +19,19 @@ def _bounded_json(payload: Any, *, budget: int, summary: bool) -> str:
         return raw
     policies = ((3, 180, 16), (1, 100, 10)) if summary else ((12, 520, 32), (5, 260, 20), (1, 100, 10))
     for list_limit, string_limit, map_limit in policies:
-        compact = _compact_payload(payload, list_limit=list_limit, string_limit=string_limit,
-                                   map_limit=map_limit, summary=summary)
+        compact = _compact_payload(payload, list_limit=list_limit, string_limit=string_limit, map_limit=map_limit, summary=summary)
         text = json.dumps(compact, ensure_ascii=False, separators=(",", ":"), default=str)
         if len(text.encode("utf-8")) <= budget:
             return text
     if isinstance(payload, dict):
         compact = _compact_payload(payload, list_limit=1, string_limit=48, map_limit=4, summary=summary)
         for key, value in list(compact.items()):
-            if key in {"schema", "ok", "truncated", "summary", "total_horizon_sessions", "total_observations"}:
-                continue
-            if isinstance(value, list):
-                compact[key] = value[:1]
-            elif isinstance(value, dict):
-                compact[key] = {}
-            elif isinstance(value, str):
-                compact[key] = value[:48]
+            if key in {"schema", "ok", "truncated", "summary", "total_horizon_sessions", "total_observations"}: continue
+            compact[key] = value[:1] if isinstance(value, list) else {} if isinstance(value, dict) else value[:48] if isinstance(value, str) else value
         text = json.dumps(compact, ensure_ascii=False, separators=(",", ":"), default=str)
         if len(text.encode("utf-8")) <= budget:
             return text
-        compact = {key: (value if key in {"schema", "ok", "truncated", "summary"} else
-                         [] if isinstance(value, list) else {} if isinstance(value, dict) else value)
-                   for key, value in compact.items()}
+        compact = {key: (value if key in {"schema", "ok", "truncated", "summary"} else [] if isinstance(value, list) else {} if isinstance(value, dict) else value) for key, value in compact.items()}
         return json.dumps(compact, ensure_ascii=False, separators=(",", ":"), default=str)
     return json.dumps(payload, ensure_ascii=False, separators=(",", ":"), default=str)[:budget]
 

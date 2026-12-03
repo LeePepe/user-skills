@@ -45,6 +45,41 @@ DEFAULT_COLLECT_OUTPUT = Path("/tmp/multica-agent-retro-collect.json")
 CST = timezone(timedelta(hours=8))
 
 
+def _compact_value(value: Any, *, depth: int = 0, list_limit: int = 8,
+                   string_limit: int = 420, map_limit: int = 24) -> Any:
+    if isinstance(value, str):
+        if len(value) <= string_limit:
+            return value
+        return value[: max(0, string_limit - 16)] + "... [truncated]"
+    if isinstance(value, list):
+        return [_compact_value(item, depth=depth + 1, list_limit=list_limit,
+                               string_limit=string_limit, map_limit=map_limit)
+                for item in value[:list_limit]]
+    if isinstance(value, dict):
+        items = list(value.items())
+        if depth > 0 and len(items) > map_limit:
+            items = items[:map_limit]
+        return {str(key): _compact_value(item, depth=depth + 1, list_limit=list_limit,
+                                         string_limit=string_limit, map_limit=map_limit)
+                for key, item in items}
+    return value
+
+
+def _compact_payload(payload: Any, *, list_limit: int, string_limit: int,
+                     map_limit: int, summary: bool) -> Any:
+    compact = _compact_value(payload, list_limit=list_limit, string_limit=string_limit,
+                             map_limit=map_limit)
+    if isinstance(compact, dict):
+        compact["truncated"] = True
+        if isinstance(payload, dict) and isinstance(payload.get("horizon"), list):
+            compact["total_horizon_sessions"] = len(payload["horizon"])
+        if isinstance(payload, dict) and isinstance(payload.get("observations"), list):
+            compact["total_observations"] = len(payload["observations"])
+        if summary:
+            compact["summary"] = True
+    return compact
+
+
 def _default_agent_retro_watermark_path() -> Path:
     override = os.environ.get("AGENT_RETRO_WATERMARK_FILE")
     if override:
@@ -83,7 +118,7 @@ UPSTREAM = {
     "E2_r3_plus_divergence": "team-lead", "E3_gate_escape_and_uncrystallized_spec_gap": "repo-kit",
     "E4_unfaithful_receipt_and_cancelled_noise": "team-lead", "F1_permission_stall_count": "team-lead",
     "F2_owner_abort_rate": "m2-dispatcher", "F3_mid_flight_owner_correction": "personal-m2-assistant",
-    "HZN1_context_carry_tax": "agent-retro", "HZN2_wakeup_lag_and_missed_parallelism": "m2-dispatcher",
+    "HZN1_context_carry_tax": "team-lead", "HZN2_wakeup_lag_and_missed_parallelism": "m2-dispatcher",
     "HZN3_rework_detour_and_premature_full_verify": "agent-retro", "HZN4_context_fatigue_inflection": "team-lead",
     "HZN5_steering_overkill_mechanical_span": "team-lead",
 }
