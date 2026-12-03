@@ -784,10 +784,22 @@ class GoalSupervisorAndJevTests(unittest.TestCase):
             with self.subTest(command=command, cwd="/etc"):
                 self.assertFalse(supervisor._is_positively_authorized_command(command, "/etc"))
         self.assertTrue(supervisor._is_positively_authorized_command("swift test --package-path=/tmp/review-package", "/etc"))
+        linux_home = Path("/home") / "runner"
+        with self.subTest(home=linux_home), patch.object(supervisor.Path, "home", return_value=linux_home), patch.dict(
+            supervisor.os.environ, {"HERDR_EXTRA_ADD_DIRS": ""}, clear=False
+        ):
+            self.assertIn(str(ROOT), supervisor._canonical_safe_roots())
+            self.assertIn(supervisor.os.path.realpath(tempfile.gettempdir()), supervisor._canonical_safe_roots())
+            self.assertTrue(supervisor.classify_blocked_prompt(
+                "Do you want to run this command?\n$ ./scripts/verify --fast --quiet\n1. Yes", str(ROOT)
+            )["would_accept"])
+            with patch.object(supervisor.tempfile, "gettempdir", return_value="/etc"):
+                self.assertNotIn(supervisor.os.path.realpath("/etc"), supervisor._canonical_safe_roots())
+                self.assertFalse(supervisor._is_canonical_safe_path("/etc"))
 
     def test_path_permissions_preserve_exact_quoted_and_decoded_whitespace(self):
         supervisor = load_supervisor()
-        with tempfile.TemporaryDirectory(dir=ROOT) as temp:
+        with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             (root / "review-link").mkdir()
             escaped = root / "review-link "

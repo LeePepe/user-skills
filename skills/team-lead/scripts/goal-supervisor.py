@@ -12,6 +12,7 @@ import re
 import shlex
 import socket
 import subprocess
+import tempfile
 import time
 from pathlib import Path
 from typing import Any
@@ -444,10 +445,9 @@ def _forbidden_roots() -> set[str]:
     return {"/", "/Volumes", "/System", "/Library", "/etc", "/var", "/private", "/private/etc", "/private/var", home_exp, home_real, os.path.dirname(home_real) or "/"}
 
 def _canonical_safe_roots(cwd: str = "", *, include_cwd: bool = True) -> list[str]:
-    home = Path.home()
-    forbidden = _forbidden_roots()
+    home = Path.home(); forbidden = _forbidden_roots()
     raw_roots = [str(home / p) for p in ("Development", "orca", ".copilot", ".agents", ".codex", "Library/Mobile Documents/com~apple~CloudDocs/AIDashSync")]
-    raw_roots.extend(["/Volumes/SSD", "/Applications/Xcode.app", "/opt/homebrew", "/tmp", "/private/tmp", "/var/folders", "/private/var/folders"])
+    raw_roots.extend([str(Path(__file__).resolve().parents[3]), tempfile.gettempdir(), "/Volumes/SSD", "/Applications/Xcode.app", "/opt/homebrew", "/tmp", "/private/tmp", "/var/folders", "/private/var/folders"])
     raw_roots.extend(p.strip() for p in os.environ.get("HERDR_EXTRA_ADD_DIRS", "").split(":") if p.strip())
     canonical: list[str] = []
     for raw in raw_roots:
