@@ -247,7 +247,8 @@
       "expect_fail_exit": 2,
       "negative_stderr_contains": [
         "unrecognized arguments: unknown-subcommand",
-        "skills/personal-m2-assistant/references/eval-cases.json"
+        "m2-router.py --help",
+        "skills/personal-m2-assistant/SKILL.md"
       ],
       "registered_at": "2026-12-02"
     },
@@ -282,6 +283,28 @@
         "herdr_agent_id_rejected"
       ],
       "registered_at": "2026-12-03"
+    },
+    {
+      "id": "EV-015",
+      "title": "JSON stdout budget lock supports compact/full and self-disclosing max-bytes guard",
+      "tags": [
+        "output-budget",
+        "counter-case",
+        "cli"
+      ],
+      "cmd": "python3 skills/personal-m2-assistant/scripts/m2-router.py --plan --message '先讨论一下通知开关方案，不改代码' --no-herdr --no-dsh --summary --json",
+      "expect_exit": 0,
+      "expect_stdout_contains": [
+        "\"phase0_discussion_only\": true"
+      ],
+      "negative_cmd": "python3 skills/personal-m2-assistant/scripts/m2-router.py --plan --message 'x' --no-herdr --no-dsh --json --max-bytes 0",
+      "expect_fail_exit": 2,
+      "negative_stderr_contains": [
+        "--max-bytes must be >= 1",
+        "m2-router.py --help",
+        "skills/personal-m2-assistant/SKILL.md"
+      ],
+      "registered_at": "2026-12-04"
     }
   ],
   "trigger_evals": [

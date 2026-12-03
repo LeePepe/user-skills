@@ -13,6 +13,7 @@ from . import hub_format as _hub_format
 from . import issue_watch as _issue_watch
 from . import jev_and_intent as _jev_and_intent
 from . import linear_sync as _linear_sync
+from . import output_budget as _output_budget
 from . import permission_guard as _permission_guard
 from . import plan_builder as _plan_builder
 from . import quota_protection as _quota_protection
@@ -25,7 +26,7 @@ from . import rollup_state as _rollup_state
 _MODULES = [
     _constants_and_paths, _session_context, _quota_protection, _herdr_discovery,
     _domain_map, _jev_and_intent, _cleanup_and_eviction, _cindy_bridge, _plan_builder,
-    _apply_engine, _rollup_state, _hub_format, _linear_sync, _dispatch_apply, _safety_paths,
+    _apply_engine, _rollup_state, _hub_format, _linear_sync, _output_budget, _dispatch_apply, _safety_paths,
     _permission_guard, _issue_watch, _watchdog, _cli,
 ]
 _SYMBOLS = {}
