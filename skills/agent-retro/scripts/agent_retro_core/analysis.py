@@ -52,7 +52,7 @@ def _historical_handoff_scope(item: dict[str, Any], source: dict[str, Any] | Non
     item_ids = {str(value) for value in item.get("session_ids", []) if value}
     if sampled_ids and item_ids.intersection(sampled_ids):
         return False
-    scope = str(item.get("evidence", [""])[0]).split(":", 1)[0].strip().lower()
+    scope = str(item.get("evidence", [""])[0]).split(":", 1)[0].split("/", 1)[0].strip().lower()
     record = next((row for row in handoffs if str(row.get("name", "")).lower() == scope), None)
     if record is None:
         return False
@@ -92,7 +92,8 @@ def _version_watermark(events: list[dict[str, Any]] | None = None, observations:
         sessions[sid] = (min((prior[0], timestamp), key=lambda x: x or datetime.max.replace(tzinfo=timezone.utc)) if prior else timestamp, version or (prior[1] if prior else ""))
         skill = _event_skill(event)
         if skill:
-            bucket = "pre_fix" if (version and version != current) or (timestamp and modified and timestamp.timestamp() < modified) else "post_fix"
+            skill_cutoff = int(target_watermarks.get(skill, {}).get("last_modified_epoch", 0) or 0) or modified
+            bucket = "pre_fix" if (version and version != current) or (timestamp and skill_cutoff and timestamp.timestamp() < skill_cutoff) else "post_fix"
             scenario_sessions[skill][bucket].add(sid)
     totals = {"pre_fix": {"anomalies": 0, "scenario_sessions": 0, "by_skill": {}},
               "post_fix": {"anomalies": 0, "scenario_sessions": 0, "by_skill": {}}}
@@ -108,7 +109,11 @@ def _version_watermark(events: list[dict[str, Any]] | None = None, observations:
             bucket = "pre_fix"
             historical_count += int(item.get("count", 0) or 0)
         else:
-            bucket = "pre_fix" if scope in {sid for sid, (ts, version) in sessions.items() if (version and version != current) or (ts and modified and ts.timestamp() < modified)} else "post_fix"
+            skill_cutoff = int(target_watermarks.get(skill, {}).get("last_modified_epoch", 0) or 0) or modified
+            bucket = "pre_fix" if scope in {
+                sid for sid, (ts, version) in sessions.items()
+                if (version and version != current) or (ts and skill_cutoff and ts.timestamp() < skill_cutoff)
+            } else "post_fix"
         totals[bucket]["anomalies"] += int(item.get("count", 0) or 0)
         row = totals[bucket]["by_skill"].setdefault(skill, {"anomalies": 0, "scenario_sessions": 0})
         row["anomalies"] += int(item.get("count", 0) or 0)

@@ -12,6 +12,7 @@ import sys
 import tempfile
 import unittest
 from types import SimpleNamespace
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURE = ROOT / ".agent-retro-test-fixtures"
@@ -528,6 +529,42 @@ class AgentRetroTests(unittest.TestCase):
         self.assertEqual(observations[0]["classification_reason"], "historical_outside_window")
         self.assertEqual(observations[0]["post_fix_count"], 0)
         self.assertEqual(observations[1]["fix_bucket"], "post_fix")
+
+    def test_receipt_scope_and_skill_watermark_exclude_historical_handoff_noise(self):
+        now = datetime.now(timezone.utc)
+        old_epoch = (now - timedelta(days=30)).timestamp()
+        source = {
+            "sampling_bounded": True,
+            "sessions_scanned": 2,
+            "sampled_session_ids": ["recent-session"],
+            "min_session_ts": now.timestamp(),
+        }
+        handoffs = [{"name": "old-goal", "ledger_mtime": old_epoch}]
+        observations = [
+            AR._observation(
+                "E4_unfaithful_receipt_and_cancelled_noise", "exec", 4,
+                ["old-goal/r10.md: scoped receipt lacks exact evidence"], skill="team-lead",
+            ),
+            AR._observation(
+                "I3_l2_exit2_and_output_bloat", "invoke", 2,
+                ["old-session: tool output >20KB"], skill="team-lead", session_ids=["old-session"],
+            ),
+        ]
+        events = [
+            {"type": "session.start", "timestamp": (now - timedelta(seconds=20)).isoformat(),
+             "data": {"sessionId": "old-session"}},
+            {"type": "skill.invoked", "timestamp": (now - timedelta(seconds=20)).isoformat(),
+             "data": {"sessionId": "old-session", "skillName": "team-lead"}},
+        ]
+        target_cutoff = int((now - timedelta(seconds=10)).timestamp())
+        global_cutoff = int((now - timedelta(seconds=60)).timestamp())
+        with patch.object(sys.modules["agent_retro_core.analysis"], "resolve_target_skill_watermarks", return_value={
+            "team-lead": {"last_modified_epoch": target_cutoff},
+        }), patch.object(AR.subprocess, "check_output", side_effect=["10\\n", "abc123\\n", f"{global_cutoff}\\n"]):
+            watermark = AR._version_watermark(events, observations, source=source, handoffs=handoffs)
+        self.assertEqual(watermark["historical_outside_window"], 4)
+        self.assertEqual(watermark["post_fix"]["by_skill"].get("team-lead", {}).get("anomalies", 0), 0)
+        self.assertEqual(watermark["pre_fix"]["by_skill"]["team-lead"]["anomalies"], 6)
 
     def test_classify_and_aggregate_observations_preserves_mixed_post_fix_counts(self):
         now = datetime.now(timezone.utc)
