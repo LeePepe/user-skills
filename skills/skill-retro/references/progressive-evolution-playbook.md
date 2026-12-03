@@ -59,7 +59,7 @@ Before single-session feedback modifies a skill or script, answer:
 
 `python3 skills/skill-retro/scripts/skill_retro.py effectiveness-audit --watermark-json ./rule-watermarks.json --json`
 
-Input: array or `{"rules":[...]}`, inline JSON or file (`rule_id`, `skill`, optional `t0`, `recurrence_rate_before/after`, `pass_rate_before/after` in `0..1`, `hit_count_30d >= 0`, booleans `base_model_blind_pass`/`is_prose_prior`). Compare pre/post-$T_0$ windows (in `falcon_jev.py`, filter Falcon `rejected` rows by skill `t0_epoch` so only `received_at > t0_epoch` counts toward `post_t0_rejected`, keeping `historical_rejected_before_t0` for audit). Verdict precedence:
+Input: array or `{"rules":[...]}`, inline JSON or file (`rule_id`, `skill`, optional `t0`, `recurrence_rate_before/after`, `pass_rate_before/after` in `0..1`, `hit_count_30d >= 0`, booleans `base_model_blind_pass`/`is_prose_prior`). Compare pre/post-$T_0$ windows: `falcon_jev.py` filters rejected/grey/choice anomalies and samples to `received_at > t0_epoch`, retaining `historical_rejected_before_t0` and `historical_question_count_before_t0` for audit (legacy missing/zero clocks remain actionable). Verdict precedence:
 1. `PRUNE_REDUNDANT_PRIOR`: **Zero-Hint Blind Critique（一句盲测法）** passes without hints, OR zero hits/zero post-recurrence for a prose prior; retain only non-obvious Delta.
 2. `UPGRADE_TO_SCRIPT`: post-recurrence >= pre-recurrence and >0; upgrade to a **<10ms deterministic Python gate** with counter-case replay.
 3. `VERIFIED_EFFECTIVE`: recurrence fell AND (hits >0 OR pass rate maintained/improved); keep.

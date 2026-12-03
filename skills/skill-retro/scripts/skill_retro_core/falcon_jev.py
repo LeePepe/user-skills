@@ -57,6 +57,12 @@ def _falcon_received_epoch(value: Any) -> float | None:
         return None
 
 
+def _falcon_is_post_t0(received_at: Any, t0_epoch: float | None) -> bool:
+    epoch = _falcon_received_epoch(received_at)
+    # Legacy rows without a usable clock remain actionable rather than hidden.
+    return t0_epoch is None or epoch is None or epoch <= 0.0 or epoch > t0_epoch
+
+
 def _resolve_agent_t0_epoch(agent: str, *, skills_root: Path | None = None) -> float | None:
     root = (skills_root or DEFAULT_SKILLS_ROOT).expanduser()
     norm = str(agent or "").strip().lower().replace("_", "-")
@@ -155,16 +161,15 @@ def _falcon_health_report(*, db_path: Path, min_samples: int, grey_threshold: fl
         if agent not in t0_cache:
             t0_cache[agent] = _resolve_agent_t0_epoch(agent, skills_root=skills_root)
         t0_epoch = t0_cache[agent]
-        received_epoch = _falcon_received_epoch(row["received_at"])
-        is_post_t0 = True
-        if t0_epoch is not None and received_epoch is not None and received_epoch > 0.0:
-            is_post_t0 = received_epoch > t0_epoch
+        is_post_t0 = _falcon_is_post_t0(row["received_at"], t0_epoch)
         item = stats.setdefault(
             agent,
             {
                 "agent": agent,
-                "t0_epoch": round(t0_epoch, 3) if t0_epoch is not None else None,
+                "t0_epoch": t0_epoch,
                 "total_requests": 0,
+                "post_t0_requests": 0,
+                "historical_question_count_before_t0": 0,
                 "rejected_count": 0,
                 "post_t0_rejected": 0,
                 "historical_rejected_before_t0": 0,
@@ -178,6 +183,7 @@ def _falcon_health_report(*, db_path: Path, min_samples: int, grey_threshold: fl
             },
         )
         item["total_requests"] += 1
+        item["post_t0_requests"] += int(is_post_t0)
         item["request_ids"].append(str(row["id"]))
         request_questions = _falcon_request_questions(row["received_request"])
         current_questions = by_request.get(str(row["id"]), [])
@@ -197,6 +203,9 @@ def _falcon_health_report(*, db_path: Path, min_samples: int, grey_threshold: fl
             else:
                 item["historical_rejected_before_t0"] += 1
                 item["historical_error_codes"][error_code] = int(item["historical_error_codes"].get(error_code, 0)) + 1
+        if not is_post_t0:
+            item["historical_question_count_before_t0"] += len(current_questions)
+            continue
         for question in current_questions:
             qid = str(question["question_id"])
             qtype = str(question["type"] or "").lower()
@@ -230,7 +239,8 @@ def _falcon_health_report(*, db_path: Path, min_samples: int, grey_threshold: fl
             "post_t0_rejected": rejected_count,
             "historical_rejected_before_t0": hist_rejected,
             "total_requests": int(item["total_requests"]),
-            "rejected_rate": rejected_count / item["total_requests"] if item["total_requests"] else 0.0,
+            "post_t0_requests": int(item["post_t0_requests"]),
+            "rejected_rate": rejected_count / item["post_t0_requests"] if item["post_t0_requests"] else 0.0,
             "error_codes": dict(sorted(item["error_codes"].items())),
             "historical_error_codes": dict(sorted(item["historical_error_codes"].items())),
             "question_ids": sorted(item["rejected_question_ids"]),
@@ -257,8 +267,14 @@ def _falcon_health_report(*, db_path: Path, min_samples: int, grey_threshold: fl
         if rejected["anomalous"]:
             anomalies.append({"agent": agent, "anomaly_kind": "rejected", **rejected})
         agent_report = {"agent": agent, "t0_epoch": item["t0_epoch"], "total_requests": int(item["total_requests"]), "post_t0_rejected": rejected_count, "historical_rejected_before_t0": hist_rejected, "rejected": rejected, "noul_grey_zone": {"questions": noul_questions, "anomalous_question_count": sum(1 for q in noul_questions if q["anomalous"])}, "choice_low_discrimination": {"questions": choice_questions, "anomalous_question_count": sum(1 for q in choice_questions if q["anomalous"])}, "anomaly_count": sum(1 for value in (rejected["anomalous"],) if value) + sum(1 for q in noul_questions if q["anomalous"]) + sum(1 for q in choice_questions if q["anomalous"])}
+        agent_report.update(
+            last_modified_epoch=item["t0_epoch"],
+            post_t0_requests=item["post_t0_requests"],
+            historical_question_count_before_t0=item["historical_question_count_before_t0"],
+        )
         agents.append(agent_report)
-    return {"ok": True, "schema": "falcon-jev-health/v1", "available": True, "status": "ok", "db_path": redact_text(str(db_path)), "request_count": sum(item["total_requests"] for item in stats.values()), "question_count": total_questions, "post_t0_rejected": total_post_t0_rejected, "historical_rejected_before_t0": total_historical_rejected, "min_samples": min_samples, "grey_threshold": grey_threshold, "agents": agents, "anomalies": redact_payload(anomalies), "anomaly_count": len(anomalies)}
+    historical_questions = sum(item["historical_question_count_before_t0"] for item in stats.values())
+    return {"ok": True, "schema": "falcon-jev-health/v1", "available": True, "status": "ok", "db_path": redact_text(str(db_path)), "request_count": sum(item["total_requests"] for item in stats.values()), "question_count": total_questions, "post_t0_question_count": total_questions - historical_questions, "historical_question_count_before_t0": historical_questions, "post_t0_rejected": total_post_t0_rejected, "historical_rejected_before_t0": total_historical_rejected, "min_samples": min_samples, "grey_threshold": grey_threshold, "agents": agents, "anomalies": redact_payload(anomalies), "anomaly_count": len(anomalies)}
 
 
 def probe_falcon_jev_health(db_path: Path | str | None = None, *, min_samples: int = 5, grey_threshold: float = 0.25, skill: str | None = None, strict: bool = False, skills_root: Path | None = None) -> dict[str, Any]:
@@ -289,9 +305,13 @@ def extract_falcon_jev_anomalies(db_path: Path | str | None = None, *, min_sampl
         q_by_request.setdefault(str(row["request_id"]), []).append(dict(row))
     samples: list[dict[str, Any]] = []
     anomaly_agents = {str(item.get("agent")) for item in health.get("anomalies", []) if isinstance(item, Mapping)}
+    watermarks = {item["agent"]: item.get("t0_epoch") for item in health.get("agents", [])}
     for row in rows:
         agent = _falcon_agent(row["summary_json"], row["source_name"])
         if agent not in anomaly_agents or (skill and agent != str(skill).strip().lower().replace("_", "-")):
+            continue
+        received_at = row["received_at"] if "received_at" in row.keys() else None
+        if not _falcon_is_post_t0(received_at, watermarks.get(agent)):
             continue
         received = _falcon_json(row["received_request"])
         response = _falcon_json(row["upstream_response"])

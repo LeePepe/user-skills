@@ -73,8 +73,6 @@ def _walk_all_files_cached(root: Path) -> list[tuple[str, Path]]:
     _WALK_FILES_CACHE[key] = items
     return items
 
-_DISCOVER_TARGET_CACHE: dict[tuple[Path, float, tuple[str, ...]], list[tuple[str, Path]]] = {}
-
 def _discover_target_files(root: Path, globs: Sequence[str] | None) -> list[tuple[str, Path]]:
     """Return sorted `(rel_posix_path, abs_path)` matching any glob in `globs` under `root`."""
     if not _probe_readable_dir(root):
@@ -82,15 +80,6 @@ def _discover_target_files(root: Path, globs: Sequence[str] | None) -> list[tupl
     patterns = [str(g).strip() for g in globs or ['**/*'] if str(g).strip()]
     if not patterns:
         patterns = ['**/*']
-    resolved_root = root.resolve()
-    try:
-        root_mtime = resolved_root.stat().st_mtime
-    except OSError:
-        root_mtime = 0.0
-    cache_key = (resolved_root, root_mtime, tuple(patterns))
-    cached_hits = _DISCOVER_TARGET_CACHE.get(cache_key)
-    if cached_hits is not None:
-        return cached_hits
     matched: dict[str, Path] = {}
     wildcard_patterns: list[str] = []
     for pattern in patterns:
@@ -103,27 +92,17 @@ def _discover_target_files(root: Path, globs: Sequence[str] | None) -> list[tupl
         wildcard_patterns.append(pattern)
     if wildcard_patterns:
         for rel, cand in _walk_all_files_cached(root):
-            rel_path: Path | None = None
+            rel_path = Path(rel)
             for pat in wildcard_patterns:
                 norm_pat = pat[3:] if pat.startswith('**/') else pat
-                if fnmatch.fnmatch(rel, pat) or fnmatch.fnmatch(rel, norm_pat):
+                if fnmatch.fnmatch(rel, pat) or fnmatch.fnmatch(rel, norm_pat) or rel_path.match(pat):
                     matched[rel] = cand
                     break
-                if '**' in pat:
-                    if rel_path is None:
-                        rel_path = Path(rel)
-                    if rel_path.match(pat):
-                        matched[rel] = cand
-                        break
     if not matched and (not all(('*' in p or '?' in p or '[' in p for p in patterns))):
         for rel, cand in _walk_all_files_cached(root):
             if any((fnmatch.fnmatch(rel, pat) or fnmatch.fnmatch(Path(rel).name, pat) for pat in patterns)):
                 matched[rel] = cand
-    out = sorted(matched.items(), key=lambda item: item[0])
-    if len(_DISCOVER_TARGET_CACHE) > 64:
-        _DISCOVER_TARGET_CACHE.clear()
-    _DISCOVER_TARGET_CACHE[cache_key] = out
-    return out
+    return sorted(matched.items(), key=lambda item: item[0])
 
 def _run_single_uptake_check(check: Mapping[str, Any], target_dir: Path) -> dict[str, Any]:
     """Run one atomic check against `target_dir` and return a 4-state CheckResult dict."""

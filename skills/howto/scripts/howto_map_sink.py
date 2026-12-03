@@ -106,7 +106,7 @@ _TYPO_RE = re.compile(
     r"(?i)(?:\btypo\b|\btypos\b|\bspelling\b|\bone[-_\s]?off\b|笔误|拼写|打错字|手误|偶发笔误|一次性偶发|文案错字)"
 )
 _MULTI_REPO_CUE_RE = re.compile(
-    r"(?i)(?:多个仓库|多仓库|多仓|跨仓|各仓库|所有仓库|全仓|>=?\s*2\s*个?\s*(?:仓库|repo)|"
+    r"(?i)(?:多个仓库|两个仓库|多仓库|多仓|跨仓|各仓库|所有仓库|全仓|(?:>=?\s*)?(?:[2-9]|[1-9]\d+)\s*个?\s*(?:仓库|repo)|"
     r"\bmultiple\s+repos(?:itories)?\b|\bcross[-_\s]?repo\b|\bacross\s+repos(?:itories)?\b)"
 )
 _KNOWN_REPO_NAME_RE = re.compile(
@@ -114,7 +114,10 @@ _KNOWN_REPO_NAME_RE = re.compile(
 )
 _SHARED_DRIFT_ASSET_RE = re.compile(
     r"(?i)(?:scripts/verify|\bverify\b|\.githooks|pre-push|\bhooks?\b|repo-contract\.json|"
-    r"\brg-00[1-6]\b|shared-ci|sync-all|提交检查|门禁|共用脚本|通用配置|缺失|漂移|失步)"
+    r"\brg-00[1-6]\b|shared-ci|sync-all|shared-[\w*-]+|提交检查|门禁|共用脚本|通用配置|共用组件|shared\s+(?:scripts?|components?|gates?))"
+)
+_SHARED_DRIFT_SYMPTOM_RE = re.compile(
+    r"(?i)(?:缺失|缺少|漂移|失步|不同步|不一致|漏配|\b(?:missing|drift(?:ed|ing)?|absent|outdated|inconsistent)\b)"
 )
 _RUNTIME_UI_PERF_RE = re.compile(
     r"(?i)(?:遮挡|截断|掉帧|卡顿|画面塌陷|溢出|重叠|热区失灵|闪烁|白屏|帧率|真机异常|"
@@ -135,7 +138,7 @@ _DOMAIN_STATE_EDGE_RE = re.compile(
 
 
 def _is_cross_repo_shared_drift(text: str) -> bool:
-    if not _SHARED_DRIFT_ASSET_RE.search(text):
+    if not (_SHARED_DRIFT_ASSET_RE.search(text) and _SHARED_DRIFT_SYMPTOM_RE.search(text)):
         return False
     if _MULTI_REPO_CUE_RE.search(text):
         return True
@@ -334,10 +337,11 @@ def triage_anomaly_sink(
                     sink_tier = "tier_2_skill_rule"
                 elif root_cause == "domain_state_edge":
                     sink_tier = "tier_1_repo_test" if reusability_score < 0.75 else "tier_2_skill_rule"
-            if mock_jev_json is None and h_cause == "cross_repo_shared_drift":
-                root_cause = "cross_repo_shared_drift"
-                sink_tier = "tier_3_qa_or_shared"
-                reusability_score = max(reusability_score, 1.0)
+    if h_cause == "cross_repo_shared_drift":
+        root_cause = h_cause
+        sink_tier = h_tier
+        reusability_score = h_score
+        jev_source = "deterministic_shared_first"
 
     sink_level_num = _TIER_TO_LEVEL.get(sink_tier, 1)
     sink_tier = _LEVEL_TO_TIER[sink_level_num]
