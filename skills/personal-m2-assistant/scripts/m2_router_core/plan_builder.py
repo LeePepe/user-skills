@@ -390,6 +390,34 @@ def write_preview_markdown(plan: dict[str, Any], path: str | Path | None = None)
     plan["preview_markdown_path"] = str(preview_path)
     return preview_path
 
+
+def _prepare_plan_cindy_sessions(
+    sessions: list[dict[str, Any]] | None,
+    warnings_list: list[str],
+    *,
+    effective_plan_transport: str,
+    from_cindy: bool,
+    resolved_source_cindy_sid: str,
+    cindy_mcp_caller: Callable[..., dict[str, Any]] | None,
+    mock_cindy_mcp: dict[str, Any] | None,
+    runner: CommandRunner,
+) -> tuple[DiscoverySessions, list[dict[str, Any]]]:
+    sessions_list = list(sessions or [])
+    if (
+        effective_plan_transport == "cindy" or from_cindy or cindy_mcp_caller is not None or mock_cindy_mcp is not None or _text(os.environ.get("M2_MOCK_CINDY_MCP_JSON"))
+    ) and not any(isinstance(s, dict) and s.get("source") == "cindy" for s in sessions_list):
+        cindy_sessions, cindy_warn = discover_cindy_sessions(source_cindy_session_id=resolved_source_cindy_sid, cindy_mcp_caller=cindy_mcp_caller, mock_cindy_mcp=mock_cindy_mcp, runner=runner)
+        if cindy_sessions:
+            existing_keys = {(s.get("source"), s.get("session_id")) for s in sessions_list if isinstance(s, dict)}
+            sessions_list.extend(cs for cs in cindy_sessions if (cs["source"], cs["session_id"]) not in existing_keys)
+        if cindy_warn:
+            warnings_list.append(cindy_warn)
+    if resolved_source_cindy_sid:
+        sessions_list = [s for s in sessions_list if not (isinstance(s, dict) and s.get("source") == "cindy" and is_cindy_m3_session(s, source_cindy_session_id=resolved_source_cindy_sid))]
+    disc = DiscoverySessions(sessions_list, workspaces=getattr(sessions, "workspaces", []), discovery_source=_text(getattr(sessions, "discovery_source", "")) or ("cindy_sessions" if any(s.get("source") == "cindy" for s in sessions_list) else ""))
+    classify_pool = [s for s in disc if isinstance(s, dict) and s.get("source") == "cindy"] if effective_plan_transport == "cindy" else list(disc)
+    return disc, classify_pool
+
 def build_plan(
     message: str,
     sessions: list[dict[str, Any]] | None = None,
@@ -452,6 +480,13 @@ def build_plan(
     )
     loaded_domain_map = domain_map or load_domain_map(domain_map_file)
     warnings_list = list(warnings)
+    resolved_source_cindy_sid = _text(cindy_callback.get("source_session_id") or source_cindy_session_id)
+    from_cindy = is_from_cindy_caller(
+        cindy_callback=cindy_callback,
+        source_cindy_session_id=resolved_source_cindy_sid,
+        auto_detect_cindy_source=auto_detect_cindy_source,
+    )
+    effective_plan_transport = "cindy" if (transport == "auto" and from_cindy) else transport
     if sessions is None or (prefer_issue_cache and len(sessions) == 0 and not getattr(sessions, "discovery_source", "")):
         cached_sessions, cache_warn = discover_from_issue_cache(
             state_file=state_file,
@@ -468,13 +503,23 @@ def build_plan(
         sessions = cached_sessions
         if cache_warn:
             warnings_list.append(cache_warn)
+    sessions, classify_sessions = _prepare_plan_cindy_sessions(
+        sessions,
+        warnings_list,
+        effective_plan_transport=effective_plan_transport,
+        from_cindy=from_cindy,
+        resolved_source_cindy_sid=resolved_source_cindy_sid,
+        cindy_mcp_caller=cindy_mcp_caller,
+        mock_cindy_mcp=mock_cindy_mcp,
+        runner=runner,
+    )
     workspace_inventory = _workspace_inventory(workspace_payload if workspace_payload is not None else herdr_workspace_payload)
     if workspace_inventory is None:
         workspace_inventory = _workspace_records(getattr(sessions, "workspaces", []))
     discovery_source = _text(getattr(sessions, "discovery_source", "")) or ("issue_cache" if prefer_issue_cache else "sessions")
     route, targets, decision = classify(
         message,
-        sessions,
+        classify_sessions,
         domain_map=loaded_domain_map,
         mock_magpie=mock_magpie,
         targets_json=targets_json,
@@ -514,10 +559,27 @@ def build_plan(
     stale_candidates: list[dict[str, Any]] = []
     for target in targets:
         topic = _topic_by_id(loaded_domain_map).get(_text(target.get("topic_id")))
-        if transport != "auto" and target["m2_status"] == "EXISTING_M2":
+        target_explicit_transport = _text(target.get("transport"))
+        if transport != "auto":
             target["transport"] = transport
-        elif transport != "auto":
-            target["transport"] = transport
+            target["transport_resolution"] = "explicit_cli"
+        elif target_explicit_transport in {"", "auto"} and from_cindy:
+            target["transport"] = "cindy"
+            target["transport_resolution"] = "auto_cindy_when_from_cindy"
+        elif target_explicit_transport not in {"", "auto"}:
+            if target_explicit_transport == "cindy" and transport == "auto" and from_cindy:
+                target.setdefault("transport_resolution", "auto_cindy_when_from_cindy")
+            else:
+                target.setdefault("transport_resolution", "explicit_target")
+        if _text(target.get("transport")) == "cindy" and _text(target.get("source")) not in {"", "cindy"}:
+            target["m2_status"] = "NEW_M2"
+            target["session_id"] = ""
+            target["source"] = "cindy"
+            target["pane_id"] = ""
+            target["herdr_target"] = ""
+            target["workspace_id"] = ""
+        elif _text(target.get("transport")) == "cindy":
+            target["source"] = "cindy"
         raw_cwd = _text(target.get("cwd"))
         if not raw_cwd:
             repo_name = _clean_target_name(target.get("target_repo"))
@@ -528,7 +590,21 @@ def build_plan(
         target["model"] = _text(target.get("model"), DEFAULT_M2_MODEL)
         target["context"] = _text(target.get("context"), DEFAULT_M2_CONTEXT)
         target["model_label"] = _text(target.get("model_label"), DEFAULT_M2_MODEL_LABEL)
-        matched = _target_session(target, topic, sessions, loaded_domain_map) if target.get("m2_status") == "EXISTING_M2" else None
+        match_pool = classify_sessions if _text(target.get("transport")) == "cindy" else list(sessions)
+        if _text(target.get("transport")) == "cindy" and target.get("m2_status") == "NEW_M2" and not _is_explicit_new_m2_request(message, target):
+            cindy_rebind = _target_session(target, topic, classify_sessions, loaded_domain_map)
+            if isinstance(cindy_rebind, dict):
+                target.update({
+                    "session_id": cindy_rebind["session_id"],
+                    "source": "cindy",
+                    "transport": "cindy",
+                    "m2_status": "EXISTING_M2",
+                    "title": target.get("title") or cindy_rebind.get("title", ""),
+                    "session_url": _text(cindy_rebind.get("session_url")),
+                })
+        matched = _target_session(target, topic, match_pool, loaded_domain_map) if target.get("m2_status") == "EXISTING_M2" else None
+        if isinstance(matched, dict) and _text(matched.get("session_url")) and not _text(target.get("session_url")):
+            target["session_url"] = _text(matched.get("session_url"))
         if target.get("m2_status") == "EXISTING_M2":
             ctx_source = matched if isinstance(matched, dict) else target
             recent_ctx = target.get("recent_session_context") if isinstance(target.get("recent_session_context"), dict) else read_recent_session_context(
@@ -548,32 +624,17 @@ def build_plan(
             {
                 "enabled": bool(target.get("rag_context_hint") or target.get("rag_hits") or target.get("recent_session_context")),
                 "hint": target.get("rag_context_hint"),
-                **(
-                    {"rag_hits": target["rag_hits"]}
-                    if target.get("rag_hits")
-                    else {}
-                ),
-                **(
-                    {"recent_session_context": target["recent_session_context"]}
-                    if isinstance(target.get("recent_session_context"), dict)
-                    else {}
-                ),
+                **({"rag_hits": target["rag_hits"]} if target.get("rag_hits") else {}),
+                **({"recent_session_context": target["recent_session_context"]} if isinstance(target.get("recent_session_context"), dict) else {}),
             },
         )
-        target["cleanup_candidates"] = _stale_candidates(target, sessions, loaded_domain_map)
+        target["cleanup_candidates"] = _stale_candidates(target, match_pool, loaded_domain_map)
         if matched and _text(matched.get("status"), "idle").casefold() in {"idle", "done"}:
-            continuity = _evaluate_m2_context_continuity(
-                target, matched, message, domain_map=loaded_domain_map, mock_jev=mock_jev,
-                handoff_root=effective_handoff_root,
-                visible_text=_text(matched.get("visible") or matched.get("visible_text")),
-            )
-            target.update({"m2_action": continuity["m2_action"]})
+            continuity = _evaluate_m2_context_continuity(target, matched, message, domain_map=loaded_domain_map, mock_jev=mock_jev, handoff_root=effective_handoff_root, visible_text=_text(matched.get("visible") or matched.get("visible_text")))
+            target.update({"m2_action": continuity["m2_action"], "context_eviction": continuity})
             if continuity["m2_action"] == "REPLACE_STALE_M2":
                 target["m2_status"] = continuity.get("m2_status", "NEW_M2")
-            target["context_eviction"] = continuity
-            if continuity["m2_action"] == "REPLACE_STALE_M2":
-                candidate = {"session_id": matched.get("session_id", ""), "pane_id": matched.get("pane_id", ""), "title": matched.get("title", ""), "status": matched.get("status", "idle"), "target_repo": matched.get("target_repo", ""), "topic_id": target.get("topic_id", ""), "reason": "context_eviction", "eviction_reason": continuity["eviction_reason"], "old_goal_done": True, "is_same_goal_continuation": continuity["is_same_goal_continuation"], "prior_context_value": continuity["prior_context_value"]}
-                target["cleanup_candidates"] = [candidate]
+                target["cleanup_candidates"] = [{"session_id": matched.get("session_id", ""), "pane_id": matched.get("pane_id", ""), "source": matched.get("source", "herdr"), "transport": matched.get("transport") or matched.get("source", "herdr"), "title": matched.get("title", ""), "status": matched.get("status", "idle"), "target_repo": matched.get("target_repo", ""), "topic_id": target.get("topic_id", ""), "reason": "context_eviction", "eviction_reason": continuity["eviction_reason"], "old_goal_done": True, "is_same_goal_continuation": continuity["is_same_goal_continuation"], "prior_context_value": continuity["prior_context_value"]}]
         stale_candidates.extend(target["cleanup_candidates"])
     unique_stale = {item["session_id"]: item for item in stale_candidates}
     prompt_warnings: list[dict[str, Any]] = []

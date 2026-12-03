@@ -19,6 +19,31 @@ _HERDR_PANE_ID_RE = re.compile(r"^w[A-Za-z0-9]+(?::[pt]\d+)?$")
 _INVALID_CINDY_PLACEHOLDERS = {"unknown", "none", "null", "todo", "n/a", "unspecified", "false", "true"}
 _LOCAL_DEVICE_TOKENS = {"", "local", "lee的mac mini", "mac-mini", "macmini", "localhost"}
 _NON_RETRYABLE_CINDY_ERRORS = {"NOT_FOUND", "DELETED", "UNSUPPORTED_CAPABILITY", "INVALID_ARGS"}
+_CINDY_M3_TITLE_RE = re.compile(r"(?:\[\s*M3\s*\]|(?:^|\b)M3(?:\b|[\s_:-])|M3\s*总管|大总管|(?:^|[\s\b])总管(?:$|[\s\b]))", re.I)
+_CINDY_M2_SPACE_RE = re.compile(r"\[\s*M2\s*\]\s*([^\n\r]+)", re.I)
+
+
+def strip_cindy_device_prefix(session_id: Any) -> str:
+    raw = _text(session_id)
+    return _text(raw.split("::", 1)[1]) if "::" in raw and not raw.startswith(("cindy://", "https://", "http://")) else raw
+
+
+def is_cindy_m3_session(value: dict[str, Any], *, source_cindy_session_id: Any = "") -> bool:
+    cand_sid = strip_cindy_device_prefix(_text(value.get("session_id") or value.get("sessionId") or value.get("id")))
+    src_sid = strip_cindy_device_prefix(source_cindy_session_id)
+    if cand_sid and src_sid and cand_sid.casefold() == src_sid.casefold():
+        return True
+    return bool(_CINDY_M3_TITLE_RE.search(" ".join(_text(value.get(k)) for k in ("title", "name", "workspace_label", "workspaceLabel", "role"))))
+
+
+def is_from_cindy_caller(*, cindy_callback: dict[str, Any] | None = None, source_cindy_session_id: Any = "", auto_detect_cindy_source: bool = False) -> bool:
+    return bool(
+        (isinstance(cindy_callback, dict) and cindy_callback.get("configured") is True)
+        or _text(source_cindy_session_id) or _text(os.environ.get("M2_SOURCE_CINDY_SESSION_ID"))
+        or auto_detect_cindy_source
+        or _text(os.environ.get("CINDY_PI_MCP_BRIDGE")) or _text(os.environ.get("CINDY_PI_SESSION_ID"))
+        or (_text(os.environ.get("CODEX_THREAD_ID")) and _text(os.environ.get("LIZI_MCP_TOKEN")))
+    )
 
 
 def _is_local_cindy_device(device_id: Any, *, local_device_name: Any = DEFAULT_CINDY_DEVICE_NAME) -> bool:
@@ -122,32 +147,21 @@ def _extract_pi_helper_url(bridge_obj: dict[str, Any], *, session_id: str = "", 
     return (f"http://127.0.0.1:{port}/mcp/cindy_helper?session={session_id}" + (f"&instance={instance_id}" if instance_id else "")) if (port and session_id) else ""
 
 
-def discover_cindy_mcp_bridge(
-    *, helper_url: str = "", token: str = "", thread_id: str = "", pi_bridge: str | dict[str, Any] | None = None,
-    pi_session_id: str = "", runner: CommandRunner = _run_command, locations_root: str | Path | None = None, timeout: float = 5.0,
-) -> dict[str, Any]:
+def discover_cindy_mcp_bridge(*, helper_url: str = "", token: str = "", thread_id: str = "", pi_bridge: str | dict[str, Any] | None = None, pi_session_id: str = "", runner: CommandRunner = _run_command, locations_root: str | Path | None = None, timeout: float = 5.0) -> dict[str, Any]:
     """Discover a live bound Cindy MCP HTTP bridge on this host without touching SQLite."""
-    codex_endpoints: list[tuple[str, str]] = []
-    thread_ids: list[str] = []
-    pi_endpoints: list[tuple[str, str]] = []
-
-    env_url = _text(helper_url or os.environ.get("CINDY_MCP_HELPER_URL"))
-    env_tok = _text(token or os.environ.get("LIZI_MCP_TOKEN"))
-    env_tid = _text(thread_id or os.environ.get("CODEX_THREAD_ID"))
+    codex_endpoints, thread_ids, pi_endpoints = [], [], []
+    env_url, env_tok, env_tid = _text(helper_url or os.environ.get("CINDY_MCP_HELPER_URL")), _text(token or os.environ.get("LIZI_MCP_TOKEN")), _text(thread_id or os.environ.get("CODEX_THREAD_ID"))
     if env_tid:
         thread_ids.append(env_tid)
     if env_url and env_tok:
         (pi_endpoints if "session=" in env_url else codex_endpoints).append((env_url, env_tok))
-
     raw_pi = pi_bridge if pi_bridge is not None else os.environ.get("CINDY_PI_MCP_BRIDGE")
-    env_pi_sid = _text(pi_session_id or os.environ.get("CINDY_PI_SESSION_ID"))
-    env_pi_inst = _text(os.environ.get("CINDY_PI_INSTANCE_ID"))
+    env_pi_sid, env_pi_inst = _text(pi_session_id or os.environ.get("CINDY_PI_SESSION_ID")), _text(os.environ.get("CINDY_PI_INSTANCE_ID"))
     if raw_pi:
         try:
             pi_obj = raw_pi if isinstance(raw_pi, dict) else json.loads(str(raw_pi))
             if isinstance(pi_obj, dict):
-                pi_tok = _text(pi_obj.get("token") or env_tok)
-                pi_u = _extract_pi_helper_url(pi_obj, session_id=env_pi_sid, instance_id=env_pi_inst)
+                pi_tok, pi_u = _text(pi_obj.get("token") or env_tok), _extract_pi_helper_url(pi_obj, session_id=env_pi_sid, instance_id=env_pi_inst)
                 if pi_u and pi_tok and (pi_u, pi_tok) not in pi_endpoints:
                     pi_endpoints.append((pi_u, pi_tok))
         except (ValueError, TypeError):
@@ -247,6 +261,8 @@ def _invoke_cindy_mcp(operation: str, tool_name: str, tool_args: dict[str, Any] 
             return copy.deepcopy(tool_entry)
         defaults = {
             "list_history_devices": {"ok": True, "devices": [{"deviceId": "local", "deviceName": DEFAULT_CINDY_DEVICE_NAME, "local": True, "available": True}]},
+            "list_sessions": {"ok": True, "sessions": []},
+            "archive_sessions": {"ok": True, "archived": list(args_dict.get("session_ids") or [])},
             "list_session_queue": {"ok": True, "session_id": _text(args_dict.get("session_id")), "queued_count": 0, "queue": []},
             "get_chat_history": {"ok": True, "sessions": [], "messages": [], "hasMore": False},
             "get_task_digest": {"ok": True, "session_id": _text(args_dict.get("session_id")), "title": "M3 总管", "phase": "finished"},
@@ -311,18 +327,14 @@ def resolve_cindy_callback_config(*, source_cindy_session_id: Any = "", source_c
 def format_cindy_callback_prompt_section(cindy_callback: dict[str, Any] | None) -> str:
     if not isinstance(cindy_callback, dict) or not cindy_callback.get("configured"):
         return ""
-    sid = _text(cindy_callback.get("source_session_id"))
-    dev_id = _text(cindy_callback.get("source_device_id"), DEFAULT_CINDY_DEVICE_ID)
-    dev_name = _text(cindy_callback.get("source_device_name"), DEFAULT_CINDY_DEVICE_NAME)
-    ws_kind = _text(cindy_callback.get("workspace_kind"), DEFAULT_CINDY_WORKSPACE_KIND)
-    cb_cli = _text(cindy_callback.get("callback_cli"))
+    sid, dev_id = _text(cindy_callback.get("source_session_id")), _text(cindy_callback.get("source_device_id"), DEFAULT_CINDY_DEVICE_ID)
+    dev_name, ws_kind, cb_cli = _text(cindy_callback.get("source_device_name"), DEFAULT_CINDY_DEVICE_NAME), _text(cindy_callback.get("workspace_kind"), DEFAULT_CINDY_WORKSPACE_KIND), _text(cindy_callback.get("callback_cli"))
     return (
         "[Cindy callback contract]\n"
         f"- source_cindy_session_id: {sid}\n"
         f"- source_cindy_device_id: {dev_id} ({dev_name}; local host routing, never switch to remote client computer)\n"
         f"- source_cindy_workspace_kind: {ws_kind}\n"
-        f'- delivery_tool: cindy_helper.list_tools(name="send_to_session") -> '
-        f'cindy_helper.call_tool(name="send_to_session", args={{"target_session_id": "{sid}", "message": "<completion_report>"}})\n'
+        f'- delivery_tool: cindy_helper.list_tools(name="send_to_session") -> cindy_helper.call_tool(name="send_to_session", args={{"target_session_id": "{sid}", "message": "<completion_report>"}})\n'
         f"- callback_cli: {cb_cli}"
     )
 
@@ -370,6 +382,7 @@ def _format_default_cindy_report(*, marker: str, plan_id: str, target_report: di
     slot_id = _text(target_report.get("slot_id") or target_report.get("topic_id"), "m2")
     run_label, topic_id, status = _text(target_report.get("run_label"), slot_id), _text(target_report.get("topic_id"), slot_id), _text(target_report.get("status"), "done")
     target_name, pane_id, target_repo = _text(target_report.get("target") or target_report.get("session_id"), slot_id), _text(target_report.get("pane_id")), _text(target_report.get("target_repo"), "unspecified")
+    session_url = _text(target_report.get("session_url") or target_report.get("sessionUrl") or target_report.get("task_link"))
     blocked_reason, m1_prog = _text(target_report.get("blocked_reason")), _text(target_report.get("m1_progress"), "—")
     vis_summary = strip_herdr_origin_comments(_text(target_report.get("visible_summary"), "—"))
     icon, label = ("✅", "M2 完成回传") if status in {"idle", "done"} else ("🚨", "M2 监督异常/阻塞告警")
@@ -379,6 +392,8 @@ def _format_default_cindy_report(*, marker: str, plan_id: str, target_report: di
         f"- **会话 / 窗格 (`Session / Pane`)**: `{target_name}`" + (f" (`{pane_id}`)" if pane_id else ""),
         f"- **关联仓库 (`Target Repo`)**: `{target_repo}`",
     ]
+    if session_url:
+        lines.append(f"- **Cindy M2 会话链接 (`Session URL`)**: {session_url}")
     if blocked_reason:
         lines.append(f"- **异常/阻塞原因 (`Blocked Reason`)**: `{blocked_reason}`")
     if m1_prog and m1_prog != "—":

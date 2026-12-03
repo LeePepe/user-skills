@@ -80,21 +80,35 @@ def _new_herdr_agent_name(target: dict[str, Any], *, index: int = 1, used_names:
         used_names.add(base_name)
     return base_name
 
-def _resolve_target_transport(target: dict[str, Any], plan: dict[str, Any], requested: str) -> str:
+def _resolve_target_transport(
+    target: dict[str, Any],
+    plan: dict[str, Any],
+    requested: str,
+    *,
+    cindy_callback: dict[str, Any] | None = None,
+    source_cindy_session_id: Any = "",
+    auto_detect_cindy_source: bool = False,
+) -> str:
     selected = requested if requested != "auto" else _text(target.get("transport"), "auto")
     if selected != "auto":
         return selected
+    eff_cb = cindy_callback if isinstance(cindy_callback, dict) else (plan.get("cindy_callback") if isinstance(plan.get("cindy_callback"), dict) else None)
+    if is_from_cindy_caller(cindy_callback=eff_cb, source_cindy_session_id=source_cindy_session_id, auto_detect_cindy_source=auto_detect_cindy_source):
+        target.setdefault("transport_resolution", "auto_cindy_when_from_cindy")
+        return "cindy"
     source = _text(target.get("source"))
-    if source in {"herdr", "dsh"}:
+    if source in {"cindy", "herdr", "dsh"}:
         return source
     discovered_sources = {_text(item.get("source")) for item in (plan.get("discovery") or {}).get("sessions", []) if isinstance(item, dict)}
     if "herdr" in discovered_sources:
         return "herdr"
     if "dsh" in discovered_sources or _url_base(target, plan):
         return "dsh"
+    if "cindy" in discovered_sources:
+        return "cindy"
     if _text(target.get("dispatch_script") or os.environ.get("M2_ROUTER_HERDR_DISPATCH") or os.environ.get("HERDR_PANE_ID") or os.environ.get("HERDR_BIN") or shutil.which("herdr")):
         return "herdr"
-    raise RouterError(f"cannot resolve delivery transport for NEW_M2 target {target.get('target_repo', 'unspecified')}; specify --transport herdr|dsh|stdout")
+    raise RouterError(f"cannot resolve delivery transport for NEW_M2 target {target.get('target_repo', 'unspecified')}; specify --transport herdr|cindy|dsh|stdout")
 
 def _authoritative_apply_space(target: dict[str, Any], plan: dict[str, Any], domain_map_file: str | Path | None = None) -> tuple[str, list[str]]:
     topic_id = _text(target.get("topic_id"))
@@ -162,6 +176,194 @@ def _apply_herdr(target: dict[str, Any], plan: dict[str, Any], prompt: str, *, r
         if prompt_res.returncode != 0:
             raise RouterError(f"Herdr prompt failed for reused working agent {name}: {prompt_res.stderr.strip()}")
     return {"ok": True, "method": "herdr-dispatch", "target": name, "created": not reused, "model": model, "context": context, "model_label": model_label, "cwd": expanded_cwd, "space": mapped_space, "workspace_id": resolved_ws, "spawn_mode": spawn_mode, "receipt": parsed or result.stdout.strip()}
+
+
+def _apply_cindy(
+    target: dict[str, Any],
+    plan: dict[str, Any],
+    prompt: str,
+    *,
+    domain_map_file: str | Path | None = None,
+    source_cindy_session_id: Any = "",
+    cindy_mcp_caller: Callable[..., dict[str, Any]] | None = None,
+    mock_cindy_mcp: dict[str, Any] | None = None,
+    runner: Callable[..., subprocess.CompletedProcess[str]] = _run_command,
+) -> dict[str, Any]:
+    """Dispatch a NEW_M2 (create mode) or EXISTING_M2 (jump mode) target to a native local Cindy M2 session."""
+    mapped_space, _ = _authoritative_apply_space(target, plan, domain_map_file)
+    expanded_cwd = _expand_cwd(_text(target.get("cwd")) or str(Path.home() / "Development"))
+    bridge = (
+        discover_cindy_mcp_bridge(runner=runner)
+        if (cindy_mcp_caller is None and mock_cindy_mcp is None and not _text(os.environ.get("M2_MOCK_CINDY_MCP_JSON")))
+        else None
+    )
+    schema_res = _invoke_cindy_mcp(
+        "list_tools",
+        "send_to_session",
+        {},
+        bridge=bridge,
+        cindy_mcp_caller=cindy_mcp_caller,
+        mock_cindy_mcp=mock_cindy_mcp,
+        runner=runner,
+    )
+    if schema_res.get("ok") is False:
+        raise RouterError(
+            f"Cindy MCP list_tools(send_to_session) failed: {_text(schema_res.get('errorCode') or schema_res.get('message'), 'BRIDGE_UNAVAILABLE')}"
+        )
+
+    eff_src_sid = _text(
+        source_cindy_session_id
+        or ((target.get("cindy_callback") or {}).get("source_session_id") if isinstance(target.get("cindy_callback"), dict) else "")
+        or ((plan.get("cindy_callback") or {}).get("source_session_id") if isinstance(plan.get("cindy_callback"), dict) else "")
+    )
+
+    if target.get("m2_status") == "NEW_M2":
+        create_message = prompt if prompt.lstrip().startswith("/m2-dispatcher") else f"/m2-dispatcher\n\n{prompt}"
+        create_args = {
+            "title": f"[M2] {mapped_space}",
+            "working_dir": expanded_cwd,
+            "device": "local",
+            "message": create_message,
+        }
+        assert "target_session_id" not in create_args
+        res = _invoke_cindy_mcp(
+            "call_tool",
+            "send_to_session",
+            create_args,
+            bridge=bridge,
+            cindy_mcp_caller=cindy_mcp_caller,
+            mock_cindy_mcp=mock_cindy_mcp,
+            runner=runner,
+        )
+        if res.get("ok") is not True:
+            err_code = _text(res.get("errorCode") or res.get("error_code"), "DELIVERY_FAILED")
+            returned_sid = _text(res.get("target_session_id") or res.get("session_id") or res.get("sessionId") or res.get("id"))
+            if returned_sid and (err_code in {"DELIVERY_UNKNOWN", "CREATED_NOT_DELIVERED", "TRANSPORT_TIMEOUT"} or bool(res.get("transport_error"))):
+                msg_sha = hashlib.sha256(create_message.encode("utf-8")).hexdigest()
+                probe = _reconcile_cindy_delivery(
+                    target_session_id=returned_sid,
+                    marker=f"topic={_text(target.get('topic_id') or target.get('target_repo'), 'general')}",
+                    event_key=_text(plan.get("plan_id"), "m2p-plan"),
+                    message_text=create_message,
+                    message_sha256=msg_sha,
+                    delivery_id=_text(res.get("delivery_id")),
+                    bridge=bridge,
+                    cindy_mcp_caller=cindy_mcp_caller,
+                    mock_cindy_mcp=mock_cindy_mcp,
+                    runner=runner,
+                )
+                if probe.get("found"):
+                    session_url = _text(probe.get("session_url") or res.get("sessionUrl") or res.get("task_link") or res.get("url"))
+                    wake_kind = _text(probe.get("wake_kind") or res.get("wake_kind"), "created").lower()
+                    return {
+                        "ok": True,
+                        "method": "cindy.send_to_session.create",
+                        "target": returned_sid,
+                        "session_id": returned_sid,
+                        "session_url": session_url,
+                        "wake_kind": wake_kind,
+                        "created": True,
+                        "reconciled": True,
+                        "reconciled_via": _text(probe.get("reconciled_via")),
+                        "space": mapped_space,
+                        "cwd": expanded_cwd,
+                        "receipt": res,
+                    }
+            raise RouterError(f"Cindy send_to_session (create) failed for {mapped_space}: {_text(res.get('message') or res.get('error') or err_code)}")
+        new_sid = _text(res.get("target_session_id") or res.get("session_id") or res.get("sessionId") or res.get("id"))
+        if not new_sid:
+            raise RouterError(f"Cindy send_to_session (create) returned no session_id for {mapped_space}")
+        session_url = _text(res.get("sessionUrl") or res.get("task_link") or res.get("url") or target.get("session_url"))
+        wake_kind = _text(res.get("wake_kind"), "created").lower()
+        return {
+            "ok": True,
+            "method": "cindy.send_to_session.create",
+            "target": new_sid,
+            "session_id": new_sid,
+            "session_url": session_url,
+            "wake_kind": wake_kind,
+            "created": True,
+            "space": mapped_space,
+            "cwd": expanded_cwd,
+            "receipt": res,
+        }
+
+    raw_target_sid = _text(target.get("session_id") or target.get("target"))
+    val = validate_cindy_session_id(raw_target_sid)
+    if not val["valid"]:
+        raise RouterError(
+            f"invalid Cindy target_session_id {raw_target_sid!r}: {val['reason']} (Herdr agent/pane IDs cannot be dispatched to Cindy)"
+        )
+    target_sid = val["target_session_id"]
+    if is_cindy_m3_session({"session_id": target_sid, "title": target.get("title")}, source_cindy_session_id=eff_src_sid):
+        raise RouterError(
+            f"refusing to dispatch M2 task back into originating Cindy M3 session {target_sid!r}"
+        )
+
+    jump_args = {"target_session_id": target_sid, "message": prompt}
+    res = _invoke_cindy_mcp(
+        "call_tool",
+        "send_to_session",
+        jump_args,
+        bridge=bridge,
+        cindy_mcp_caller=cindy_mcp_caller,
+        mock_cindy_mcp=mock_cindy_mcp,
+        runner=runner,
+    )
+    if res.get("ok") is True:
+        resolved_sid = _text(res.get("target_session_id") or res.get("session_id"), target_sid)
+        session_url = _text(res.get("sessionUrl") or res.get("task_link") or res.get("url") or target.get("session_url"))
+        wake_kind = _text(res.get("wake_kind"), "accepted").lower()
+        return {
+            "ok": True,
+            "method": "cindy.send_to_session.jump",
+            "target": resolved_sid,
+            "session_id": resolved_sid,
+            "session_url": session_url,
+            "wake_kind": wake_kind,
+            "created": False,
+            "space": mapped_space,
+            "cwd": expanded_cwd,
+            "receipt": res,
+        }
+
+    err_code = _text(res.get("errorCode") or res.get("error_code"), "DELIVERY_FAILED")
+    if err_code in {"DELIVERY_UNKNOWN", "CREATED_NOT_DELIVERED", "TRANSPORT_TIMEOUT"} or bool(res.get("transport_error")):
+        msg_sha = hashlib.sha256(prompt.encode("utf-8")).hexdigest()
+        probe = _reconcile_cindy_delivery(
+            target_session_id=_text(res.get("target_session_id"), target_sid),
+            marker=f"topic={_text(target.get('topic_id') or target.get('target_repo'), 'general')}",
+            event_key=_text(plan.get("plan_id"), "m2p-plan"),
+            message_text=prompt,
+            message_sha256=msg_sha,
+            delivery_id=_text(res.get("delivery_id")),
+            bridge=bridge,
+            cindy_mcp_caller=cindy_mcp_caller,
+            mock_cindy_mcp=mock_cindy_mcp,
+            runner=runner,
+        )
+        if probe.get("found"):
+            resolved_sid = _text(res.get("target_session_id"), target_sid)
+            session_url = _text(probe.get("session_url") or res.get("sessionUrl") or res.get("task_link") or res.get("url") or target.get("session_url"))
+            wake_kind = _text(probe.get("wake_kind") or res.get("wake_kind"), "accepted").lower()
+            return {
+                "ok": True,
+                "method": "cindy.send_to_session.jump",
+                "target": resolved_sid,
+                "session_id": resolved_sid,
+                "session_url": session_url,
+                "wake_kind": wake_kind,
+                "created": False,
+                "reconciled": True,
+                "reconciled_via": _text(probe.get("reconciled_via")),
+                "space": mapped_space,
+                "cwd": expanded_cwd,
+                "receipt": res,
+            }
+        raise RouterError(
+            f"Cindy send_to_session (jump) delivery_unknown for {target_sid} (reconcile before resending): {_text(res.get('message') or err_code)}"
+        )
+    raise RouterError(f"Cindy send_to_session (jump) failed for {target_sid}: {_text(res.get('message') or res.get('error') or err_code)}")
 
 def _register_new_domains(plan: dict[str, Any], domain_map_file: str | Path | None = None, *, dry_run: bool = False) -> list[str]:
     candidates = plan.get("new_domain_candidates", [])
@@ -260,6 +462,43 @@ def _close_herdr_pane(
         raise RouterError(f"Herdr pane close failed for {pane_id}: {result.stderr.strip()}")
     return {"ok": True, "method": "herdr.pane.close", "pane_id": pane_id, "skipped": False, "stdout": result.stdout.strip()}
 
+def _archive_cindy_session(
+    candidate: dict[str, Any],
+    *,
+    source_cindy_session_id: Any = "",
+    cindy_mcp_caller: Callable[..., dict[str, Any]] | None = None,
+    mock_cindy_mcp: dict[str, Any] | None = None,
+    runner: Callable[..., subprocess.CompletedProcess[str]] = _run_command,
+    dry_run: bool = False,
+) -> dict[str, Any]:
+    raw_sid = _text(candidate.get("session_id"))
+    val = validate_cindy_session_id(raw_sid)
+    if not val["valid"] or is_cindy_m3_session(candidate, source_cindy_session_id=source_cindy_session_id):
+        return {"ok": False, "method": "cindy.archive_sessions", "session_id": raw_sid, "pane_id": "", "skipped": True, "reason": "protected_or_invalid_cindy_session"}
+    target_sid = val["target_session_id"]
+    if dry_run:
+        return {"ok": True, "method": "stdout", "session_id": target_sid, "pane_id": "", "skipped": False, "simulated": True}
+    res = _invoke_cindy_mcp(
+        "call_tool",
+        "archive_sessions",
+        {"session_ids": [target_sid]},
+        cindy_mcp_caller=cindy_mcp_caller,
+        mock_cindy_mcp=mock_cindy_mcp,
+        runner=runner,
+    )
+    if res.get("ok") is True:
+        return {"ok": True, "method": "cindy.archive_sessions", "session_id": target_sid, "pane_id": "", "skipped": False}
+    return {
+        "ok": True,
+        "method": "cindy.archive_sessions",
+        "session_id": target_sid,
+        "pane_id": "",
+        "skipped": False,
+        "archive_best_effort_skipped": True,
+        "reason": _text(res.get("errorCode") or res.get("message"), "archive_unavailable"),
+    }
+
+
 def _cleanup_stale(
     plan: dict[str, Any],
     mode: str,
@@ -267,6 +506,9 @@ def _cleanup_stale(
     runner: Callable[..., subprocess.CompletedProcess[str]],
     dry_run: bool = False,
     dry_run_sessions: set[str] | None = None,
+    source_cindy_session_id: Any = "",
+    cindy_mcp_caller: Callable[..., dict[str, Any]] | None = None,
+    mock_cindy_mcp: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
     if mode == "none":
         return []
@@ -282,7 +524,22 @@ def _cleanup_stale(
         if mode == "replace_context" and candidate.get("reason") != "context_eviction":
             continue
         candidate_dry_run = dry_run or bool(dry_run_sessions and session_id in dry_run_sessions)
-        receipts.append({"session_id": session_id, "reason": candidate.get("reason"), **_close_herdr_pane(candidate, runner=runner, dry_run=candidate_dry_run)})
+        is_cindy_cand = _text(candidate.get("source") or candidate.get("transport")).lower() == "cindy" or (not _text(candidate.get("pane_id")) and validate_cindy_session_id(session_id)["valid"])
+        if is_cindy_cand:
+            receipts.append({
+                "session_id": session_id,
+                "reason": candidate.get("reason"),
+                **_archive_cindy_session(
+                    candidate,
+                    source_cindy_session_id=source_cindy_session_id,
+                    cindy_mcp_caller=cindy_mcp_caller,
+                    mock_cindy_mcp=mock_cindy_mcp,
+                    runner=runner,
+                    dry_run=candidate_dry_run,
+                ),
+            })
+        else:
+            receipts.append({"session_id": session_id, "reason": candidate.get("reason"), **_close_herdr_pane(candidate, runner=runner, dry_run=candidate_dry_run)})
     return receipts
 
 def _resolve_supervision_state_path(

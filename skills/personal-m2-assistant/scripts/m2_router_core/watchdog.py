@@ -7,6 +7,81 @@ from .constants_and_paths import _run_command, strip_herdr_origin_comments
 from .herdr_discovery import _fetch_json
 
 
+def _poll_cindy_watch_target(
+    item: dict[str, Any],
+    *,
+    polls: int,
+    started: float,
+    max_wait: float,
+    max_polls: int | None,
+    has_apply_receipt: bool,
+    handoff_root: str | Path | None,
+    herdr_merged: list[dict[str, Any]],
+    cindy_bridge_cache: dict[str, Any] | None,
+    cindy_mcp_caller: Callable[..., dict[str, Any]] | None,
+    mock_cindy_mcp: dict[str, Any] | None,
+    runner: CommandRunner,
+) -> bool:
+    """Poll a single native Cindy M2 target and return whether it is settled."""
+    target_sid = _text(item.get("session_id") or item.get("target"))
+    if not target_sid:
+        item["missing_polls"] = int(item.get("missing_polls", 0)) + 1
+        item["status"] = "missing"
+        return False
+    digest_res = _invoke_cindy_mcp("call_tool", "get_task_digest", {"session_id": target_sid}, bridge=cindy_bridge_cache, cindy_mcp_caller=cindy_mcp_caller, mock_cindy_mcp=mock_cindy_mcp, runner=runner)
+    if digest_res.get("ok") is False and _text(digest_res.get("errorCode")) in {"NOT_FOUND", "DELETED", "ARCHIVED", "BRIDGE_UNAVAILABLE", "TRANSPORT_TIMEOUT"}:
+        item["missing_polls"] = int(item.get("missing_polls", 0)) + 1
+        item["status"] = "missing"
+        return False
+    item["missing_polls"] = 0
+    if _text(digest_res.get("title")):
+        item["terminal_title"] = strip_herdr_origin_comments(_text(digest_res.get("title")))
+    sess_url = _text(digest_res.get("sessionUrl") or digest_res.get("task_link") or digest_res.get("url") or item.get("session_url"))
+    if sess_url:
+        item["session_url"] = sess_url
+    q_res = _invoke_cindy_mcp("call_tool", "list_session_queue", {"session_id": target_sid}, bridge=cindy_bridge_cache, cindy_mcp_caller=cindy_mcp_caller, mock_cindy_mcp=mock_cindy_mcp, runner=runner)
+    queued_active = bool(q_res.get("ok") is True and (int(q_res.get("queued_count") or 0) > 0 or (isinstance(q_res.get("queue"), list) and len(q_res["queue"]) > 0)))
+    h_res = _invoke_cindy_mcp("call_tool", "get_chat_history", {"session_ids": [target_sid], "include_rewound": False, "include_full_history": False, "limit": 6, "order": "desc"}, bridge=cindy_bridge_cache, cindy_mcp_caller=cindy_mcp_caller, mock_cindy_mcp=mock_cindy_mcp, runner=runner)
+    latest_assistant = ""
+    if h_res.get("ok") is True:
+        raw_msgs = h_res.get("messages") if isinstance(h_res.get("messages"), list) else (h_res.get("items") or [])
+        if not raw_msgs and isinstance(h_res.get("sessions"), list):
+            raw_msgs = next((s["messages"] for s in h_res["sessions"] if isinstance(s, dict) and isinstance(s.get("messages"), list)), [])
+        for msg in raw_msgs:
+            if isinstance(msg, dict) and _text(msg.get("role") or msg.get("sender") or msg.get("author")).lower() not in {"user", "human", "system"}:
+                cand_txt = strip_herdr_origin_comments(_text(msg.get("content") or msg.get("message") or msg.get("text")))
+                if cand_txt:
+                    latest_assistant = cand_txt
+                    break
+    if latest_assistant:
+        item["visible_summary"] = latest_assistant[:480]
+    elif _text(digest_res.get("summary") or digest_res.get("digest")):
+        item["visible_summary"] = strip_herdr_origin_comments(_text(digest_res.get("summary") or digest_res.get("digest")))[:480]
+    status = (_normalize_cindy_status(digest_res) if digest_res.get("ok") is True else "idle") or "idle"
+    if queued_active and status not in {"blocked", "needs_input"}:
+        status = "working"
+    _enrich_slot_metadata(item, handoff_root=handoff_root, scan_default=runner is _run_command)
+    tl_running = any(_text(rec.get("name")) == item.get("goal_tl") and _text(rec.get("agent_status") or rec.get("status")) in {"working", "running"} for rec in herdr_merged)
+    combined_txt = f"{_text(item.get('visible_summary'))}\n{_text(item.get('m1_progress'))}\n{_text(digest_res.get('status_reason') or digest_res.get('blocked_reason'))}"
+    has_blocked = bool(re.search(r"\b(?:NEED_OWNER_DECISION|NEED_GO|TASK_BLOCKED|owner_decision_required)\b|\(\s*blocked\s*,", combined_txt, re.I))
+    if status in {"blocked", "needs_input"} or (status not in {"working", "running"} and has_blocked):
+        item.update({"initial_idle_unverified": False, "status": "blocked", "needs_owner_attention": True, "blocked_reason": _text(digest_res.get("blocked_reason")) or ("NEED_OWNER_DECISION" if "NEED_OWNER_DECISION" in combined_txt.upper() else "owner_decision_required")})
+        return True
+    if item.get("handoff_in_progress") and (tl_running or not herdr_merged):
+        status = "working"
+    if status in {"working", "running"}:
+        item.update({"seen_working": True, "initial_idle_unverified": False, "status": status, "needs_owner_attention": False, "blocked_reason": ""})
+        return False
+    item.update({"status": status, "needs_owner_attention": False, "blocked_reason": ""})
+    if status in {"idle", "done"}:
+        if not item["seen_working"] and polls == 0 and not latest_assistant and (max_polls is None or max_polls > 1 or has_apply_receipt) and (time.monotonic() - started < max_wait):
+            item["initial_idle_unverified"] = True
+            return False
+        item["initial_idle_unverified"] = False
+        return True
+    return False
+
+
 def _lookup_single_herdr_agent(binary: str, expected_target: str, *, runner: CommandRunner) -> dict[str, Any] | None:
     if not expected_target:
         return None
@@ -123,7 +198,16 @@ def watch_dispatched_m2(
                 plan_match = plan_targets[idx]
                 used_plan_indices.add(idx)
             method = _text(rec.get("method"))
-            transport = "stdout" if method == "stdout" else ("dsh" if method.startswith("dsh") else "herdr")
+            rec_transport = _text(rec.get("transport")).lower()
+            transport = (
+                "stdout"
+                if method == "stdout" or rec_transport == "stdout"
+                else (
+                    "cindy"
+                    if method.startswith("cindy") or rec_transport == "cindy"
+                    else ("dsh" if method.startswith("dsh") or rec_transport == "dsh" else "herdr")
+                )
+            )
             target_ref = _text(rec.get("target") or rec.get("session_id"))
             pane_id = _text(
                 rec.get("pane_id")
@@ -181,8 +265,14 @@ def watch_dispatched_m2(
             })
     else:
         for idx, pt in enumerate(plan_targets, start=1):
-            transport = _resolve_target_transport(pt, plan, _text(pt.get("transport"), "auto"))
-            target_ref = _text(pt.get("herdr_target") or pt.get("session_id"))
+            transport = _resolve_target_transport(
+                pt,
+                plan,
+                _text(pt.get("transport"), "auto"),
+                cindy_callback=plan.get("cindy_callback") if isinstance(plan.get("cindy_callback"), dict) else None,
+                source_cindy_session_id=source_cindy_session_id,
+            )
+            target_ref = _text(pt.get("session_id") or pt.get("target")) if transport == "cindy" else _text(pt.get("herdr_target") or pt.get("session_id"))
             if not target_ref and transport == "herdr":
                 target_ref = _new_herdr_agent_name(pt, index=idx)
             slot_id = _text(
@@ -245,29 +335,55 @@ def watch_dispatched_m2(
         monitored = list(all_monitored)
 
     effective_dsh_url = _text(dsh_state_url or (plan.get("discovery") or {}).get("dsh_state_url") or os.environ.get("DSH_M2_STATE_URL"))
+    cindy_bridge_cache: dict[str, Any] | None = None
     started = time.monotonic()
     polls = 0
     while True:
-        needs_herdr = any(item["transport"] == "herdr" for item in monitored)
+        needs_cindy = any(item["transport"] == "cindy" for item in monitored)
+        needs_herdr = any(item["transport"] == "herdr" for item in monitored) or (
+            needs_cindy and (agent_records is not None or runner is not _run_command or bool(shutil.which(binary)))
+        )
         needs_dsh = any(item["transport"] == "dsh" for item in monitored)
         herdr_merged: list[dict[str, Any]] = []
         if needs_herdr:
-            try:
-                pane_res = runner([binary, "pane", "list"], timeout=5.0)
-                agent_res = runner([binary, "agent", "list"], timeout=5.0)
-                pane_records = _records(_parse_json_output(getattr(pane_res, "stdout", ""))) if getattr(pane_res, "returncode", 1) == 0 else []
-                agent_records = _records(_parse_json_output(getattr(agent_res, "stdout", ""))) if getattr(agent_res, "returncode", 1) == 0 else []
-                herdr_merged = _merge_herdr_records(pane_records, agent_records)
-            except (OSError, subprocess.SubprocessError):
-                herdr_merged = []
+            if agent_records is not None and not any(item["transport"] == "herdr" for item in monitored):
+                herdr_merged = [dict(r) for r in agent_records if isinstance(r, dict)]
+            else:
+                try:
+                    pane_res = runner([binary, "pane", "list"], timeout=5.0)
+                    agent_res = runner([binary, "agent", "list"], timeout=5.0)
+                    pane_records = _records(_parse_json_output(getattr(pane_res, "stdout", ""))) if getattr(pane_res, "returncode", 1) == 0 else []
+                    live_agent_recs = _records(_parse_json_output(getattr(agent_res, "stdout", ""))) if getattr(agent_res, "returncode", 1) == 0 else []
+                    herdr_merged = _merge_herdr_records(pane_records, live_agent_recs)
+                except (OSError, subprocess.SubprocessError):
+                    herdr_merged = [dict(r) for r in (agent_records or []) if isinstance(r, dict)]
         dsh_sessions: list[dict[str, Any]] = []
         if needs_dsh and effective_dsh_url:
             dsh_sessions, _ = discover_dsh(state_url=effective_dsh_url, token=dsh_token, fetcher=fetcher)
+        if needs_cindy and cindy_bridge_cache is None and cindy_mcp_caller is None and mock_cindy_mcp is None and not _text(os.environ.get("M2_MOCK_CINDY_MCP_JSON")):
+            cindy_bridge_cache = discover_cindy_mcp_bridge(runner=runner)
 
         visible_by_ref: dict[str, str] = {}
         all_settled = True
         for item in monitored:
             if item["transport"] == "stdout":
+                continue
+            if item["transport"] == "cindy":
+                if not _poll_cindy_watch_target(
+                    item,
+                    polls=polls,
+                    started=started,
+                    max_wait=max_wait,
+                    max_polls=max_polls,
+                    has_apply_receipt=has_apply_receipt,
+                    handoff_root=handoff_root,
+                    herdr_merged=herdr_merged,
+                    cindy_bridge_cache=cindy_bridge_cache,
+                    cindy_mcp_caller=cindy_mcp_caller,
+                    mock_cindy_mcp=mock_cindy_mcp,
+                    runner=runner,
+                ):
+                    all_settled = False
                 continue
             if item["transport"] == "dsh":
                 if item["strict_receipt_identity"]:

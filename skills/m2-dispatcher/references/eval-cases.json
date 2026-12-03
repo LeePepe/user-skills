@@ -317,6 +317,33 @@
       "registered_at": "2026-11-28"
     },
     {
+      "id": "EV-013",
+      "title": "Cindy native M2 contract locks auto_cindy_when_from_cindy and M1-in-Herdr redline",
+      "tags": [
+        "cindy-native-m2",
+        "auto_cindy_when_from_cindy",
+        "m1-herdr-redline"
+      ],
+      "cmd": "python3 skills/personal-m2-assistant/scripts/m2-router.py --help",
+      "expect_exit": 0,
+      "expect_stdout_contains": [
+        "{auto,herdr,cindy,dsh,stdout}"
+      ],
+      "file": "skills/m2-dispatcher/SKILL.md",
+      "must_contain": [
+        "auto_cindy_when_from_cindy",
+        "M1 必须始终在 Herdr 中运行",
+        "herdr-dispatch.sh",
+        "严禁使用 `cindy_helper.send_to_session` 或任何方式把 M1（或 Writer/Reviewer）开在 Cindy 会话里"
+      ],
+      "negative_cmd": "python3 skills/m2-dispatcher/scripts/m2_preflight.py check-write-path --path skills/personal-m2-assistant/SKILL.md --json",
+      "expect_fail_exit": 1,
+      "negative_stdout_contains": [
+        "\"allowed\":false"
+      ],
+      "registered_at": "2026-12-03"
+    },
+    {
       "id": "EV-M2-016",
       "title": "check-layer1-gate enforces EVT=NEED_OWNER_DECISION before Layer 2/3 code execution unless selected_layer1_variant is recorded",
       "tags": [

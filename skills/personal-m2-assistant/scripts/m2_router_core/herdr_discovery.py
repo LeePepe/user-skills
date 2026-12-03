@@ -32,7 +32,41 @@ def _herdr_interactive_candidate(value: dict[str, Any]) -> bool:
         return False
     return agent in HERDR_INTERACTIVE_AGENTS or bool(re.search(r"copilot|claude|codex|pi|cindy", agent, re.I))
 
+CINDY_TERMINAL_STATUSES = {"archived", "deleted", "cancelled", "canceled", "stopped", "exited", "dead"}
+_CINDY_WORKING_PHASES = {"running", "working", "streaming", "busy", "queued", "provisioning", "active", "in_progress"}
+_CINDY_IDLE_PHASES = {"finished", "idle", "done", "ready", "completed", "waiting"}
+
+
+def _normalize_cindy_status(value: dict[str, Any]) -> str | None:
+    if value.get("archived") is True or value.get("isArchived") is True or value.get("deleted") is True or value.get("isDeleted") is True:
+        return None
+    raw = _text(value.get("phase") or value.get("agent_status") or value.get("status"), "idle").lower()
+    if raw in CINDY_TERMINAL_STATUSES:
+        return None
+    if raw in _CINDY_WORKING_PHASES:
+        return "working"
+    if raw in _CINDY_IDLE_PHASES:
+        return "idle"
+    if raw in {"blocked", "needs_input"}:
+        return raw
+    return raw or "idle"
+
+
 def _looks_like_m2(value: dict[str, Any], source: str) -> bool:
+    if source == "cindy":
+        if value.get("is_m2", value.get("isM2")) is False:
+            return False
+        if value.get("archived") is True or value.get("isArchived") is True or value.get("deleted") is True or value.get("isDeleted") is True:
+            return False
+        if is_cindy_m3_session(value):
+            return False
+        if value.get("is_m2", value.get("isM2")) is True or _text(value.get("topic_id") or value.get("topicId")):
+            return True
+        title = _text(value.get("title") or value.get("name"))
+        if re.search(r"\[\s*m2\s*\]|(?:^|[-_ /])m2(?:[-_ /]|$)", title, re.I):
+            return True
+        cwd = _expand_cwd(value.get("working_dir") or value.get("workingDir") or value.get("foreground_cwd") or value.get("cwd") or value.get("worktree"))
+        return bool(cwd and not _herdr_background({**value, "cwd": cwd}))
     explicit = value.get("is_m2", value.get("isM2"))
     if explicit is not None:
         return bool(explicit)
@@ -43,20 +77,68 @@ def _looks_like_m2(value: dict[str, Any], source: str) -> bool:
     )).lower()
     return bool(re.search(r"(?:^|[-_ /])m2(?:[-_ /]|$)|dispatcher|omni-hub|omnihub", haystack))
 
-def normalize_session(value: dict[str, Any], source: str, *, allow_interactive_herdr: bool = False) -> dict[str, Any] | None:
-    """Normalize Herdr/dsh records without retaining provider-specific secrets."""
+def normalize_session(value: dict[str, Any], source: str, *, allow_interactive_herdr: bool = False, source_cindy_session_id: Any = "") -> dict[str, Any] | None:
+    """Normalize Herdr/dsh/Cindy records without retaining provider-specific secrets."""
     if not isinstance(value, dict):
         return None
-    if source == "herdr" and allow_interactive_herdr:
+    eff_source = _text(value.get("source"), source).lower() if source == "sessions" else source
+    if eff_source == "cindy":
+        if is_cindy_m3_session(value, source_cindy_session_id=source_cindy_session_id):
+            return None
+        if not _looks_like_m2(value, "cindy"):
+            return None
+        cindy_status = _normalize_cindy_status(value)
+        if cindy_status is None:
+            return None
+        raw_sid = _session_id(value)
+        val_sid = validate_cindy_session_id(raw_sid)
+        if not val_sid["valid"]:
+            return None
+        sid = val_sid["target_session_id"]
+        if is_cindy_m3_session({"session_id": sid, "title": value.get("title")}, source_cindy_session_id=source_cindy_session_id):
+            return None
+        cwd = _expand_cwd(value.get("working_dir") or value.get("workingDir") or value.get("foreground_cwd") or value.get("cwd") or value.get("worktree"))
+        title = strip_herdr_origin_comments(_text(value.get("title") or value.get("name"), sid))
+        m_space = _CINDY_M2_SPACE_RE.search(title)
+        extracted_space = _text(m_space.group(1)) if m_space else ""
+        ws_label = _text(value.get("workspace_label") or value.get("workspaceLabel") or value.get("space") or extracted_space)
+        repo = _repo_from({**value, "cwd": cwd})
+        session_url = _text(value.get("session_url") or value.get("sessionUrl") or value.get("task_link") or value.get("url"))
+        cindy_norm: dict[str, Any] = {
+            "session_id": sid,
+            "topic_id": _text(value.get("topic_id") or value.get("topicId")),
+            "target_repo": repo,
+            "title": title,
+            "status": cindy_status,
+            "cwd": cwd,
+            "workspace_id": _text(value.get("workspace_id") or value.get("workspaceId")),
+            "workspace_label": ws_label,
+            "pane_id": "",
+            "herdr_target": "",
+            "source": "cindy",
+            "transport": "cindy",
+            "session_url": session_url,
+            "summary": strip_herdr_origin_comments(_text(value.get("summary") or value.get("contextSummary") or value.get("lastAssistantText") or value.get("digest")))[:800],
+            "base_url": "",
+        }
+        for opt_key in ("goal_id", "handoff_dir", "linear_issue", "parent_linear_issue", "last_session_activity_at"):
+            if _text(value.get(opt_key)):
+                cindy_norm[opt_key] = _text(value.get(opt_key))
+        if value.get("goal_done") is True:
+            cindy_norm["goal_done"] = True
+        if isinstance(value.get("recent_session_context"), dict):
+            cindy_norm["recent_session_context"] = dict(value["recent_session_context"])
+        return cindy_norm
+    if eff_source == "herdr" and allow_interactive_herdr:
         if not _herdr_interactive_candidate(value):
             return None
-    elif not _looks_like_m2(value, source):
+    elif not _looks_like_m2(value, eff_source):
         return None
     status = _text(value.get("agent_status") or value.get("status"), "idle").lower()
     pane_id = _text(value.get("pane_id") or value.get("paneId"))
-    if status in (HERDR_TERMINAL_STATUSES if source == "herdr" and allow_interactive_herdr else TERMINAL_STATUSES):
+    if status in (HERDR_TERMINAL_STATUSES if eff_source == "herdr" and allow_interactive_herdr else TERMINAL_STATUSES):
         return None
-    if source == "herdr" and allow_interactive_herdr and status == "done" and not pane_id:
+    if eff_source == "herdr" and allow_interactive_herdr and status == "done" and not pane_id:
         return None
     sid = _session_id(value)
     if not sid:
@@ -75,7 +157,7 @@ def normalize_session(value: dict[str, Any], source: str, *, allow_interactive_h
         "workspace_label": _text(value.get("workspace_label") or value.get("workspaceLabel")),
         "pane_id": pane_id,
         "herdr_target": _text(value.get("herdr_target") or value.get("herdrTarget") or value.get("name"), sid),
-        "source": source,
+        "source": eff_source,
         "summary": strip_herdr_origin_comments(_text(value.get("summary") or value.get("contextSummary") or value.get("lastAssistantText")))[:800],
         "base_url": _text(value.get("base_url") or value.get("dsh_base_url")),
     }
@@ -257,15 +339,23 @@ def discover_herdr(
         agent_records = _records(_parse_json_output(agent_result.stdout)) if agent_result.returncode == 0 else []
     workspace_by_id = _workspace_map(workspace_records)
     records = _merge_herdr_records(pane_records, agent_records)
+    sessions = []
     for item in records:
+        if _text(item.get("source")).lower() == "cindy":
+            cindy_item = normalize_session(item, "cindy")
+            if cindy_item:
+                sessions.append(cindy_item)
+            continue
         if used_live_herdr:
             item["_live_herdr"] = True
         ws = _text(item.get("workspace_id") or item.get("workspaceId"))
         if ws and ws in workspace_by_id:
             item["workspace_label"] = workspace_by_id[ws].get("label", "")
-    sessions = [normalize_session(item, "herdr", allow_interactive_herdr=True) for item in records]
+        norm_item = normalize_session(item, "herdr", allow_interactive_herdr=True)
+        if norm_item:
+            sessions.append(norm_item)
     return DiscoverySessions(
-        (item for item in sessions if item),
+        sessions,
         workspaces=workspace_records,
         discovery_source="herdr_live" if used_live_herdr else "herdr_fixture",
     ), None
@@ -520,8 +610,56 @@ def discover_dsh(
             return [], f"dsh discovery failed: {error}"
     if payload is None:
         return [], None
-    sessions = [normalize_session(item, "dsh") for item in _records(payload)]
+    sessions = [
+        normalize_session(item, "dsh")
+        for item in _records(payload)
+        if _text(item.get("source")).lower() not in {"herdr", "cindy"}
+    ]
     return [item for item in sessions if item], None
+
+
+def discover_cindy_sessions(
+    *,
+    payload: Any = None,
+    source_cindy_session_id: Any = "",
+    cindy_mcp_caller: Callable[..., dict[str, Any]] | None = None,
+    mock_cindy_mcp: dict[str, Any] | None = None,
+    runner: Callable[..., subprocess.CompletedProcess[str]] = _run_command,
+    limit: int = 50,
+) -> tuple[list[dict[str, Any]], str | None]:
+    """Discover local Cindy M2 sessions via cindy_helper.list_sessions while strictly excluding M3."""
+    raw_items: list[dict[str, Any]] = []
+    warning: str | None = None
+    if payload is not None:
+        raw_items.extend(
+            item for item in _records(payload)
+            if _text(item.get("source"), "cindy").lower() == "cindy"
+        )
+    should_call_mcp = bool(
+        cindy_mcp_caller is not None
+        or mock_cindy_mcp is not None
+        or _text(os.environ.get("M2_MOCK_CINDY_MCP_JSON"))
+        or is_from_cindy_caller(source_cindy_session_id=source_cindy_session_id)
+    )
+    if should_call_mcp:
+        res = _invoke_cindy_mcp(
+            "call_tool",
+            "list_sessions",
+            {"limit": int(limit)},
+            cindy_mcp_caller=cindy_mcp_caller,
+            mock_cindy_mcp=mock_cindy_mcp,
+            runner=runner,
+        )
+        if res.get("ok") is True:
+            raw_items.extend(_records(res))
+        elif res.get("errorCode") not in {"MOCK_UNCONFIGURED", "BRIDGE_UNAVAILABLE"}:
+            warning = f"cindy list_sessions failed: {_text(res.get('errorCode') or res.get('message'))}"
+    sessions = [
+        normalize_session(item, "cindy", source_cindy_session_id=source_cindy_session_id)
+        for item in raw_items
+    ]
+    return [item for item in sessions if item], warning
+
 
 def discover_sessions(
     *,
@@ -531,6 +669,7 @@ def discover_sessions(
     workspace_payload: Any = None,
     herdr_workspace_payload: Any = None,
     dsh_payload: Any = None,
+    cindy_payload: Any = None,
     herdr_bin: str | None = None,
     dsh_state_url: str = "",
     dsh_token: str = "",
@@ -538,6 +677,10 @@ def discover_sessions(
     fetcher: Callable[..., Any] = _fetch_json,
     include_herdr: bool = True,
     include_dsh: bool = True,
+    include_cindy: bool | None = None,
+    source_cindy_session_id: Any = "",
+    cindy_mcp_caller: Callable[..., dict[str, Any]] | None = None,
+    mock_cindy_mcp: dict[str, Any] | None = None,
     prefer_issue_cache: bool = False,
     state_file: str | Path | None = None,
     hub_issue: str | None = None,
@@ -584,6 +727,31 @@ def discover_sessions(
         sessions.extend(found)
         if warning:
             warnings.append(warning)
+    should_include_cindy = include_cindy if include_cindy is not None else bool(
+        cindy_payload is not None
+        or cindy_mcp_caller is not None
+        or mock_cindy_mcp is not None
+        or _text(os.environ.get("M2_MOCK_CINDY_MCP_JSON"))
+        or is_from_cindy_caller(source_cindy_session_id=source_cindy_session_id)
+    )
+    if should_include_cindy:
+        cindy_found, cindy_warning = discover_cindy_sessions(
+            payload=cindy_payload,
+            source_cindy_session_id=source_cindy_session_id,
+            cindy_mcp_caller=cindy_mcp_caller,
+            mock_cindy_mcp=mock_cindy_mcp,
+            runner=runner,
+        )
+        sessions.extend(cindy_found)
+        if cindy_found and not discovery_source:
+            discovery_source = "cindy_sessions"
+        if cindy_warning:
+            warnings.append(cindy_warning)
+    if _text(source_cindy_session_id):
+        sessions = [
+            s for s in sessions
+            if not (s.get("source") == "cindy" and is_cindy_m3_session(s, source_cindy_session_id=source_cindy_session_id))
+        ]
     deduped: dict[tuple[str, str], dict[str, Any]] = {}
     for session in sessions:
         deduped[(session["source"], session["session_id"])] = session
