@@ -93,6 +93,7 @@ python3 ~/Development/user-skills/skills/team-lead/scripts/jev_client.py \
 | `R03` 无损压缩 | `team-lead/scripts/jev-compact.py` | 逐轮 `noul`（后续步骤是否仍需该段工具输出） |
 | `R06/R09` 调研核查 | `deep-research/scripts/jev_research_helper.py` | `choice(supports\|contradicts\|unrelated)` + `noul` + `score` |
 | `R08` 死循环看门狗 | `team-lead/scripts/goal-supervisor.py` | 3 个并行 `noul`（重复失败 / 向前推进 / 越界） |
+| `I3/P3` 异常四级下沉预判 | `howto/scripts/howto_flow.py --sink-triage` | `choice(root_cause)+noul` + `choice(sink_tier)+noul` + `score(reusability_score)` |
 
 **常见故障速查**：
 - **Falcon 记录不增长（被绕过）**：检查 `~/.config/falcon/source-keys.json` 是否包含当前 `agent_role`；缺失时旧逻辑会跳过 `:19823` 直连 `:7024`。
@@ -106,3 +107,12 @@ python3 ~/Development/user-skills/skills/team-lead/scripts/jev_client.py \
 4. **Star 回流**：在 Falcon UI 用 `⌘Return` 审阅并点 **Star**；随后执行 `python3 skills/skill-contract/scripts/skill_contract.py sync-jev-stars --skill <name>`，将黄金样本幂等写入该 Skill 的 `references/eval-cases.json`。
 
 回流遵守 One-In-One-Out 与最多 15 条活跃用例；样本必须带 `jev_starred_id`、`mock_jev_response`、可执行 `cmd`/`file`，不得把密钥或私有原文写入仓库。
+
+## §6 异常四级下沉预判器（`howto_flow.py --sink-triage`）
+
+当人类发现异常或打回重做时，Agent 先修好当前问题，再运行 `howto_flow.py --sink-triage "<异常描述或JSON>" [--mock-jev-json <json>] [--json]` 发起单次 Speculative Fan-Out 请求（`agent_role="howto"`）：
+
+- **`root_cause` (`choice`) + `root_cause_valid` (`noul`)**：枚举 `spec_gap` / `static_antipattern` / `runtime_ui_perf` / `domain_state_edge`（严禁写 `type: "number"`）；
+- **`sink_tier` (`choice`) + `sink_tier_valid` (`noul`)**：映射四级下沉漏斗 `[0] tier_0_none`（偶发/笔误仅修本次）、`[1] tier_1_repo_test`（单仓业务状态机边界补 `1–3` 单测）、`[2] tier_2_skill_rule`（扩现有 Skill `references/` 3–5 行案例或 `scripts/` `<10ms` 静态检查）、`[3] tier_3_qa_or_shared`（入 `apple-qa-explorer` `QA-001..008` 探针或 `shared-*` 纯机制组件）；
+- **`reusability_score` (`score`)**：必填四级量表 `criteria: ["none", "low", "medium", "high"]`，经 `normalize_score()` 归一化至 `[0.0, 1.0]`。
+- **Truth Table 与 3 行提案卡**：当伴生 `noul < 0.30` 时自动降级为 `[0] tier_0_none`；网关不可达时毫秒级切换离线启发式规则，输出标准 3 行 `proposal_card_markdown` 供人类回复 `yes / 改下沉到 [0-3]` 或在 Falcon (`:19823`) 按 `⌘Return` 点 **Star** 校准。

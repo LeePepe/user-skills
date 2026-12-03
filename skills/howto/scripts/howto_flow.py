@@ -25,6 +25,20 @@ import sys
 from typing import Any, Sequence
 
 SCRIPT_DIR = Path(__file__).resolve().parent
+if str(SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPT_DIR))
+
+from howto_map_sink import (  # noqa: E402
+    CRYSTALLIZATION_TIER_OPTIONS,
+    DEFAULT_MAP_OUTPUT,
+    FLOW_MAP_SCENARIOS,
+    SELF_EVOLUTION_LOOPS,
+    SINK_TRIAGE_QUESTIONS,
+    build_flow_map_html,
+    render_flow_map,
+    triage_anomaly_sink,
+)
+
 SKILL_DIR = SCRIPT_DIR.parent
 SKILLS_ROOT = SKILL_DIR.parent
 DEFAULT_NODES_DOC = SKILLS_ROOT / "workflow-hub" / "references" / "how-to-nodes.md"
@@ -42,9 +56,7 @@ _CYBERNETIC_PYRAMID: tuple[dict[str, Any], ...] = (
             "Oracle & Boundaries（定确定性验收标准与 Owned Paths，保护裁判不被写码 Agent 篡改）",
             "Evidence Acceptance（看截图/指标/R10 证据回执，而非逐行读代码 Diff）",
         ],
-        "human_gate_nodes": ["I5", "G1"],
-        "node_ids": [],
-        "skills": [],
+        "human_gate_nodes": ["I5", "G1"], "node_ids": [], "skills": [],
         "summary": "人类独掌方向/品味/裁判保护/证据终验，经 I5 拍板与 G1 Goal 门禁向 L3–L1 下达不可篡改契约",
     },
     {
@@ -69,10 +81,8 @@ _CYBERNETIC_PYRAMID: tuple[dict[str, Any], ...] = (
         "role": "Agent Doing the Work",
         "node_ids": [
             "E1", "E2", "E3", "E4", "E4a", "E5", "E7", "E8", "E9", "E12",
-            "Q1", "Q2", "Q3",
-            "I1", "I2", "I3", "I4", "I5", "I6", "G1", "G2",
-            "P1", "P4", "P5", "P6", "P9",
-            "O1", "O2", "O3", "O4", "O5", "O6",
+            "Q1", "Q2", "Q3", "I1", "I2", "I3", "I4", "I5", "I6", "G1", "G2",
+            "P1", "P4", "P5", "P6", "P9", "O1", "O2", "O3", "O4", "O5", "O6",
         ],
         "skills": [
             "howto", "workflow-hub", "my-designer", "design-studio", "codebase-design",
@@ -84,79 +94,45 @@ _CYBERNETIC_PYRAMID: tuple[dict[str, Any], ...] = (
 )
 
 _MACRO_PIPELINE_STAGES: tuple[dict[str, Any], ...] = (
-    {
-        "stage": 1,
-        "title": "1. 信号与入口",
-        "flow": "I1/I2/I7 -> I3/I4 -> I5/G1",
-        "node_ids": ["I1", "I2", "I7", "I3", "I4", "I5", "I6", "G1"],
-        "summary": "Teams/Email/统一 M2 入口采集 -> Jev 快思考分桶与脱敏摘要 -> Owner 拍板或落 Linear Goal",
-    },
-    {
-        "stage": 2,
-        "title": "2. 共创与拆解",
-        "flow": "G1 -> E5/E6/E7",
-        "node_ids": ["G1", "E5", "E6", "E7"],
-        "summary": "Pre-Flight 边界探查、四层深模块拆解与 Apple OS 原生动态外观 UI 契约冻结",
-    },
-    {
-        "stage": 3,
-        "title": "3. 编码与修Bug",
-        "flow": "E1/E2/E3 -> E4a -> E4 -> E9",
-        "node_ids": ["E1", "E2", "E3", "E4a", "E4", "E9"],
-        "summary": "Feature/Bug List 先经 E4a 预筛 -> 独立 Worktree 编码切片 -> 6DQ 渐进验证",
-    },
-    {
-        "stage": 4,
-        "title": "4. 审查与发布",
-        "flow": "E10 <-> E11 -> E12 -> G2/Q1",
-        "node_ids": ["E10", "E11", "E12", "G2", "Q1", "Q2", "Q3", "E8"],
-        "summary": "PR 盯梢与双轴异构审查闭环 -> 签名公证发布与线上真实读回 -> FlightBook/质量监控",
-    },
-    {
-        "stage": 5,
-        "title": "5. 个人数据飞轮",
-        "flow": "P9 -> P2 -> P1/P3 -> P7/P8/P6",
-        "node_ids": ["P9", "P2", "P1", "P3", "P7", "P8", "P6", "P4", "P5", "O1", "O2", "O3", "O4", "O5", "O6"],
-        "summary": "分层数仓与 aidata 汇聚 AIDash/retro-loop -> 沉淀 Skill/Repo 门禁、知识库与公开叙事",
-    },
+    {"stage": 1, "title": "1. 信号与入口", "flow": "I1/I2/I7 -> I3/I4 -> I5/G1", "node_ids": ["I1", "I2", "I7", "I3", "I4", "I5", "I6", "G1"], "summary": "Teams/Email/统一 M2 入口采集 -> Jev 快思考分桶与脱敏摘要 -> Owner 拍板或落 Linear Goal"},
+    {"stage": 2, "title": "2. 共创与拆解", "flow": "G1 -> E5/E6/E7", "node_ids": ["G1", "E5", "E6", "E7"], "summary": "Pre-Flight 边界探查、四层深模块拆解与 Apple OS 原生动态外观 UI 契约冻结"},
+    {"stage": 3, "title": "3. 编码与修Bug", "flow": "E1/E2/E3 -> E4a -> E4 -> E9", "node_ids": ["E1", "E2", "E3", "E4a", "E4", "E9"], "summary": "Feature/Bug List 先经 E4a 预筛 -> 独立 Worktree 编码切片 -> 6DQ 渐进验证"},
+    {"stage": 4, "title": "4. 审查与发布", "flow": "E10 <-> E11 -> E12 -> G2/Q1", "node_ids": ["E10", "E11", "E12", "G2", "Q1", "Q2", "Q3", "E8"], "summary": "PR 盯梢与双轴异构审查闭环 -> 签名公证发布与线上真实读回 -> FlightBook/质量监控"},
+    {"stage": 5, "title": "5. 个人数据飞轮", "flow": "P9 -> P2 -> P1/P3 -> P7/P8/P6", "node_ids": ["P9", "P2", "P1", "P3", "P7", "P8", "P6", "P4", "P5", "O1", "O2", "O3", "O4", "O5", "O6"], "summary": "分层数仓与 aidata 汇聚 AIDash/retro-loop -> 沉淀 Skill/Repo 门禁、知识库与公开叙事"},
 )
 
 _SKILL_CLI_ROUTES: tuple[dict[str, Any], ...] = (
     {
-        "id": "cybernetic-pyramid",
+        "id": "flow-map-sink-triage",
         "keywords": (
-            "cybernetic pyramid", "harness engineering", "human helmsman", "meta-evolution",
-            "四层控制论金字塔", "控制论金字塔", "人类掌舵", "熵减与自演进", "自演进层", "协同编排层", "专项执行层",
+            "flow map", "sink triage", "sink-triage", "crystallization", "self-evolution",
+            "飞轮图", "业务流图", "下沉", "四级下沉", "下沉提案", "自演化回路",
         ),
-        "nodes": ["P7", "P3", "I7", "E6", "E4", "E9", "G1", "I5"],
-        "skills": ["howto", "workflow-hub", "skill-contract", "team-lead"],
+        "nodes": ["P3", "P7", "I3", "E9", "I5"],
+        "skills": ["howto", "workflow-hub", "skill-contract", "apple-qa-explorer"],
         "guidance": (
-            "L4–L1 4-Layer Cybernetic Pyramid (Harness Engineering): "
-            "L4 Human Helmsman (Direction/Taste/Oracle/Evidence via I5/G1) -> "
-            "L3 Meta-Evolution (P2/P3/P7/P8 Agent Helping Agent Improve) -> "
-            "L2 Orchestration (I7/E6/E10/E11 Agent Guiding Agent) -> "
-            "L1 Execution (Agent Doing the Work)."
+            "Minimalist Flow & Self-Evolution Map (--map) + Jev Anomaly Crystallization Triage (--sink-triage): "
+            "4-tier funnel [0] tier_0_none -> [1] tier_1_repo_test -> [2] tier_2_skill_rule -> [3] tier_3_qa_or_shared."
         ),
         "cli_commands": [
-            "python3 skills/howto/scripts/howto_flow.py --pyramid --json",
-            "python3 skills/howto/scripts/howto_flow.py --neighbors P3 --json",
+            "python3 skills/howto/scripts/howto_flow.py --map --output /tmp/howto-flow-map.html --json",
+            "python3 skills/howto/scripts/howto_flow.py --sink-triage '<anomaly>' --json",
         ],
     },
     {
+        "id": "cybernetic-pyramid",
+        "keywords": ("cybernetic pyramid", "harness engineering", "human helmsman", "meta-evolution", "四层控制论金字塔", "控制论金字塔", "人类掌舵", "熵减与自演进", "自演进层", "协同编排层", "专项执行层"),
+        "nodes": ["P7", "P3", "I7", "E6", "E4", "E9", "G1", "I5"],
+        "skills": ["howto", "workflow-hub", "skill-contract", "team-lead"],
+        "guidance": "L4–L1 4-Layer Cybernetic Pyramid (Harness Engineering): L4 Human Helmsman (Direction/Taste/Oracle/Evidence via I5/G1) -> L3 Meta-Evolution (P2/P3/P7/P8 Agent Helping Agent Improve) -> L2 Orchestration (I7/E6/E10/E11 Agent Guiding Agent) -> L1 Execution (Agent Doing the Work).",
+        "cli_commands": ["python3 skills/howto/scripts/howto_flow.py --pyramid --json", "python3 skills/howto/scripts/howto_flow.py --neighbors P3 --json"],
+    },
+    {
         "id": "system-appearance",
-        "keywords": (
-            "system theme", "dark mode", "light mode", "designtheme", ".designtheme", "colorscheme",
-            "nsappearance", "uitraitcollection", "system appearance", "theme switcher", "theme toggle",
-            "暗黑模式", "深色模式", "浅色模式", "系统外观", "系统主题", "主题切换", "平行主题",
-        ),
+        "keywords": ("system theme", "dark mode", "light mode", "designtheme", ".designtheme", "colorscheme", "nsappearance", "uitraitcollection", "system appearance", "theme switcher", "theme toggle", "暗黑模式", "深色模式", "浅色模式", "系统外观", "系统主题", "主题切换", "平行主题"),
         "nodes": ["E7", "P7", "E4", "E9"],
         "skills": ["my-designer", "skill-contract", "howto"],
-        "guidance": (
-            "Apple OS-Native Dynamic System Appearance (Zero Custom Theme Engine): E7 -> P7 -> E4 -> E9 — "
-            "UI light/dark appearance MUST bind strictly to Apple OS system appearance "
-            "(NSAppearance / UITraitCollection / @Environment(\\.colorScheme) + semantic dynamic tokens); "
-            "forbid custom .designTheme, in-app theme switchers, and Web-CSS-style parallel theme engines."
-        ),
+        "guidance": "Apple OS-Native Dynamic System Appearance (Zero Custom Theme Engine): E7 -> P7 -> E4 -> E9 — UI light/dark appearance MUST bind strictly to Apple OS system appearance (NSAppearance / UITraitCollection / @Environment(\\.colorScheme) + semantic dynamic tokens); forbid custom .designTheme, in-app theme switchers, and Web-CSS-style parallel theme engines.",
         "cli_commands": [
             "python3 skills/howto/scripts/howto_guard.py validate-recipe --file <recipe.md>",
             "python3 skills/my-designer/scripts/verify_design_cases.py route --platform desktop --persona default",
@@ -166,98 +142,62 @@ _SKILL_CLI_ROUTES: tuple[dict[str, Any], ...] = (
     {
         "id": "ai-metrics",
         "keywords": ("ai metric", "ai metrics", "aidash", "aidata", "l1", "l2", "l3", "l4", "l5", "指标", "看板", "roi", "telemetry"),
-        "nodes": ["P9", "P2", "P1", "E7", "E4"],
-        "skills": ["aidash-metrics", "layered-data-warehouse", "retro-loop"],
-        "cli_commands": [
-            "python3 skills/retro-loop/scripts/multica_skills_autopilot.py collect --output /tmp/skills-roi.json",
-            "python3 skills/skill-contract/scripts/skill_contract.py audit --skill aidash-metrics --strict",
-        ],
+        "nodes": ["P9", "P2", "P1", "E7", "E4"], "skills": ["aidash-metrics", "layered-data-warehouse", "retro-loop"],
+        "cli_commands": ["python3 skills/retro-loop/scripts/multica_skills_autopilot.py collect --output /tmp/skills-roi.json", "python3 skills/skill-contract/scripts/skill_contract.py audit --skill aidash-metrics --strict"],
     },
     {
         "id": "bug-fix",
         "keywords": ("bug list", "fix bug", "bug", "triage", "devsync", "缺陷", "排障"),
-        "nodes": ["E2", "E4a", "E3", "E4", "E9", "E10"],
-        "skills": ["team-lead", "m2-dispatcher", "code-review"],
-        "cli_commands": [
-            "python3 skills/team-lead/scripts/goal-queue.py next-wave --handoff-dir ~/Development/handoff/<goal>",
-            "python3 skills/team-lead/scripts/feedback_guard.py pre-review-check --worktree <wt> --brief <brief.md>",
-        ],
+        "nodes": ["E2", "E4a", "E3", "E4", "E9", "E10"], "skills": ["team-lead", "m2-dispatcher", "code-review"],
+        "cli_commands": ["python3 skills/team-lead/scripts/goal-queue.py next-wave --handoff-dir ~/Development/handoff/<goal>", "python3 skills/team-lead/scripts/feedback_guard.py pre-review-check --worktree <wt> --brief <brief.md>"],
     },
     {
         "id": "feature",
         "keywords": ("feature", "build", "spec", "architecture", "需求", "开发", "模块"),
-        "nodes": ["E1", "E5", "E6", "E4", "E9", "E10"],
-        "skills": ["codebase-design", "team-lead", "m2-dispatcher"],
-        "cli_commands": [
-            "python3 skills/codebase-design/scripts/spec_code_drift_patrol.py collect --json",
-            "skills/team-lead/scripts/herdr-dispatch.sh --new-workspace --role team_lead --name <goal>-goal-tl-r1 --kind claude --cwd <repo> --prompt '<path>'",
-        ],
+        "nodes": ["E1", "E5", "E6", "E4", "E9", "E10"], "skills": ["codebase-design", "team-lead", "m2-dispatcher"],
+        "cli_commands": ["python3 skills/codebase-design/scripts/spec_code_drift_patrol.py collect --json", "skills/team-lead/scripts/herdr-dispatch.sh --new-workspace --role team_lead --name <goal>-goal-tl-r1 --kind claude --cwd <repo> --prompt '<path>'"],
     },
     {
         "id": "jev",
         "keywords": ("jev", "falcon", "system one", "systemone", "noul", "choice", "快思考"),
-        "nodes": ["I3"],
-        "skills": ["howto", "team-lead", "skill-contract"],
-        "cli_commands": [
-            "python3 skills/team-lead/scripts/jev_client.py --state '{}' --questions '{}'",
-            "python3 skills/skill-contract/scripts/skill_contract.py sync-jev-stars --skill <skill> --dry-run",
-        ],
+        "nodes": ["I3"], "skills": ["howto", "team-lead", "skill-contract"],
+        "cli_commands": ["python3 skills/team-lead/scripts/jev_client.py --state '{}' --questions '{}'", "python3 skills/skill-contract/scripts/skill_contract.py sync-jev-stars --skill <skill> --dry-run"],
     },
     {
         "id": "skill-contract",
         "keywords": ("skill", "make a skill", "contract", "audit", "eval", "技能"),
-        "nodes": ["P7", "E9"],
-        "skills": ["skill-contract", "howto"],
-        "cli_commands": [
-            "python3 skills/skill-contract/scripts/skill_contract.py audit --all --strict",
-            "python3 skills/skill-contract/scripts/skill_contract.py eval --all --strict",
-        ],
+        "nodes": ["P7", "E9"], "skills": ["skill-contract", "howto"],
+        "cli_commands": ["python3 skills/skill-contract/scripts/skill_contract.py audit --all --strict", "python3 skills/skill-contract/scripts/skill_contract.py eval --all --strict"],
     },
     {
         "id": "teams",
         "keywords": ("teams", "reply", "inbox", "群聊", "消息"),
-        "nodes": ["I1", "I3", "I4", "I5", "I6"],
-        "skills": ["howto", "personal-m2-assistant"],
-        "cli_commands": [
-            "python3 skills/howto/scripts/howto_guard.py validate-recipe --file skills/workflow-hub/references/how-to-nodes.md",
-        ],
+        "nodes": ["I1", "I3", "I4", "I5", "I6"], "skills": ["howto", "personal-m2-assistant"],
+        "cli_commands": ["python3 skills/howto/scripts/howto_guard.py validate-recipe --file skills/workflow-hub/references/how-to-nodes.md"],
     },
     {
         "id": "email",
         "keywords": ("email", "workiq", "邮件", "分类"),
-        "nodes": ["I2", "I3", "I4", "I5"],
-        "skills": ["howto", "linear-board"],
-        "cli_commands": [
-            "python3 skills/linear-board/scripts/daily-brief.py --date today --dry-run --dual-zone",
-        ],
+        "nodes": ["I2", "I3", "I4", "I5"], "skills": ["howto", "linear-board"],
+        "cli_commands": ["python3 skills/linear-board/scripts/daily-brief.py --date today --dry-run --dual-zone"],
     },
     {
         "id": "ui-design",
         "keywords": ("ui", "design", "visual", "prototype", "设计", "界面", "色板"),
-        "nodes": ["E7", "E9"],
-        "skills": ["my-designer", "design-studio"],
-        "cli_commands": [
-            "python3 skills/design-studio/scripts/taste_evolution_loop.py loop-check",
-        ],
+        "nodes": ["E7", "E9"], "skills": ["my-designer", "design-studio"],
+        "cli_commands": ["python3 skills/design-studio/scripts/taste_evolution_loop.py loop-check"],
     },
     {
         "id": "knowledge",
         "keywords": ("learn", "knowledge", "digest", "vault", "知识", "拆解", "收藏", "tool"),
-        "nodes": ["P4", "P5", "P6"],
-        "skills": ["knowledge-digest", "save-tool", "story-craft"],
-        "cli_commands": [
-            "python3 skills/knowledge-digest/scripts/digest_vault.py discover-topics --top 4",
-        ],
+        "nodes": ["P4", "P5", "P6"], "skills": ["knowledge-digest", "save-tool", "story-craft"],
+        "cli_commands": ["python3 skills/knowledge-digest/scripts/digest_vault.py discover-topics --top 4"],
     },
     {
         "id": "daily-brief",
         "keywords": ("daily brief", "linear", "multica", "patrol", "hygiene", "巡检", "日报"),
-        "nodes": ["G1", "I5", "P1", "P3"],
-        "skills": ["linear-board", "issue-brief", "team-lead"],
-        "cli_commands": [
-            "python3 skills/team-lead/scripts/local_hygiene_patrol.py collect --json",
-            "python3 skills/issue-brief/scripts/verify_issue_format.py verify - --json",
-        ],
+        "nodes": ["G1", "I5", "P1", "P3"], "skills": ["linear-board", "issue-brief", "team-lead"],
+        "cli_commands": ["python3 skills/team-lead/scripts/local_hygiene_patrol.py collect --json", "python3 skills/issue-brief/scripts/verify_issue_format.py verify - --json"],
     },
 )
 
@@ -346,45 +286,30 @@ def parse_howto_catalog(nodes_doc: Path = DEFAULT_NODES_DOC) -> dict[str, Any]:
             title = label_parts[1] if len(label_parts) > 1 else cols[0]
             for idx, nid in enumerate(node_ids):
                 layer_meta = _resolve_cybernetic_layer(nid)
-                nodes.append(
-                    {
-                        "id": nid,
-                        "raw_cell": cols[0],
-                        "title": title if len(node_ids) == 1 else f"{title} ({nid})",
-                        "group": current_group,
-                        "cybernetic_layer": layer_meta["cybernetic_layer"],
-                        "cybernetic_layer_title": layer_meta["cybernetic_layer_title"],
-                        "cybernetic_label": layer_meta["cybernetic_label"],
-                        "bridges_l4_human_gate": layer_meta["bridges_l4_human_gate"],
-                        "trigger": cols[1],
-                        "inbound_internal": cols[2],
-                        "calls": cols[3],
-                        "points_to": cols[4],
-                        "broken_edge": cols[5],
-                        "expanded_from_range": len(node_ids) > 1 and idx >= 0,
-                    }
-                )
+                nodes.append({
+                    "id": nid, "raw_cell": cols[0],
+                    "title": title if len(node_ids) == 1 else f"{title} ({nid})",
+                    "group": current_group,
+                    "cybernetic_layer": layer_meta["cybernetic_layer"],
+                    "cybernetic_layer_title": layer_meta["cybernetic_layer_title"],
+                    "cybernetic_label": layer_meta["cybernetic_label"],
+                    "bridges_l4_human_gate": layer_meta["bridges_l4_human_gate"],
+                    "trigger": cols[1], "inbound_internal": cols[2],
+                    "calls": cols[3], "points_to": cols[4], "broken_edge": cols[5],
+                    "expanded_from_range": len(node_ids) > 1 and idx >= 0,
+                })
         elif section_mode == "tk" and len(cols) >= 5 and re.fullmatch(r"TK-\d{2}", cols[0]):
-            broken_edges.append(
-                {
-                    "id": cols[0],
-                    "edge": cols[1],
-                    "trigger_notify": cols[2],
-                    "owned_paths": cols[3],
-                    "acceptance_gate": cols[4],
-                }
-            )
+            broken_edges.append({
+                "id": cols[0], "edge": cols[1], "trigger_notify": cols[2],
+                "owned_paths": cols[3], "acceptance_gate": cols[4],
+            })
 
     if not nodes:
         raise ValueError(f"How-To catalog contains zero node definitions: {resolved}")
 
     return {
-        "ok": True,
-        "catalog_path": str(resolved),
-        "node_count": len(nodes),
-        "broken_edge_count": len(broken_edges),
-        "nodes": nodes,
-        "broken_edges": broken_edges,
+        "ok": True, "catalog_path": str(resolved), "node_count": len(nodes),
+        "broken_edge_count": len(broken_edges), "nodes": nodes, "broken_edges": broken_edges,
     }
 
 
@@ -803,7 +728,7 @@ def scaffold_tuple(
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="howto_flow.py",
-        description="Deterministic /howto default entry CLI (--list-nodes, --graph/--pyramid, --neighbors, --lookup, --scaffold-tuple).",
+        description="Deterministic /howto default entry CLI (--list-nodes, --graph/--pyramid, --neighbors, --lookup, --scaffold-tuple, --map, --sink-triage).",
     )
     mode = parser.add_mutually_exclusive_group(required=False)
     mode.add_argument("--list-nodes", action="store_true", help="List canonical 30+ How-To nodes and TK-01..TK-16 registry.")
@@ -811,17 +736,26 @@ def _build_parser() -> argparse.ArgumentParser:
     mode.add_argument("--neighbors", metavar="NODE_ID", help="Render a 1-page Local Neighborhood Card for a canonical node ID (e.g. E2).")
     mode.add_argument("--lookup", metavar="QUERY", help="Match a task/scenario query to How-To nodes, skills, and CLI commands.")
     mode.add_argument("--scaffold-tuple", metavar="TASK", help="Generate a howto_guard-validated 5-tuple scaffold.")
+    mode.add_argument("--map", action="store_true", help="Generate the minimalist dual-layer Flow & Self-Evolution Map HTML (>70%% whitespace).")
+    mode.add_argument("--sink-triage", metavar="ANOMALY", help="Run Jev Speculative Fan-Out + 4-Tier Crystallization Funnel triage and emit a 3-line proposal card.")
+    parser.add_argument("--output", type=Path, default=DEFAULT_MAP_OUTPUT, help="Output HTML path for --map (default: /tmp/howto-flow-map.html).")
+    parser.add_argument("--open", dest="open_browser", action="store_true", help="Open generated --map HTML in the default browser.")
+    parser.add_argument("--mock-jev-json", default=None, help="Optional JSON string or file path for offline Jev testing with --sink-triage.")
     parser.add_argument("--group", choices=("A", "B", "C", "a", "b", "c"), default=None, help="Optional group filter for --list-nodes.")
     parser.add_argument("--nodes-doc", type=Path, default=DEFAULT_NODES_DOC, help="Path to workflow-hub/references/how-to-nodes.md.")
     parser.add_argument("--summary", action="store_true", help="Emit bounded summary payloads for graph, lookup, and node listing.")
-    parser.add_argument("--json", action="store_true", help="Emit JSON output (human-readable text is default for --graph, --neighbors, and --scaffold-tuple).")
+    parser.add_argument("--json", action="store_true", help="Emit JSON output.")
     return parser
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     parser = _build_parser()
     ns = parser.parse_args(sys.argv[1:] if argv is None else argv)
-    if not any((ns.list_nodes, ns.graph, ns.neighbors is not None, ns.lookup is not None, ns.scaffold_tuple is not None)):
+    if not any((
+        ns.list_nodes, ns.graph, ns.neighbors is not None,
+        ns.lookup is not None, ns.scaffold_tuple is not None,
+        ns.map, ns.sink_triage is not None,
+    )):
         ns.graph = True
         ns.summary = True
 
@@ -829,14 +763,15 @@ def main(argv: Sequence[str] | None = None) -> int:
         if ns.list_nodes:
             payload = list_nodes(group=ns.group, nodes_doc=ns.nodes_doc, summary=ns.summary)
         elif ns.graph:
-            payload = render_macro_graph(
-                nodes_doc=ns.nodes_doc,
-                summary=ns.summary or ns.json,
-            )
+            payload = render_macro_graph(nodes_doc=ns.nodes_doc, summary=ns.summary or ns.json)
         elif ns.neighbors is not None:
             payload = inspect_neighbors(ns.neighbors, nodes_doc=ns.nodes_doc)
         elif ns.lookup is not None:
             payload = lookup_howto(ns.lookup, nodes_doc=ns.nodes_doc, summary=ns.summary)
+        elif ns.map:
+            payload = render_flow_map(output_path=ns.output, open_browser=ns.open_browser)
+        elif ns.sink_triage is not None:
+            payload = triage_anomaly_sink(ns.sink_triage, mock_jev_json=ns.mock_jev_json)
         else:
             payload = scaffold_tuple(ns.scaffold_tuple, nodes_doc=ns.nodes_doc)
     except (FileNotFoundError, ValueError) as exc:
@@ -844,10 +779,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(json.dumps(err, ensure_ascii=False, indent=2))
         return 1
 
-    if ns.json or (not ns.scaffold_tuple and not ns.graph and ns.neighbors is None):
+    if ns.json or (not ns.scaffold_tuple and not ns.graph and ns.neighbors is None and not ns.map and ns.sink_triage is None):
         print(json.dumps(payload, ensure_ascii=False, indent=2))
     elif ns.scaffold_tuple:
         sys.stdout.write(payload["markdown"])
+    elif ns.sink_triage is not None:
+        sys.stdout.write(payload["proposal_card_markdown"] + "\n")
     else:
         sys.stdout.write(payload["text"])
     return 0 if payload.get("ok") else 1

@@ -7,11 +7,11 @@ description: 梳理、细化、复盘、串联或新增个人与工作 How-To �
 
 ## 1. 定位与 L4–L1 四层控制论金字塔（Harness Engineering）
 
-`/howto` 是新 Session 启动任何“怎么做某事 / 细化流程 / 复盘任务”的唯一交互入口。**加载 `/howto` 后必须首先运行 [`scripts/howto_flow.py`](scripts/howto_flow.py)**（无参数默认 `--graph --summary`；也可用 `--lookup "<场景>" --json`、`--graph`/`--pyramid`、`--list-nodes --json`、`--summary`、`--neighbors <NodeID>` 或 `--scaffold-tuple "<任务>" --json`），严禁只读文档不跑脚本。30+ 标准节点（`E1–E12, Q1–Q3, I1–I7, G1–G2, P1–P9, O1–O6`）与 `TK-01..TK-16` 复用 [`../workflow-hub/references/how-to-nodes.md`](../workflow-hub/references/how-to-nodes.md)；Jev 写题见 [`references/jev-systemone-guide.md`](references/jev-systemone-guide.md)。
+`/howto` 是启动任何“怎么做某事 / 细化流程 / 复盘任务”的唯一交互入口。**加载 `/howto` 后必须首先运行 [`scripts/howto_flow.py`](scripts/howto_flow.py)**（默认 `--graph --summary`；支持 `--lookup "<场景>" --json`、`--pyramid`、`--list-nodes --json`、`--neighbors <NodeID>`、`--scaffold-tuple "<任务>" --json`、`--map [--output <path>] [--open] [--json]` 极简双层飞轮图与 `--sink-triage "<异常>" --json` Jev 四级下沉预判），严禁只读文档不跑脚本。标准节点（`E1–E12, Q1–Q3, I1–I7, G1–G2, P1–P9, O1–O6`）与 `TK-01..TK-16` 复用 [`../workflow-hub/references/how-to-nodes.md`](../workflow-hub/references/how-to-nodes.md)；Jev 写题见 [`references/jev-systemone-guide.md`](references/jev-systemone-guide.md)。
 
 | 金字塔层 | 定位与职责边界 | 核心节点 / 技能 |
 |---|---|---|
-| **L4 人类掌舵**（Human Helmsman） | ① 定方向与砍伪需求（Kill-Switch）· ② 120Hz 原生审美（Taste）· ③ 保护确定性裁判与 Owned Paths（Oracle）· ④ 看截图/指标/R10 回执验收，不逐行读 Diff | `I5` 拍板、`G1` Goal 门禁 |
+| **L4 人类掌舵**（Human Helmsman） | ① 定方向与砍伪需求（Kill-Switch）· ② 120Hz 原生审美（Taste）· ③ 保护确定性裁判与 Owned Paths（Oracle）· ④ 看截图/指标/R10 回执验收 | `I5` 拍板、`G1` Goal 门禁 |
 | **L3 熵减自演进**（Agent Helping Agent Improve） | 把人类拍过的 Taste 与踩过的坑经 6 层首错归因与 3 把物理锁永久下沉为 CLI 护栏 | `P2` `aidata` → `P3` `retro-loop`/`agent-retro`/`skill-retro` → `P7` `skill-contract`/`P8` `repo-kit` |
 | **L2 协同编排**（Agent Guiding Agent） | M3 认知分流 → M2 冻结 `spec.md`/盯 PR DAG → M1 波次调度、独立 Worktree + 跨厂商 Reviewer 独立裁判 + V3 熔断 | `I7` `personal-m2-assistant`、`m2-dispatcher`、`team-lead`（`E6`/`E10`/`E11`）、`code-review` |
 | **L1 专项执行**（Agent Doing the Work） | 研发交付、信息看板与个人/家居底座专项任务闭环 | `E1–E5, E7–E9, E12, Q1–Q3, I1–I6, G1–G2, P1, P4–P6, P9, O1–O6` |
@@ -20,7 +20,9 @@ description: 梳理、细化、复盘、串联或新增个人与工作 How-To �
 
 | 触发 | L1 精确抽屉 | L2 CLI / 动作 |
 |---|---|---|
-| **默认首步（必跑）**：金字塔全局图谱、节点与五元组 | [`workflow-hub/references/how-to-nodes.md`](../workflow-hub/references/how-to-nodes.md) | `python3 skills/howto/scripts/howto_flow.py --lookup "<query>" --json` / `--pyramid` / `--neighbors <NodeID>` / `--scaffold-tuple "<task>" --json` |
+| **默认首步（必跑）**：金字塔图谱、节点与五元组 | [`workflow-hub/references/how-to-nodes.md`](../workflow-hub/references/how-to-nodes.md) | `python3 skills/howto/scripts/howto_flow.py --lookup "<query>" --json` / `--pyramid` / `--neighbors <NodeID>` / `--scaffold-tuple "<task>" --json` |
+| **极简业务流与自演化飞轮图（`>70%` 留白）** | [`workflow-hub/references/how-to-nodes.md`](../workflow-hub/references/how-to-nodes.md) | `python3 skills/howto/scripts/howto_flow.py --map --output /tmp/howto-flow-map.html --json`（`--open` 浏览器打开） |
+| **人发现异常 ➔ Jev 四级下沉预判 3 行卡** | [`references/jev-systemone-guide.md`](references/jev-systemone-guide.md) | `python3 skills/howto/scripts/howto_flow.py --sink-triage "<anomaly_or_json>" --json` |
 | 校验五元组与 TK-01..16 断链 | [`workflow-hub/references/how-to-nodes.md`](../workflow-hub/references/how-to-nodes.md) | `python3 skills/howto/scripts/howto_guard.py validate-recipe --file <md>` |
 | Apple 原生动态系统外观（禁自建 `.designTheme` / 平行主题） | [`../my-designer/references/appearance-ledger.md`](../my-designer/references/appearance-ledger.md) | `python3 skills/howto/scripts/howto_flow.py --lookup "system theme" --json` + `howto_guard.py validate-recipe --file <md>` |
 | AIDash 新增/扩展 AI 指标（aidata L1–L5） | [`../aidash-metrics/SKILL.md`](../aidash-metrics/SKILL.md) | 加载独立 `aidash-metrics` Skill；按其 inspector → Owner → designer → data-before-UI gates 路由；实现另派 M1 |
@@ -34,12 +36,12 @@ description: 梳理、细化、复盘、串联或新增个人与工作 How-To �
 
 - **姿势 A（细化/补断链）**：`/howto 细化：<任务描述，如：做 email 每日总结并投递 session>` · **姿势 B（查/跑既有流程）**：`/howto <fix bug list / build feature / check teams / how to use jev>` · **姿势 C（复盘/新增）**：`/howto 复盘：<handoff>` 或 `/howto 新增：<场景>`
 
-## 3. M2 全局拆解 → M1 细节落实四步铁律
+## 3. M2 全局拆解 → M1 细节落实四步铁律与四级下沉判定漏斗
 
-1. **首步必跑 `howto_flow.py` 查图谱搭积木**：先运行 `python3 skills/howto/scripts/howto_flow.py --lookup "<场景>" --json`（或 `--pyramid`/`--list-nodes --json`/`--scaffold-tuple`）解析 [`how-to-nodes.md`](../workflow-hub/references/how-to-nodes.md)，定位复用节点、技能与 `TK-xx` 断链。英文按词边界、节点按完整 ID 匹配；零命中返回 `unresolved: true`、`matched_scenario: null` 与空 `matched_nodes`；空目录 fail closed。
+1. **首步必跑 `howto_flow.py` 查图谱搭积木**：先运行 `python3 skills/howto/scripts/howto_flow.py --lookup "<场景>" --json`（或 `--pyramid`/`--list-nodes --json`/`--scaffold-tuple`/`--map`）解析 [`how-to-nodes.md`](../workflow-hub/references/how-to-nodes.md)，定位复用节点与 `TK-xx` 断链。英文按词边界、节点按完整 ID 匹配；零命中返回 `unresolved: true`、`matched_scenario: null` 与空 `matched_nodes`；空目录 fail closed。
 2. **M2 只列全局五元组，不翻代码**：输出 `Inbound → Internal → Calls → PointsTo → Trigger & Notify`（标 `✅ 已具备` / `🔴 待 M1 调查`），用 [`scripts/howto_guard.py`](scripts/howto_guard.py)（`validate-recipe` / `check-nodes` / `audit-5tuple`）零 Token 校验合法节点与红线。
 3. **细节调查与实现派给右侧 M1**：拍板后加载 [`m2-dispatcher`](../m2-dispatcher/SKILL.md) 与 [`team-lead`](../team-lead/SKILL.md)，经 `herdr-dispatch.sh --pane "$HERDR_PANE_ID" --direction right` 在独立 Worktree 写 `~/Development/handoff/<goal>/spec.md` 并实现。
-4. **闭环回写图谱或独立建 Skill**：`Internal` 薄则更新 [`how-to-nodes.md`](../workflow-hub/references/how-to-nodes.md)；含厚领域知识、专用 CLI/API 或确定性门禁则调 [`skill-contract`](../skill-contract/SKILL.md) 建独立 Skill 并下沉脚本。
+4. **人发现异常 ➔ Jev 预判 3 行下沉卡 ➔ 人拍板四级下沉（Crystallization Funnel）**：修完问题后**绝不擅自改全局 Skill**，跑 `howto_flow.py --sink-triage "<异常>"` 附 3 行提案卡交人拍板（或 Falcon `:19823` 按 `⌘Return` 点 **Star**）：`[0] tier_0_none`（偶发/笔误仅修本次）· `[1] tier_1_repo_test`（单仓业务状态机边界补 `1–3` 单测，极厚才建 Repo-Bound Skill）· `[2] tier_2_skill_rule`（扩现有 Skill `references/` 3–5 行案例或 `scripts/` `<10ms` 静态检查；仅满足「触发正交+专属CLI/数据源+四阀门超标」3 条件才调 [`skill-contract`](../skill-contract/SKILL.md) 拆新 Skill）· `[3] tier_3_qa_or_shared`（运行态遮挡/掉帧入 `apple-qa-explorer` `QA-001..008`，或 `>=2 App 复用+零业务语义` 纯机制入 `shared-*`）。
 
 ## 4. 典型拆解示范
 
@@ -76,14 +78,10 @@ description: 梳理、细化、复盘、串联或新增个人与工作 How-To �
 
 ## 7. How to Use Jev & Falcon（`I3 Classify` 毫秒级判断标准姿势）
 
-凡节点需在 `0-Token 确定性脚本`（Layer 0）与 `唤醒重型大模型/CLI`（Layer 2）之间插入 **70–500ms 快思考判断（Layer 1）**，统一走 [`references/jev-systemone-guide.md`](references/jev-systemone-guide.md)：
+凡节点需在 `Layer 0` 脚本与 `Layer 2` 重型模型之间插入 **70–500ms 快思考判断（Layer 1）**，统一走 [`references/jev-systemone-guide.md`](references/jev-systemone-guide.md)：
 
-1. **标准链路与 Source Key 鉴权**：
-   - `Script -> Falcon (127.0.0.1:19823/v1/systemone, Bearer <FALCON_SOURCE_KEY>) -> Local Raven (127.0.0.1:7024/v1/systemone)`。
-   - 本机各技能/角色的 Source Key 存于 `~/.config/falcon/source-keys.json`（权限 `0600`）；脚本统一调用 [`../team-lead/scripts/jev_client.py`](../team-lead/scripts/jev_client.py) 的 `jev_decide()`，禁止自写无鉴权裸请求或绕过 `:19823`。
-2. **核心范式（“Judgments from Jev, decisions in code”）**：
-   - **四题型**：`choice`（互斥枚举 + `criteria` 字典）、`noul`（`0~1` 真值概率，默认 `>0.70` Yes / `<0.30` No / 灰区升维）、`score`（量表重排）、`box`（UI 截图视觉框选）。
-   - **写题五铁律**：① 一题只问一件事（禁 `and`/`or`）；② 同一份 `state` 多题打包单次请求并发问完（Speculative Fan-Out）；③ 只问客观可观察判断，决策逻辑写在代码真值表（Truth Table）；④ `choice` 必配伴生 `noul` 处理都不匹配的 Null Case；⑤ 在 Falcon UI 用 `⌘Return` 审阅并点 **Star** 将边界样本沉淀为永久回归集。
+1. **标准链路与鉴权**：`Script -> Falcon (127.0.0.1:19823/v1/systemone, Bearer <FALCON_SOURCE_KEY>) -> Local Raven (127.0.0.1:7024/v1/systemone)`；密钥存 `~/.config/falcon/source-keys.json`（`0600`），统一调 [`../team-lead/scripts/jev_client.py`](../team-lead/scripts/jev_client.py) 的 `jev_decide()`，禁绕过 `:19823`。
+2. **四题型与写题五铁律**（“Judgments from Jev, decisions in code”）：`choice`（配伴生 `noul`）、`noul`（`>0.70` Yes / `<0.30` No）、`score`（必填 `criteria: ["none", "low", "medium", "high"]` 归一化 `0..1`）、`box`；单题单义、单次 Speculative Fan-Out 并发问完、Python Truth Table 落决策、Falcon `⌘Return` 点 **Star** 回流评测集。
 ## When-to-Read L1 抽屉 + 必跑 L2 CLI 路由表
 
 | Trigger | Single L1 drawer | Single L2 CLI |
