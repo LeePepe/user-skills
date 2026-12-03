@@ -354,7 +354,16 @@ class HowtoSystemThemeAndGraphTests(unittest.TestCase):
         hub_text = WORKFLOW_HUB_SKILL_MD.read_text(encoding="utf-8")
         nodes_text = HOWTO_NODES_MD.read_text(encoding="utf-8")
         self.assertLessEqual(len(skill_text.splitlines()), 180)
-        self.assertLessEqual(len(skill_text.encode("utf-8")), 12 * 1024)
+        self.assertLess(len(skill_text.encode("utf-8")), 12_100)
+        howto_dir = HOWTO_SKILL_MD.parent
+        for reference in (howto_dir / "references").glob("*.md"):
+            self.assertLess(reference.stat().st_size, 12_000, reference)
+        for script in (howto_dir / "scripts").glob("*.py"):
+            cap = 795 if script == HOWTO_FLOW else 800
+            self.assertLessEqual(len(script.read_text().splitlines()), cap, script)
+        eval_path = howto_dir / "references" / "eval-cases.json"
+        self.assertLessEqual(eval_path.stat().st_size, 16_384)
+        self.assertLessEqual(len(json.loads(eval_path.read_text())["active_cases"]), 15)
         self.assertLessEqual(len(hub_text.splitlines()), 180)
         self.assertLessEqual(len(hub_text.encode("utf-8")), 12 * 1024)
         self.assertLessEqual(len(nodes_text.splitlines()), 160)
@@ -366,6 +375,109 @@ class HowtoSystemThemeAndGraphTests(unittest.TestCase):
             self.assertIn("L1", doc_text)
         self.assertNotIn("prefers-color-scheme", skill_text)
         self.assertNotIn("prefers-color-scheme", nodes_text)
+
+
+class NativePortingTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.flow = _load_module("test_howto_native_porting_flow", HOWTO_FLOW)
+        cls.guard = _load_module("test_howto_native_porting_guard", HOWTO_GUARD)
+
+    @staticmethod
+    def recipe(internal: str) -> str:
+        return (
+            "Inbound: Native-to-X cross-platform port request\n"
+            f"Internal: {internal}\n"
+            "Calls: E7 -> E6 -> E4 -> E9\n"
+            "PointsTo: G1 / I5 with state/visual parity and min(platform_scores)\n"
+            "Trigger & Notify: Manual P1\n"
+        )
+
+    def run_cli(self, path: Path, *args: str) -> tuple[subprocess.CompletedProcess[str], dict]:
+        proc = subprocess.run(
+            [sys.executable, str(path), *args], cwd=ROOT, capture_output=True, text=True, check=False,
+        )
+        return proc, json.loads(proc.stdout)
+
+    def test_porting_lookup_and_reuse_manifest(self) -> None:
+        for query in (
+            "native port", "cross-platform", "port to HarmonyOS", "port to Android",
+            "Build native. Port with agents", "跨平台移植", "原生移植",
+        ):
+            with self.subTest(query=query):
+                proc, payload = self.run_cli(HOWTO_FLOW, "--lookup", query, "--json")
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                self.assertFalse(payload["unresolved"])
+                self.assertEqual(payload["matched_scenario"], "native-first-agent-porting")
+                self.assertEqual([n["id"] for n in payload["matched_nodes"][:4]], ["E7", "E6", "E4", "E9"])
+                self.assertEqual(payload["porting_contract"]["frozen_artifacts"],
+                                 ["visual_tokens", "state_machine", "screenshot_baseline"])
+                self.assertEqual(payload["porting_contract"]["target_platforms"], ["HarmonyOS", "Web", "macOS", "Android"])
+                self.assertIn("min(platform_scores)", payload["guidance"])
+                self.assertTrue((ROOT / payload["reference_drawers"][0]).is_file())
+                self.assertLess(len(proc.stdout.encode()), 12_288)
+        for query in ("cross-platform", "跨平台移植"):
+            proc, manifest = self.run_cli(HOWTO_FLOW, "--reuse-manifest", query, "--json")
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertTrue({"my-designer", "team-lead", "apple-qa-explorer"}.issubset(
+                {item["skill"] for item in manifest["must_reuse_skills"]}))
+            self.assertIn("Build native. Port with agents.", manifest["reuse_manifest_markdown"])
+            self.assertIn("screenshot_baseline", manifest["reuse_manifest_markdown"])
+
+    def test_porting_scaffold_is_executable_guarded_recipe(self) -> None:
+        for query in ("native port", "port to HarmonyOS", "跨平台移植"):
+            with self.subTest(query=query):
+                proc, scaffold = self.run_cli(HOWTO_FLOW, "--scaffold-tuple", query, "--json")
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                self.assertTrue(scaffold["guard_validation"]["ok"])
+                self.assertIn("E7, E6, E4, E9", scaffold["five_tuple"]["Calls"])
+                self.assertIn("freeze visual_tokens + state_machine + screenshot_baseline before porting", scaffold["markdown"])
+                checked, result = self.run_cli(HOWTO_GUARD, "validate-recipe", "--text", scaffold["markdown"])
+                self.assertEqual(checked.returncode, 0, checked.stderr)
+                self.assertTrue(result["ok"])
+
+    def test_porting_recipe_rejects_compromise_missing_bundle_and_freeze_bypass(self) -> None:
+        bundle = "Perfect a native master first; freeze visual_tokens + state_machine + screenshot_baseline before porting."
+        bad = (
+            ("Start with a lowest-common-denominator cross-platform UI wrapper.", "native_first_compromise_violation"),
+            (bundle + " Then add a cross-platform UI wrapper.", "native_first_compromise_violation"),
+            (bundle + " Never use a cross-platform UI wrapper and add a lowest-common-denominator wrapper.", "native_first_compromise_violation"),
+            ("Use a native master and port immediately.", "native_porting_bundle_missing"),
+            ("Native master; freeze visual_tokens + state_machine before porting.", "native_porting_bundle_missing"),
+            ("Native master; visual_tokens + state_machine + screenshot_baseline.", "native_porting_bundle_missing"),
+            ("Native master; freeze visual_tokens; skip state_machine and screenshot_baseline.", "native_porting_bundle_missing"),
+            (bundle + " Skip screenshot_baseline.", "native_porting_freeze_bypass"),
+            ("Native master; port to Android before freezing visual_tokens + state_machine + screenshot_baseline.", "native_porting_freeze_bypass"),
+            (bundle + " Do not freeze the screenshot baseline.", "native_porting_freeze_bypass"),
+            ("原生母版；先移植再冻结视觉 Token + 状态机 + 截图基线。", "native_porting_freeze_bypass"),
+        )
+        for internal, expected_code in bad:
+            with self.subTest(internal=internal):
+                proc, result = self.run_cli(HOWTO_GUARD, "validate-recipe", "--text", self.recipe(internal))
+                self.assertEqual(proc.returncode, 1, proc.stdout)
+                self.assertIn(expected_code, {v["code"] for v in result["violations"]})
+                self.assertLessEqual(len(proc.stderr.strip().splitlines()), 3)
+                self.assertIn("native-first-agent-porting.md", proc.stderr)
+
+    def test_porting_recipe_accepts_frozen_native_source_and_unrelated_work(self) -> None:
+        good = (
+            "Perfect a native master first; freeze visual_tokens + state_machine + screenshot_baseline before porting; never use a lowest-common-denominator cross-platform UI wrapper.",
+            "Perfect one native master; freeze visual tokens, state machine and screenshot baseline; never skip freezing; never port before freezing the bundle.",
+            "先打磨原生母版；冻结视觉 Token + 状态机 + 截图基线；禁止最大公约数框架妥协；再移植。",
+            "Polish iOS SwiftUI first; freeze visual tokens + state machine + screenshot baseline before porting without a cross-platform UI wrapper.",
+            "Polish an interactive single-file HTML prototype first; freeze visual_tokens + state_machine + screenshot_baseline before porting.",
+        )
+        for internal in good:
+            with self.subTest(internal=internal):
+                result = self.guard.validate_recipe(self.recipe(internal))
+                self.assertTrue(result["ok"], result)
+        unrelated = self.recipe("Verify the existing release.").replace("Native-to-X cross-platform port request", "Release request")
+        self.assertTrue(self.guard.validate_recipe(unrelated)["ok"])
+        proc, result = self.run_cli(HOWTO_GUARD, "check-nodes")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertTrue(result["ok"])
+        missing, _ = self.run_cli(HOWTO_GUARD, "validate-recipe")
+        self.assertEqual(missing.returncode, 1)
 
 
 if __name__ == "__main__":
