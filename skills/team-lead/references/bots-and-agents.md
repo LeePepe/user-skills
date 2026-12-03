@@ -39,7 +39,7 @@ R10 标识 `Astra` / `Fresh Eyes` 及实际模型；Phase 1 仍需 PNG、空白�
 
 ### 任务收集与批量／热追加队列（Batch Mode 姿势 1 & Hot-Append 姿势 3 — Bot 与 TL 协同）
 
-常驻域主 Bot 与 `TL` 通过 [`scripts/goal-queue.py`](../scripts/goal-queue.py) 协同处理批量输入与运行中热追加；队列以 `.queue.lock` 原子更新 `queue.json`／`ledger.md`，按 `(repo, paths)` 冲突矩阵自动形成并行或串行波次：
+常驻 Bot 与 `TL` 经 [`scripts/goal-queue.py`](../scripts/goal-queue.py) 处理批量与热追加；以 `.queue.lock` 原子更新 `queue.json`／`ledger.md`，按 `(repo, paths)` 自动生成波次：
 1. **Batch Mode**：`enqueue --batch-json` → TL 循环 `next-wave --mark-in-progress` → `set-status --status done`，直至 `drained: true`。
 2. **Hot-Append Mode**：已有 TL 时绝不重复开 TL；使用 `enqueue` 记录 `EVT=HOT_APPEND`。TL 为 `idle`／`done` 时 prompt 唤醒后若仍未工作，仅补一次 `herdr agent send-keys "$GOAL-goal-tl-r1" enter`，并在波次收口前重跑 `next-wave`。
 
@@ -80,7 +80,7 @@ R10 标识 `Astra` / `Fresh Eyes` 及实际模型；Phase 1 仍需 PNG、空白�
 
 ## 生命周期（herdr 7-Step 要点，完整命令见 [dispatch-recipes.json](../../team-lead/references/dispatch-recipes.json)）
 
-1. **优先调用 [`scripts/herdr-dispatch.sh`](../scripts/herdr-dispatch.sh)**：校验 `--name`、`NEW_PANE_ID`；分屏如 `herdr pane split --pane "$HERDR_PANE_ID" --direction right --cwd "$TASK_WORKTREE" --no-focus`，禁裸 `--current`。自动注入信任路径、去重 `--add-dir`（Parent ≥ Child），处理 `agent_pane_busy` 与 5s stall。`--` 后仅传 `[AGENT_ARG]...`，不重复传 CLI 二进制名。
-2. **5s Foreground-to-Background Rule**：Prompt 仅传 brief／R10 路径；`>5s` 编译／全量测试走异步或短时间片，Writer 禁 `gh run watch`／`sleep >= 30`。同 PR／Owned Paths 追问经 `goal-queue.py steer` 直达 Writer；超界用 `set-status --status handback` 退 TL。CI 默认走 Layer 0（0 Token），后台 `ci-monitor.py workflow|pr`，仅失败诊断回退 `pr_monitor`。required job 失败即 Fail-Fast，进行中 Run 读取 job logs 而非 `gh run view --log-failed`。
-3. **Tier A/A′ 解卡与 R10 对账**：`working` 读 visible 40 行，`idle`／`done` 读 recent-unwrapped 80 行。`blocked` 立即核对 visible：Tier A 仅临时目录／`/Volumes/SSD`／`extra_add_dirs`；Tier A′ 仅命令白名单允许 Enter 并记 `EVT=UNBLOCK`。敏感／破坏性操作 hold，记 `EVT=NEED_GO`／`NEED_OWNER_DECISION`；禁 `--yolo`。完成以磁盘 R10 与 Git SHA 为准。
+1. **优先调用 [`scripts/herdr-dispatch.sh`](../scripts/herdr-dispatch.sh)**：校验 `--name`、`NEW_PANE_ID`；分屏 `herdr pane split --pane "$HERDR_PANE_ID" --direction right --cwd "$TASK_WORKTREE" --no-focus`，禁裸 `--current`。Copilot 默认注入 `--allow-all`（保留 `rm -rf /`、`herdr server stop` `--deny-tool`）并去重 `--add-dir`（Parent ≥ Child），处理 `agent_pane_busy` 与 5s stall；`--` 后不重复传 CLI 名。
+2. **5s Foreground-to-Background Rule**：Prompt 仅传 brief／R10 路径；`>5s` 编译／测试走异步或短片，Writer 禁 `gh run watch`／`sleep >= 30`。追问经 `goal-queue.py steer` 达 Writer；超界 `set-status --status handback` 退 TL。CI 默认走 Layer 0（0 Token），后台 `ci-monitor.py workflow|pr`（失败回退 `pr_monitor`），required job Fail-Fast，进行中读 job logs。
+3. **Tier A 解卡与 R10 对账**：`working` 读 visible 40 行，`idle`／`done` 读 recent-unwrapped 80 行。`goal-supervisor.py watch` 对 `BLOCKED_AGENT` / `would_accept=True` 默认 `herdr agent send-keys <agent> enter`，记 `auto_unblocked: true`（`--no-auto-unblock` 关；`scan --mode observe` 只读）。flags/operands 逐子命令封闭；未知项／`git ls-remote` hold。引号内字节（含空格）原样查 symlink/containment。Tier B：`EVT=NEED_GO`／`NEED_OWNER_DECISION`；禁 `--yolo`。R10＋Git SHA 为准。
 4. **结束与 UI 门禁**：R10／`DONE` 后 `herdr pane close "$NEW_PANE_ID"`；Worktree 与 GOAL_DONE 关窗独立验收，禁 `herdr server stop`。UI 内环跑 `shared-ci/scripts/context/design_contract.py`（`--audit-code`、`--audit-l10n`、`--check-edge-clipping`、`--audit-geometry`），不走 `xcode-cli`。

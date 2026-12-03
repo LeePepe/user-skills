@@ -9,8 +9,10 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import socket
 import subprocess
+import tempfile
 import time
 from pathlib import Path
 from typing import Any
@@ -63,7 +65,7 @@ def parse_time(value: str) -> dt.datetime:
     return parsed.astimezone(dt.timezone.utc)
 def json_output(value: Any, as_json: bool, summary: bool = False) -> None:
     if as_json and summary:
-        emit_json(value, True, scalar_keys=("command", "mode", "goal_id", "healthy", "needs_a_person_count", "status", "ok", "reason", "goal_done", "event_count", "events"), list_keys=("goals", "anomalies", "needs_a_person", "active_agents", "unresolved_events"))
+        emit_json(value, True, scalar_keys=("command", "mode", "goal_id", "healthy", "needs_a_person_count", "status", "ok", "reason", "goal_done", "event_count", "events", "auto_unblocked", "unblock_action"), list_keys=("goals", "anomalies", "needs_a_person", "active_agents", "unresolved_events", "unblock_events"))
     elif as_json:
         print(json.dumps(value, sort_keys=True))
     else:
@@ -150,13 +152,13 @@ def agent_cwd(agent: dict[str, Any]) -> str:
     for key in _CWD_KEYS:
         value = agent.get(key)
         if isinstance(value, str) and value.strip():
-            return value.strip()
+            return value
     pane = agent.get("pane")
     if isinstance(pane, dict):
         for key in _CWD_KEYS:
             value = pane.get(key)
             if isinstance(value, str) and value.strip():
-                return value.strip()
+                return value
     return ""
 
 def ledger_tl_name(text: str) -> str:
@@ -279,22 +281,8 @@ def goal_metadata(root: Path) -> list[dict[str, Any]]:
         recorded_stem = tl_stem(tl_name)
         if recorded_stem:
             stems.add(recorded_stem)
-        latest = (
-            max(timestamp for timestamp, _ in events)
-            if events
-            else dt.datetime.fromtimestamp(ledger.stat().st_mtime, tz=dt.timezone.utc)
-        )
-        metadata.append(
-            {
-                "path": ledger.parent,
-                "name": ledger.parent.name,
-                "tl_name": tl_name,
-                "ledger_names": ledger_agent_names(text),
-                "stems": stems,
-                "events": events,
-                "latest": latest,
-            }
-        )
+        latest = max(timestamp for timestamp, _ in events) if events else dt.datetime.fromtimestamp(ledger.stat().st_mtime, tz=dt.timezone.utc)
+        metadata.append({"path": ledger.parent, "name": ledger.parent.name, "tl_name": tl_name, "ledger_names": ledger_agent_names(text), "stems": stems, "events": events, "latest": latest})
     return metadata
 
 def nested_values(payload: dict[str, Any]) -> list[dict[str, Any]]:
@@ -360,16 +348,9 @@ def visible_text(event: dict[str, Any]) -> str:
     return json.dumps(value, ensure_ascii=False, sort_keys=True) if value is not None else ""
 
 def read_visible_from_herdr(agent_name_value: str) -> str:
-    if not agent_name_value:
-        return ""
+    if not agent_name_value: return ""
     try:
-        result = subprocess.run(
-            ["herdr", "agent", "read", agent_name_value, "--source", "visible", "--lines", "40"],
-            capture_output=True,
-            text=True,
-            check=True,
-            timeout=5,
-        )
+        result = subprocess.run(["herdr", "agent", "read", agent_name_value, "--source", "visible", "--lines", "40"], capture_output=True, text=True, check=True, timeout=5)
     except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired):
         return ""
     return result.stdout.strip()
@@ -387,46 +368,25 @@ def coordinator_bot(goal: Path) -> str:
 def compact_timestamp(value: dt.datetime) -> str:
     return value.astimezone(dt.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
 
-def write_blocked_alert(
-    handoff_root: Path,
-    goal_name: str,
-    agent: dict[str, Any],
-    trigger: str,
-    visible: str,
-    now: dt.datetime,
-) -> str:
+def write_blocked_alert(handoff_root: Path, goal_name: str, agent: dict[str, Any], trigger: str, visible: str, now: dt.datetime) -> str:
     goal = handoff_root / goal_name
     name = str(agent.get("name") or "unknown")
     safe_name = re.sub(r"[^A-Za-z0-9._-]+", "-", name).strip("-") or "unknown"
     timestamp = now.astimezone(dt.timezone.utc).isoformat().replace("+00:00", "Z")
     pane_value = agent.get("pane_id") or agent.get("pane")
-    pane = (
-        str(pane_value.get("id") or pane_value.get("pane_id") or "unknown")
-        if isinstance(pane_value, dict)
-        else str(pane_value or "unknown")
-    )
-    workspace_value = agent.get("workspace_id")
-    if not workspace_value and isinstance(pane_value, dict):
-        workspace_value = pane_value.get("workspace_id")
+    pane = str(pane_value.get("id") or pane_value.get("pane_id") or "unknown") if isinstance(pane_value, dict) else str(pane_value or "unknown")
+    workspace_value = agent.get("workspace_id") or (pane_value.get("workspace_id") if isinstance(pane_value, dict) else None)
     workspace = str(workspace_value or (pane.split(":", 1)[0] if ":" in pane else "unknown"))
     cwd = str(agent.get("cwd") or "")
     digest = hashlib.sha256(visible.encode("utf-8")).hexdigest()
     destination = goal / "alerts" / f"blocked-{safe_name}-{compact_timestamp(now)}.md"
     destination.parent.mkdir(parents=True, exist_ok=True)
     destination.write_text(
-        f"# Blocked agent alert\n\n"
-        f"- agent: `{name}`\n- goal: `{goal_name}`\n"
-        f"- coordinator_bot: `{coordinator_bot(goal)}`\n- trigger: `{trigger}`\n"
-        f"- pane: `{pane}`\n- workspace: `{workspace}`\n- cwd: `{cwd}`\n"
-        f"- timestamp: `{timestamp}`\n- visible_sha256: `{digest}`\n\n"
-        "## Visible prompt excerpt\n\n```text\n"
-        f"{visible}\n```\n\n## Suggested commands\n\n"
-        f"- `herdr agent get {name}`\n"
-        f"- `herdr agent read {name} --source visible --lines 40`\n"
-        f"- `herdr workspace close {workspace}`\n\n"
-        "Notification only: the coordinator Bot must inspect this alert and make any "
-        "manual/policy decision. 通知桥 ≠ 解卡；严禁 auto-Enter。"
-        " GOAL_DONE 关窗与 blocked alerts 两条独立。\n",
+        f"# Blocked agent alert\n\n- agent: `{name}`\n- goal: `{goal_name}`\n- coordinator_bot: `{coordinator_bot(goal)}`\n- trigger: `{trigger}`\n"
+        f"- pane: `{pane}`\n- workspace: `{workspace}`\n- cwd: `{cwd}`\n- timestamp: `{timestamp}`\n- visible_sha256: `{digest}`\n\n"
+        f"## Visible prompt excerpt\n\n```text\n{visible}\n```\n\n## Suggested commands\n\n"
+        f"- `herdr agent get {name}`\n- `herdr agent read {name} --source visible --lines 40`\n- `herdr workspace close {workspace}`\n\n"
+        "Notification only: the coordinator Bot must inspect this alert and make any manual/policy decision. 通知桥 ≠ 解卡；严禁 auto-Enter。 GOAL_DONE 关窗与 blocked alerts 两条独立。\n",
         encoding="utf-8",
     )
     return str(destination)
@@ -453,38 +413,293 @@ def _alert_target(root: Path, goal_name: str, agent: dict[str, Any], now: dt.dat
     name = re.sub(r"[^A-Za-z0-9._-]+", "-", str(agent.get("name") or "unknown")).strip("-") or "unknown"
     return str(root / goal_name / "alerts" / f"blocked-{name}-{compact_timestamp(now)}.md")
 
+_TIER_B_REDLINE_RE = re.compile(
+    r"(?:rm\s+-[A-Za-z]*(?:r|f)\b|sudo\s+\S+|herdr\s+server\s+stop\b"
+    r"|git\s+(?:push\s+(?:--force|-f)|reset\s+--hard|clean\s+-[A-Za-z]*f)\b"
+    r"|\b(?:mkfs|diskutil\s+erase|drop\s+table|truncate\s+table|gh\s+repo\s+delete)\b|\bdd\s+if="
+    r"|(?:~|/)[^\s'\"`]*?\.(?:ssh|aws|gnupg|kube)(?:/|$|\b)|/etc/(?:passwd|shadow|sudoers)\b|\bid_(?:rsa|ed25519)\b"
+    r"|\bEVT=NEED_(?:GO|OWNER_DECISION)\b|\b(?:ask_user|Ask\s+user|Question\s+for\s+user)\b"
+    r"|\bWhich\s+(?:option|approach|variant|architecture)\b)",
+    re.I,
+)
+_SENSITIVE_PATH_RE = re.compile(r"(?:^|/)(?:\.(?:ssh|aws|gnupg|kube|netrc|npmrc|pypirc)|id_(?:rsa|ed25519)|Keychains)(?:/|$)|^/(?:etc|System|private/etc)(?:/|$)", re.I)
+_PATH_PROMPT_RE = re.compile(r"(?:Allow\s+(?:path|directory)\s+access|Read\s+access\s+covers\s+this\s+directory|Allow\s+access\s+to\b)", re.I)
+_TRUST_PROMPT_RE = re.compile(r"(?:Confirm\s+folder\s+trust|Do\s+you\s+trust\s+the\s+files\s+in\s+this\s+folder|Trust\s+folder|Yes,\s*I\s+trust)", re.I)
+_CMD_PROMPT_RE = re.compile(r"(?:Do\s+you\s+want\s+to\s+run(?:\s+this\s+command)?|Run\s+(?:shell\s+)?command|Allow\s+(?:running|command)|Confirm\s+command|Execute\s+command|\bCMD_CONFIRM\b)", re.I)
+_TOOL_PROMPT_RE = re.compile(r"(?:Do\s+you\s+want\s+to\s+(?:allow\s+this|use\s+this\s+tool)\s*\?|Allow\s+tool\b|Allow\s+Copilot\s+to\b|Curate\s+Memory|curate\s+this\s+memory)", re.I)
+_SAFE_PY_SCRIPTS: dict[str, set[str]] = {
+    "skills/skill-contract/scripts/skill_contract.py": {"audit", "eval", "hygiene-facts", "inspect-json"},
+    "skills/team-lead/scripts/feedback_guard.py": {"pre-review-check", "diff-check", "whitespace-check", "list-receipts", "inspect-receipts"},
+    "skills/team-lead/scripts/goal-supervisor.py": {"status", "scan", "observe", "telemetry", "check-pins", "check-operator-policy"},
+    "skills/m2-dispatcher/scripts/goal-supervisor.py": {"status", "scan", "observe", "telemetry", "check-pins", "check-operator-policy"},
+    "skills/team-lead/scripts/goal-queue.py": {"next-wave"},
+    "skills/m2-dispatcher/scripts/m2_preflight.py": {"ledger-delta", "facts", "check-write-path", "check-layer1-gate", "check-ui-closeout"},
+}
+
+def _strip_box_chrome(text: str) -> str:
+    return "\n".join(s for raw in (text or "").splitlines() if (s := re.sub(r"^[\s│┃╭╮╰╯─━┌┐└┘├┤┬┴┼]+|[\s│┃╭╮╰╯─━┌┐└┘├┤┬┴┼]+$", "", raw)))
+
+def _forbidden_roots() -> set[str]:
+    home_exp = str(Path.home()).rstrip("/") or "/"
+    home_real = os.path.realpath(home_exp).rstrip("/") or "/"
+    return {"/", "/Volumes", "/System", "/Library", "/etc", "/var", "/private", "/private/etc", "/private/var", home_exp, home_real, os.path.dirname(home_real) or "/"}
+
+def _canonical_safe_roots(cwd: str = "", *, include_cwd: bool = True) -> list[str]:
+    home = Path.home(); forbidden = _forbidden_roots()
+    raw_roots = [str(home / p) for p in ("Development", "orca", ".copilot", ".agents", ".codex", "Library/Mobile Documents/com~apple~CloudDocs/AIDashSync")]
+    raw_roots.extend([str(Path(__file__).resolve().parents[3]), tempfile.gettempdir(), "/Volumes/SSD", "/Applications/Xcode.app", "/opt/homebrew", "/tmp", "/private/tmp", "/var/folders", "/private/var/folders"])
+    raw_roots.extend(p.strip() for p in os.environ.get("HERDR_EXTRA_ADD_DIRS", "").split(":") if p.strip())
+    canonical: list[str] = []
+    for raw in raw_roots:
+        exp = os.path.expanduser(raw).rstrip("/") or "/"; real = os.path.realpath(exp).rstrip("/") or "/"
+        if exp in forbidden or real in forbidden or _SENSITIVE_PATH_RE.search(exp) or _SENSITIVE_PATH_RE.search(real):
+            continue
+        if real not in canonical: canonical.append(real)
+    if include_cwd and cwd and not cwd.isspace():
+        real_cwd = os.path.realpath(os.path.expanduser(cwd)).rstrip("/") or "/"
+        if real_cwd not in forbidden and not _SENSITIVE_PATH_RE.search(real_cwd) and real_cwd not in canonical and any(os.path.commonpath([real_cwd, br]) == br for br in canonical):
+            canonical.append(real_cwd)
+    return canonical
+
+def _unwrap_quoted_or_bare_path(raw: str) -> str | None:
+    s = raw.strip()
+    if not s: return None
+    if s[0] in {"'", '"', "`"}:
+        if len(s) < 2 or s[-1] != s[0]: return None
+        inner = s[1:-1]
+        return inner if inner and not inner.isspace() and s[0] not in inner and "\\" not in inner else None
+    return None if any(ch.isspace() or ch in "'\"`\\" for ch in s) else s
+
+def _is_canonical_safe_path(raw_path: str, cwd: str = "", *, already_unquoted: bool = False) -> bool:
+    if not already_unquoted and ("->" in raw_path or "→" in raw_path):
+        parts = re.split(r"\s*(?:->|→)\s*", raw_path)
+        if len(parts) != 2: return False
+        src, dst = (_unwrap_quoted_or_bare_path(p) for p in parts)
+        if not src or not dst or not (src.startswith("/") or src == "~" or src.startswith("~/")): return False
+        if not (dst.startswith("/") or dst == "~" or dst.startswith("~/")):
+            dst = os.path.join(os.path.dirname(os.path.expanduser(src)), dst)
+        return all(_is_canonical_safe_path(p, cwd, already_unquoted=True) for p in (src, dst))
+    unwrapped = raw_path if already_unquoted else _unwrap_quoted_or_bare_path(raw_path)
+    if not unwrapped or unwrapped.isspace() or any(c in unwrapped for c in ("\n", "\r", "\x00")) or "..." in unwrapped or "…" in unwrapped or re.search(r"[*?\[\]{}$`<>|;]", unwrapped): return False
+    if not (unwrapped.startswith("/") or unwrapped == "~" or unwrapped.startswith("~/")): return False
+    exp, forbidden = os.path.expanduser(unwrapped), _forbidden_roots()
+    if (exp.rstrip("/") or "/") in forbidden or _SENSITIVE_PATH_RE.search(exp): return False
+    try:
+        if os.path.islink(exp) and _SENSITIVE_PATH_RE.search(os.readlink(exp)): return False
+        real_cand = os.path.realpath(exp).rstrip("/") or "/"
+    except (OSError, ValueError): return False
+    if real_cand in forbidden or _SENSITIVE_PATH_RE.search(real_cand): return False
+    for real_root in _canonical_safe_roots(cwd):
+        try:
+            if os.path.commonpath([real_cand, real_root]) == real_root: return True
+        except ValueError: continue
+    return False
+
+def _extract_prompt_paths(unboxed: str, *, require_explicit: bool = True, cwd_fallback: str = "") -> list[str] | None:
+    inline_re = re.compile(r"^(?:Allow\s+(?:path|directory)\s+access\s+to|Read\s+access\s+covers\s+this\s+directory\s*:?|Confirm\s+folder\s+trust\s*:?|Do\s+you\s+trust\s+the\s+files\s+in\s+this\s+folder\s*:?|Trust\s+folder\s*:?|Allow\s+access\s+to|(?:Path|Directory|Folder)\s*:)\s+(.+?)\s*$", re.I)
+    hdr_only_re = re.compile(r"^(?:Allow\s+(?:path|directory)\s+access|Read\s+access\s+covers\s+this\s+directory|Confirm\s+folder\s+trust|Do\s+you\s+trust\s+the\s+files\s+in\s+this\s+folder|Trust\s+folder|Yes,\s*I\s+trust(?:\s+this\s+folder)?|Do\s+you\s+want\s+to\s+allow\s+this)\s*[:?]?\s*$", re.I)
+    opt_re = re.compile(r"^(?:[>❯●◉▶]\s*)?(?:\d+[.)]\s+|\[[yn/]+\]$)", re.I)
+    raw_lines = [ln.strip() for ln in unboxed.splitlines() if ln.strip()]
+    merged, i = [], 0
+    while i < len(raw_lines):
+        if (raw_lines[i].endswith("->") or raw_lines[i].endswith("→")) and i + 1 < len(raw_lines):
+            merged.append(f"{raw_lines[i]} {raw_lines[i + 1]}"); i += 2
+        else: merged.append(raw_lines[i]); i += 1
+    paths: list[str] = []
+    for ln in merged:
+        if opt_re.match(ln) or hdr_only_re.match(ln): continue
+        m = inline_re.match(ln)
+        cand = m.group(1).strip() if m else ln
+        if cand.endswith("?"): cand = cand[:-1].rstrip()
+        if not cand or "..." in cand or "…" in cand: return None
+        if not m and not cand.startswith(("/", "~", "'/", '"/', "`/", "'~", '"~', "`~")): return None
+        if cand not in paths: paths.append(cand)
+    if paths: return paths
+    return [f'"{cwd_fallback}"'] if (not require_explicit and cwd_fallback.strip() and not re.search(r"(?:^|[\s'\"`:])(?:~|/)", unboxed)) else None
+
+def _extract_prompt_command(unboxed: str) -> str | None:
+    opt_re = re.compile(r"^(?:[>❯●◉▶]\s*)?(?:\d+[.)]\s+|\[[yn/]+\]$|(?:Yes|No|Cancel)\b)", re.I)
+    hdr_re = re.compile(r"^(?:Do\s+you\s+want\s+to\s+(?:run(?:\s+this\s+command)?|allow\s+this)|Run\s+(?:shell\s+)?command|Allow\s+(?:running|command)|Confirm\s+command|Execute\s+command|CMD_CONFIRM)\s*\??\s*$", re.I)
+    kv_re = re.compile(r"^(?:CMD_CONFIRM|Command|Run(?:\s+command)?|Execute(?:\s+command)?|Allow\s+command|Confirm\s+command|Shell|bash|sh|zsh)\s*:\s*(.+)$", re.I)
+    cmds: list[str] = []
+    for raw in unboxed.splitlines():
+        ln = raw.strip()
+        if not ln or opt_re.match(ln) or hdr_re.match(ln): continue
+        if m_kv := kv_re.match(ln): cmds.append(m_kv.group(1).strip())
+        elif ln.startswith("$ "): cmds.append(ln[2:].strip())
+        elif ln.endswith("?"): return None
+        else: cmds.append(ln)
+    return cmds[0] if len(cmds) == 1 and cmds[0] and not re.search(r"(?<![A-Za-z0-9_~^-])\.{3}|\.{3}(?![A-Za-z0-9_~^-])|…", cmds[0]) else None
+
+def _split_compound_command(cmd: str) -> list[str] | None:
+    if any(tok in cmd for tok in ("\n", "\r", "\x00", "`", "$(", "${")) or re.search(r"[><()*?\[\]]", cmd): return None
+    try: shlex.split(cmd, comments=False)
+    except ValueError: return None
+    segs, cur = [], ""
+    for m in re.finditer(r"""'[^']*'|"(?:\\.|[^"\\])*"|\\.|&&|\|\||[;|&]|#|[^'"\\;|&]+""", cmd):
+        tok = m.group(0)
+        if tok in {"#", "&"}: return None
+        if tok in {"&&", "||", ";", "|"}:
+            if not cur.strip(): return None
+            segs.append(cur.strip()); cur = ""
+        else: cur += tok
+    return [*segs, cur.strip()] if cur.strip() else None
+
+def _is_safe_command_segment(seg: str, cwd: str = "") -> bool:
+    try: argv = shlex.split(seg, comments=False)
+    except ValueError: return False
+    while argv and "=" in argv[0] and not argv[0].startswith("-"):
+        k, v = argv[0].split("=", 1)
+        if k not in {"GTT_LINEAR_SYNC", "NO_COLOR", "TERM", "LANG", "LC_ALL", "CI", "TZ"} or not re.fullmatch(r"[A-Za-z0-9_.:/-]+", v): return False
+        argv.pop(0)
+    if not argv: return False
+    def _path(tok: str) -> bool: return _is_canonical_safe_path(tok, cwd, already_unquoted=True)
+    def _safe_operand(tok: str) -> bool:
+        return bool(tok and not tok.startswith("-") and not _SENSITIVE_PATH_RE.search(tok) and _path(tok if tok.startswith(("/", "~")) else os.path.join(os.path.expanduser(cwd or os.getcwd()), tok)))
+    def _matches(pattern: str): return lambda tok: bool(not tok.startswith("-") and re.fullmatch(pattern, tok) and ".." not in Path(tok).parts and not _SENSITIVE_PATH_RE.search(tok))
+    scalar, ident, digits = _matches(r"[A-Za-z0-9_.,:/@+~^=-]+"), _matches(r"[A-Za-z0-9_:.-]+"), _matches(r"[0-9]+")
+    def _grammar(words, flags="", values=None, operand=None) -> bool:
+        flags, values, i, ended = set(flags.split()), values or {}, 0, False
+        while i < len(words):
+            tok = words[i]
+            if not ended and tok in flags:
+                ended = tok == "--"; i += 1; continue
+            key, eq, value = tok.partition("="); key = key + "=" if eq else tok
+            if not ended and key in values:
+                if not eq:
+                    i += 1
+                    if i >= len(words): return False
+                    value = words[i]
+                if not values[key](value): return False
+            elif tok.startswith("-") or operand is None or not (_safe_operand(tok) if ended else operand(tok)): return False
+            i += 1
+        return True
+    cmd0, args = argv[0], argv[1:]
+    cwd_ok = not cwd or _is_canonical_safe_path(cwd, already_unquoted=True)
+    if cmd0 in {"./scripts/verify", "scripts/verify"} or (cmd0.endswith("/scripts/verify") and _path(cmd0)):
+        return (cmd0.startswith("/") or cwd_ok) and _grammar(args, "--help -h --fast --all --json --quiet -q")
+    if "/" in cmd0 and os.path.dirname(cmd0) not in {"/bin", "/usr/bin", "/usr/local/bin", "/opt/homebrew/bin"}: return False
+    b = os.path.basename(cmd0)
+    if b in {"pwd", "whoami", "uname", "date"}: return _grammar(args, {"uname": "-a -s -m", "date": "-u"}.get(b, ""))
+    if b == "which": return bool(args) and all(_matches(r"[A-Za-z0-9_.-]+")(a) for a in args)
+    if b == "echo": return not any(_SENSITIVE_PATH_RE.search(a) for a in args)
+    if b in {"head", "tail"}:
+        return _grammar(args, " ".join(a for a in args if re.fullmatch(r"-[0-9]+", a)), {"-n": digits, "-c": digits}, _safe_operand)
+    file_flags = {"ls": "-l -a -la -al -lh -1 -F --", "cat": "-n --", "wc": "-l -c -w -lc --", "shasum": "", "stat": ""}
+    if b in file_flags: return _grammar(args, file_flags[b], {"-a": lambda v: v == "256"} if b == "shasum" else {}, _safe_operand)
+    if b == "git":
+        idx = 0
+        while idx < len(args):
+            if args[idx] in {"--no-pager", "-P", "--no-optional-locks"}: idx += 1
+            elif args[idx] == "-C":
+                if idx + 1 >= len(args) or not _path(args[idx + 1]): return False
+                cwd = args[idx + 1]; idx += 2
+            elif args[idx].startswith("-"): return False
+            else: break
+        if idx >= len(args): return False
+        sub, rest = args[idx], args[idx + 1:]
+        rev = _matches(r"[A-Za-z0-9_~^@{}/.-]+")
+        def revision_or_path(tok):
+            plain = not tok.startswith(("/", "~")) and re.fullmatch(r"[A-Za-z0-9_./~^-]+", tok) and ".." not in tok
+            ranged = re.fullmatch(r"[A-Za-z0-9_~^-]+\.{2,3}[A-Za-z0-9_~^-]+", tok)
+            return bool(ranged) or (".." not in tok and (bool(plain and not _SENSITIVE_PATH_RE.search(tok)) or _safe_operand(tok)))
+        if sub == "status": return _grammar(rest, "-s -b -sb --short --branch --porcelain --porcelain=v1 --porcelain=v2 -u -uno --untracked-files=no --untracked-files=all --", operand=_safe_operand)
+        if sub == "diff": return _grammar(rest, "--stat --numstat --shortstat --name-only --name-status --cached --staged --check --no-color --no-ext-diff --no-textconv --", operand=revision_or_path)
+        if sub in {"log", "show"}: return _grammar(rest, "--oneline --graph --decorate --stat --name-only --name-status --no-patch -s --no-merges -1 -2 -3 -5 -10 -20 --", {"-n": digits, "--max-count=": digits}, revision_or_path)
+        if sub in {"rev-parse", "merge-base"}: return _grammar(rest, "--abbrev-ref --short --verify --show-toplevel --git-dir --is-inside-work-tree", operand=lambda a: not a.startswith("/") and rev(a))
+        if sub == "branch": return bool(rest) and _grammar(rest, "--list -l -a --all -r --remotes -v -vv --show-current")
+        if sub == "worktree": return rest in (["list"], ["list", "--porcelain"])
+        if sub == "remote": return rest in ([], ["-v"], ["--verbose"])
+        return sub == "tag" and rest in (["-l"], ["--list"])
+    if b == "gh":
+        return len(args) >= 2 and (args[0], args[1]) in {("pr", "view"), ("pr", "list"), ("pr", "status"), ("pr", "checks"), ("run", "view"), ("run", "list"), ("issue", "view"), ("issue", "list")} and _grammar(args[2:], values={f: scalar for f in ("--json", "-q", "--jq", "--limit", "-L", "--state", "-s", "--repo", "-R")}, operand=scalar)
+    if b == "herdr":
+        return len(args) >= 2 and args[1] in {"agent": {"list", "get", "read", "wait"}, "pane": {"list", "get", "read"}, "workspace": {"list", "get"}}.get(args[0], set()) and _grammar(args[2:], "--json", {"--source": lambda v: v in {"visible", "recent", "recent-unwrapped"}, "--lines": digits, "--timeout": digits, "--workspace": ident}, ident)
+    if b == "python3":
+        if args in (["--version"], ["-V"], ["--help"], ["-h"]): return True
+        if args[:2] == ["-m", "unittest"]:
+            return cwd_ok and _grammar(args[2:], "-v --verbose -q --quiet -f --failfast -b --buffer", operand=lambda a: bool(_matches(r"(?:scripts|skills|tests)/[A-Za-z0-9_./-]+|test_[A-Za-z0-9_.]+\.py")(a) and _safe_operand(a)))
+        if len(args) >= 2 and ".." not in Path(args[0]).parts:
+            for suffix, subs in _SAFE_PY_SCRIPTS.items():
+                if (args[0] == suffix and cwd_ok and _safe_operand(args[0]) or args[0].startswith("/") and args[0].endswith("/" + suffix) and _path(args[0])) and args[1] in subs:
+                    path_flags = "--handoff-dir --handoff-root --worktree --brief --receipt".split()
+                    values = {f: _safe_operand for f in path_flags} | {f: scalar for f in ("--skill", "--goal", "--base-ref", "--head-ref")}
+                    return _grammar(args[2:], "--help -h --strict --json --summary --compact --check --no-cache", values)
+        return False
+    if b == "swift" and args[:1] in (["test"], ["build"]):
+        values = {f: _matches(r"[A-Za-z0-9_.-]+") for f in ("--filter", "--target", "--product")}
+        values.update({"--explicit-target-dependency-import-check": lambda v: v in {"error", "warn", "none"}, "--package-path": _path, "--package-path=": _path})
+        return (cwd_ok or any(a == "--package-path" or a.startswith("--package-path=") for a in args[1:])) and _grammar(args[1:], "--parallel --quiet -q -v --verbose", values)
+    return False
+
+def _is_positively_authorized_command(cmd: str, cwd: str = "") -> bool:
+    segs = _split_compound_command(cmd)
+    return bool(segs) and all(_is_safe_command_segment(seg, cwd) for seg in segs)
+
+def _is_safe_tool_prompt(unboxed: str) -> tuple[str, bool]:
+    if re.search(r"Allow\s+Copilot\s+to\s+curate\s+this\s+memory|\bCurate\s+Memory\b", unboxed, re.I) and not _CMD_PROMPT_RE.search(unboxed):
+        return ("curate_memory", True)
+    m = re.search(r"(?:Tool\s*:\s*|Allow\s+tool\s+)(linear|github(?:-mcp-server)?)[/:]([A-Za-z0-9_-]+)|for\s+tool\s+[\"']?([A-Za-z0-9_ -]+?)[\"']?\s+from\s+(?:MCP\s+server\s+)?[\"']?(linear|github(?:-mcp-server)?)[\"']?", unboxed, re.I)
+    if not m: return ("unsafe_tool_prompt", False)
+    srv, tool = (m.group(1) or m.group(4) or "").lower(), re.sub(r"[\s-]+", "_", (m.group(2) or m.group(3) or "").strip().lower())
+    if re.search(r"(?:delete|remove|save|create|update|merge|close|share|unshare|retire|restore|mark|submit|prepare)", tool):
+        return ("unsafe_tool_prompt", False)
+    return ("allow_tool", True) if srv in {"linear", "github", "github-mcp-server"} and (tool.startswith(("get_", "list_", "search_")) or (srv == "linear" and tool == "whoami")) else ("unsafe_tool_prompt", False)
+
+def classify_blocked_prompt(visible: str, cwd: str = "") -> dict[str, Any]:
+    unboxed = _strip_box_chrome(visible)
+    if not unboxed: return {"tier": "unknown", "kind": "", "would_accept": False}
+    if _TIER_B_REDLINE_RE.search(unboxed): return {"tier": "B", "kind": "redline_blocked", "would_accept": False}
+    has_path, has_trust, has_cmd, has_tool = bool(_PATH_PROMPT_RE.search(unboxed)), bool(_TRUST_PROMPT_RE.search(unboxed)), bool(_CMD_PROMPT_RE.search(unboxed)), bool(_TOOL_PROMPT_RE.search(unboxed))
+    if (has_path or has_trust) and has_cmd: return {"tier": "B", "kind": "ambiguous_dialog", "would_accept": False}
+    if has_path:
+        paths = _extract_prompt_paths(unboxed, require_explicit=True)
+        ok = bool(paths) and all(_is_canonical_safe_path(p, cwd) for p in paths)
+        return {"tier": "A" if ok else "B", "kind": "allow_path_access" if ok else "unsafe_path_access", "would_accept": ok}
+    if has_trust:
+        paths = _extract_prompt_paths(unboxed, require_explicit=False, cwd_fallback=cwd)
+        ok = bool(paths) and all(_is_canonical_safe_path(p, cwd) for p in paths)
+        return {"tier": "A" if ok else "B", "kind": "confirm_folder_trust" if ok else "untrusted_folder", "would_accept": ok}
+    if has_cmd:
+        cmd = _extract_prompt_command(unboxed)
+        ok = bool(cmd) and _is_positively_authorized_command(cmd, cwd)
+        return {"tier": "A" if ok else "B", "kind": "cmd_confirm" if ok else "unsafe_command", "would_accept": ok}
+    if has_tool:
+        kind, ok = _is_safe_tool_prompt(unboxed)
+        return {"tier": "A" if ok else "B", "kind": kind, "would_accept": ok}
+    return {"tier": "B", "kind": "unrecognized_prompt", "would_accept": False}
+
+def send_unblock_enter(agent_name_value: str, *, dry_run: bool = False) -> bool:
+    if not agent_name_value: return False
+    if dry_run: return True
+    try:
+        proc = subprocess.run(["herdr", "agent", "send-keys", agent_name_value, "enter"], capture_output=True, text=True, check=False, timeout=5)
+        return proc.returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
 def _decorate_anomaly(
-    anomaly: dict[str, Any],
-    *,
-    mode: str,
-    write_alerts: bool,
-    root: Path,
-    now: dt.datetime,
-    agent: dict[str, Any] | None = None,
+    anomaly: dict[str, Any], *, mode: str, write_alerts: bool, root: Path, now: dt.datetime, agent: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     result = dict(anomaly)
     kind = str(result.get("type", "")).lower()
     result.update({"strength": "inferred", "matched_rule": f"supervisor.{kind}"})
     goal_name = str(result.get("goal_id") or "")
+    would_accept = bool(result.get("would_accept", True))
     if mode == "observe":
-        result.update(
-            {
-                "decision": "observe (would accept)",
-                "would_accept": True,
-                "alert_path": "",
-                "proposed_action": {
-                    "kind": "write_blocked_alert" if result.get("type") == "BLOCKED_AGENT" else "notify_tl",
-                    "coordinator_bot": coordinator_bot(root / goal_name),
-                },
-            }
-        )
+        result.update({
+            "decision": "observe (would accept)" if would_accept else "observe (would hold)",
+            "would_accept": would_accept, "alert_path": "",
+            "proposed_action": {
+                "kind": "write_blocked_alert" if result.get("type") == "BLOCKED_AGENT" else "notify_tl",
+                "coordinator_bot": coordinator_bot(root / goal_name),
+            },
+        })
         if agent is not None:
             result["proposed_action"]["target_path"] = _alert_target(root, goal_name, agent, now)
-            result["proposed_action"]["suggested_command"] = (
-                f"herdr agent read {agent.get('name', 'unknown')} --source visible --lines 40"
-            )
+            result["proposed_action"]["suggested_command"] = f"herdr agent read {agent.get('name', 'unknown')} --source visible --lines 40"
         return result
-    result.update({"decision": "accept", "would_accept": True})
+    result.update({"decision": "accept" if would_accept else "hold", "would_accept": would_accept})
     return result
 
 def _number_from_answer(value: Any) -> float:
@@ -621,34 +836,15 @@ def notify_bridge(args: argparse.Namespace) -> dict[str, Any]:
         if not goal_name and goal_hint:
             goal_name = goal_hint
         if not goal_name:
-            last_unmatched = {
-                "written": False,
-                "alert_path": "",
-                "status": "blocked",
-                "goal": "",
-                "agent": agent["name"],
-                "mode": mode,
-            }
+            last_unmatched = {"written": False, "alert_path": "", "status": "blocked", "goal": "", "agent": agent["name"], "mode": mode}
             continue
         excerpt = args.visible_text if args.visible_text is not None else visible_text(event)
         if not excerpt and not args.herdr_json:
             excerpt = read_visible_from_herdr(agent["name"])
         if mode == "observe":
-            return {
-                "written": False,
-                "mode": "observe",
-                "decision": "observe (would accept)",
-                "would_accept": True,
-                "proposed_alert_path": _alert_target(root, goal_name, agent, now),
-                "status": "blocked",
-                "goal": goal_name,
-                "agent": agent["name"],
-            }
+            return {"written": False, "mode": "observe", "decision": "observe (would accept)", "would_accept": True, "proposed_alert_path": _alert_target(root, goal_name, agent, now), "status": "blocked", "goal": goal_name, "agent": agent["name"]}
         path = write_blocked_alert(root, goal_name, agent, "pane.agent_status_changed", excerpt, now)
-        return {
-            "written": True, "mode": mode, "decision": "accept", "would_accept": True,
-            "alert_path": path, "status": "blocked", "goal": goal_name, "agent": agent["name"],
-        }
+        return {"written": True, "mode": mode, "decision": "accept", "would_accept": True, "alert_path": path, "status": "blocked", "goal": goal_name, "agent": agent["name"]}
     if last_unmatched is not None:
         return last_unmatched
     return {"written": False, "mode": mode, "alert_path": "", "status": "", "goal": "", "agent": ""}
@@ -739,34 +935,9 @@ def scan(args: argparse.Namespace) -> dict[str, Any]:
             if rec_stem:
                 stems_val.add(rec_stem)
             names_val = ledger_agent_names(l_txt)
-            goals_meta = [
-                {
-                    "name": target_goal_id,
-                    "path": g_path,
-                    "events": evs,
-                    "latest": latest_ts,
-                    "tl_name": tl_name_val,
-                    "ledger_names": names_val,
-                    "agent_names": names_val,
-                    "stems": stems_val,
-                }
-            ]
+            goals_meta = [{"name": target_goal_id, "path": g_path, "events": evs, "latest": latest_ts, "tl_name": tl_name_val, "ledger_names": names_val, "agent_names": names_val, "stems": stems_val}]
     if mode == "off":
-        return {
-            "mode": mode,
-            "goals": [
-                {
-                    "goal_id": item["name"],
-                    "latest_event_ts": item["latest"].isoformat(),
-                    "event_count": len(item["events"]),
-                    "tl": item["tl_name"],
-                    "agents": [],
-                }
-                for item in goals_meta
-            ],
-            "anomalies": [],
-            "healthy": True,
-        }
+        return {"mode": mode, "goals": [{"goal_id": item["name"], "latest_event_ts": item["latest"].isoformat(), "event_count": len(item["events"]), "tl": item["tl_name"], "agents": []} for item in goals_meta], "anomalies": [], "healthy": True}
 
     # Record shortened live TL stems (`good-des-goal-tl-r1` → folder `good-designer`)
     # before binding siblings that share that stem (`good-des-*`).
@@ -813,15 +984,19 @@ def scan(args: argparse.Namespace) -> dict[str, Any]:
             name, status = agent_name(item), agent_status(item)
             role = role_for(name)
             if status == "blocked":
-                anomaly: dict[str, Any] = {"type": "BLOCKED_AGENT", "goal_id": goal.name, "agent": name}
+                raw_tr = transcripts.get(name, "")
+                excerpt = str(item.get("visible") or item.get("visible_text") or (raw_tr.get("visible") or raw_tr.get("visible_text") if isinstance(raw_tr, dict) else raw_tr) or "")
+                if not excerpt and not args.herdr_json:
+                    excerpt = read_visible_from_herdr(name)
+                p_cls = classify_blocked_prompt(excerpt, agent_cwd(item))
+                anomaly: dict[str, Any] = {"type": "BLOCKED_AGENT", "goal_id": goal.name, "agent": name, "prompt_tier": p_cls["tier"], "prompt_kind": p_cls["kind"]}
+                if excerpt:
+                    anomaly["would_accept"] = p_cls["would_accept"]
+                    anomaly["visible_sha256"] = hashlib.sha256(excerpt.encode("utf-8")).hexdigest()[:16]
+                elif mode != "observe":
+                    anomaly["would_accept"] = False
                 if mode == "auto" and getattr(args, "write_alerts", False):
-                    excerpt = str(item.get("visible") or item.get("visible_text") or "")
-                    if not excerpt and not args.herdr_json:
-                        excerpt = read_visible_from_herdr(name)
-                    anomaly["alert_path"] = write_blocked_alert(
-                        root, goal.name, item, "goal-supervisor.scan:BLOCKED_AGENT",
-                        excerpt, now,
-                    )
+                    anomaly["alert_path"] = write_blocked_alert(root, goal.name, item, "goal-supervisor.scan:BLOCKED_AGENT", excerpt, now)
                 anomalies.append(_decorate_anomaly(
                     anomaly, mode=mode, write_alerts=getattr(args, "write_alerts", False),
                     root=root, now=now, agent=item,
@@ -892,33 +1067,16 @@ def check_pins(args: argparse.Namespace) -> dict[str, Any]:
 DEFAULT_OPERATOR_POLICY_TEMPLATE: dict[str, Any] = {
     "schema_version": 1,
     "policy_id": "dsh-operator-policy-v1",
-    "communication": {
-        "language": "zh-CN",
-        "style": "concise_direct",
-        "max_summary_lines": 15,
-        "agent_signature": "GTT-TL",
-        "mention_handle": "@tianpei",
-    },
+    "communication": {"language": "zh-CN", "style": "concise_direct", "max_summary_lines": 15, "agent_signature": "GTT-TL", "mention_handle": "@tianpei"},
     "ticket_scope": {
         "auto_ruling_allowed_for_non_redline": True,
-        "pause_on_redlines": [
-            "core_goal_change",
-            "security_privacy_data_loss",
-            "ci_gate_or_ruleset_mutation",
-            "destructive_operation",
-        ],
-        "max_inline_files": 3,
-        "explorer_noise_file_threshold": 8,
-        "foreground_command_max_seconds": 5,
-        "out_of_scope_followup_action": "handback",
+        "pause_on_redlines": ["core_goal_change", "security_privacy_data_loss", "ci_gate_or_ruleset_mutation", "destructive_operation"],
+        "max_inline_files": 3, "explorer_noise_file_threshold": 8, "foreground_command_max_seconds": 5, "out_of_scope_followup_action": "handback",
     },
     "delivery_requirements": {
         "commit_coauthor_trailer": "Co-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>",
-        "require_cross_vendor_review": True,
-        "require_r10_receipt": True,
-        "auto_merge_when_checks_green": True,
-        "clean_worktree_on_merge": True,
-        "close_workspace_on_goal_done": True,
+        "require_cross_vendor_review": True, "require_r10_receipt": True, "auto_merge_when_checks_green": True,
+        "clean_worktree_on_merge": True, "close_workspace_on_goal_done": True,
     },
 }
 OPERATOR_POLICY_SLOTS = ("communication", "ticket_scope", "delivery_requirements")
@@ -934,59 +1092,33 @@ def check_operator_policy_compatibility(
     base = template or DEFAULT_OPERATOR_POLICY_TEMPLATE
     if not target.is_file():
         return {
-            "ok": False,
-            "compatible": False,
-            "policy_path": str(target),
-            "missing_slots": list(OPERATOR_POLICY_SLOTS),
+            "ok": False, "compatible": False, "policy_path": str(target), "missing_slots": list(OPERATOR_POLICY_SLOTS),
             "missing_keys": {slot: sorted(base[slot].keys()) for slot in OPERATOR_POLICY_SLOTS},
-            "type_mismatches": [],
-            "custom_overrides": {},
-            "merged_policy": dict(base),
+            "type_mismatches": [], "custom_overrides": {}, "merged_policy": dict(base),
         }
     try:
         loaded = json.loads(target.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as exc:
         return {
-            "ok": False,
-            "compatible": False,
-            "policy_path": str(target),
-            "error": str(exc),
-            "missing_slots": list(OPERATOR_POLICY_SLOTS),
-            "missing_keys": {},
-            "type_mismatches": [],
-            "custom_overrides": {},
-            "merged_policy": dict(base),
+            "ok": False, "compatible": False, "policy_path": str(target), "error": str(exc),
+            "missing_slots": list(OPERATOR_POLICY_SLOTS), "missing_keys": {}, "type_mismatches": [],
+            "custom_overrides": {}, "merged_policy": dict(base),
         }
     if not isinstance(loaded, dict):
         return {
-            "ok": False,
-            "compatible": False,
-            "policy_path": str(target),
-            "error": "operator-policy.json root must be a JSON object",
-            "missing_slots": list(OPERATOR_POLICY_SLOTS),
-            "missing_keys": {},
-            "type_mismatches": [],
-            "custom_overrides": {},
-            "merged_policy": dict(base),
+            "ok": False, "compatible": False, "policy_path": str(target), "error": "operator-policy.json root must be a JSON object",
+            "missing_slots": list(OPERATOR_POLICY_SLOTS), "missing_keys": {}, "type_mismatches": [],
+            "custom_overrides": {}, "merged_policy": dict(base),
         }
 
     missing_slots: list[str] = []
     missing_keys: dict[str, list[str]] = {}
     type_mismatches: list[dict[str, str]] = []
     custom_overrides: dict[str, dict[str, Any]] = {}
-    merged: dict[str, Any] = {
-        "schema_version": loaded.get("schema_version", base["schema_version"]),
-        "policy_id": loaded.get("policy_id", base["policy_id"]),
-    }
+    merged: dict[str, Any] = {"schema_version": loaded.get("schema_version", base["schema_version"]), "policy_id": loaded.get("policy_id", base["policy_id"])}
 
     if not isinstance(merged["schema_version"], int) or isinstance(merged["schema_version"], bool):
-        type_mismatches.append(
-            {
-                "path": "schema_version",
-                "expected": "int",
-                "actual": type(merged["schema_version"]).__name__,
-            }
-        )
+        type_mismatches.append({"path": "schema_version", "expected": "int", "actual": type(merged["schema_version"]).__name__})
 
     for slot in OPERATOR_POLICY_SLOTS:
         default_slot = base.get(slot, {})
@@ -1006,40 +1138,19 @@ def check_operator_policy_compatibility(
             expected_is_bool = isinstance(default_val, bool)
             actual_is_bool = isinstance(actual_val, bool)
             if expected_is_bool != actual_is_bool or not isinstance(actual_val, type(default_val)):
-                type_mismatches.append(
-                    {
-                        "path": f"{slot}.{key}",
-                        "expected": type(default_val).__name__,
-                        "actual": type(actual_val).__name__,
-                    }
-                )
+                type_mismatches.append({"path": f"{slot}.{key}", "expected": type(default_val).__name__, "actual": type(actual_val).__name__})
                 continue
             merged_slot[key] = actual_val
-            if actual_val != default_val:
-                slot_overrides[key] = actual_val
+            if actual_val != default_val: slot_overrides[key] = actual_val
         for extra_key, extra_val in actual_slot.items():
             if extra_key not in default_slot:
-                merged_slot[extra_key] = extra_val
-                slot_overrides[extra_key] = extra_val
-        if slot_missing:
-            missing_keys[slot] = sorted(slot_missing)
-        if slot_overrides:
-            custom_overrides[slot] = slot_overrides
+                merged_slot[extra_key] = extra_val; slot_overrides[extra_key] = extra_val
+        if slot_missing: missing_keys[slot] = sorted(slot_missing)
+        if slot_overrides: custom_overrides[slot] = slot_overrides
         merged[slot] = merged_slot
 
     compatible = not missing_slots and not type_mismatches
-    return {
-        "ok": compatible,
-        "compatible": compatible,
-        "policy_path": str(target),
-        "schema_version": merged["schema_version"],
-        "slots": list(OPERATOR_POLICY_SLOTS),
-        "missing_slots": missing_slots,
-        "missing_keys": missing_keys,
-        "type_mismatches": type_mismatches,
-        "custom_overrides": custom_overrides,
-        "merged_policy": merged,
-    }
+    return {"ok": compatible, "compatible": compatible, "policy_path": str(target), "schema_version": merged["schema_version"], "slots": list(OPERATOR_POLICY_SLOTS), "missing_slots": missing_slots, "missing_keys": missing_keys, "type_mismatches": type_mismatches, "custom_overrides": custom_overrides, "merged_policy": merged}
 
 def check_operator_policy(args: argparse.Namespace) -> dict[str, Any]:
     policy_path = Path(args.policy_file).expanduser() if getattr(args, "policy_file", None) else None
@@ -1047,45 +1158,22 @@ def check_operator_policy(args: argparse.Namespace) -> dict[str, Any]:
     return check_operator_policy_compatibility(policy_path=policy_path, template=template)
 
 def _run_telemetry_skill_eval(handoff: Path, worktree_arg: str | None = None) -> dict[str, Any]:
-    default_summary: dict[str, Any] = {
-        "triggered_skills": [],
-        "executed_case_ids": [],
-        "cases_run": 0,
-        "passed": 0,
-        "failed": 0,
-        "caught": 0,
-        "skipped": 0,
-    }
+    default_summary: dict[str, Any] = {"triggered_skills": [], "executed_case_ids": [], "cases_run": 0, "passed": 0, "failed": 0, "caught": 0, "skipped": 0}
     skill_contract_script = SCRIPT_DIR.parents[1] / "skill-contract" / "scripts" / "skill_contract.py"
     if not skill_contract_script.is_file():
         return default_summary
     resolved_worktree = worktree_arg or ""
     if not resolved_worktree:
-        for task in _queue_tasks(handoff):
-            candidate_wt = str(task.get("worktree") or "").strip()
-            if candidate_wt and Path(candidate_wt).expanduser().is_dir():
-                resolved_worktree = str(Path(candidate_wt).expanduser().resolve())
-                break
-        if not resolved_worktree:
+        for key in ("worktree", "repo"):
             for task in _queue_tasks(handoff):
-                candidate_repo = str(task.get("repo") or "").strip()
-                if candidate_repo and Path(candidate_repo).expanduser().is_dir():
-                    resolved_worktree = str(Path(candidate_repo).expanduser().resolve())
+                cand = str(task.get(key) or "").strip()
+                if cand and Path(cand).expanduser().is_dir():
+                    resolved_worktree = str(Path(cand).expanduser().resolve())
                     break
+            if resolved_worktree:
+                break
     receipt_out = handoff / "receipts" / "skill-eval-report.json"
-    cmd = [
-        sys.executable,
-        str(skill_contract_script),
-        "eval-target",
-        "--skills",
-        "auto",
-        "--phase",
-        "all",
-        "--handoff-dir",
-        str(handoff),
-        "--receipt-out",
-        str(receipt_out),
-    ]
+    cmd = [sys.executable, str(skill_contract_script), "eval-target", "--skills", "auto", "--phase", "all", "--handoff-dir", str(handoff), "--receipt-out", str(receipt_out)]
     if resolved_worktree:
         cmd.extend(["--worktree", resolved_worktree])
     try:
@@ -1203,18 +1291,7 @@ def status(args: argparse.Namespace) -> dict[str, Any]:
             if rec_stem:
                 stems_val.add(rec_stem)
             names_val = ledger_agent_names(l_txt)
-            goals = [
-                {
-                    "name": target_goal_id,
-                    "path": g_path,
-                    "events": evs,
-                    "latest": max((ts for ts, _ in evs), default=now),
-                    "tl_name": tl_name_val,
-                    "ledger_names": names_val,
-                    "agent_names": names_val,
-                    "stems": stems_val,
-                }
-            ]
+            goals = [{"name": target_goal_id, "path": g_path, "events": evs, "latest": max((ts for ts, _ in evs), default=now), "tl_name": tl_name_val, "ledger_names": names_val, "agent_names": names_val, "stems": stems_val}]
     for goal in goals:
         tl = goal["tl_name"] or "tl"
         goal_is_done = any(event == "GOAL_DONE" for _, event in goal.get("events", []))
@@ -1222,67 +1299,33 @@ def status(args: argparse.Namespace) -> dict[str, Any]:
         for item in events:
             action = UNRESOLVED_EVENT_TYPES[item["event"]]
             waits_for = "owner" if action == "decision" else (tl if action in {"handback", "review"} else coordinator_bot(goal["path"]))
-            needs.append(_attention_item(
-                action, goal["path"], item["task_id"], waits_for, item["note"],
-                int((now - item["timestamp"]).total_seconds()),
-            ))
+            needs.append(_attention_item(action, goal["path"], item["task_id"], waits_for, item["note"], int((now - item["timestamp"]).total_seconds())))
         for task in ([] if goal_is_done else _queue_tasks(goal["path"])):
             task_status = str(task.get("status", ""))
-            if task_status not in {"blocked", "handback"}:
-                continue
-            action = task_status
-            needs.append(_attention_item(
-                action, goal["path"], str(task.get("task_id") or task.get("id") or ""),
-                tl if action == "handback" else coordinator_bot(goal["path"]),
-                str(task.get("note") or task.get("title") or f"{action} task"),
-                0,
-            ))
+            if task_status not in {"blocked", "handback"}: continue
+            needs.append(_attention_item(task_status, goal["path"], str(task.get("task_id") or task.get("id") or ""), tl if task_status == "handback" else coordinator_bot(goal["path"]), str(task.get("note") or task.get("title") or f"{task_status} task"), 0))
         queue_tasks = _queue_tasks(goal["path"])
         if not goal_is_done and queue_tasks and all(str(task.get("status", "")) == "done" for task in queue_tasks):
-            needs.append(_attention_item(
-                "review", goal["path"], "", tl,
-                "queue drained; review and record GOAL_DONE", 0,
-            ))
+            needs.append(_attention_item("review", goal["path"], "", tl, "queue drained; review and record GOAL_DONE", 0))
     for anomaly in scan_result["anomalies"]:
-        if anomaly.get("type") not in {"BLOCKED_AGENT", "ZOMBIE_LEASE", "ORPHAN_TL_WAIT", "STUCK_LOOP"}:
-            continue
+        if anomaly.get("type") not in {"BLOCKED_AGENT", "ZOMBIE_LEASE", "ORPHAN_TL_WAIT", "STUCK_LOOP"}: continue
         goal = root / str(anomaly.get("goal_id", ""))
-        action = "blocked" if anomaly["type"] == "BLOCKED_AGENT" else "stale"
-        needs.append(_attention_item(
-            action, goal, "", str(anomaly.get("agent") or "tl"),
-            f"{anomaly['type'].lower()} for {anomaly.get('agent', 'unknown')}",
-            int(anomaly.get("elapsed_sec", 0)),
-        ))
+        needs.append(_attention_item("blocked" if anomaly["type"] == "BLOCKED_AGENT" else "stale", goal, "", str(anomaly.get("agent") or "tl"), f"{anomaly['type'].lower()} for {anomaly.get('agent', 'unknown')}", int(anomaly.get("elapsed_sec", 0))))
     priority = {"decision": 0, "blocked": 1, "handback": 2, "review": 3, "stale": 4}
     needs.sort(key=lambda item: (priority.get(item["action"], 99), -item["age_sec"], item["goal_id"]))
-    running_workers = sum(
-        agent_status(item) == "working" and role_for(agent_name(item)) != "team_lead" for item in agents
-    )
-    queued = sum(
-        sum(str(task.get("status")) in {"ready", "queued", "in_progress"} for task in _queue_tasks(goal["path"]))
-        for goal in goals
-    )
-    handbacks = sum(
-        sum(str(task.get("status")) == "handback" for task in _queue_tasks(goal["path"]))
-        for goal in goals
-    )
+    running_workers = sum(agent_status(item) == "working" and role_for(agent_name(item)) != "team_lead" for item in agents)
+    queued = sum(sum(str(task.get("status")) in {"ready", "queued", "in_progress"} for task in _queue_tasks(goal["path"])) for goal in goals)
+    handbacks = sum(sum(str(task.get("status")) == "handback" for task in _queue_tasks(goal["path"])) for goal in goals)
     system = {
-        "active_goals_count": len(goals),
-        "healthy_goals_count": max(0, len(goals) - len({item["goal_id"] for item in needs})),
-        "running_workers": running_workers,
-        "max_workers": int(args.max_workers),
-        "human_slot_free": running_workers < int(args.max_workers) + 1,
-        "queued_tasks": queued,
-        "handback_tasks": handbacks,
+        "active_goals_count": len(goals), "healthy_goals_count": max(0, len(goals) - len({item["goal_id"] for item in needs})),
+        "running_workers": running_workers, "max_workers": int(args.max_workers), "human_slot_free": running_workers < int(args.max_workers) + 1,
+        "queued_tasks": queued, "handback_tasks": handbacks,
         "blocked_agents": sum(item.get("type") == "BLOCKED_AGENT" for item in scan_result["anomalies"]),
         "zombie_leases": sum(item.get("type") == "ZOMBIE_LEASE" for item in scan_result["anomalies"]),
         "orphan_tl_waits": sum(item.get("type") == "ORPHAN_TL_WAIT" for item in scan_result["anomalies"]),
         "operator_policy_compatible": check_operator_policy_compatibility()["compatible"],
     }
-    result: dict[str, Any] = {
-        "command": "status", "mode": mode, "needs_a_person_count": len(needs),
-        "needs_a_person": needs, "system": system, "healthy": not needs,
-    }
+    result: dict[str, Any] = {"command": "status", "mode": mode, "needs_a_person_count": len(needs), "needs_a_person": needs, "system": system, "healthy": not needs}
     if target_goal_id:
         result["goal_id"] = target_goal_id
     return result
@@ -1338,91 +1381,100 @@ def watch(args: argparse.Namespace) -> dict[str, Any]:
     started = time.monotonic()
     tl_seen_working = False
     polls = 0
+    scan_mode = resolve_supervisor_mode(getattr(args, "mode", None), getattr(args, "write_alerts", False), default="auto")
+    auto_unblock_enabled = bool(getattr(args, "auto_unblock", True)) and scan_mode == "auto"
+    dry_run = bool(getattr(args, "dry_run", False))
+    unblocked_signatures: set[str] = set()
+    auto_unblocked_events: list[dict[str, Any]] = []
+
+    def _with_unblock_meta(payload: dict[str, Any]) -> dict[str, Any]:
+        if auto_unblocked_events:
+            payload.update({"auto_unblocked": True, "unblock_action": "send-keys enter", "unblocked_agents": list(dict.fromkeys(e["agent"] for e in auto_unblocked_events)), "unblock_events": auto_unblocked_events})
+        return payload
+
     while True:
         ledger_path = handoff / "ledger.md"
         events = [event for _, event in goal_events(ledger_path)] if ledger_path.is_file() else []
         if "GOAL_DONE" in events:
-            return {"goal_id": handoff.name, "reason": "GOAL_DONE", "events": len(events)}
+            return _with_unblock_meta({"goal_id": handoff.name, "reason": "GOAL_DONE", "events": len(events)})
         decision_items = [
             {**item, "timestamp": item["timestamp"].isoformat()}
             for item in _ledger_attention(handoff, dt.datetime.now(dt.timezone.utc))
             if UNRESOLVED_EVENT_TYPES.get(item["event"]) == "decision"
         ]
         if decision_items:
-            return {
-                "goal_id": handoff.name,
-                "reason": "NEED_DECISION",
-                "unresolved_events": decision_items,
-                "events": len(events),
-            }
-        scan_args = argparse.Namespace(
-            handoff_root=str(handoff.parent),
-            herdr_json=args.herdr_json,
-            now=None,
-            json=True,
-            write_alerts=getattr(args, "write_alerts", False),
-            mode=getattr(args, "mode", None),
-            transcripts_json=None,
-            jev_response_json=None,
-        )
-        scan_result = scan(scan_args)
-        goal_anomalies = [a for a in scan_result["anomalies"] if a.get("goal_id") == handoff.name]
-        if goal_anomalies:
-            return {"goal_id": handoff.name, "reason": "ANOMALY", "anomalies": goal_anomalies}
-
+            return _with_unblock_meta({"goal_id": handoff.name, "reason": "NEED_DECISION", "unresolved_events": decision_items, "events": len(events)})
+        scan_result = scan(argparse.Namespace(
+            handoff_root=str(handoff.parent), herdr_json=args.herdr_json, now=None, json=True,
+            write_alerts=getattr(args, "write_alerts", False), mode=scan_mode, transcripts_json=None, jev_response_json=None,
+        ))
         agents = load_agents(Path(args.herdr_json).expanduser() if args.herdr_json else None)
         goals_meta = goal_metadata(handoff.parent)
         tl_name = ledger_tl_name(ledger_path.read_text(encoding="utf-8")) if ledger_path.is_file() else ""
-        goal_agents: list[dict[str, Any]] = []
-        for item in agents:
-            name = agent_name(item)
-            chosen = bind_live_tl(name, agent_cwd(item), goals_meta) or choose_goal_name(
-                name, agent_cwd(item), goals_meta
-            )
-            if chosen == handoff.name or (tl_name and name == tl_name):
-                goal_agents.append(item)
+        goal_agents: list[dict[str, Any]] = [
+            item for item in agents
+            if (bind_live_tl(agent_name(item), agent_cwd(item), goals_meta) or choose_goal_name(agent_name(item), agent_cwd(item), goals_meta)) == handoff.name
+            or (tl_name and agent_name(item) == tl_name)
+        ]
+        goal_anomalies = [dict(a) for a in scan_result["anomalies"] if a.get("goal_id") == handoff.name]
+        if goal_anomalies:
+            if not auto_unblock_enabled:
+                for a in goal_anomalies:
+                    if a.get("type") == "BLOCKED_AGENT": a.setdefault("auto_unblocked", False)
+                return {"goal_id": handoff.name, "reason": "ANOMALY", "auto_unblocked": False, "anomalies": goal_anomalies}
+            unblocked_now: set[str] = set()
+            unblocked_records: list[dict[str, Any]] = []
+            remaining: list[dict[str, Any]] = []
+            for a in goal_anomalies:
+                if a.get("type") == "BLOCKED_AGENT" and a.get("would_accept") is True and a.get("prompt_tier") != "unknown":
+                    target = str(a.get("agent") or "")
+                    sig = f"{target}:{a.get('visible_sha256') or a.get('prompt_kind') or 'tier_a'}"
+                    if sig not in unblocked_signatures and send_unblock_enter(target, dry_run=dry_run):
+                        unblocked_signatures.add(sig); unblocked_now.add(target)
+                        a.update({"auto_unblocked": True, "unblock_action": "send-keys enter", "decision": "auto_unblock (dry-run)" if dry_run else "accept (auto-unblocked)"})
+                        unblocked_records.append(a)
+                        auto_unblocked_events.append({"agent": target, "auto_unblocked": True, "unblock_action": "send-keys enter", "prompt_kind": str(a.get("prompt_kind") or ""), "dry_run": dry_run})
+                        continue
+                    a.update({"auto_unblocked": False, "unblock_attempted": sig in unblocked_signatures, "decision": "hold (still_blocked_after_unblock)" if sig in unblocked_signatures else "hold (send_keys_failed)"})
+                elif a.get("type") == "BLOCKED_AGENT":
+                    a.setdefault("auto_unblocked", False)
+                remaining.append(a)
+            if unblocked_now:
+                remaining = [
+                    a for a in remaining
+                    if a.get("type") != "ORPHAN_TL_WAIT" or any(
+                        agent_name(o) not in {a.get("agent"), tl_name} and (agent_status(o) in {"done", "idle"} or (agent_status(o) == "blocked" and agent_name(o) not in unblocked_now))
+                        for o in goal_agents
+                    )
+                ]
+            if dry_run and unblocked_now and not remaining:
+                return _with_unblock_meta({"goal_id": handoff.name, "reason": "AUTO_UNBLOCKED_DRY_RUN", "anomalies": unblocked_records, "events": len(events)})
+            if remaining:
+                return _with_unblock_meta({"goal_id": handoff.name, "reason": "ANOMALY", "auto_unblocked": bool(auto_unblocked_events), "anomalies": remaining})
+            tl_seen_working = True
+            polls += 1
+            if time.monotonic() - started >= max_wait:
+                return _with_unblock_meta({"goal_id": handoff.name, "reason": "WATCH_SLICE_TIMEOUT", "events": len(events)})
+            time.sleep(interval)
+            continue
 
-        tl_agent = next(
-            (
-                item
-                for item in goal_agents
-                if (tl_name and agent_name(item) == tl_name) or role_for(agent_name(item)) == "team_lead"
-            ),
-            None,
-        )
+        tl_agent = next((item for item in goal_agents if (tl_name and agent_name(item) == tl_name) or role_for(agent_name(item)) == "team_lead"), None)
         if tl_agent is not None:
             resolved_tl_name = agent_name(tl_agent) or tl_name
             tl_status = agent_status(tl_agent)
             if tl_status == "working":
                 tl_seen_working = True
             elif tl_status in {"idle", "done"} and (tl_seen_working or polls >= 1):
-                visible_working = False
-                if getattr(args, "herdr_json", None):
-                    visible_text = str(tl_agent.get("visible") or tl_agent.get("visible_text") or "")
-                else:
-                    visible_text = read_visible_from_herdr(resolved_tl_name)
-                if visible_text:
-                    visible_working = bool(VISIBLE_ACTIVITY_RE.search(visible_text))
-                if visible_working:
+                visible_text = str(tl_agent.get("visible") or tl_agent.get("visible_text") or "") if getattr(args, "herdr_json", None) else read_visible_from_herdr(resolved_tl_name)
+                if visible_text and VISIBLE_ACTIVITY_RE.search(visible_text):
                     tl_seen_working = True
                     tl_status = "working"
-                else:
-                    other_busy = any(
-                        item is not tl_agent and agent_status(item) in {"working", "blocked"}
-                        for item in goal_agents
-                    )
-                    if not other_busy:
-                        return {
-                            "goal_id": handoff.name,
-                            "reason": "TL_IDLE_OR_DONE",
-                            "tl": resolved_tl_name,
-                            "tl_status": tl_status,
-                            "events": len(events),
-                        }
+                elif not any(item is not tl_agent and agent_status(item) in {"working", "blocked"} for item in goal_agents):
+                    return _with_unblock_meta({"goal_id": handoff.name, "reason": "TL_IDLE_OR_DONE", "tl": resolved_tl_name, "tl_status": tl_status, "events": len(events)})
 
         polls += 1
         if time.monotonic() - started >= max_wait:
-            return {"goal_id": handoff.name, "reason": "WATCH_SLICE_TIMEOUT", "events": len(events)}
+            return _with_unblock_meta({"goal_id": handoff.name, "reason": "WATCH_SLICE_TIMEOUT", "events": len(events)})
         time.sleep(interval)
 
 def watch_root(args: argparse.Namespace) -> dict[str, Any]:
@@ -1478,70 +1530,44 @@ def main(argv: list[str] | None = None) -> None:
     def add_common_flags(subparser: argparse.ArgumentParser) -> None:
         subparser.add_argument("--summary", "--compact", dest="summary", action="store_true", default=argparse.SUPPRESS, help="Emit bounded compact facts"); subparser.add_argument("--no-cache", action="store_true", default=argparse.SUPPRESS, help="Bypass the short TTL read-through cache")
 
+    def add_scope_flags(subparser: argparse.ArgumentParser, *, with_herdr: bool = True, with_now: bool = False) -> None:
+        subparser.add_argument("--handoff-root", "--root", default="~/Development/handoff")
+        subparser.add_argument("--handoff-dir", "--handoff", "--dir", dest="handoff_dir", default=None)
+        subparser.add_argument("--goal", "--goal-id", dest="goal", default=None)
+        if with_herdr: subparser.add_argument("--herdr-json")
+        if with_now: subparser.add_argument("--now")
+
     scan_parser = subparsers.add_parser("scan")
-    scan_parser.add_argument("--handoff-root", "--root", default="~/Development/handoff")
-    scan_parser.add_argument("--handoff-dir", "--handoff", "--dir", dest="handoff_dir", default=None)
-    scan_parser.add_argument("--goal", "--goal-id", dest="goal", default=None)
-    scan_parser.add_argument("--herdr-json")
-    scan_parser.add_argument("--now")
+    add_scope_flags(scan_parser, with_now=True)
     scan_parser.add_argument("--write-alerts", action="store_true")
     scan_parser.add_argument("--mode", choices=sorted(VALID_MODES))
-    scan_parser.add_argument("--transcripts-json")
-    scan_parser.add_argument("--jev-response-json")
-    scan_parser.add_argument("--json", action="store_true")
+    scan_parser.add_argument("--transcripts-json"); scan_parser.add_argument("--jev-response-json"); scan_parser.add_argument("--json", action="store_true")
     bridge_parser = subparsers.add_parser("notify-bridge")
-    bridge_parser.add_argument("--handoff-root", "--root")
-    bridge_parser.add_argument("--handoff-dir", "--handoff", "--dir", dest="handoff_dir")
-    bridge_parser.add_argument("--herdr-json")
-    bridge_parser.add_argument("--event-json")
-    bridge_parser.add_argument("--events-jsonl")
-    bridge_parser.add_argument("--visible-text")
-    bridge_parser.add_argument("--now")
-    bridge_parser.add_argument("--socket")
-    bridge_parser.add_argument("--max-events", type=int, default=1)
-    bridge_parser.add_argument("--timeout", type=float, default=5.0)
-    bridge_parser.add_argument("--mode", choices=sorted(VALID_MODES))
-    bridge_parser.add_argument("--json", action="store_true")
+    bridge_parser.add_argument("--handoff-root", "--root"); bridge_parser.add_argument("--handoff-dir", "--handoff", "--dir", dest="handoff_dir")
+    bridge_parser.add_argument("--herdr-json"); bridge_parser.add_argument("--event-json"); bridge_parser.add_argument("--events-jsonl")
+    bridge_parser.add_argument("--visible-text"); bridge_parser.add_argument("--now"); bridge_parser.add_argument("--socket")
+    bridge_parser.add_argument("--max-events", type=int, default=1); bridge_parser.add_argument("--timeout", type=float, default=5.0)
+    bridge_parser.add_argument("--mode", choices=sorted(VALID_MODES)); bridge_parser.add_argument("--json", action="store_true")
     pins_parser = subparsers.add_parser("check-pins")
-    pins_parser.add_argument("--pins-file", required=True)
-    pins_parser.add_argument("--json", action="store_true")
+    pins_parser.add_argument("--pins-file", required=True); pins_parser.add_argument("--json", action="store_true")
     policy_parser = subparsers.add_parser("check-operator-policy")
-    policy_parser.add_argument("--policy-file", default="")
-    policy_parser.add_argument("--template-file", default="")
-    policy_parser.add_argument("--json", action="store_true")
+    policy_parser.add_argument("--policy-file", default=""); policy_parser.add_argument("--template-file", default=""); policy_parser.add_argument("--json", action="store_true")
     telemetry_parser = subparsers.add_parser("telemetry")
-    telemetry_parser.add_argument("--handoff-root", "--root", default="~/Development/handoff")
-    telemetry_parser.add_argument("--handoff-dir", "--handoff", "--dir", dest="handoff_dir", default=None)
-    telemetry_parser.add_argument("--goal", "--goal-id", dest="goal", default=None)
-    telemetry_parser.add_argument("--worktree", default=None)
-    telemetry_parser.add_argument("--write", action="store_true")
-    telemetry_parser.add_argument("--json", action="store_true")
+    add_scope_flags(telemetry_parser, with_herdr=False)
+    telemetry_parser.add_argument("--worktree", default=None); telemetry_parser.add_argument("--write", action="store_true"); telemetry_parser.add_argument("--json", action="store_true")
     watch_parser = subparsers.add_parser("watch")
-    watch_parser.add_argument("--handoff-root", "--root", default="~/Development/handoff")
-    watch_parser.add_argument("--handoff-dir", "--handoff", "--dir", dest="handoff_dir", default=None)
-    watch_parser.add_argument("--goal", "--goal-id", dest="goal", default=None)
-    watch_parser.add_argument("--interval", type=int, default=30)
-    watch_parser.add_argument("--max-wait", type=int, default=2400)
-    watch_parser.add_argument("--herdr-json")
-    watch_parser.add_argument("--write-alerts", action="store_true")
-    watch_parser.add_argument("--mode", choices=sorted(VALID_MODES))
-    watch_parser.add_argument("--json", action="store_true")
+    add_scope_flags(watch_parser)
+    watch_parser.add_argument("--interval", type=int, default=30); watch_parser.add_argument("--max-wait", type=int, default=2400)
+    watch_parser.add_argument("--write-alerts", action="store_true"); watch_parser.add_argument("--mode", choices=sorted(VALID_MODES))
+    watch_parser.add_argument("--auto-unblock", dest="auto_unblock", action="store_true", default=True)
+    watch_parser.add_argument("--no-auto-unblock", dest="auto_unblock", action="store_false")
+    watch_parser.add_argument("--dry-run", action="store_true", default=False); watch_parser.add_argument("--json", action="store_true")
     status_parser = subparsers.add_parser("status")
-    status_parser.add_argument("--handoff-root", "--root", default="~/Development/handoff")
-    status_parser.add_argument("--handoff-dir", "--handoff", "--dir", dest="handoff_dir", default=None)
-    status_parser.add_argument("--goal", "--goal-id", dest="goal", default=None)
-    status_parser.add_argument("--herdr-json")
-    status_parser.add_argument("--now")
-    status_parser.add_argument("--mode", choices=sorted(VALID_MODES))
-    status_parser.add_argument("--max-workers", type=int, default=3)
-    status_parser.add_argument("--check", action="store_true")
-    status_parser.add_argument("--json", action="store_true")
+    add_scope_flags(status_parser, with_now=True)
+    status_parser.add_argument("--mode", choices=sorted(VALID_MODES)); status_parser.add_argument("--max-workers", type=int, default=3)
+    status_parser.add_argument("--check", action="store_true"); status_parser.add_argument("--json", action="store_true")
     observe_parser = subparsers.add_parser("observe")
-    observe_parser.add_argument("--handoff-root", "--root", default="~/Development/handoff")
-    observe_parser.add_argument("--handoff-dir", "--handoff", "--dir", dest="handoff_dir", default=None)
-    observe_parser.add_argument("--goal", "--goal-id", dest="goal", default=None)
-    observe_parser.add_argument("--herdr-json")
-    observe_parser.add_argument("--now")
+    add_scope_flags(observe_parser, with_now=True)
     observe_parser.add_argument("--json", action="store_true")
     for _p in (scan_parser, bridge_parser, pins_parser, policy_parser, telemetry_parser, watch_parser, status_parser, observe_parser): add_common_flags(_p)
     args = parser.parse_args(argv)

@@ -815,13 +815,13 @@ elif kind == "codex":
 PY
 fi
 
-# For copilot subagents, auto-inject safe path & tool allowlists (additively merging baseline + extra dirs) so background panes do not block.
+# For copilot subagents, auto-inject --allow-all + safety --deny-tool redlines + baseline --add-dir so background panes do not block.
 if [[ "$KIND" == "copilot" ]]; then
-  HAS_ALLOW_OR_DENY=0
-  HAS_NO_ASK=0
+  HAS_ALLOW_ALL=0; HAS_NO_ASK=0
   EXISTING_ADD_DIRS=()
+  EXISTING_DENY_TOOLS=()
   SANITIZED_AGENT_ARGS=()
-  prev_was_add_dir=0
+  prev_was_add_dir=0; prev_was_deny_tool=0
   for arg in "${AGENT_ARGS[@]+"${AGENT_ARGS[@]}"}"; do
     if [[ "$prev_was_add_dir" -eq 1 ]]; then
       [[ "$arg" == -* ]] && die_usage "--add-dir requires a directory path"
@@ -841,11 +841,17 @@ if [[ "$KIND" == "copilot" ]]; then
       prev_was_add_dir=0
       continue
     fi
+    if [[ "$prev_was_deny_tool" -eq 1 ]]; then
+      EXISTING_DENY_TOOLS+=("$arg")
+      SANITIZED_AGENT_ARGS+=("$arg")
+      prev_was_deny_tool=0
+      continue
+    fi
     case "$arg" in
-      --allow-tool|--allow-tool=*|--deny-tool|--deny-tool=*)
-        HAS_ALLOW_OR_DENY=1
-        SANITIZED_AGENT_ARGS+=("$arg")
-        ;;
+      --allow-all) HAS_ALLOW_ALL=1; SANITIZED_AGENT_ARGS+=("$arg") ;;
+      --deny-tool) prev_was_deny_tool=1; SANITIZED_AGENT_ARGS+=("$arg") ;;
+      --deny-tool=*) EXISTING_DENY_TOOLS+=("${arg#--deny-tool=}"); SANITIZED_AGENT_ARGS+=("$arg") ;;
+      --allow-tool|--allow-tool=*) SANITIZED_AGENT_ARGS+=("$arg") ;;
       --add-dir)
         prev_was_add_dir=1
         ;;
@@ -865,24 +871,18 @@ if [[ "$KIND" == "copilot" ]]; then
   done
   [[ "$prev_was_add_dir" -eq 1 ]] && die_usage "--add-dir requires a directory path"
   AGENT_ARGS=("${SANITIZED_AGENT_ARGS[@]+"${SANITIZED_AGENT_ARGS[@]}"}")
+  [[ "$HAS_ALLOW_ALL" -eq 1 ]] || AGENT_ARGS+=(--allow-all)
+  REQUIRED_DENY_TOOLS=("shell(rm -rf /:*)" "shell(herdr server stop:*)")
   case "$ROLE" in
     code_reviewer|planner_reviewer|explorer|research_primary|fresh_eyes)
-      # Match readonly_receipt_flags: permit R10 writes, never unrestricted shell.
-      AGENT_ARGS+=(--allow-tool write --allow-tool url --allow-tool "shell(git:*)" --allow-tool "shell(gh:*)" --allow-tool "shell(python3:*)" --allow-tool "shell(shasum:*)"
-        --deny-tool "shell(git commit:*)" --deny-tool "shell(git push:*)" --deny-tool "shell(git merge:*)"
-        --deny-tool "shell(git rebase:*)" --deny-tool "shell(git reset:*)" --deny-tool "shell(git checkout:*)" --deny-tool "shell(herdr server stop:*)")
-      ;;
-    *) if [[ "$HAS_ALLOW_OR_DENY" -eq 0 ]]; then AGENT_ARGS+=(--allow-tool write --allow-tool shell --allow-tool url --deny-tool "shell(rm -rf /:*)" --deny-tool "shell(herdr server stop:*)"); fi ;;
+      REQUIRED_DENY_TOOLS=("shell(git commit:*)" "shell(git push:*)" "shell(git merge:*)" "shell(git rebase:*)" "shell(git reset:*)" "shell(git checkout:*)" "${REQUIRED_DENY_TOOLS[@]}") ;;
+    pr_monitor) REQUIRED_DENY_TOOLS=("shell(git commit:*)" "shell(git push:*)" "shell(git reset:*)" "${REQUIRED_DENY_TOOLS[@]}") ;;
   esac
-  # Always keep the static baseline, then append caller --add-dir values and
-  # colon-separated HERDR_EXTRA_ADD_DIRS. Exact-string dedupe preserves both
-  # symlink and /private literals (Copilot realpath-dedupes the pair later;
-  # the parent static scan still needs both). Do not drop /tmp+/private/tmp
-  # or /var/folders+/private/var/folders. /Volumes/SSD is the Mac mini handoff
-  # volume: trustedFolders of the goal directory alone does not authorize
-  # realpath'd handoff siblings, so the session --add-dir list must include
-  # that ancestor. PTY 1024B headroom is the omitted shell(env|jq|rg) entries
-  # on readonly_receipt_flags, not fewer temp roots.
+  for req_deny in "${REQUIRED_DENY_TOOLS[@]}"; do
+    deny_present=0; for ex_deny in "${EXISTING_DENY_TOOLS[@]+"${EXISTING_DENY_TOOLS[@]}"}"; do [[ "$ex_deny" == "$req_deny" ]] && deny_present=1 && break; done
+    [[ "$deny_present" -eq 1 ]] || AGENT_ARGS+=(--deny-tool "$req_deny")
+  done
+  # Keep static baseline + caller --add-dir + HERDR_EXTRA_ADD_DIRS (including /Volumes/SSD and symlink + /private temp pairs).
   BASELINE_ADD_DIRS=(
     "$CWD"
     "$MAIN_REPO_DIR"

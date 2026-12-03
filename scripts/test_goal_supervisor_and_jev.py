@@ -715,6 +715,402 @@ class GoalSupervisorAndJevTests(unittest.TestCase):
             self.assertTrue((handoff / "receipts" / "skill-eval-report.json").is_file())
             self.assertTrue((handoff / "receipts" / "contract-telemetry.json").is_file())
 
+    def test_command_permissions_use_closed_world_option_and_operand_grammars(self):
+        supervisor = load_supervisor()
+        allowed = (
+            "./scripts/verify --fast --quiet", "scripts/verify --all --json",
+            "pwd", "whoami", "uname -a -s -m", "date -u", "which git python3",
+            "echo ready", "ls -la scripts", "cat -n scripts/verify", "head -n 10 scripts/verify",
+            "tail -20 scripts/verify", "wc -lc scripts/verify", "shasum -a 256 scripts/verify", "stat scripts/verify",
+            "git --no-pager -P --no-optional-locks status -sb --porcelain=v2 --untracked-files=all -- scripts",
+            "git diff --stat --no-ext-diff --no-textconv HEAD~1..HEAD",
+            "git diff --cached --name-status main...HEAD -- scripts",
+            "git log --oneline --graph --decorate -n 10 HEAD",
+            "git show --stat --no-patch --max-count=5 HEAD~1",
+            "git rev-parse --abbrev-ref HEAD", "git rev-parse --verify 'HEAD@{upstream}'",
+            "git merge-base main feature/test", "git branch --list -a -vv", "git worktree list --porcelain",
+            "git remote", "git remote --verbose", "git tag --list",
+            "gh pr view 123 --json title,body --jq .title --repo owner/repo",
+            "gh pr list --limit 5 --state open", "gh pr status", "gh pr checks 123",
+            "gh run view 123", "gh run list -L 5", "gh issue view 123", "gh issue list -s open",
+            "herdr agent list --json", "herdr agent get writer-r1", "herdr agent read writer-r1 --source recent-unwrapped --lines 40",
+            "herdr agent wait writer-r1 --timeout 1000", "herdr pane read w1:p1 --source visible",
+            "herdr pane list", "herdr pane get w1:p1", "herdr workspace get w1", "herdr workspace list --json",
+            "python3 --version", "python3 -m unittest -v scripts/test_verify_skills.py tests/example.py test_example.py",
+            "python3 skills/skill-contract/scripts/skill_contract.py audit --strict --skill team-lead",
+            "python3 skills/team-lead/scripts/feedback_guard.py pre-review-check --worktree . --brief README.md --receipt README.md",
+            "swift test --parallel --filter MyTests --target Example --explicit-target-dependency-import-check error",
+            "swift build --quiet --product Example --package-path /tmp/review-package",
+            "swift test --package-path=/tmp/review-package",
+        )
+        denied = (
+            "git ls-remote /tmp/review-repository", "git ls-files", "git describe", "git shortlog",
+            "git -c core.pager=evil status", "git --config-env core.pager=EVIL status", "git --exec-path=/tmp status",
+            "git --git-dir /tmp status", "git --work-tree /tmp status", "git -C /etc status", "git -C status",
+            "git status --ignored", "git diff --unknown-flag", "git diff --output=/tmp/result",
+            "git diff --ext-diff", "git diff /Library", "git diff -- /Library", "git diff ~",
+            "git diff main..feature/branch", "git diff feature/branch...HEAD", "git show HEAD...", "git status ...",
+            "git show --textconv", "git log --format=evil", "git log -n",
+            "git log -n nope", "git log --max-count=bad", "git log --max-count=", "git log -n=2",
+            "git rev-parse /tmp", "git rev-parse foo/../bar", "git merge-base --fork-point HEAD",
+            "git branch", "git branch --list new-branch", "git worktree list --verbose", "git remote get-url origin", "git tag",
+            "./scripts/verify --unknown", "pwd --help", "whoami --unknown", "uname --unknown", "date -f /tmp/input",
+            "which --all", "which /tmp/helper", "echo ~/.ssh", "ls --color=always", "cat --unknown", "head --help",
+            "head -n", "tail -c nope", "wc --files0-from=/tmp/files", "shasum -a 1 README.md", "stat -f %N README.md",
+            "gh pr view --web", "gh pr view --unknown=value", "gh pr view --json", "gh repo delete example",
+            "herdr agent get writer-r1 --unknown", "herdr pane list --unknown=value", "herdr workspace close w1",
+            "herdr agent read writer-r1 --source external", "herdr agent wait writer-r1 --timeout nope",
+            "python3 -c pass", "python3 -m unittest discover", "python3 -m unittest -s /tmp",
+            "python3 -m unittest -t tests", "python3 -m unittest -p test_example.py", "python3 -m unittest -k Example",
+            "python3 -m unittest scripts/../evil.py", "python3 -m unittest scripts_extra/test.py",
+            "python3 skills/skill-contract/scripts/skill_contract.py audit --unknown",
+            "python3 skills/skill-contract/scripts/skill_contract.py audit --skill --apply",
+            "python3 skills/team-lead/scripts/goal-supervisor.py telemetry --write",
+            "python3 skills/team-lead/scripts/goal-queue.py next-wave --mark-in-progress",
+            "python3 skills/team-lead/scripts/feedback_guard.py pre-review-check --worktree /etc",
+            "python3 skills/team-lead/scripts/feedback_guard.py pre-review-check --brief",
+            "swift test -Xcc evil", "swift test -Xswiftc -Dfoo", "swift test --build-path /tmp/build",
+            "swift test --scratch-path=/tmp/build", "swift test --unknown", "swift test --filter",
+            "swift test --target ../escape", "swift test --explicit-target-dependency-import-check invalid",
+            "swift test --package-path", "swift test --package-path=/etc", "cd /tmp && cat README.md",
+        )
+        for expected, commands in ((True, allowed), (False, denied)):
+            for command in commands:
+                with self.subTest(command=command, expected=expected):
+                    result = supervisor.classify_blocked_prompt(f"Do you want to run this command?\n$ {command}\n1. Yes", str(ROOT))
+                    self.assertEqual(result["would_accept"], expected, result)
+        for command in ("./scripts/verify", "scripts/verify", "python3 -m unittest scripts/test_verify_skills.py",
+                        "python3 skills/skill-contract/scripts/skill_contract.py audit", "swift test", "swift build"):
+            with self.subTest(command=command, cwd="/etc"):
+                self.assertFalse(supervisor._is_positively_authorized_command(command, "/etc"))
+        self.assertTrue(supervisor._is_positively_authorized_command("swift test --package-path=/tmp/review-package", "/etc"))
+        linux_home = Path("/home") / "runner"
+        with self.subTest(home=linux_home), patch.object(supervisor.Path, "home", return_value=linux_home), patch.dict(
+            supervisor.os.environ, {"HERDR_EXTRA_ADD_DIRS": ""}, clear=False
+        ):
+            self.assertIn(str(ROOT), supervisor._canonical_safe_roots())
+            self.assertIn(supervisor.os.path.realpath(tempfile.gettempdir()), supervisor._canonical_safe_roots())
+            self.assertTrue(supervisor.classify_blocked_prompt(
+                "Do you want to run this command?\n$ ./scripts/verify --fast --quiet\n1. Yes", str(ROOT)
+            )["would_accept"])
+            with patch.object(supervisor.tempfile, "gettempdir", return_value="/etc"):
+                self.assertNotIn(supervisor.os.path.realpath("/etc"), supervisor._canonical_safe_roots())
+                self.assertFalse(supervisor._is_canonical_safe_path("/etc"))
+
+    def test_path_permissions_preserve_exact_quoted_and_decoded_whitespace(self):
+        supervisor = load_supervisor()
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / "review-link").mkdir()
+            escaped = root / "review-link "
+            escaped.symlink_to("/etc")
+            safe = root / "safe folder "
+            safe.mkdir()
+            (root / "safe folder").symlink_to("/etc")
+            for quote in ("'", '"', "`"):
+                with self.subTest(quote=quote):
+                    self.assertEqual(supervisor._unwrap_quoted_or_bare_path(f" {quote} {safe} {quote} "), f" {safe} ")
+                    self.assertFalse(supervisor._is_canonical_safe_path(f"{quote}{escaped}{quote}"))
+                    self.assertTrue(supervisor._is_canonical_safe_path(f"{quote}{safe}{quote}"))
+                    self.assertEqual(supervisor.classify_blocked_prompt(f"Allow path access to {quote}{safe}{quote}?\n❯ 1. Yes")["tier"], "A")
+            self.assertFalse(supervisor._is_canonical_safe_path(str(escaped), already_unquoted=True))
+            self.assertTrue(supervisor._is_canonical_safe_path(str(safe), already_unquoted=True))
+            self.assertFalse(supervisor._is_canonical_safe_path(str(safe)))
+            for invalid in ("", " ", "''", '" "', '"/tmp/unclosed', "/tmp/a b", "/tmp/a\tb", r'"/tmp/a\\b"', '"/tmp/a"b"', "/tmp/a'b"):
+                self.assertIsNone(supervisor._unwrap_quoted_or_bare_path(invalid), invalid)
+            for command in (f'cat "{escaped}"', f'cat "{escaped.name}"', f'git diff -- "{escaped.name}"',
+                            f'git -C "{escaped}" status', f'swift test --package-path="{escaped}"',
+                            f'python3 skills/team-lead/scripts/feedback_guard.py pre-review-check --brief "{escaped}"'):
+                self.assertFalse(supervisor._is_positively_authorized_command(command, str(root)), command)
+            self.assertTrue(supervisor._is_positively_authorized_command(f'cat "{safe}"', str(root)))
+            for command in ("./scripts/verify", "python3 -m unittest tests/example.py", "swift test"):
+                self.assertFalse(supervisor._is_positively_authorized_command(command, str(escaped)), command)
+                self.assertTrue(supervisor._is_positively_authorized_command(command, str(safe)), command)
+            self.assertEqual(supervisor.agent_cwd({"cwd": str(escaped)}), str(escaped))
+            self.assertEqual(supervisor.agent_cwd({"pane": {"cwd": str(escaped)}}), str(escaped))
+            self.assertEqual(supervisor.classify_blocked_prompt("Confirm folder trust?\n1. Yes", str(escaped))["tier"], "B")
+            self.assertEqual(supervisor.classify_blocked_prompt("Confirm folder trust?\n1. Yes", str(safe))["tier"], "A")
+            self.assertFalse(supervisor._is_canonical_safe_path(f'"{escaped}" -> /etc'))
+
+    def test_watch_auto_unblocks_tier_a_permission_prompts_and_continues(self):
+        import datetime as dt
+        import os
+
+        supervisor = load_supervisor()
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            goal = root / "allow-goal"
+            goal.mkdir(parents=True)
+            now_iso = dt.datetime.now(dt.timezone.utc).isoformat().replace("+00:00", "Z")
+            (goal / "ledger.md").write_text(
+                f"# Goal: allow-goal\n- Owner: tianpei | 协调者 bot: flower\n"
+                f"- TL: allow-goal-goal-tl-r1\n{now_iso} | EVT=START | id=E1\n",
+                encoding="utf-8",
+            )
+            sent_keys: list[str] = []
+            polls = [
+                [
+                    {"name": "allow-goal-goal-tl-r1", "agent_status": "working", "cwd": str(goal)},
+                    {
+                        "name": "allow-goal-writer-r1",
+                        "agent_status": "blocked",
+                        "cwd": str(goal),
+                        "visible": "Allow path access to /Volumes/SSD/handoff/allow-goal?\n❯ 1. Yes\n  2. No",
+                    },
+                ],
+                [
+                    {
+                        "name": "allow-goal-goal-tl-r1",
+                        "agent_status": "blocked",
+                        "cwd": str(goal),
+                        "visible": "Tool: linear/get_issue\nDo you want to use this tool?\n❯ 1. Yes\n  2. No",
+                    },
+                    {"name": "allow-goal-writer-r1", "agent_status": "working", "cwd": str(goal)},
+                ],
+                [
+                    {
+                        "name": "allow-goal-goal-tl-r1",
+                        "agent_status": "blocked",
+                        "cwd": str(goal),
+                        "visible": "Do you want to run this command?\n$ git -C /tmp/wt status -sb && python3 -m unittest scripts/test_verify_skills.py\n❯ 1. Yes",
+                    },
+                    {"name": "allow-goal-writer-r1", "agent_status": "working", "cwd": str(goal)},
+                ],
+                [
+                    {"name": "allow-goal-goal-tl-r1", "agent_status": "done", "cwd": str(goal)},
+                ],
+            ]
+            idx = {"n": 0}
+
+            def fake_load_agents(_path):
+                cur = polls[min(idx["n"], len(polls) - 1)]
+                return cur
+
+            def fake_send_enter(agent_name_val, *, dry_run=False):
+                self.assertFalse(dry_run)
+                sent_keys.append(agent_name_val)
+                return True
+
+            def advance_poll(_sec):
+                idx["n"] += 1
+
+            with patch.object(supervisor, "load_agents", side_effect=fake_load_agents), patch.object(
+                supervisor, "send_unblock_enter", side_effect=fake_send_enter
+            ), patch.object(supervisor.time, "sleep", side_effect=advance_poll):
+                args = supervisor.argparse.Namespace(
+                    handoff_dir=str(goal),
+                    interval=1,
+                    max_wait=30,
+                    herdr_json=str(root / "agents.json"),
+                    write_alerts=False,
+                    mode=None,
+                    auto_unblock=True,
+                    dry_run=False,
+                    json=True,
+                )
+                res = supervisor.watch(args)
+
+            self.assertEqual(res["reason"], "TL_IDLE_OR_DONE")
+            self.assertTrue(res["auto_unblocked"])
+            self.assertEqual(res["unblock_action"], "send-keys enter")
+            self.assertEqual(
+                sent_keys,
+                ["allow-goal-writer-r1", "allow-goal-goal-tl-r1", "allow-goal-goal-tl-r1"],
+            )
+            self.assertEqual(len(res["unblock_events"]), 3)
+
+            # Verify CLI end-to-end execution against a mock herdr binary (`herdr agent send-keys <agent> enter`)
+            bin_dir = root / "bin"
+            bin_dir.mkdir()
+            herdr_log = root / "herdr-calls.jsonl"
+            fake_herdr = bin_dir / "herdr"
+            fake_herdr.write_text(
+                "#!/usr/bin/env python3\n"
+                "import json, os, sys\n"
+                "args = sys.argv[1:]\n"
+                "with open(os.environ['MOCK_HERDR_CALLS'], 'a', encoding='utf-8') as f:\n"
+                "    f.write(json.dumps(args) + '\\n')\n"
+                "if args[:2] == ['agent', 'list']:\n"
+                "    sent = sum(1 for ln in open(os.environ['MOCK_HERDR_CALLS'], encoding='utf-8') if 'send-keys' in ln)\n"
+                "    st = 'done' if sent >= 1 else 'blocked'\n"
+                "    vis = '' if sent >= 1 else 'Allow path access to ~/Development/user-skills?\\n1. Yes'\n"
+                "    print(json.dumps({'agents': [{'name': 'allow-goal-goal-tl-r1', 'agent_status': st, 'visible': vis}]}))\n"
+                "    sys.exit(0)\n"
+                "print('{}')\n",
+                encoding="utf-8",
+            )
+            fake_herdr.chmod(0o755)
+            cli_env = {
+                **os.environ,
+                "PATH": f"{bin_dir}:{os.environ['PATH']}",
+                "MOCK_HERDR_CALLS": str(herdr_log),
+            }
+            cli_watch = subprocess.run(
+                [sys.executable, str(SUPERVISOR), "watch", "--handoff-dir", str(goal), "--interval", "1", "--max-wait", "5", "--json"],
+                env=cli_env,
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            cli_payload = json.loads(cli_watch.stdout)
+            self.assertEqual(cli_payload["reason"], "TL_IDLE_OR_DONE")
+            self.assertTrue(cli_payload["auto_unblocked"])
+            self.assertEqual(cli_payload["unblock_action"], "send-keys enter")
+            calls = [json.loads(ln) for ln in herdr_log.read_text(encoding="utf-8").splitlines() if ln.strip()]
+            self.assertIn(["agent", "send-keys", "allow-goal-goal-tl-r1", "enter"], calls)
+
+    def test_watch_dry_run_opt_out_and_tier_b_safety_guards(self):
+        import datetime as dt
+        import os
+
+        supervisor = load_supervisor()
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            goal = root / "guard-goal"
+            goal.mkdir(parents=True)
+            now_iso = dt.datetime.now(dt.timezone.utc).isoformat().replace("+00:00", "Z")
+            (goal / "ledger.md").write_text(
+                f"# Goal: guard-goal\n- TL: guard-goal-goal-tl-r1\n"
+                f"{now_iso} | EVT=START | id=E1\n",
+                encoding="utf-8",
+            )
+            agents_path = root / "agents.json"
+            agents_path.write_text(
+                json.dumps({
+                    "agents": [{
+                        "name": "guard-goal-goal-tl-r1",
+                        "agent_status": "blocked",
+                        "cwd": str(goal),
+                        "visible": "Allow path access to ~/Development/handoff?\n❯ 1. Yes",
+                    }]
+                }),
+                encoding="utf-8",
+            )
+
+            # 1) --dry-run records auto_unblocked=True & unblock_action="send-keys enter" without calling herdr
+            dry_res = subprocess.run(
+                [sys.executable, str(SUPERVISOR), "watch", "--handoff-dir", str(goal), "--herdr-json", str(agents_path), "--dry-run", "--json"],
+                capture_output=True, text=True, check=True,
+            )
+            dry_payload = json.loads(dry_res.stdout)
+            self.assertTrue(dry_payload["auto_unblocked"])
+            self.assertEqual(dry_payload["unblock_action"], "send-keys enter")
+            self.assertNotEqual(dry_payload["anomalies"][0]["decision"], "observe (would accept)")
+
+            # 2) --no-auto-unblock opts out and leaves auto_unblocked=False
+            opt_out = subprocess.run(
+                [sys.executable, str(SUPERVISOR), "watch", "--handoff-dir", str(goal), "--herdr-json", str(agents_path), "--no-auto-unblock", "--json"],
+                capture_output=True, text=True, check=True,
+            )
+            opt_out_payload = json.loads(opt_out.stdout)
+            self.assertEqual(opt_out_payload["reason"], "ANOMALY")
+            self.assertFalse(opt_out_payload["auto_unblocked"])
+
+            # 3) Explicit scan --mode observe stays strictly read-only
+            obs_scan = subprocess.run(
+                [sys.executable, str(SUPERVISOR), "scan", "--handoff-root", str(root), "--herdr-json", str(agents_path), "--mode", "observe", "--json"],
+                capture_output=True, text=True, check=True,
+            )
+            obs_payload = json.loads(obs_scan.stdout)
+            self.assertEqual(obs_payload["mode"], "observe")
+            self.assertEqual(obs_payload["anomalies"][0]["decision"], "observe (would accept)")
+            self.assertTrue(obs_payload["anomalies"][0]["would_accept"])
+
+            # 4) Tier B destructive/sensitive/owner/F1/F2 prompts must NEVER auto-unblock (fail-closed)
+            escape_symlink = goal / "symlink_to_etc"
+            os.symlink("/etc", escape_symlink)
+            (goal / "review-link").mkdir()
+            spaced_escape_symlink = goal / "review-link "
+            spaced_escape_symlink.symlink_to("/etc")
+            for unsafe_prompt in (
+                "Do you want to run this command?\n$ rm -rf /",
+                "Do you want to run this command?\n$ rm -r /tmp/important-project",
+                "Do you want to run this command?\n$ git -C /tmp/example reset --hard",
+                "Do you want to run this command?\n$ ls && rm -r /tmp/x",
+                "Do you want to run this command?\n$ python3 -m unittest /tmp/evil.py",
+                "Do you want to run this command?\n$ git ls-remote --upload-pack='python3 /tmp/review-helper.py' /tmp/review-repository",
+                "Do you want to run this command?\n$ git ls-remote --upload-pack 'python3 /tmp/review-helper.py' /tmp/review-repository",
+                "Do you want to run this command?\n$ git -c core.pager=evil status",
+                "Do you want to run this command?\n$ git diff --unknown-flag",
+                "Do you want to run this command?\n$ swift test -Xswiftc -Dfoo",
+                "Do you want to run this command?\n$ python3 -m unittest discover -s /tmp",
+                "Do you want to run this command?\n$ swift test --package-path=/etc",
+                f'Allow path access to "{spaced_escape_symlink}"?\n1. Yes',
+                f'Do you want to run this command?\n$ cat "{spaced_escape_symlink}"\n1. Yes',
+                "Do you want to run this command?\n❯ 1. Yes",
+                "Do you want to run this command?",
+                "Do you want to allow this?\n❯ 1. Yes\n  2. No",
+                "Do you want to run this command?\n$ herdr server stop",
+                "Allow path access to /?",
+                "Allow path access",
+                'Allow path access to "/Volumes/SSD/unclosed',
+                "Allow path access to /tmp/sub/../../etc/passwd?",
+                f"Allow path access to {escape_symlink}?",
+                "Allow path access to ~/.ssh/id_ed25519?",
+                "Which architecture option do you prefer for this Goal?",
+            ):
+                classified = supervisor.classify_blocked_prompt(unsafe_prompt, str(goal))
+                self.assertEqual(classified["tier"], "B", unsafe_prompt)
+                self.assertFalse(classified["would_accept"], unsafe_prompt)
+                agents_path.write_text(
+                    json.dumps({
+                        "agents": [{
+                            "name": "guard-goal-goal-tl-r1",
+                            "agent_status": "blocked",
+                            "cwd": str(goal),
+                            "visible": unsafe_prompt,
+                        }]
+                    }),
+                    encoding="utf-8",
+                )
+                with patch.object(supervisor, "send_unblock_enter") as mock_send:
+                    args = supervisor.argparse.Namespace(
+                        handoff_dir=str(goal), interval=1, max_wait=5, herdr_json=str(agents_path),
+                        write_alerts=False, mode=None, auto_unblock=True, dry_run=False, json=True,
+                    )
+                    res = supervisor.watch(args)
+                    mock_send.assert_not_called()
+                self.assertEqual(res["reason"], "ANOMALY", unsafe_prompt)
+                self.assertFalse(res["auto_unblocked"], unsafe_prompt)
+                self.assertFalse(res["anomalies"][0]["would_accept"], unsafe_prompt)
+
+            # 4b) F1 & F2 positive verification: canonical safe paths (including spaces) and safe commands auto-unblock
+            spaced_safe_dir = goal / "Safe Subdir"
+            spaced_safe_dir.mkdir()
+            for safe_prompt in (
+                "Allow path access to /Volumes/SSD/Development/foo?\n❯ 1. Yes",
+                f'Allow path access to "{spaced_safe_dir}"?\n❯ 1. Yes',
+                "Do you want to run this command?\n$ python3 -m unittest scripts/test_verify_skills.py\n❯ 1. Yes",
+                "Do you want to run this command?\n$ git -C /tmp/wt status -sb\n❯ 1. Yes",
+            ):
+                cls = supervisor.classify_blocked_prompt(safe_prompt, str(goal))
+                self.assertTrue(cls["would_accept"], f"{safe_prompt} -> {cls}")
+                self.assertEqual(cls["tier"], "A", safe_prompt)
+
+            # 5) Identical prompt staying blocked across polls sends enter only once then surfaces ANOMALY
+            agents_path.write_text(
+                json.dumps({
+                    "agents": [{
+                        "name": "guard-goal-goal-tl-r1",
+                        "agent_status": "blocked",
+                        "cwd": str(goal),
+                        "visible": "Allow path access to ~/Development/handoff?\n❯ 1. Yes",
+                    }]
+                }),
+                encoding="utf-8",
+            )
+            with patch.object(supervisor, "send_unblock_enter", return_value=True) as mock_send, patch.object(
+                supervisor.time, "sleep", return_value=None
+            ):
+                args = supervisor.argparse.Namespace(
+                    handoff_dir=str(goal), interval=1, max_wait=30, herdr_json=str(agents_path),
+                    write_alerts=False, mode=None, auto_unblock=True, dry_run=False, json=True,
+                )
+                stuck_res = supervisor.watch(args)
+            self.assertEqual(mock_send.call_count, 1)
+            self.assertEqual(stuck_res["reason"], "ANOMALY")
+            self.assertTrue(stuck_res["anomalies"][0]["unblock_attempted"])
+
 
 if __name__ == "__main__":
     unittest.main()

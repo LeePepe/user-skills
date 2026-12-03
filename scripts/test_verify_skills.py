@@ -809,12 +809,16 @@ class VerifySkillsTests(unittest.TestCase):
                 if model_match.group(1) in long_context_models:
                     self.assertIn("context: long_context", stripped, f"Missing context: long_context on copilot profile line: {stripped}")
                     self.assertIn("--context long_context", stripped, f"Missing --context long_context on copilot profile line: {stripped}")
-                self.assertIn("--allow-tool", stripped, f"Missing --allow-tool on copilot profile line: {stripped}")
+                self.assertIn("--allow-all", stripped, f"Missing --allow-all on copilot profile line: {stripped}")
+                self.assertIn("--deny-tool 'shell(rm -rf /:*)'", stripped, f"Missing rm -rf / deny-tool on copilot profile line: {stripped}")
+                self.assertIn("--deny-tool 'shell(herdr server stop:*)'", stripped, f"Missing herdr server stop deny-tool on copilot profile line: {stripped}")
                 self.assertIn("--add-dir ~/Development", stripped, f"Missing --add-dir on copilot profile line: {stripped}")
                 self.assertIn("--add-dir /Volumes/SSD", stripped, f"Missing /Volumes/SSD on copilot profile line: {stripped}")
             elif "{cli: codex," in stripped:
                 self.assertIn("effort: high", stripped, f"Missing effort: high on codex profile line: {stripped}")
                 self.assertIn("context: long_context", stripped, f"Missing context: long_context on codex profile line: {stripped}")
+        forbidden_block = content.split("  forbidden_flags:\n", 1)[1].split("  copilot_allowlist:\n", 1)[0]
+        self.assertNotIn('"--allow-all"', forbidden_block)
 
     def test_relative_markdown_links_resolve(self) -> None:
         markdown_files = [
@@ -1726,7 +1730,10 @@ try {
         supervisor_text = (
             SKILLS_DIR / "team-lead" / "scripts" / "goal-supervisor.py"
         ).read_text(encoding="utf-8")
-        self.assertNotIn("send-keys", supervisor_text)
+        notify_bridge_section = supervisor_text.split("def notify_bridge(", 1)[1].split("\ndef _is_goal_handoff_dir(", 1)[0]
+        self.assertNotIn("send-keys", notify_bridge_section)
+        self.assertIn('["herdr", "agent", "send-keys", agent_name_value, "enter"]', supervisor_text)
+        self.assertIn("--no-auto-unblock", supervisor_text)
 
     def test_goal_supervisor_contract_and_xcode_allowlist(self) -> None:
         supervisor = SKILLS_DIR / "team-lead" / "scripts" / "goal-supervisor.py"
@@ -2086,8 +2093,9 @@ try {
             self.assertEqual(copilot_calls[3][:2], ["agent", "get"])
             self.assertEqual(copilot_calls[4][:2], ["agent", "prompt"])
             self.assertEqual(copilot_calls[5][:2], ["agent", "get"])
-            self.assertIn("--allow-tool", copilot_calls[2])
-            self.assertIn("write", copilot_calls[2])
+            self.assertIn("--allow-all", copilot_calls[2])
+            self.assertIn("shell(rm -rf /:*)", copilot_calls[2])
+            self.assertIn("shell(herdr server stop:*)", copilot_calls[2])
             self.assertIn("--add-dir", copilot_calls[2])
             self.assertIn("/Volumes/SSD", copilot_calls[2])
             self.assertIn("--no-ask-user", copilot_calls[2])
