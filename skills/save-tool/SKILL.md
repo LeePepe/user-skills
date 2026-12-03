@@ -1,18 +1,19 @@
 ---
 name: save-tool
-description: "Use when users share skills, tools, repositories, or links to save for later, or query collected tools. Extract, deduplicate, file topic notes, and search collected-tools via Hybrid RAG. Does not install or run tools."
+description: "Use when users share skills, tools, repositories, or links to save for later, query collected tools, or run the 灵感猎手 visual effect/icon/font repo radar. Deduplicates notes, searches collected-tools via Hybrid RAG, and enforces Zero Execution."
 user-invocable: true
 ---
 
 # Save Tool
 
-Turn a pasted message (a video script, tweet, list of links, or "check out these tools" dump) into durable, deduplicated notes under one stockpile folder, and retrieve saved tools via Hybrid RAG — while strictly maintaining **Zero Execution** (never installing, cloning, or running any collected tool).
+Turn a pasted message (a video script, tweet, list of links, or "check out these tools" dump) into durable, deduplicated notes under one stockpile folder, retrieve saved tools via Hybrid RAG, and run the daily visual effect / icon / font GitHub radar — while strictly maintaining **Zero Execution** (never installing, cloning, or running any collected tool).
 
 ## When-to-Read L1 Drawer & Mandatory L2 CLI Routing
 
 | Trigger | Single L1 drawer | Single L2 CLI |
 |---|---|---|
 | search saved tools / dedupe | `SKILL.md` (`## Steps`) | `python3 skills/save-tool/scripts/tool_vault_search.py search --query "<tool/capability>" --json` |
+| daily visual effect/icon/font radar | `SKILL.md` (`## Redlines & Boundaries`) | `python3 skills/save-tool/scripts/effect_repo_radar.py --date today --dry-run --json` |
 | regression evaluation | `[eval-cases.json](references/eval-cases.json)` (Script-Only Regression Drawer: run via `skill_contract.py eval`, do not view) | `python3 skills/skill-contract/scripts/skill_contract.py eval --skill save-tool --strict` |
 
 ## The Stockpile Folder
@@ -40,4 +41,5 @@ Turn a pasted message (a video script, tweet, list of links, or "check out these
 
 - **Zero Execution (Hard Redline):** Save and index only. Never run `npm install`, `pip install`, `brew install`, `git clone`, `subprocess`, or execute any script inside `collected-tools/`.
 - **Vault Isolation:** `tool_vault_search.py` queries `corpus_scope="collected-tools"` via `skill_runtime.hybrid_rag` (`<=12KB` stdout) and rejects cross-vault `design-studio` scopes with `VaultIsolationError`.
+- **`灵感猎手` Daily Effect Radar Trial Boundary:** `effect_repo_radar.py` queries GitHub REST metadata + READMEs across Apple Native motion, Web/3D micro-interactions, and open-source icon/font libraries (`stars:>=2`) under a mandatory Visual Media Gate (verified GIF/WebP, video, or non-badge screenshot + live demo). In Trial Mode it delivers ONLY to the dedicated Cindy Buddy `灵感猎手` (`bot_1796280000000_effectradar`, schedule `effect-radar-0530` at `05:30 CST`, `notify_desktop=0`) and `~/Library/Application Support/AIDash/jobs/effect-radar/` (`seen_repos` dedupe), never executing third-party code, polluting `每日秘书`, or auto-writing daily items into `Personal/tools/`.
 - **Preserve User Context:** Retain the user's phrasing on why each item caught their eye.

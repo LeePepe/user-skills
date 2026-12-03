@@ -35,6 +35,11 @@ Generated from `catalog.json`; full per-pattern prompts, Web/Mobile implementati
 | T-018 | FFmpeg CLI | asset-export | web, mobile, shared | Video/Offline | M4 | unrated (0) |
 | T-019 | OBS Studio | asset-export | web, mobile, shared | Video/Offline | M4 | unrated (0) |
 | T-020 | LosslessCut | asset-export | web, mobile, shared | Video/Offline | M4 | unrated (0) |
+| T-021 | Geist | typography-foundation | desktop, web, mobile, shared | Operate, Read, Persuade, Experience | M1 | unrated (0) |
+| T-022 | Timeless | typography-foundation | desktop, web, mobile, shared | Read, Persuade, Experience | M1 | unrated (0) |
+| T-023 | Lucide | iconography-system | desktop, web, mobile, shared | Operate, Read, Persuade, Experience | M1 | unrated (0) |
+| T-024 | Hugeicons | iconography-system | desktop, web, mobile, shared | Operate, Read, Persuade, Experience | M1 | unrated (0) |
+| T-025 | recent.design | inspiration-portal | desktop, web, mobile, shared | Operate, Read, Persuade, Experience | M1 | unrated (0) |
 
 ## Interactive Pattern Catalog (`IP-*` / `MP-*`)
 
@@ -57,6 +62,7 @@ Generated from `catalog.json`; full per-pattern prompts, Web/Mobile implementati
 | MP-008 | Domain Warping 流体背景与时间水管 (Domain Warping Fluid Shader & Time Pipe — WWDC26-322) | 3d-physics | web, mobile, shared | M3 | `idle_or_paused -> timeline_tick(dt) -> accumulate_elapsed -> metal_two_pass_domain_warp(uv, elapsed) -> render_frame` | unrated (0) |
 | IP-008 | 图钉孔位反转零测高外挂角标 (AlignmentGuide Pin-Flip Edge Attachment — WWDC26-322) | layout-craft | web, mobile, shared | M1 | `ready -> dynamic_type_or_content_resize -> alignment_guide_pin_flip -> zero_cls_edge_anchor` | unrated (0) |
 | MP-009 | 任意容器成摞拖拽与规则验牌回弹 (Multi-Item Card Stack Drag & Drop Validation — WWDC26-269/271) | drag-drop-choreography | web, mobile, shared | M2 | `idle -> grab_sub_pile(.stack_formation) -> hover_target -> drop_configuration_validate(.move | .forbidden) -> commit_insert_or_spring_snap_back` | unrated (0) |
+| MP-010 | 流光边框着色器 (Metal Border Beam — ismnoiet/border-beam-ios) | core-ui-motion | desktop, web, mobile, shared | M2 | `inactive -> active_state_enter -> fade_in_single_pass_beam(angle_t) -> active_state_exit -> fade_out_settle` | unrated (0) |
 
 ## CLI Recipes (`Top-3` On-Demand Retrieval)
 

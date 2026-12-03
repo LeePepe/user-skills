@@ -60,7 +60,7 @@ class DesignStudioHybridRagTests(unittest.TestCase):
         self.assertIsNotNone(getattr(DESIGN_CATALOG, "VaultIsolationError", None))
 
         plugin = json.loads((DESIGN_STUDIO_DIR / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8"))
-        self.assertEqual(plugin["version"], "1.0.1")
+        self.assertEqual(plugin["version"], "1.1.0")
 
     def test_rag_query_retrieves_8d_taxonomy_motion_and_measured_hex_palette(self) -> None:
         res = _run_catalog("--rag-query", "温润瑞士纸感 #FAF7F2", "--top-k", "3", "--platform", "desktop", "--json")

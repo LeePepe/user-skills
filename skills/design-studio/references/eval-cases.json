@@ -27,26 +27,29 @@
   "active_cases": [
     {
       "id": "EV-001",
-      "title": "Top-level catalog and vault query",
+      "title": "Catalog search and top-level query verify border-beam-ios (MP-010) and Lucide (T-023)",
       "platforms": [
         "desktop",
         "mobile",
         "web"
       ],
       "dimensions": [
-        "visual-style"
+        "visual-style",
+        "motion-interaction"
       ],
       "containers": [
         "catalog",
         "vault"
       ],
-      "cmd": "python3 skills/design-studio/scripts/design_catalog.py --query filter --top 3",
+      "cmd": "python3 -c \"import subprocess, sys; [sys.stdout.write(subprocess.check_output([sys.executable, 'skills/design-studio/scripts/design_catalog.py', *a], text=True)) for a in (['--query', 'filter', '--top', '3'], ['search', '--query', 'border-beam-ios'], ['search', '--query', 'Lucide'])]\"",
       "expect_exit": 0,
       "expect_stdout_contains": [
         "\"ok\": true",
-        "\"matches\""
+        "\"matches\"",
+        "\"MP-010\"",
+        "\"T-023\""
       ],
-      "registered_at": "2026-11-20"
+      "registered_at": "2026-12-03"
     },
     {
       "id": "EV-002",

@@ -69,6 +69,7 @@ CATEGORIES = {
     "asset-export", "gesture-physical", "confirmation-safety",
     "spatial-navigation", "micro-feedback-social", "drag-drop-choreography",
     "data-linkage", "filter-sort-recovery", "master-detail-flow", "layout-craft",
+    "typography-foundation", "iconography-system", "inspiration-portal",
 }
 INGEST_PROFILES = {
     "drag-drop-choreography": (

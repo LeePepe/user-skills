@@ -1,7 +1,7 @@
 {
   "schema": "skill-eval-cases/v2",
   "skill": "save-tool",
-  "updated": "2026-11-28",
+  "updated": "2026-12-03",
   "trigger_evals": [
     {
       "query": "save this GitHub repository and CLI tool link to collected-tools for later",
@@ -42,7 +42,7 @@
     },
     {
       "id": "EV-002",
-      "title": "save-tool SKILL.md wires tool_vault_search.py, eval-cases.json, and Zero Execution redline",
+      "title": "save-tool SKILL.md wires tool_vault_search.py, effect_repo_radar.py, eval-cases.json, and Zero Execution",
       "tags": [
         "contract",
         "zero-execution"
@@ -50,14 +50,23 @@
       "file": "skills/save-tool/SKILL.md",
       "must_contain": [
         "tool_vault_search.py",
+        "effect_repo_radar.py",
         "[eval-cases.json](references/eval-cases.json)",
         "Zero Execution",
-        "collected-tools"
+        "collected-tools",
+        "灵感猎手"
       ],
       "must_not_contain": [
         "../goal-target-task/"
       ],
-      "registered_at": "2026-11-28"
+      "registered_at": "2026-11-28",
+      "cmd": "python3 skills/save-tool/scripts/effect_repo_radar.py --help",
+      "expect_exit": 0,
+      "expect_stdout_contains": [
+        "Zero Execution",
+        "--publish-cindy-buddy",
+        "--fixtures-json"
+      ]
     },
     {
       "id": "EV-003",
@@ -123,6 +132,57 @@
         "skills/save-tool/SKILL.md"
       ],
       "registered_at": "2026-11-28"
+    },
+    {
+      "id": "EV-007",
+      "title": "effect_repo_radar.py dry-run filters badge-only noise and accepts verified GIF/video/WebP fixtures",
+      "tags": [
+        "cli",
+        "media-gate",
+        "zero-execution"
+      ],
+      "cmd": "python3 skills/save-tool/scripts/effect_repo_radar.py --date 2026-12-03 --count 3 --fixtures-json skills/save-tool/scripts/data/eval-fixtures.json --jobs-root skills/save-tool/scripts/data --dry-run --json",
+      "expect_exit": 0,
+      "expect_json_subset": {
+        "ok": true,
+        "dry_run": true,
+        "cindy_delivered": false,
+        "zero_execution": true,
+        "delivered_count": 3,
+        "schedule_id": "effect-radar-0530"
+      },
+      "registered_at": "2026-12-03"
+    },
+    {
+      "id": "EV-008",
+      "title": "effect_repo_radar.py hard media gate rejects badge-only and text-only candidate sets",
+      "tags": [
+        "counter-case",
+        "negative",
+        "media-gate"
+      ],
+      "negative_cmd": "python3 skills/save-tool/scripts/effect_repo_radar.py --date 2026-12-03 --count 3 --fixtures-json skills/save-tool/scripts/data/eval-badge-only-fixtures.json --jobs-root skills/save-tool/scripts/data --dry-run --json",
+      "expect_fail_exit": 1,
+      "negative_stdout_contains": [
+        "insufficient_verified_media_repos"
+      ],
+      "registered_at": "2026-12-03"
+    },
+    {
+      "id": "EV-009",
+      "title": "effect_repo_radar.py self-disclosing parser rejects unknown flags with exit 2 and references",
+      "tags": [
+        "counter-case",
+        "negative",
+        "cli"
+      ],
+      "negative_cmd": "python3 skills/save-tool/scripts/effect_repo_radar.py --definitely-invalid-flag",
+      "expect_fail_exit": 2,
+      "negative_stderr_contains": [
+        "skills/save-tool/SKILL.md",
+        "skills/save-tool/references/eval-cases.json"
+      ],
+      "registered_at": "2026-12-03"
     }
   ]
 }

@@ -1,0 +1,53 @@
+{
+  "candidates": [
+    {
+      "full_name": "example-apple/swiftui-mesh-glass",
+      "html_url": "https://github.com/example-apple/swiftui-mesh-glass",
+      "description": "Fluid SwiftUI Metal shader & Liquid Glass interactive card transitions",
+      "stargazers_count": 48,
+      "language": "Swift",
+      "default_branch": "main",
+      "pushed_at": "2026-12-02T10:00:00Z",
+      "bucket_id": "apple_native_motion",
+      "topics": ["swiftui", "metal-shader", "liquid-glass"],
+      "readme": "# Mesh Glass\n![Build](https://img.shields.io/badge/Swift-6.0-orange)\n![Demo](./demos/mesh-glass-card.gif)\n"
+    },
+    {
+      "full_name": "example-web/threejs-caustics-card",
+      "html_url": "https://github.com/example-web/threejs-caustics-card",
+      "description": "Real-time WebGL & Three.js refraction micro-interactions",
+      "stargazers_count": 19,
+      "language": "TypeScript",
+      "default_branch": "main",
+      "homepage": "https://threejs-caustics-card.vercel.app",
+      "pushed_at": "2026-12-01T15:30:00Z",
+      "bucket_id": "web_3d_micro_interactions",
+      "topics": ["threejs", "webgl", "shader"],
+      "readme": "# Caustics\nhttps://github.com/user-attachments/assets/12345678-9abc-4def-8000-112233445566\n![Preview](assets/caustics-preview.png)\n"
+    },
+    {
+      "full_name": "example-icons/kinetic-stroke-icons",
+      "html_url": "https://github.com/example-icons/kinetic-stroke-icons",
+      "description": "Crisp 1.75px animated SVG stroke icon library with variable weight",
+      "stargazers_count": 12,
+      "language": "SVG",
+      "default_branch": "main",
+      "homepage": "https://kinetic-icons.github.io",
+      "pushed_at": "2026-12-03T01:20:00Z",
+      "bucket_id": "icon_font_libraries",
+      "topics": ["animated-icons", "svg-icons"],
+      "readme": "# Kinetic Stroke Icons\n<img src=\"docs/icon-sheet.webp\" alt=\"Animated Icon Grid\" />\n"
+    },
+    {
+      "full_name": "example-noise/shields-only-repo",
+      "html_url": "https://github.com/example-noise/shields-only-repo",
+      "description": "A text-only utility with badges and star history chart",
+      "stargazers_count": 120,
+      "language": "Swift",
+      "default_branch": "main",
+      "pushed_at": "2026-12-02T08:00:00Z",
+      "bucket_id": "apple_native_motion",
+      "readme": "# Noise\n![CI](https://img.shields.io/github/actions/workflow/status/foo/bar/ci.yml)\n![Stars](https://api.star-history.com/svg?repos=foo/bar)\n"
+    }
+  ]
+}
