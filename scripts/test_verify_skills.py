@@ -3993,6 +3993,163 @@ class SkillContractV2Tests(unittest.TestCase):
             current.write_text('<!-- 模拟 --><style>.x{--copy:"synthetic"}</style><script>mock data</script><main data-copy="演示数据"><p>No items yet</p><p>Do not use synthetic or mock data.</p><p>严禁使用模拟或示意</p><p>mock</p><p>data</p><input value="Saved"><select aria-label="Error policy"><option value="ready-to-ship">Production release</option></select></main>')
             self.assertFalse(any(e.startswith('current.html:') for e in module.rendered_gallery_errors(root)))
 
+    def test_howto_flow_map_and_jev_sink_triage(self) -> None:
+        howto_flow = SKILLS_DIR / "howto" / "scripts" / "howto_flow.py"
+        evidence_path = SKILLS_DIR / "my-designer" / "scripts" / "design_evidence.py"
+        spec = importlib.util.spec_from_file_location("howto_map_evidence", evidence_path)
+        evidence = importlib.util.module_from_spec(spec)
+        assert spec.loader is not None
+        spec.loader.exec_module(evidence)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            out_html = Path(tmp) / "howto-flow-map.html"
+            map_res = subprocess.run(
+                [sys.executable, str(howto_flow), "--map", "--output", str(out_html), "--json"],
+                cwd=REPO_ROOT,
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            map_payload = json.loads(map_res.stdout)
+            self.assertTrue(map_payload["ok"])
+            self.assertEqual(map_payload["mode"], "map")
+            self.assertEqual(map_payload["scenarios"], ["app", "skill", "daily"])
+            self.assertEqual(map_payload["forward_stage_count"], 5)
+            self.assertEqual(map_payload["loops_core_count"], 4)
+            self.assertEqual(map_payload["loops_backlog_count"], 3)
+            self.assertEqual(len(map_payload["loops"]), 7)
+            self.assertTrue(out_html.is_file())
+
+            html_text = out_html.read_text(encoding="utf-8")
+            for required_token in (
+                "📱 实现一个 App",
+                "🛠️ 演进一个 Skill",
+                "📬 日常信息与投研",
+                "先修问题 + Jev 预判 3 行下沉提案卡 ➔ 人一句话拍板下沉",
+                "① 演化 Skill 与门禁",
+                "② 演化 Falcon/Raven 快思考",
+                "③ 演化产品与设计审美库",
+                "④ 演化个人认知与博客",
+                "⑤ 演化 Shared 跨仓组件",
+                "⑥ 演化模型与 M2 路由",
+                "⑦ 真机异常转 QA 探针",
+                "TIA-1174",
+                "function selectNode(",
+                "function selectLoop(",
+                "function showAnomalyProtocol(",
+            ):
+                self.assertIn(required_token, html_text)
+            self.assertEqual(evidence.rendered_gallery_errors(Path(tmp)), [])
+
+            map_text_res = subprocess.run(
+                [sys.executable, str(howto_flow), "--map", "--output", str(out_html)],
+                cwd=REPO_ROOT,
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            self.assertIn("How-To Minimalist Flow & Self-Evolution Map", map_text_res.stdout)
+
+        cases = (
+            ("Watch 心率 .unreachable 被误判为未连接", "domain_state_edge", "tier_1_repo_test", 1),
+            ("SwiftUI 外层 .frame 热区失灵且 project.yml 漏配", "static_antipattern", "tier_2_skill_rule", 2),
+            ("真机底部按钮遮挡截断且列表滚动掉帧", "runtime_ui_perf", "tier_3_qa_or_shared", 3),
+            ("README 一次性偶发 typo 笔误", "spec_gap", "tier_0_none", 0),
+            (
+                json.dumps({"anomaly": "跨 App 通用组件 >=2 个 App 重复机制", "repo": "VitalStride"}, ensure_ascii=False),
+                "runtime_ui_perf",
+                "tier_3_qa_or_shared",
+                3,
+            ),
+        )
+        for raw_input, exp_cause, exp_tier, exp_level in cases:
+            with self.subTest(anomaly=raw_input):
+                res = subprocess.run(
+                    [sys.executable, str(howto_flow), "--sink-triage", raw_input, "--json"],
+                    cwd=REPO_ROOT,
+                    capture_output=True,
+                    text=True,
+                    check=True,
+                )
+                payload = json.loads(res.stdout)
+                self.assertTrue(payload["ok"])
+                self.assertEqual(payload["root_cause"], exp_cause)
+                self.assertEqual(payload["sink_tier"], exp_tier)
+                self.assertEqual(payload["sink_level_num"], exp_level)
+                self.assertGreaterEqual(payload["reusability_score"], 0.0)
+                self.assertLessEqual(payload["reusability_score"], 1.0)
+                q_schema = payload["questions_schema"]
+                self.assertEqual(q_schema["reusability_score"]["criteria"], ["none", "low", "medium", "high"])
+                self.assertEqual(q_schema["root_cause_valid"]["type"], "noul")
+                self.assertEqual(q_schema["sink_tier_valid"]["type"], "noul")
+                card_lines = payload["proposal_card_markdown"].splitlines()
+                self.assertEqual(len(card_lines), 3)
+                self.assertIn(f"[{exp_level}] {exp_tier}", card_lines[1])
+                self.assertIn("⌘Return", card_lines[2])
+
+        mock_high = json.dumps(
+            {
+                "root_cause": {"choice": "static_antipattern"},
+                "root_cause_valid": {"noul": 0.92},
+                "sink_tier": {"choice": "tier_2_skill_rule"},
+                "sink_tier_valid": {"noul": 0.89},
+                "reusability_score": {"score": "high"},
+            }
+        )
+        mock_res = subprocess.run(
+            [sys.executable, str(howto_flow), "--sink-triage", "自定义异常输入", "--mock-jev-json", mock_high, "--json"],
+            cwd=REPO_ROOT,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        mock_payload = json.loads(mock_res.stdout)
+        self.assertEqual(mock_payload["jev_source"], "live_or_mock")
+        self.assertEqual(mock_payload["root_cause"], "static_antipattern")
+        self.assertEqual(mock_payload["sink_tier"], "tier_2_skill_rule")
+        self.assertEqual(mock_payload["sink_level_num"], 2)
+        self.assertEqual(mock_payload["reusability_score"], 1.0)
+
+        mock_null = json.dumps(
+            {
+                "root_cause": {"choice": "runtime_ui_perf"},
+                "root_cause_valid": {"noul": 0.12},
+                "sink_tier": {"choice": "tier_3_qa_or_shared"},
+                "sink_tier_valid": {"noul": 0.15},
+                "reusability_score": {"score": "high"},
+            }
+        )
+        null_res = subprocess.run(
+            [sys.executable, str(howto_flow), "--sink-triage", "无关闲聊输入", "--mock-jev-json", mock_null, "--json"],
+            cwd=REPO_ROOT,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        null_payload = json.loads(null_res.stdout)
+        self.assertEqual(null_payload["sink_tier"], "tier_0_none")
+        self.assertEqual(null_payload["sink_level_num"], 0)
+        self.assertEqual(null_payload["reusability_score"], 0.0)
+
+        card_res = subprocess.run(
+            [sys.executable, str(howto_flow), "--sink-triage", "Watch 心率 .unreachable 被误判为未连接"],
+            cwd=REPO_ROOT,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        self.assertEqual(len(card_res.stdout.strip().splitlines()), 3)
+
+        empty_res = subprocess.run(
+            [sys.executable, str(howto_flow), "--sink-triage", "   ", "--json"],
+            cwd=REPO_ROOT,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(empty_res.returncode, 1)
+        self.assertFalse(json.loads(empty_res.stdout)["ok"])
+
 
 if __name__ == "__main__":
     unittest.main()

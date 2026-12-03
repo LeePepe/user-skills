@@ -1,11 +1,11 @@
 # 可组合 How-To 节点图谱
 
-L1 只描述节点独有 Internal；复用通过 Calls，完成后通过 PointsTo 交接。每个节点遵循 `Inbound → Internal → Calls → PointsTo → Trigger/Notify` 五元组；Composite 只编排，不抄子节点实现。
+L1 只写节点独有 Internal；复用走 Calls，交接走 PointsTo（`Inbound → Internal → Calls → PointsTo → Trigger/Notify`）。
 
 ## §1 四层归位与 L4–L1 控制论金字塔
 
-- **L4–L1 四层控制论金字塔（Cybernetic Pyramid，`howto_flow.py --pyramid`）**：**L4 人类掌舵**（Human Helmsman：Direction & Kill-Switch / 120Hz Taste / Oracle 裁判保护 / Evidence 终验，经 `I5`/`G1` 桥接）↔ **L3 熵减自演进**（Agent Helping Agent Improve：`P2, P3, P7, P8` + `agent-retro`/`skill-retro`/`retro-loop`/`skill-contract`/`repo-kit`）↔ **L2 协同编排**（Agent Guiding Agent：`I7, E6, E10, E11` + `personal-m2-assistant`/`m2-dispatcher`/`team-lead`/`code-review`）↔ **L1 专项执行**（Agent Doing the Work：其余标准业务节点 `E1–E5, E7–E9, E12, Q1–Q3, I1–I6, G1–G2, P1, P4–P6, P9, O1–O6`）。
-- **四层仓库物理归位**：`L1` `~/Development/user-skills/skills`（workflow/研究/设计/审查/复盘/叙事）· `L2` `~/Development/Skills/skills`（repo/数仓/家居/工具）· `L3` `~/Development/job skills`（工作专项）· `L4` `<repo>/.claude/skills/`（仓内构建/资源/发版）。
+- **L4–L1 金字塔（`howto_flow.py --pyramid`）**：**L4 人类掌舵**（Direction/120Hz Taste/Oracle/Evidence，经 `I5`/`G1` 桥接）↔ **L3 自演进**（`P2, P3, P7, P8`）↔ **L2 协同编排**（`I7, E6, E10, E11`）↔ **L1 专项执行**（其余标准业务节点）。
+- **四层物理归位**：`L1` `~/Development/user-skills/skills` · `L2` `~/Development/Skills/skills` · `L3` `~/Development/job skills` · `L4` `<repo>/.claude/skills/`。
 
 ## §2 标准节点目录
 
@@ -87,16 +87,18 @@ L1 只描述节点独有 Internal；复用通过 Calls，完成后通过 PointsT
 
 Required guardrail rows: `S1` relative Markdown links, `S2` relative git symlinks, `S3` ≤25L `_CANONICAL_PATH` wrappers.
 
-## §5 Routing and sink rules
+## §5 Routing, 7 self-evolution loops, and 4-tier crystallization funnel
 
-Thin Internal stays in this graph; thick domain knowledge, CLI/API, or deterministic gates become a skill with `scripts/` gates. Use `skill_contract.py audit --all --strict`, `sync-jev-stars`, `description-eval`, and `sink-rule`. L0 routes to L1 drawers, then L2 commands; no automatic cross-vault sync or Star publication.
+- **Routing & sharing**: Thin Internal stays here; thick domain/CLI/gates become a skill (`skill_contract.py audit --all --strict`, `sync-jev-stars`, `description-eval`, `sink-rule`). No auto cross-vault sync or Star publish.
+- **7 Loops (`howto_flow.py --map`)**: Core ① Skill/gates (`agent-retro`/`skill-retro`→`skill-contract`), ② Falcon/Raven (`⌘Return` Star + `sync-jev-stars`), ③ Design/Product (`design-studio`+`retro-loop`), ④ Knowledge/Blog (`story-craft`/`knowledge-digest`/`save-tool`); Backlog `TIA-1174` ⑤ `shared-*` Mechanism sink, ⑥ `aidata` model/M2 routing, ⑦ `apple-qa-explorer` `QA-001..008` probe sink.
+- **4-Tier Funnel (`howto_flow.py --sink-triage`)**: `[0] tier_0_none` (typo/one-off, local fix) · `[1] tier_1_repo_test` (repo domain state edge → 1–3 repo tests or repo-bound skill) · `[2] tier_2_skill_rule` (existing Skill `references/` 3–5L case or `<10ms` `scripts/` gate; new skill only on orthogonal trigger + dedicated CLI/data + valve overflow) · `[3] tier_3_qa_or_shared` (`apple-qa-explorer` `QA-001..008` or `>=2` apps zero-policy `shared-*` Mechanism).
 
 ## §6 High-value recipes
 
 - `P9/P2 → P1 → E7 → E4`: aidata snapshot → AIDash card → UI evidence → Goal task.
-- `E7 → P7 → E4 → E9` (**Apple OS-Native Dynamic System Appearance / Zero Custom Theme Engine**): Inbound UI light/dark request → Internal binds strictly to Apple OS system appearance (`NSAppearance` / `UITraitCollection` / `@Environment(\.colorScheme)` + semantic dynamic tokens; never build custom `.designTheme`, in-app theme switchers, or Web-CSS-style parallel theme state machines) → Calls `my-designer`, `skill-contract`, M1 `E4`/`E9` dual-appearance check → PointsTo `G1`/`I5` receipt → Trigger/Notify Manual + P0 spec / P1 PR gate (`howto_guard.py validate-recipe`).
-- `I1 → I3 → I4 → I5 → I6` (`TK-08`): Teams ingest → classify → summarize → Owner notify → grounded reply; no blind resend.
-- `G1/E2/E10/I3/I5/P7`: Root Tracker deduplicates Goal/Task/PR evidence; Linear is the only writable tracker.
+- `E7 → P7 → E4 → E9` (**Apple OS-Native Dynamic System Appearance / Zero Custom Theme Engine**): Inbound UI light/dark → Internal binds to Apple OS system appearance (`NSAppearance` / `UITraitCollection` / `@Environment(\.colorScheme)` + semantic dynamic tokens; never build custom `.designTheme`, in-app theme switchers, or parallel theme engines) → Calls `my-designer`, `skill-contract`, M1 `E4`/`E9` → PointsTo `G1`/`I5` → Trigger/Notify Manual P0/P1 (`howto_guard.py validate-recipe`).
+- `I1 → I3 → I4 → I5 → I6` (`TK-08`): Teams ingest → classify → summarize → notify → grounded reply.
+- `G1/E2/E10/I3/I5/P7`: Root Tracker deduplicates Goal/Task/PR; Linear is the only writable tracker.
 - `aidash-metrics` handles 厚领域流程; `howto` remains the thin workflow entry.
 
-Validation: `python3 -m unittest scripts/test_m2_router.py`, `python3 skills/howto/scripts/howto_guard.py check-nodes`, and `./scripts/verify --all`.
+Validation: `python3 -m unittest scripts/test_m2_router.py`, `python3 skills/howto/scripts/howto_guard.py check-nodes`, `./scripts/verify --all`.
