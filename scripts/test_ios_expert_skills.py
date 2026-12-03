@@ -2,6 +2,7 @@
 """Regression tests for the 3 independent iOS skills promoted from the 15 TIA-3 cards."""
 from __future__ import annotations
 
+from copy import deepcopy
 import importlib.util
 import json
 from pathlib import Path
@@ -188,6 +189,151 @@ class IOSExpertSkillsTests(unittest.TestCase):
         self.assertIn("menubar_missing_lsuielement", codes)
         self.assertIn("undeclared_required_reason_apis", codes)
         self.assertIn("missing_account_deletion", codes)
+
+    def _release_spec(self, **updates) -> dict:
+        return {
+            "mode": "app_store", "build_configuration": "Release",
+            "privacy_manifest_present": True, "privacy_policy_url": "https://myapp.io/privacy",
+            **updates,
+        }
+
+    def _three_step_qa(self) -> dict:
+        return {
+            "implementer": "writer", "self_verify": {"passed": True},
+            "fresh_eyes": {"passed": True, "reviewer": "independent-reviewer"},
+            "fix_and_recheck": {
+                "passed": True, "findings_found": 2, "open_findings": 0,
+                "rechecked": True, "rechecked_on_candidate_build": True,
+            },
+        }
+
+    def _asc_checklist(self) -> dict:
+        return dict.fromkeys((
+            "build_attached", "export_compliance_declared", "metadata_complete",
+            "screenshots_attached", "privacy_manifest_verified",
+        ), True)
+
+    def _icp_filing(self) -> dict:
+        return {
+            "icp_filing_number": "沪ICP备2026012345号-1A", "icp_filing_status": "approved",
+            "icp_entity_matches": True, "icp_domain_matches": True,
+        }
+
+    def test_pre_submission_three_step_qa_completes_and_rejects_blind_spots(self) -> None:
+        for qa in (self._three_step_qa(), dict.fromkeys(("self_verify", "fresh_eyes", "fix_and_recheck"), True)):
+            with self.subTest(valid_qa=qa):
+                self.assertTrue(self.debugging.verify_bundle_spec(self._release_spec(pre_submission_qa=qa))["ok"])
+        variants = [None, False, [], {}, {"self_verify": True, "fresh_eyes": True}]
+        for stage in ("self_verify", "fresh_eyes", "fix_and_recheck"):
+            for invalid in (False, "true", {"passed": 1}):
+                qa = self._three_step_qa()
+                qa[stage] = invalid
+                variants.append(qa)
+        for patch in ({"reviewer": " WRITER "}, {"agent": "writer", "reviewer": "other"}, {"independent": False}):
+            qa = self._three_step_qa()
+            qa["fresh_eyes"].update(patch)
+            variants.append(qa)
+        qa = self._three_step_qa()
+        qa["fresh_eyes"] = {"passed": True}
+        variants.append(qa)
+        for patch in (
+            {"open_findings": 1}, {"unresolved_findings": 1}, {"open_findings": False},
+            {"open_findings": "0"}, {"rechecked": False}, {"rechecked_on_candidate_build": False},
+            {"findings_found": -1},
+        ):
+            qa = self._three_step_qa()
+            qa["fix_and_recheck"].update(patch)
+            variants.append(qa)
+        for fix in ({"passed": True}, {"passed": True, "open_findings": 0, "findings_found": 2}):
+            qa = self._three_step_qa()
+            qa["fix_and_recheck"] = fix
+            variants.append(qa)
+        qa = self._three_step_qa()
+        qa["open_findings"] = 1
+        variants.append(qa)
+        qa = self._three_step_qa()
+        qa["stage_order"] = ["fresh_eyes", "self_verify", "fix_and_recheck"]
+        variants.append(qa)
+        for qa in variants:
+            with self.subTest(invalid_qa=qa):
+                report = self.debugging.verify_bundle_spec(self._release_spec(pre_submission_qa=qa))
+                self.assertEqual({v["rule_id"] for v in report["violations"]}, {"DP-012"}, report)
+        report = self.debugging.verify_bundle_spec(self._release_spec(require_three_step_qa=True))
+        self.assertEqual({v["rule_id"] for v in report["violations"]}, {"DP-012"})
+
+    def test_asc_automation_aliases_require_every_check_and_reject_conflicts(self) -> None:
+        for alias in ("asc_automation_checklist", "asc_checklist", "computer_use_asc"):
+            with self.subTest(alias=alias):
+                self.assertTrue(self.debugging.verify_bundle_spec(self._release_spec(**{alias: self._asc_checklist()}))["ok"])
+            for invalid in (None, True, [], {}, {**self._asc_checklist(), "build_attached": "true"}):
+                report = self.debugging.verify_bundle_spec(self._release_spec(**{alias: invalid}))
+                self.assertEqual({v["rule_id"] for v in report["violations"]}, {"DP-013"}, report)
+            for key in self._asc_checklist():
+                for value in (False, None):
+                    checklist = self._asc_checklist()
+                    if value is None:
+                        del checklist[key]
+                    else:
+                        checklist[key] = value
+                    with self.subTest(alias=alias, check=key, value=value):
+                        report = self.debugging.verify_bundle_spec(self._release_spec(**{alias: checklist}))
+                        self.assertEqual({v["rule_id"] for v in report["violations"]}, {"DP-013"}, report)
+        report = self.debugging.verify_bundle_spec(self._release_spec(
+            asc_checklist=self._asc_checklist(), computer_use_asc={"build_attached": False},
+        ))
+        self.assertFalse(report["ok"])
+
+    def test_china_mainland_requires_verified_app_icp_and_consistent_entity_domain(self) -> None:
+        for market in ({"china_mainland_storefront": True}, {"storefronts": ["US", "CN"]}, {"regions": ["cn"]}):
+            for approval in ({"icp_filing_status": "verified"}, {"icp_filing_status": "approved"},
+                             {"icp_filing_status": None, "icp_filing_verified": True}):
+                with self.subTest(market=market, approval=approval):
+                    spec = self._release_spec(**market, **{**self._icp_filing(), **approval})
+                    self.assertTrue(self.debugging.verify_bundle_spec(spec)["ok"])
+            for patch in (
+                {"icp_filing_number": None}, {"icp_filing_number": ""}, {"icp_filing_number": "TBD"},
+                {"icp_filing_number": "pending"}, {"icp_filing_number": "办理中"},
+                {"icp_filing_number": "沪ICP备2026012345号"}, {"icp_filing_status": "pending"},
+                {"icp_filing_status": "pending", "icp_filing_verified": True},
+                {"icp_filing_verified": False}, {"icp_entity_matches": False}, {"icp_domain_matches": False},
+            ):
+                with self.subTest(market=market, invalid_filing=patch):
+                    spec = self._release_spec(**market, **{**self._icp_filing(), **patch})
+                    report = self.debugging.verify_bundle_spec(spec)
+                    self.assertEqual({v["rule_id"] for v in report["violations"]}, {"DP-013"}, report)
+            self.assertFalse(self.debugging.verify_bundle_spec(self._release_spec(**market))["ok"])
+        spec = self._release_spec(china_mainland_storefront=True, icp_filing_number="京ICP备2026012345号-2A",
+                                  icp_filing_verified=True)
+        self.assertFalse(self.debugging.verify_bundle_spec(spec)["ok"])
+        spec["icp_entity_domain_consistent"] = True
+        self.assertTrue(self.debugging.verify_bundle_spec(spec)["ok"])
+
+    def test_submission_gates_preserve_legacy_specs_and_non_store_mode(self) -> None:
+        for updates in ({}, {"require_three_step_qa": False}, {"storefronts": ["US"], "icp_filing_number": "TBD"}):
+            self.assertTrue(self.debugging.verify_bundle_spec(self._release_spec(**updates))["ok"])
+        ignored = self._release_spec(mode="macos_menubar", pre_submission_qa=False,
+                                     asc_checklist=False, china_mainland_storefront=True)
+        self.assertNotIn("DP-012", {v["rule_id"] for v in self.debugging.verify_bundle_spec(ignored)["violations"]})
+        self.assertNotIn("DP-013", {v["rule_id"] for v in self.debugging.verify_bundle_spec(ignored)["violations"]})
+        both = self.debugging.verify_bundle_spec(self._release_spec(
+            mode="both", pre_submission_qa=False, china_mainland_storefront=True,
+        ))
+        self.assertTrue({"DP-012", "DP-013"}.issubset({v["rule_id"] for v in both["violations"]}))
+
+    def test_submission_gates_cli_strict_exit_codes(self) -> None:
+        good = self._release_spec(pre_submission_qa=self._three_step_qa(), asc_automation_checklist=self._asc_checklist(),
+                                  china_mainland_storefront=True, **self._icp_filing())
+        for patch, rule in (({}, None), ({"pre_submission_qa": {}}, "DP-012"),
+                            ({"asc_automation_checklist": {}}, "DP-013"), ({"icp_filing_number": "TBD"}, "DP-013")):
+            with self.subTest(patch=patch):
+                proc = subprocess.run(
+                    [sys.executable, str(SCRIPT_PATHS["ios-debugging-performance"]), "verify-bundle-spec",
+                     "--strict", "--spec-json", json.dumps({**deepcopy(good), **patch}, ensure_ascii=False)],
+                    cwd=REPO_ROOT, capture_output=True, text=True, check=False,
+                )
+                self.assertEqual(proc.returncode, 2 if rule else 0, proc.stderr)
+                report = json.loads(proc.stderr if rule else proc.stdout)
+                self.assertEqual({v["rule_id"] for v in report["violations"]}, {rule} if rule else set())
 
     def test_architecture_testing_auditor_and_capability_matrix(self) -> None:
         bad_arch = """

@@ -10,6 +10,8 @@ import sys
 from typing import Any
 
 SKILL_DIR = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(SKILL_DIR / "scripts"))
+from submission_gates import verify_submission_gates
 
 CARDS: tuple[dict[str, Any], ...] = (
     {
@@ -41,8 +43,8 @@ CARDS: tuple[dict[str, Any], ...] = (
         "slug": "app-store-release-security-rejection-gates",
         "concept_path": "knowledge-vault/concepts/app-store-release-security-rejection-gates.md",
         "origin": "claude-code-apple-skills",
-        "focus": "Archive/IPA pre-submission gates: permission purpose strings & cold-start trigger timing, PrivacyInfo.xcprivacy Required Reason APIs & Nutrition Label data-collection/tracking parity, account deletion, external links/Guideline 3.1.1 steering, and store metadata/screenshot parity",
-        "rules": ["DP-007", "DP-008", "DP-009", "DP-010", "DP-011"],
+        "focus": "Archive/IPA pre-submission gates: permission timing, privacy/Nutrition Label parity, account deletion, external links/3.1.1, metadata/screenshots, Self-verify -> Fresh eyes -> Fix + recheck, and Computer Use ASC/mainland App ICP readiness",
+        "rules": ["DP-007", "DP-008", "DP-009", "DP-010", "DP-011", "DP-012", "DP-013"],
     },
 )
 
@@ -556,6 +558,7 @@ def verify_bundle_spec(spec: dict[str, Any]) -> dict[str, Any]:
                 "placeholder_store_metadata_copy",
                 "Store metadata/screenshots contain placeholder copy (`TODO`, `TBD`, `Lorem ipsum`, `Coming soon`).",
             )
+        violations.extend(verify_submission_gates(spec))
         if spec.get("store_metadata_parity_verified", True) is False:
             fail(
                 "DP-011",
@@ -624,6 +627,9 @@ def _probe_rule_fires(rule_id: str) -> bool:
             "info_plist": {},
             "supports_account_creation": True,
             "supports_account_deletion": False,
+            "require_three_step_qa": True,
+            "asc_automation_checklist": {},
+            "china_mainland_storefront": True,
         }
     )
     return rule_id in {item["rule_id"] for item in spec_report["violations"]}
