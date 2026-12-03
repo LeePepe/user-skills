@@ -12,19 +12,21 @@ from skill_runtime import is_safe_local_dir, is_safe_local_file, is_valid_skill_
 
 REFERENCE = "skills/m2-dispatcher/references/pr-dag-auto-heal.md"
 R4_CODE = "R4_SESSION_SKILL_POLLUTION"
-_SKILL_DOC_RE = re.compile(r"(?:^|[\\/])skills/([a-z0-9][a-z0-9_-]*)/SKILL\.md\b")
+_SKILL_DOC_RE = re.compile(r"(?:^|[^A-Za-z0-9_-])skills/([a-z0-9][a-z0-9_-]*)/SKILL\.md\b")
 _SPLIT_RE = re.compile(r"[\s,]+")
 _READ_TOOLS = {"view", "read", "cat", "bash"}
+_READ_KEYS = ("path", "file", "filename", "target", "command", "cmd")
+_ARG_KEYS = ("arguments", "arguments_json", "args", "toolArguments", "parameters")
 
 
-def register_skill_scope_parser(subparsers, add_compat) -> None:
+def register_skill_scope_parser(subparsers, add_compat, suppress: bool = True) -> None:
     parser = subparsers.add_parser("check-skill-scope", aliases=["check-session-skills"])
-    add_compat(parser)
-    parser.add_argument("--skills", action="append", default=[])
-    parser.add_argument("--events-jsonl", "--events", dest="events_jsonl", default=None)
-    parser.add_argument("--session-dir", "--dir", "--handoff-dir", "--handoff-root", dest="session_dir", default=None)
+    add_compat(parser, suppress=suppress)
+    parser.add_argument("--skills", action="append", default=argparse.SUPPRESS if suppress else [])
+    parser.add_argument("--events-jsonl", "--events", dest="events_jsonl", default=argparse.SUPPRESS if suppress else None)
+    parser.add_argument("--session-dir", "--dir", "--handoff-dir", "--handoff-root", dest="session_dir", default=argparse.SUPPRESS if suppress else None)
     parser.add_argument("--max-skills", type=int, default=3)
-    parser.add_argument("--json", action="store_true")
+    parser.add_argument("--json", action="store_true", default=argparse.SUPPRESS if suppress else False)
 
 
 def _cli_input_fail(message: str) -> int:
@@ -102,11 +104,22 @@ def _extract_from_node(node: dict[str, Any], seen: set[str], skills: list[str]) 
         if isinstance(args, dict):
             _append_slug(str(args.get("skill", "")), seen, skills)
     if tool in _READ_TOOLS:
-        for key in ("path", "file", "filename", "target", "command", "args", "arguments", "arguments_json", "parameters"):
-            value = _as_json(node.get(key, ""))
+        for key in _READ_KEYS:
+            value = node.get(key, "")
             if isinstance(value, str):
                 for slug in _path_skills(value):
                     _append_slug(slug, seen, skills)
+        for arg_key in _ARG_KEYS:
+            value = _as_json(node.get(arg_key, ""))
+            if isinstance(value, str):
+                for slug in _path_skills(value):
+                    _append_slug(slug, seen, skills)
+            elif isinstance(value, dict):
+                for key in _READ_KEYS:
+                    nested = value.get(key, "")
+                    if isinstance(nested, str):
+                        for slug in _path_skills(nested):
+                            _append_slug(slug, seen, skills)
 
 
 def _skills_from_events(path: Path) -> list[str]:
@@ -133,14 +146,16 @@ def _wave_split(skills: list[str], max_skills: int) -> list[list[str]]:
 def check_skill_scope(args: argparse.Namespace, emit) -> int:
     if args.max_skills < 1:
         return _cli_input_fail("--max-skills must be >= 1")
-    explicit = _parse_flag_skills(args.skills or [])
+    explicit = _parse_flag_skills(getattr(args, "skills", []) or [])
     events_path = None
-    if args.events_jsonl:
-        events_path = Path(args.events_jsonl).expanduser()
+    session_dir_value = getattr(args, "session_dir", None)
+    events_jsonl_value = getattr(args, "events_jsonl", None)
+    if events_jsonl_value:
+        events_path = Path(events_jsonl_value).expanduser()
         if not is_safe_local_file(events_path):
             return _cli_input_fail(f"missing or unreadable --events-jsonl: {events_path}")
-    elif args.session_dir:
-        session_dir = Path(args.session_dir).expanduser()
+    elif session_dir_value:
+        session_dir = Path(session_dir_value).expanduser()
         if not is_safe_local_dir(session_dir):
             return _cli_input_fail(f"missing or unreadable --session-dir: {session_dir}")
         events_path = session_dir / "events.jsonl"
@@ -148,7 +163,7 @@ def check_skill_scope(args: argparse.Namespace, emit) -> int:
             return _cli_input_fail(f"missing or unreadable events.jsonl under --session-dir: {session_dir}")
     elif not explicit:
         if getattr(args, "_compat", False):
-            emit({"ok": True, "code": "R4_SCOPE_SUMMARY", "required_inputs": ["--skills", "--events-jsonl", "--session-dir"], "reference": REFERENCE}, args.json)
+            emit({"ok": True, "code": "R4_SCOPE_SUMMARY", "required_inputs": ["--skills", "--events-jsonl", "--session-dir"], "reference": REFERENCE}, bool(getattr(args, "json", False)))
             return 0
         return _cli_input_fail("check-skill-scope requires --skills and/or readable --events-jsonl/--session-dir")
 
@@ -161,7 +176,7 @@ def check_skill_scope(args: argparse.Namespace, emit) -> int:
                 collected.append(slug)
 
     if len(collected) <= args.max_skills:
-        emit({"ok": True, "polluted": False, "code": "OK", "skill_count": len(collected), "max_skills": args.max_skills, "skills": collected, "recommended_action": "proceed"}, args.json)
+        emit({"ok": True, "polluted": False, "code": "OK", "skill_count": len(collected), "max_skills": args.max_skills, "skills": collected, "recommended_action": "proceed"}, bool(getattr(args, "json", False)))
         return 0
     payload = {
         "ok": False,
@@ -175,6 +190,6 @@ def check_skill_scope(args: argparse.Namespace, emit) -> int:
         "wave_split": _wave_split(collected, args.max_skills),
         "reference": REFERENCE,
     }
-    emit(payload, args.json)
+    emit(payload, bool(getattr(args, "json", False)))
     _pollution_pointer()
     return 1

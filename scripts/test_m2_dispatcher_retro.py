@@ -358,6 +358,33 @@ class M2DispatcherRetroTests(unittest.TestCase):
             split_input = run_cli("check-skill-scope", "--skills", "m2-dispatcher, team-lead", "--skills", "howto personal-m2-assistant", "--max-skills", "4", "--json")
             self.assertEqual(split_input.returncode, 0, split_input.stderr)
             self.assertEqual(json.loads(split_input.stdout)["skill_count"], 4)
+            pre_summary = run_cli("--json", "--summary", "check-skill-scope")
+            self.assertEqual(pre_summary.returncode, 0, pre_summary.stderr)
+            self.assertEqual(json.loads(pre_summary.stdout)["code"], "R4_SCOPE_SUMMARY")
+            pre_json = run_cli("--json", "check-skill-scope", "--skills", "m2-dispatcher")
+            self.assertEqual(pre_json.returncode, 0, pre_json.stderr)
+            self.assertTrue(json.loads(pre_json.stdout)["ok"])
+            pre_dir = run_cli("--dir", str(session), "check-skill-scope", "--json")
+            self.assertEqual(pre_dir.returncode, 0, pre_dir.stderr)
+            self.assertEqual(json.loads(pre_dir.stdout)["skills"], ["m2-dispatcher", "team-lead", "howto"])
+
+    def test_check_skill_scope_reads_skill_docs_from_view_and_bash_only(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            events = Path(tmp) / "events.jsonl"
+            events.write_text(
+                "\n".join(
+                    [
+                        json.dumps({"toolName": "view", "arguments": {"path": "skills/m2-dispatcher/SKILL.md"}}),
+                        json.dumps({"toolName": "view", "arguments_json": json.dumps({"path": "skills/howto/SKILL.md"})}),
+                        json.dumps({"toolName": "bash", "arguments": {"command": "cat skills/team-lead/SKILL.md"}}),
+                        json.dumps({"toolName": "view", "arguments": {"path": "skills/howto/references/guide.md"}}),
+                    ]
+                ) + "\n",
+                encoding="utf-8",
+            )
+            result = run_cli("check-skill-scope", "--events-jsonl", str(events), "--max-skills", "3", "--json")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(json.loads(result.stdout)["skills"], ["m2-dispatcher", "howto", "team-lead"])
 
     def test_check_skill_scope_pollution_and_roadblock(self) -> None:
         polluted = run_cli("check-skill-scope", "--skills", "m2-dispatcher,team-lead,howto,personal-m2-assistant", "--json")
