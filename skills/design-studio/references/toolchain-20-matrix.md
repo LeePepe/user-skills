@@ -60,12 +60,13 @@ Generated from `catalog.json`; full per-pattern prompts, Web/Mobile implementati
 
 ## CLI Recipes (`Top-3` On-Demand Retrieval)
 
-- **Saber 60-30-10 & Cross-Domain Refs**: `--measure-palette` classifies `canvas` (~60%), `structure` (~30%), and `single_accent` (~10%) with `soft_advisory_exit_0` ratio advisories; `--ref-role composition|surface_color` tags physical/non-app `Ref A` vs `Ref B`; `--platform html-explore` scaffolds single-file `v01..v04` Layer 1 prototypes.
+- **Saber 60-30-10 Material Separation & Cross-Domain Refs**: `--measure-palette` classifies `canvas` (~60% neutral base `#FAF8F5`/`#0E0D0C`), `structure` (~30% independent secondary material such as Warm Sandstone `#F2EFE9`/`#E2DDD3` + Charcoal `#272522` or Warm Basalt `#181614`/`#221F1C` + Warm Stone `#A8A096`), and `single_accent` (~10%) with `soft_advisory_exit_0` advisories (`palette-monochrome-tint-soup`, `palette-missing-secondary-contrast`); `--ref-role composition|surface_color` tags physical/non-app `Ref A` vs `Ref B`; `--platform html-explore` scaffolds single-file `v01..v04` Layer 1 prototypes.
 
 ```bash
 python3 skills/design-studio/scripts/design_catalog.py search --query "滑动确认"
 python3 skills/design-studio/scripts/design_catalog.py recommend --platform web --surface-mode Operate
 python3 skills/design-studio/scripts/design_catalog.py record-use --id MP-002 --context "checkout" --rating liked
+python3 skills/design-studio/scripts/design_catalog.py --measure-palette "#FAF8F5:60,#E2DDD3:30,#1E7A46:10"
 python3 skills/design-studio/scripts/design_catalog.py vault-ingest --text "Swiss museum catalogue grid" --ref-role composition --no-jev --dry-run
 python3 skills/design-studio/scripts/design_catalog.py scaffold-gallery --platform html-explore --goal <goal>
 ```

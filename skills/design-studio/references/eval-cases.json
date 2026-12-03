@@ -1,7 +1,7 @@
 {
   "schema": "skill-eval-cases/v1",
   "version": 1,
-  "updated": "2026-12-02",
+  "updated": "2026-12-03",
   "trigger_evals": [
     {
       "query": "ingest and classify UI inspiration into the design vault",
@@ -254,7 +254,7 @@
     },
     {
       "id": "EV-012",
-      "title": "Saber 60-30-10 palette roles and soft_advisory_exit_0 helper self-check",
+      "title": "Saber 60-30-10 palette roles, hue-independence, and secondary-contrast self-check",
       "platforms": [
         "desktop",
         "mobile",
@@ -270,6 +270,10 @@
       "expect_exit": 0,
       "expect_stdout_contains": [
         "\"balanced_ratio\": \"60:30:10\"",
+        "\"hue_independent\": true",
+        "\"secondary_contrast_ok\": true",
+        "\"palette-monochrome-tint-soup\"",
+        "\"palette-missing-secondary-contrast\"",
         "\"skewed_advisory_tier\": \"soft_advisory_exit_0\""
       ],
       "negative_cmd": "python3 skills/design-studio/scripts/saber_palette_scaffold.py --unknown-flag",
@@ -277,7 +281,7 @@
       "negative_stderr_contains": [
         "skills/design-studio/references/eval-cases.json"
       ],
-      "registered_at": "2026-12-02"
+      "registered_at": "2026-12-03"
     },
     {
       "id": "EV-013",
@@ -326,6 +330,33 @@
         "\"single\": true"
       ],
       "registered_at": "2026-12-02"
+    },
+    {
+      "id": "EV-015",
+      "title": "Direct --measure-palette checks 60-30-10 hue-independence and secondary material contrast",
+      "platforms": [
+        "desktop",
+        "mobile",
+        "web"
+      ],
+      "dimensions": [
+        "color-palette"
+      ],
+      "containers": [
+        "vault"
+      ],
+      "cmd": "python3 skills/design-studio/scripts/design_catalog.py --measure-palette \"#E6F4EA:60,#81C995:30,#137333:10\"",
+      "expect_exit": 0,
+      "expect_stdout_contains": [
+        "\"hue_independent\": false",
+        "\"palette-monochrome-tint-soup\""
+      ],
+      "negative_cmd": "python3 skills/design-studio/scripts/design_catalog.py --measure-palette \"invalid-spec\"",
+      "expect_fail_exit": 1,
+      "negative_stderr_contains": [
+        "skills/design-studio/references/eval-cases.json"
+      ],
+      "registered_at": "2026-12-03"
     }
   ]
 }

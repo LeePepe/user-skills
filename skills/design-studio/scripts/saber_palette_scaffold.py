@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import colorsys
 from html import escape
 import json
 from pathlib import Path
@@ -75,6 +76,57 @@ def _saturation(rgb: tuple[int, int, int]) -> float:
     return min(1.0, (hi - lo) / denom)
 
 
+def _hsv_hue_sat(hex_code: str | None) -> tuple[float | None, float]:
+    if not hex_code:
+        return (None, 0.0)
+    r, g, b = (c / 255.0 for c in _hex_to_rgb(hex_code))
+    h, s, _ = colorsys.rgb_to_hsv(r, g, b)
+    return ((round(h * 360.0, 1) if s > 0.0 else None), round(s, 4))
+
+
+def _hue_distance_deg(hue_a: float | None, hue_b: float | None) -> float | None:
+    if hue_a is None or hue_b is None:
+        return None
+    diff = abs(hue_a - hue_b) % 360.0
+    return round(min(diff, 360.0 - diff), 1)
+
+
+def parse_palette_spec(spec: str | Sequence[Mapping[str, Any]] | None) -> list[dict[str, Any]]:
+    """Parse a CSV/JSON swatch spec (e.g. '#FAF8F5:60,#E2DDD3:30,#1E7A46:10') or sequence of dicts."""
+    if spec is None:
+        return []
+    if isinstance(spec, (list, tuple)):
+        return [dict(item) for item in spec if isinstance(item, Mapping)]
+    raw = str(spec).strip()
+    if not raw:
+        return []
+    if raw[:1] == "[":
+        loaded = json.loads(raw)
+        if isinstance(loaded, list):
+            return [dict(item) for item in loaded if isinstance(item, Mapping)]
+    entries: list[dict[str, Any]] = []
+    for token in re.split(r"[,;\s]+", raw):
+        token = token.strip()
+        if not token:
+            continue
+        m = re.fullmatch(r"#?([0-9A-Fa-f]{6})(?:[:=]([0-9.]+)%?)?", token)
+        if not m:
+            raise ValueError(f"invalid hex swatch spec token: {token!r} (expected #RRGGBB or #RRGGBB:PCT)")
+        hx = f"#{m.group(1).upper()}"
+        pct = float(m.group(2)) if m.group(2) is not None else 0.0
+        entries.append({"hex": hx, "pct": pct})
+    return entries
+
+
+def looks_like_palette_spec(value: Any) -> bool:
+    if not isinstance(value, str):
+        return False
+    raw = value.strip()
+    if not raw or Path(raw).expanduser().is_file():
+        return False
+    return bool(raw.startswith("#") or raw.startswith("[") or re.match(r"^[0-9A-Fa-f]{6}[:=]", raw))
+
+
 def _contrast_ratio(hex_a: str | None, hex_b: str | None) -> float:
     if not hex_a or not hex_b:
         return 1.0
@@ -113,6 +165,13 @@ def classify_palette_roles(swatches: Sequence[Mapping[str, Any]] | None) -> dict
             "schema": "saber-palette-roles/v1", "target_ratio": "60:30:10", "measured_ratio": "0:0:0",
             "measured_percentages": {"canvas": 0.0, "structure": 0.0, "single_accent": 0.0},
             "palette_roles": {r: {**empty_role, "target_pct": PALETTE_TARGET_PCT[r]} for r in PALETTE_TARGET_PCT},
+            "material_separation": {
+                "hue_independent": False, "secondary_contrast_ok": False,
+                "canvas_vs_structure_contrast": None, "canvas_vs_structure_distance": None,
+                "hue_angles_deg": {"canvas": None, "structure": None, "single_accent": None},
+                "saturations": {"canvas": 0.0, "structure": 0.0, "single_accent": 0.0},
+                "hue_distances_deg": {"canvas_to_accent": None, "structure_to_accent": None},
+            },
             "annotated_palette": [],
             "advisories": [{"code": "palette-unmeasured-or-empty", "tier": "soft_advisory_exit_0", "measured_ratio": "0:0:0",
                             "target_ratio": "60:30:10", "message": "No valid RGB/RGBA hex swatches measured; supply a readable screenshot for 60:30:10 role analysis."}],
@@ -211,6 +270,42 @@ def classify_palette_roles(swatches: Sequence[Mapping[str, Any]] | None) -> dict
     accent_hex = buckets["single_accent"][0]["hex"] if buckets["single_accent"] else None
     accent_contrast = _contrast_ratio(canvas_hex, accent_hex) if accent_hex else 1.0
 
+    canvas_hue, canvas_sat = _hsv_hue_sat(canvas_hex)
+    structure_hue, structure_sat = _hsv_hue_sat(structure_hex)
+    accent_hue, accent_sat = _hsv_hue_sat(accent_hex)
+    canvas_to_accent_deg = _hue_distance_deg(canvas_hue, accent_hue)
+    structure_to_accent_deg = _hue_distance_deg(structure_hue, accent_hue)
+
+    canvas_vs_structure_contrast = _contrast_ratio(canvas_hex, structure_hex) if (canvas_hex and structure_hex) else None
+    canvas_vs_structure_dist = round(_color_distance(canvas_hex, structure_hex), 2) if (canvas_hex and structure_hex) else None
+
+    canvas_tinted = bool(
+        accent_hex and accent_sat >= 0.20 and canvas_sat >= 0.12
+        and canvas_to_accent_deg is not None and canvas_to_accent_deg <= 35.0
+    )
+    structure_tinted = bool(
+        accent_hex and accent_sat >= 0.20 and structure_sat >= 0.15
+        and structure_to_accent_deg is not None and structure_to_accent_deg <= 35.0
+    )
+    hue_independent = not (canvas_tinted or structure_tinted)
+
+    secondary_contrast_ok = bool(
+        structure_hex is not None
+        and pcts["structure"] >= 8.0
+        and canvas_vs_structure_dist is not None and canvas_vs_structure_dist >= 12.0
+        and canvas_vs_structure_contrast is not None and canvas_vs_structure_contrast >= 1.06
+    )
+
+    material_separation = {
+        "hue_independent": hue_independent,
+        "secondary_contrast_ok": secondary_contrast_ok,
+        "canvas_vs_structure_contrast": canvas_vs_structure_contrast,
+        "canvas_vs_structure_distance": canvas_vs_structure_dist,
+        "hue_angles_deg": {"canvas": canvas_hue, "structure": structure_hue, "single_accent": accent_hue},
+        "saturations": {"canvas": canvas_sat, "structure": structure_sat, "single_accent": accent_sat},
+        "hue_distances_deg": {"canvas_to_accent": canvas_to_accent_deg, "structure_to_accent": structure_to_accent_deg},
+    }
+
     advisories: list[dict[str, Any]] = []
     deviations = {r: round(pcts[r] - PALETTE_TARGET_PCT[r], 1) for r in PALETTE_TARGET_PCT}
     if abs(deviations["canvas"]) >= 10.0 or abs(deviations["structure"]) >= 10.0 or abs(deviations["single_accent"]) >= 5.0:
@@ -226,6 +321,28 @@ def classify_palette_roles(swatches: Sequence[Mapping[str, Any]] | None) -> dict
     if accent_hex is not None and accent_contrast < 3.0:
         advisories.append({"code": "palette-low-accent-contrast", "tier": "soft_advisory_exit_0", "measured_ratio": measured_ratio,
                            "contrast_vs_canvas": accent_contrast, "message": f"Single accent {accent_hex} vs canvas {canvas_hex} contrast is {accent_contrast}:1 (<3.0:1 WCAG UI threshold)."})
+    if not hue_independent:
+        advisories.append({
+            "code": "palette-monochrome-tint-soup",
+            "tier": "soft_advisory_exit_0",
+            "measured_ratio": measured_ratio,
+            "hue_distances_deg": material_separation["hue_distances_deg"],
+            "message": (
+                "monochrome tint soup: 60% canvas and/or 30% secondary structure share the 10% accent hue, "
+                "drowning focal pop; keep 60% neutral base (#FAF8F5/#0E0D0C) and 30% hue-independent warm sandstone/basalt structure."
+            ),
+        })
+    if not secondary_contrast_ok:
+        advisories.append({
+            "code": "palette-missing-secondary-contrast",
+            "tier": "soft_advisory_exit_0",
+            "measured_ratio": measured_ratio,
+            "canvas_vs_structure_contrast": canvas_vs_structure_contrast,
+            "message": (
+                "missing 30% secondary contrast: avoid 90% dead cement gray + 10% accent; introduce independent 30% "
+                "secondary material such as Warm Sandstone #F2EFE9/#E2DDD3 + Charcoal #272522 or Warm Basalt #181614/#221F1C + Warm Stone #A8A096."
+            ),
+        })
 
     return {
         "schema": "saber-palette-roles/v1", "target_ratio": "60:30:10", "measured_ratio": measured_ratio,
@@ -235,6 +352,7 @@ def classify_palette_roles(swatches: Sequence[Mapping[str, Any]] | None) -> dict
             "structure": {"hex": structure_hex, "pct": pcts["structure"], "target_pct": 30.0, "swatches": [s["hex"] for s in buckets["structure"]]},
             "single_accent": {"hex": accent_hex, "pct": pcts["single_accent"], "target_pct": 10.0, "contrast_vs_canvas": accent_contrast if accent_hex else None, "swatches": [s["hex"] for s in buckets["single_accent"]]},
         },
+        "material_separation": material_separation,
         "annotated_palette": annotated_palette, "advisories": advisories,
     }
 
@@ -299,23 +417,59 @@ class _SaberHelperParser(argparse.ArgumentParser):
         raise SystemExit(2)
 
 
+def run_measure_palette_target(target: str, *, image_loader=None) -> dict[str, Any]:
+    """Measure either a hex swatch spec ('#FAF8F5:60,#E2DDD3:30,#1E7A46:10') or an image path."""
+    raw = str(target or "").strip()
+    if not raw:
+        raise ValueError("--measure-palette requires an image path or hex swatch spec (e.g. #FAF8F5:60,#E2DDD3:30,#1E7A46:10)")
+    if looks_like_palette_spec(raw):
+        swatches = parse_palette_spec(raw)
+        source_kind = "swatch_spec"
+    else:
+        if image_loader is None:
+            raise ValueError(f"image not found for palette measurement: {raw}")
+        swatches = image_loader(raw)
+        source_kind = "image"
+    analysis = classify_palette_roles(swatches)
+    return {"ok": True, "source_kind": source_kind, "target": raw, **analysis}
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = _SaberHelperParser(description="Saber 60-30-10 palette roles, ref_role, and Layer 1 html-explore helper.")
     ap.add_argument("--self-check", action="store_true", help="Run deterministic self-check")
+    ap.add_argument("--measure-palette", dest="measure_palette", default=None, help="Measure hex swatch spec (e.g. #FAF8F5:60,#E2DDD3:30,#1E7A46:10)")
     ap.add_argument("--json", action="store_true", help="Emit JSON output")
-    ap.parse_args(sys.argv[1:] if argv is None else argv)
+    args = ap.parse_args(sys.argv[1:] if argv is None else argv)
+
+    if args.measure_palette:
+        print(json.dumps(run_measure_palette_target(args.measure_palette), ensure_ascii=False, indent=2))
+        return 0
 
     balanced = classify_palette_roles(
-        [{"hex": "#FAF7F2", "pct": 60.0}, {"hex": "#242822", "pct": 30.0}, {"hex": "#C84B31", "pct": 10.0}]
+        [{"hex": "#FAF8F5", "pct": 60.0}, {"hex": "#E2DDD3", "pct": 30.0}, {"hex": "#1E7A46", "pct": 10.0}]
     )
     skewed = classify_palette_roles(
         [{"hex": "#FAF7F2", "pct": 72.0}, {"hex": "#242822", "pct": 24.0}, {"hex": "#C84B31", "pct": 4.0}]
     )
+    monochrome_soup = classify_palette_roles(
+        [{"hex": "#E6F4EA", "pct": 60.0}, {"hex": "#81C995", "pct": 30.0}, {"hex": "#137333", "pct": 10.0}]
+    )
+    missing_secondary = classify_palette_roles(
+        [{"hex": "#ECECEC", "pct": 90.0}, {"hex": "#1E7A46", "pct": 10.0}]
+    )
+    soup_codes = [a["code"] for a in monochrome_soup["advisories"]]
+    missing_codes = [a["code"] for a in missing_secondary["advisories"]]
     ok = (
         balanced["measured_ratio"] == "60:30:10"
+        and balanced["material_separation"]["hue_independent"] is True
+        and balanced["material_separation"]["secondary_contrast_ok"] is True
         and not balanced["advisories"]
         and skewed["measured_ratio"] == "72:24:4"
         and any(a["tier"] == "soft_advisory_exit_0" for a in skewed["advisories"])
+        and "palette-monochrome-tint-soup" in soup_codes
+        and monochrome_soup["material_separation"]["hue_independent"] is False
+        and "palette-missing-secondary-contrast" in missing_codes
+        and missing_secondary["material_separation"]["secondary_contrast_ok"] is False
         and normalize_ref_role("composition") == "composition"
         and normalize_ref_role("surface_color") == "surface_color"
     )
@@ -325,7 +479,10 @@ def main(argv: list[str] | None = None) -> int:
                 "ok": ok,
                 "module": "saber_palette_scaffold",
                 "balanced_ratio": balanced["measured_ratio"],
+                "balanced_material_separation": balanced["material_separation"],
                 "skewed_advisory_tier": skewed["advisories"][0]["tier"] if skewed["advisories"] else None,
+                "monochrome_soup_advisories": soup_codes,
+                "missing_secondary_advisories": missing_codes,
                 "ref_roles": ["composition", "surface_color", "both"],
                 "references": [
                     "skills/design-studio/references/toolchain-20-matrix.md",
