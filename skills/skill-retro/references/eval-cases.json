@@ -1,7 +1,7 @@
 {
   "schema": "skill-eval-cases/v1",
   "version": 1,
-  "updated": "2026-11-28",
+  "updated": "2026-12-03",
   "active_cases": [
     {
       "id": "EV-001",
@@ -21,7 +21,9 @@
         "emit-relay",
         "record-m1-receipt",
         "rollup",
-        "roi"
+        "roi",
+        "handoff-distill",
+        "effectiveness-audit"
       ],
       "registered_at": "2026-11-21"
     },
@@ -226,6 +228,19 @@
       "expect_fail_exit": 2,
       "negative_stderr_contains": ["progressive-evolution-playbook.md"],
       "registered_at": "2026-12-02"
+    },
+    {
+      "id": "EV-015",
+      "title": "Full handoff watermark coverage, four quadrants, persisted distilled status and T0 verdict precedence",
+      "tags": [
+        "watermark",
+        "handoff",
+        "ablation",
+        "counter-case"
+      ],
+      "cmd": "python3 -m unittest scripts.test_verify_skills.RetroWatermarkTests",
+      "expect_exit": 0,
+      "registered_at": "2026-12-03"
     }
   ]
 }

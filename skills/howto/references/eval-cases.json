@@ -54,17 +54,19 @@
     },
     {
       "id": "EV-002",
-      "title": "Jev integration kit",
+      "title": "Jev integration kit, pre-flight --reuse-manifest, and Zero-Hint Blind Critique",
       "tags": [
         "contract"
       ],
-      "cmd": "python3 -c \"from pathlib import Path; p=Path('skills/howto/references/jev-systemone-guide.md').read_text(); assert all(x in p for x in ['sync-jev-stars','--mock-jev-json','source-keys.json'])\"",
+      "cmd": "python3 -c \"from pathlib import Path; p=Path('skills/howto/references/jev-systemone-guide.md').read_text(); assert all(x in p for x in ['sync-jev-stars','--mock-jev-json','source-keys.json','--reuse-manifest','Zero-Hint Blind Critique'])\"",
       "expect_exit": 0,
       "file": "skills/howto/references/jev-systemone-guide.md",
       "must_contain": [
         "sync-jev-stars",
         "--mock-jev-json",
-        "source-keys.json"
+        "source-keys.json",
+        "--reuse-manifest",
+        "Zero-Hint Blind Critique"
       ]
     },
     {
@@ -246,16 +248,17 @@
     },
     {
       "id": "EV-015",
-      "title": "Minimalist flow map (--map) and Jev 4-tier crystallization triage (--sink-triage)",
+      "title": "Minimalist flow map (--map), Jev 4-tier crystallization triage (--sink-triage), and pre-flight reuse manifest (--reuse-manifest)",
       "tags": [
         "cli",
         "map",
         "sink-triage",
+        "reuse-manifest",
         "jev"
       ],
-      "cmd": "python3 -c \"import json, subprocess, sys, tempfile; from pathlib import Path; out=Path(tempfile.gettempdir())/'ev015-howto-map.html'; r1=subprocess.run([sys.executable,'skills/howto/scripts/howto_flow.py','--map','--output',str(out),'--json'],check=True,capture_output=True,text=True); d1=json.loads(r1.stdout); assert d1['ok'] and d1['scenarios']==['app','skill','daily'] and d1['loops_core_count']==4 and d1['loops_backlog_count']==3 and out.is_file() and 'TIA-1174' in out.read_text(encoding='utf-8'); out.unlink(missing_ok=True); r2=subprocess.run([sys.executable,'skills/howto/scripts/howto_flow.py','--sink-triage','Watch 心率 .unreachable 被误判为未连接','--json'],check=True,capture_output=True,text=True); d2=json.loads(r2.stdout); assert d2['ok'] and d2['root_cause']=='domain_state_edge' and d2['sink_tier']=='tier_1_repo_test' and d2['sink_level_num']==1 and d2['questions_schema']['reusability_score']['criteria']==['none','low','medium','high'] and d2['questions_schema']['root_cause_valid']['type']=='noul' and len(d2['proposal_card_markdown'].splitlines())==3\"",
+      "cmd": "python3 -c \"import json, subprocess, sys, tempfile; from pathlib import Path; out=Path(tempfile.gettempdir())/'ev015-howto-map.html'; r1=subprocess.run([sys.executable,'skills/howto/scripts/howto_flow.py','--map','--output',str(out),'--json'],check=True,capture_output=True,text=True); d1=json.loads(r1.stdout); assert d1['ok'] and d1['scenarios']==['app','skill','daily'] and d1['loops_core_count']==4 and d1['loops_backlog_count']==3 and out.is_file() and 'TIA-1174' in out.read_text(encoding='utf-8'); out.unlink(missing_ok=True); r2=subprocess.run([sys.executable,'skills/howto/scripts/howto_flow.py','--sink-triage','Watch 心率 .unreachable 被误判为未连接','--json'],check=True,capture_output=True,text=True); d2=json.loads(r2.stdout); assert d2['ok'] and d2['root_cause']=='domain_state_edge' and d2['sink_tier']=='tier_1_repo_test' and d2['sink_level_num']==1 and d2['questions_schema']['reusability_score']['criteria']==['none','low','medium','high'] and d2['questions_schema']['root_cause_valid']['type']=='noul' and len(d2['proposal_card_markdown'].splitlines())==3; priv='/'+'Users/lee'; q_priv=f'重构 {priv}/Development/VitalStride/Screen.swift 运动页面 SwiftUI 120Hz 预览与 Jev 打分'; r3=subprocess.run([sys.executable,'skills/howto/scripts/howto_flow.py','--reuse-manifest',q_priv,'--json'],check=True,capture_output=True,text=True); d3=json.loads(r3.stdout); assert d3['ok'] and d3['must_reuse_skills'] and d3['must_reuse_shared_kits'] and d3['must_reuse_scripts'] and '## ♻️ 必复用现成资产（禁止重造）' in d3['reuse_manifest_markdown'] and 'skill-retro' in d3['reuse_manifest_markdown'] and priv not in r3.stdout and '~/Development/VitalStride/Screen.swift' in d3['query'] and '~/Development/VitalStride/Screen.swift' in d3['reuse_manifest_markdown']; r4=subprocess.run([sys.executable,'skills/howto/scripts/howto_flow.py','--reuse-manifest',q_priv],check=True,capture_output=True,text=True); assert priv not in r4.stdout and '~/Development/VitalStride/Screen.swift' in r4.stdout\"",
       "expect_exit": 0,
-      "negative_cmd": "python3 skills/howto/scripts/howto_flow.py --sink-triage \"\" --json",
+      "negative_cmd": "python3 skills/howto/scripts/howto_flow.py --reuse-manifest \"\" --json",
       "expect_fail_exit": 1,
       "negative_stdout_contains": [
         "\"ok\": false",

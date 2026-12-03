@@ -1,0 +1,182 @@
+"""Full-coverage Layer-0 classification; only stdout previews are bounded."""
+from __future__ import annotations
+
+from collections import Counter
+import json
+from pathlib import Path
+import re
+
+from skill_runtime.cli_contract import redact_payload
+from skill_runtime.fs_guard import atomic_write_json
+
+TIER_ALIASES = {
+    "tier_a": "tier_a_design_arch",
+    "tier_b": "tier_b_friction",
+    "tier_c": "tier_c_smooth_or_empty",
+}
+QUADRANT_LOOPS = {"experience": [3, 4], "skill": [1], "tool_shared": [2, 5], "harness": [1, 6, 7]}
+_FRICTION = re.compile(
+    r"\b(?:REVIEW_FAIL|HOT_APPEND|RULING|TASK_BLOCKED|INPUT_BLOCKED|BLOCKED|CHANGES_REQUESTED|FAIL|FIX)\b"
+)
+_ZERO_AFTER = re.compile(r"^[`*\s]*(?:[:=|×x][`*\s]*)?0(?:\.0+)?(?![\w.])")
+_ZERO_BEFORE = re.compile(r"(?<![\w.])0(?:\.0+)?\s*(?:[x×]\s*)?[`*]*$")
+_ARCH_HEADING = re.compile(r"^#{1,6}\s+.*(?:\b(?:ADR|architecture|architectural)\b|架构)", re.I | re.M)
+_QUADRANT_HINTS = {
+    "experience": re.compile(r"\b(?:product|ux|ui|cognitive|experience)\b|产品|认知|体验|审美", re.I),
+    "skill": re.compile(r"skills/|references/|\b(?:skill|workflow)\b|技能|工作流", re.I),
+    "tool_shared": re.compile(r"shared-[\w-]+|\b(?:Falcon|Jev|benchmark)\b|题库", re.I),
+    "harness": re.compile(r"scripts/|\bverify\b|repo-kit|apple-qa-explorer|model.routing|模型路由|静态门禁|探针", re.I),
+}
+_RECEIPT_SUFFIXES = {".md", ".txt", ".json", ".jsonl", ".log"}
+_PREVIEW_LIMIT = 3
+
+
+def friction_signals(text: str) -> list[str]:
+    found = set()
+    for match in _FRICTION.finditer(text):
+        start = text.rfind("\n", 0, match.start()) + 1
+        end = text.find("\n", match.end())
+        before = text[start:match.start()]
+        after = text[match.end():end if end >= 0 else len(text)]
+        if _ZERO_BEFORE.search(before) or _ZERO_AFTER.match(after):
+            continue
+        found.add(match.group())
+    return sorted(found)
+
+
+def _text(path: Path) -> str:
+    # Read entire evidence files: size caps would silently turn full coverage into sampling.
+    return path.read_text(encoding="utf-8", errors="replace")
+
+
+def _classify(goal: Path) -> dict:
+    files = {path.name: path for path in goal.iterdir()}
+    texts = {name: _text(files[name]) for name in ("spec.md", "design.md", "ledger.md")
+             if name in files and files[name].is_file()}
+    briefs = files.get("briefs")
+    brief_files = sorted(briefs.glob("*.md")) if briefs and briefs.is_dir() else []
+    architecture = []
+    if "design.md" in texts:
+        architecture.append("design.md")
+    if len(brief_files) >= 3:
+        architecture.append("briefs>=3")
+    for path in brief_files:
+        texts[path.relative_to(goal).as_posix()] = _text(path)
+    if any(_ARCH_HEADING.search(value) for key, value in texts.items()
+           if key == "spec.md" or key.startswith("briefs/")):
+        architecture.append("architecture_or_ADR_section")
+    friction = friction_signals(texts.get("ledger.md", ""))
+    receipts = files.get("receipts")
+    # Friction needs one witness; quadrant projection needs every Markdown receipt,
+    # even after a ledger/earlier receipt has already established the friction tier.
+    if receipts and receipts.is_dir():
+        for path in sorted(receipts.rglob("*.[mM][dD]")):
+            if path.is_file():
+                content = _text(path)
+                texts[path.relative_to(goal).as_posix()] = content
+                if not friction:
+                    friction = friction_signals(content)
+        if not friction:
+            for path in sorted(receipts.rglob("*")):
+                if path.suffix.lower() in _RECEIPT_SUFFIXES - {".md"} and path.is_file():
+                    content = _text(path)
+                    friction = friction_signals(content)
+                    if friction:
+                        texts[path.relative_to(goal).as_posix()] = content
+                        break
+    tier = "tier_a" if architecture else "tier_b" if friction else "tier_c"
+    quadrants = []
+    if tier != "tier_c":
+        corpus = goal.name + "\n" + "\n".join(f"{key}\n{value}" for key, value in texts.items())
+        quadrants = [key for key, pattern in _QUADRANT_HINTS.items()
+                     if pattern.search(corpus) or (key == "experience" and "design.md" in texts)]
+        # Unlabelled rulings still carry a cognitive/experience distillation candidate.
+        if not quadrants:
+            quadrants = ["experience"]
+    return {
+        "goal": goal.name, "domain": goal.name.split("-", 1)[0],
+        "tier": tier, "tier_alias": TIER_ALIASES[tier],
+        "architecture_signals": architecture, "friction_signals": friction,
+        "quadrants": quadrants,
+        "watermark_status": "tier_c_ready_to_archive" if tier == "tier_c" else "tier_ab_queued",
+    }
+
+
+def _previous_statuses(path: Path | None) -> dict[str, str]:
+    if path is None or not path.exists():
+        return {}
+    previous = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(previous, dict) or previous.get("schema_version") != 1:
+        raise ValueError("existing watermark ledger must have schema_version=1")
+    entries = previous.get("entries", [])
+    if not isinstance(entries, list) or not all(isinstance(item, dict) and "goal" in item for item in entries):
+        raise ValueError("existing watermark ledger entries must be an array of goal records")
+    return {item["goal"]: item.get("watermark_status", "") for item in entries}
+
+
+def _tier_counts(entries: list[dict]) -> dict[str, int]:
+    counts = Counter(item["tier"] for item in entries)
+    return {key: counts[tier] for tier, alias in TIER_ALIASES.items() for key in (tier, alias)}
+
+
+def _candidate(entry: dict) -> dict:
+    return {key: entry[key] for key in ("goal", "tier")}
+
+
+def handoff_distill(handoff_root: Path, *, domain: str | None = None,
+                    batch_size: int = 20, write_ledger: Path | None = None) -> dict:
+    if batch_size < 1:
+        raise ValueError("batch-size must be positive")
+    root = handoff_root.expanduser()
+    if not root.is_dir():
+        raise ValueError("handoff-root must be an existing directory")
+    target = write_ledger.expanduser() if write_ledger else None
+    previous = _previous_statuses(target)
+    goals = sorted(path for path in root.iterdir()
+                   if not path.name.startswith((".", "_")) and path.is_dir())
+    entries = []
+    for goal in goals:
+        entry = _classify(goal)
+        if previous.get(goal.name) == "distilled":
+            entry["watermark_status"] = "distilled"
+        entries.append(entry)
+    statuses = Counter(entry["watermark_status"] for entry in entries)
+    status_counts = {key: statuses[key] for key in ("tier_c_ready_to_archive", "tier_ab_queued", "distilled")}
+    ledger = {
+        "schema_version": 1, "scanned_total": len(entries), "total_dirs": len(goals),
+        "status_counts": status_counts, "entries": entries,
+    }
+    if target:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        atomic_write_json(target, redact_payload(ledger))
+    domains: dict[str, list[dict]] = {}
+    for entry in entries:
+        domains.setdefault(entry["domain"], []).append(entry)
+    queued = sorted((entry for entry in entries if entry["watermark_status"] == "tier_ab_queued"
+                     and (domain is None or entry["domain"] == domain)),
+                    key=lambda entry: (entry["tier"], entry["goal"]))
+    quadrant_candidates = {}
+    for quadrant, loops in QUADRANT_LOOPS.items():
+        candidates = [entry for entry in entries if entry["tier"] != "tier_c" and quadrant in entry["quadrants"]]
+        quadrant_candidates[quadrant] = {
+            "count": len(candidates), "loops": loops,
+            "candidates": [_candidate(entry) for entry in candidates[:_PREVIEW_LIMIT]],
+            "omitted_count": max(0, len(candidates) - _PREVIEW_LIMIT),
+        }
+    return {
+        "ok": True, "subcommand": "handoff-distill", "scanned_total": len(entries),
+        "total_dirs": len(goals), "coverage_pct": 100,
+        "scan_scope": "all immediate goal directories; dot/underscore-prefixed non-goal directories excluded",
+        "tier_counts": _tier_counts(entries),
+        "domain_breakdown": {key: {"total": len(items),
+                                   **{tier: count for tier, count in _tier_counts(items).items() if tier in TIER_ALIASES}}
+                             for key, items in sorted(domains.items())},
+        "quadrant_candidates": quadrant_candidates, "domain_filter": domain,
+        "next_batch": [_candidate(entry) for entry in queued[:batch_size]],
+        "queued_in_scope": len(queued),
+        "watermark_summary": {**status_counts, "tier_c_archived": statuses["tier_c_ready_to_archive"]},
+        "archive_note": "tier_c_archived is a ready-to-archive alias, not a filesystem archive action",
+        "watermark_ledger": {**ledger, "entries": entries[:_PREVIEW_LIMIT],
+                             "entries_total": len(entries), "entries_truncated": len(entries) > _PREVIEW_LIMIT},
+        "ledger_written": str(target) if target else None,
+    }
