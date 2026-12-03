@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Minimalist dual-layer flow & self-evolution map (--map) and Jev anomaly sink triage (--sink-triage)."""
+"""Minimalist dual-layer flow & self-evolution map (--map), Jev anomaly sink triage (--sink-triage), and pre-flight reuse manifest (--reuse-manifest)."""
 
 from __future__ import annotations
 
@@ -344,51 +344,21 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <title>Lee 极简业务流与自演化闭环图 (Minimalist Flow & Evolution Map)</title>
 <style>
-  :root {
-    --bg: #0b0f19; --card: #131b2e; --card-hover: #19233c; --border: #263554;
-    --text: #f8fafc; --muted: #94a3b8; --blue: #38bdf8; --amber: #f59e0b;
-    --purple: #a855f7; --green: #22c55e; --teal: #14b8a6;
-  }
+  :root { --bg: #0b0f19; --card: #131b2e; --card-hover: #19233c; --border: #263554; --text: #f8fafc; --muted: #94a3b8; --blue: #38bdf8; --amber: #f59e0b; --purple: #a855f7; --green: #22c55e; --teal: #14b8a6; }
   * { box-sizing: border-box; margin: 0; padding: 0; }
-  body {
-    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", sans-serif;
-    background: var(--bg); color: var(--text); height: 100vh;
-    display: flex; flex-direction: column; overflow: hidden;
-  }
-  header {
-    height: 60px; padding: 0 28px; border-bottom: 1px solid var(--border);
-    display: flex; align-items: center; justify-content: space-between;
-    background: rgba(11, 15, 25, 0.9);
-  }
+  body { font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", sans-serif; background: var(--bg); color: var(--text); height: 100vh; display: flex; flex-direction: column; overflow: hidden; }
+  header { height: 60px; padding: 0 28px; border-bottom: 1px solid var(--border); display: flex; align-items: center; justify-content: space-between; background: rgba(11, 15, 25, 0.9); }
   .title { font-size: 15px; font-weight: 700; letter-spacing: -0.01em; }
   .tabs { display: flex; gap: 8px; }
-  .tab {
-    padding: 6px 14px; border-radius: 999px; font-size: 12.5px; font-weight: 600;
-    background: transparent; border: 1px solid var(--border); color: var(--muted);
-    cursor: pointer; transition: all 0.16s;
-  }
+  .tab { padding: 6px 14px; border-radius: 999px; font-size: 12.5px; font-weight: 600; background: transparent; border: 1px solid var(--border); color: var(--muted); cursor: pointer; transition: all 0.16s; }
   .tab:hover { color: #fff; border-color: #3b5280; }
   .tab.active { background: rgba(56, 189, 248, 0.15); border-color: var(--blue); color: #fff; }
   main { flex: 1; display: grid; grid-template-columns: 1fr 400px; overflow: hidden; }
-  .canvas {
-    display: flex; flex-direction: column; justify-content: center; align-items: center;
-    padding: 40px 48px; gap: 44px;
-    background-image: radial-gradient(rgba(255,255,255,0.04) 1px, transparent 1px);
-    background-size: 28px 28px; overflow-y: auto;
-  }
-  .section-caption {
-    font-size: 11.5px; font-weight: 600; color: var(--muted);
-    letter-spacing: 0.05em; text-transform: uppercase;
-    margin-bottom: 14px; text-align: center;
-  }
+  .canvas { display: flex; flex-direction: column; justify-content: center; align-items: center; padding: 40px 48px; gap: 44px; background-image: radial-gradient(rgba(255,255,255,0.04) 1px, transparent 1px); background-size: 28px 28px; overflow-y: auto; }
+  .section-caption { font-size: 11.5px; font-weight: 600; color: var(--muted); letter-spacing: 0.05em; text-transform: uppercase; margin-bottom: 14px; text-align: center; }
   .flow-wrap { width: 100%; max-width: 1040px; }
   .nodes-row { display: grid; grid-template-columns: repeat(5, 1fr); gap: 18px; align-items: stretch; }
-  .node {
-    background: var(--card); border: 1.5px solid var(--border); border-radius: 14px;
-    padding: 18px 16px; cursor: pointer; transition: all 0.18s ease;
-    display: flex; flex-direction: column; justify-content: space-between;
-    gap: 10px; position: relative;
-  }
+  .node { background: var(--card); border: 1.5px solid var(--border); border-radius: 14px; padding: 18px 16px; cursor: pointer; transition: all 0.18s ease; display: flex; flex-direction: column; justify-content: space-between; gap: 10px; position: relative; }
   .node:hover { transform: translateY(-3px); background: var(--card-hover); border-color: var(--blue); }
   .node.active { border-color: var(--blue); box-shadow: 0 0 0 3px rgba(56, 189, 248, 0.25); }
   .node.highlighted { border-color: var(--amber); box-shadow: 0 0 20px rgba(245, 158, 11, 0.35); }
@@ -396,53 +366,27 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
   .node-step { font-size: 11px; font-weight: 700; color: var(--blue); display: flex; justify-content: space-between; }
   .node-title { font-size: 15px; font-weight: 700; color: #fff; line-height: 1.3; }
   .node-one-liner { font-size: 12px; color: var(--muted); line-height: 1.45; }
-  .node-foot {
-    font-size: 11px; color: #cbd5e1; padding-top: 8px;
-    border-top: 1px solid rgba(255,255,255,0.06);
-    display: flex; justify-content: space-between; align-items: center;
-  }
-  .anomaly-banner {
-    width: 100%; max-width: 1040px; background: rgba(245, 158, 11, 0.08);
-    border: 1px dashed rgba(245, 158, 11, 0.45); border-radius: 12px;
-    padding: 14px 20px; display: flex; align-items: center; justify-content: space-between;
-    gap: 16px; cursor: pointer; transition: all 0.16s;
-  }
+  .node-foot { font-size: 11px; color: #cbd5e1; padding-top: 8px; border-top: 1px solid rgba(255,255,255,0.06); display: flex; justify-content: space-between; align-items: center; }
+  .anomaly-banner { width: 100%; max-width: 1040px; background: rgba(245, 158, 11, 0.08); border: 1px dashed rgba(245, 158, 11, 0.45); border-radius: 12px; padding: 14px 20px; display: flex; align-items: center; justify-content: space-between; gap: 16px; cursor: pointer; transition: all 0.16s; }
   .anomaly-banner:hover, .anomaly-banner.active { background: rgba(245, 158, 11, 0.15); border-color: var(--amber); }
   .anomaly-left { display: flex; align-items: center; gap: 12px; }
   .anomaly-title { font-size: 13.5px; font-weight: 700; color: #fde68a; }
   .anomaly-sub { font-size: 12px; color: var(--muted); margin-top: 2px; }
-  .anomaly-cta {
-    font-size: 11.5px; color: #fde68a; padding: 5px 10px;
-    border-radius: 6px; background: rgba(245, 158, 11, 0.18); white-space: nowrap;
-  }
+  .anomaly-cta { font-size: 11.5px; color: #fde68a; padding: 5px 10px; border-radius: 6px; background: rgba(245, 158, 11, 0.18); white-space: nowrap; }
   .loops-row { display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px; }
   .loops-ext-row { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; margin-top: 12px; }
-  .loop-pill {
-    background: var(--card); border: 1.5px solid var(--border); border-radius: 12px;
-    padding: 14px 16px; cursor: pointer; transition: all 0.18s ease;
-    display: flex; flex-direction: column; gap: 6px;
-  }
+  .loop-pill { background: var(--card); border: 1.5px solid var(--border); border-radius: 12px; padding: 14px 16px; cursor: pointer; transition: all 0.18s ease; display: flex; flex-direction: column; gap: 6px; }
   .loop-pill:hover { transform: translateY(-2px); border-color: var(--amber); }
   .loop-pill.active { border-color: var(--amber); box-shadow: 0 0 0 3px rgba(245, 158, 11, 0.25); }
   .loop-pill.backlog { border-style: dashed; border-color: rgba(20, 184, 166, 0.45); }
   .loop-top { display: flex; justify-content: space-between; align-items: center; font-size: 11px; color: var(--muted); }
   .loop-name { font-size: 13.5px; font-weight: 700; color: #fff; }
   .loop-dest { font-size: 11.5px; color: #fde68a; }
-  aside {
-    background: #0e1422; border-left: 1px solid var(--border); padding: 24px 22px;
-    overflow-y: auto; display: flex; flex-direction: column; gap: 18px;
-  }
-  .drawer-tag {
-    display: inline-block; font-size: 11px; font-weight: 700;
-    padding: 3px 8px; border-radius: 5px; margin-bottom: 8px;
-    background: rgba(56, 189, 248, 0.16); color: var(--blue);
-  }
+  aside { background: #0e1422; border-left: 1px solid var(--border); padding: 24px 22px; overflow-y: auto; display: flex; flex-direction: column; gap: 18px; }
+  .drawer-tag { display: inline-block; font-size: 11px; font-weight: 700; padding: 3px 8px; border-radius: 5px; margin-bottom: 8px; background: rgba(56, 189, 248, 0.16); color: var(--blue); }
   .drawer-title { font-size: 17px; font-weight: 700; color: #fff; margin-bottom: 6px; }
   .drawer-desc { font-size: 13px; color: var(--muted); line-height: 1.55; }
-  .drawer-section {
-    background: var(--card); border: 1px solid var(--border); border-radius: 10px;
-    padding: 14px; display: flex; flex-direction: column; gap: 8px;
-  }
+  .drawer-section { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 14px; display: flex; flex-direction: column; gap: 8px; }
   .drawer-section h4 { font-size: 12px; color: #cbd5e1; text-transform: uppercase; letter-spacing: 0.04em; }
   .chip-list { display: flex; flex-wrap: wrap; gap: 6px; }
   .chip { font-size: 11.5px; padding: 4px 9px; border-radius: 6px; background: rgba(255,255,255,0.06); color: #f1f5f9; }
@@ -707,4 +651,113 @@ def render_flow_map(
         "loops": list(SELF_EVOLUTION_LOOPS),
         "scenario_details": FLOW_MAP_SCENARIOS,
         "text": text_summary,
+    }
+
+
+REUSE_SKILL_RULES: tuple[dict[str, Any], ...] = (
+    {"skill": "my-designer", "role": "SwiftUI View / 120Hz PreviewHostKit / 视觉回溯与 OS 原生动态外观契约", "pattern": r"(?i)(?:\bswiftui\b|\b120hz\b|\bpreview(?:host(?:kit)?)?\b|\bliquid\s*glass\b|\bvisual\s*traceback\b|预览|运动页|页面|界面|设计|布局|留白|外观|色板|\bui\b|\bux\b)"},
+    {"skill": "design-studio", "role": "灵感库入库、60-30-10 实测色板 (--measure-palette) 与 Web/Gallery 选型", "pattern": r"(?i)(?:\b60-30-10\b|\bmeasure-palette\b|\bgallery\b|\bvault\b|色板|灵感|画廊|动效)"},
+    {"skill": "xcode-cli", "role": "SwiftPM / xcodebuild 构建测试路由与 Apple 预推门禁", "pattern": r"(?i)(?:\bswift(?:ui|pm|data)?\b|\bxcode(?:build)?\b|\bios\b|\bmacos\b|\bwatchos\b|\bvitalstride\b|\bvoxpocket\b|\bpreview\b|重构|运动页|运动页面|编译|构建)"},
+    {"skill": "ios-concurrency-swiftui", "role": "Swift 6 Sendable/Actor 隔离、Observation 状态身份与 120Hz 弹簧/触觉反馈", "pattern": r"(?i)(?:\bswiftui\b|\b120hz\b|\bsendable\b|\bmainactor\b|\bobservation\b|动画|手势|并发|状态)"},
+    {"skill": "ios-architecture-testing", "role": "iOS 状态驱动导航、SwiftData 迁移与 Swift Testing 参数化回归门禁", "pattern": r"(?i)(?:\bswiftdata\b|\bswift\s*testing\b|\bcloudkit\b|\bhealthkit\b|导航|状态机|迁移|架构)"},
+    {"skill": "ios-debugging-performance", "role": "iOS/macOS 掉帧 Instruments 剖析、MenuBar 签名公证与提审门禁", "pattern": r"(?i)(?:\binstruments\b|\bxctrace\b|掉帧|卡顿|性能|内存|公证)"},
+    {"skill": "apple-qa-explorer", "role": "AXUIElement / ScreenCaptureKit / simctl 无侵入运行态探查 (QA-001..008)", "pattern": r"(?i)(?:\bqa-00[1-8]\b|\baxuielement\b|\bsimctl\b|遮挡|热区|真机|模拟器|\bqa\b)"},
+    {"skill": "aidash-metrics", "role": "AIDash 指标与 aidata (L1_raw -> L5_apps) 血缘门禁", "pattern": r"(?i)(?:\baidash\b|\baidata\b|\bmetrics?\b|\broi\b|指标|看板|数仓)"},
+    {"skill": "layered-data-warehouse", "role": "ODS/DWD/DWS/ADS 分层数仓建模与增量幂等契约", "pattern": r"(?i)(?:\baidata\b|\bdwd\b|\bdws\b|\bods\b|数仓|血缘|分层)"},
+    {"skill": "skill-contract", "role": "渐进式披露技能包四道防爆阀门审计 (audit/eval/hygiene-facts)", "pattern": r"(?i)(?:\bskill(?:-contract|-retro)?\b|\beval-cases\b|\bvalve\b|技能|门禁|阀门)"},
+    {"skill": "skill-retro", "role": "技能渐进式自演进、Handoff 四象限蒸馏与 T0 验效消融", "pattern": r"(?i)(?:\bskill-retro\b|\bhandoff-distill\b|\beffectiveness-audit\b|复盘|自进化|消融|水位线)"},
+    {"skill": "repo-kit", "role": "shared-ci 仓库级合同 (RG-001..006) 与 verify 门禁治理", "pattern": r"(?i)(?:\brepo-kit\b|\brg-00[1-6]\b|\brepo-contract\b|仓库合同)"},
+    {"skill": "code-review", "role": "跨厂商独立双轴审查 (Spec + Quality)", "pattern": r"(?i)(?:\bcode-review\b|\breview\b|审查|评审)"},
+    {"skill": "team-lead", "role": "Goal/Task 独立 Worktree 波次编排、jev_client 网关调用与 R10 证据回执", "pattern": r"(?i)(?:\bjev\b|\bfalcon\b|\bsystem\s*one\b|\bworktree\b|\br10\b|\bgoal\b|重构|实现|打分|编排|任务)"},
+)
+
+REUSE_SHARED_KIT_RULES: tuple[dict[str, Any], ...] = (
+    {"kit": "shared-swift-kits", "component": "PreviewHostKit & Shared Swift Infra", "reason": "复用 120Hz 原生 PreviewHostKit 预览容器与跨 App 通用 Swift 基础设施，严禁重造预览宿主或私有容器", "pattern": r"(?i)(?:\bswift(?:ui)?\b|\b120hz\b|\bpreview(?:host(?:kit)?)?\b|\bvitalstride\b|\bvoxpocket\b|\bios\b|\bmacos\b|预览|运动页|运动页面)"},
+    {"kit": "shared-design-system", "component": "Strata Tokens & Semantic Dynamic Appearance", "reason": "复用 Strata 60-30-10 语义动态色板与通用视觉组件，100% 绑定 OS 原生动态系统外观，严禁硬编码色值或自建 .designTheme", "pattern": r"(?i)(?:\bswiftui\b|\b120hz\b|\bpreview\b|\bui\b|\bdesign\b|\bvitalstride\b|运动页|运动页面|页面|界面|色板|主题|外观|预览|样式)"},
+    {"kit": "shared-telemetry", "component": "Unified Telemetry Schema & Event Bridge", "reason": "复用统一遥测 Schema 与埋点采集桥接层，避免单仓散落私有埋点格式", "pattern": r"(?i)(?:\btelemetry\b|\baidata\b|\baidash\b|\bmetrics?\b|\bjev\b|\bfalcon\b|埋点|遥测|指标|轨迹|打分)"},
+    {"kit": "shared-ci", "component": "RG-001..006 Repo Gates & design_contract.py", "reason": "复用仓库级 RG-001..006 确定性门禁与 design_contract.py 静态校验，禁止复制 lint 脚本", "pattern": r"(?i)(?:\bci\b|\bverify\b|\brg-00[1-6]\b|\bgate\b|\blint\b|\bswift(?:ui)?\b|重构|门禁|校验)"},
+)
+
+REUSE_SCRIPT_RULES: tuple[dict[str, Any], ...] = (
+    {"script": "skills/team-lead/scripts/jev_client.py", "symbol": "jev_decide / normalize_score", "reason": "统一经 Falcon (:19823/v1/systemone) 调用 Jev 快思考判断与 score 四级量表归一化，严禁裸调 :7024 或重写 HTTP 鉴权", "pattern": r"(?i)(?:\bjev\b|\bfalcon\b|\bsystem\s*one\b|\bnoul\b|\bscore\b|打分|快思考|判别|预判)"},
+    {"script": "skills/my-designer/scripts/verify_design_cases.py", "symbol": "route / jev-gate", "reason": "复用设计路由、120Hz 预览证据链与视觉门禁校验", "pattern": r"(?i)(?:\bswiftui\b|\b120hz\b|\bpreview\b|\bvitalstride\b|\bui\b|运动页|运动页面|预览|界面|设计)"},
+    {"script": "skills/skill-contract/scripts/skill_contract.py", "symbol": "audit / eval / hygiene-facts", "reason": "复用四道防爆阀门与零 Token 回归评测执行器", "pattern": r"(?i)(?:\bskill\b|\bcontract\b|\baudit\b|\beval\b|技能|阀门|门禁)"},
+    {"script": "skills/team-lead/scripts/feedback_guard.py", "symbol": "pre-review-check", "reason": "复用 Owned Paths 隔离、隐私路径脱敏与 R10 回执确定性门禁", "pattern": r"(?i)(?:\bworktree\b|\br10\b|\bbrief\b|\breview\b|重构|运动页|运动页面|实现|任务)"},
+    {"script": "skills/howto/scripts/howto_flow.py", "symbol": "--lookup / --reuse-manifest / --sink-triage", "reason": "复用 How-To 图谱检索、事前必复用清单生成与异常四级下沉预判", "pattern": r".+"},
+)
+
+
+def build_reuse_manifest(
+    task_query: str,
+    *,
+    lookup_payload: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    clean_query = str(task_query or "").strip()
+    if not clean_query:
+        raise ValueError("task_query for --reuse-manifest must be non-empty")
+
+    matched_skills: list[dict[str, str]] = []
+    seen_skills: set[str] = set()
+    for rule in REUSE_SKILL_RULES:
+        if re.search(rule["pattern"], clean_query):
+            seen_skills.add(rule["skill"])
+            matched_skills.append({"skill": rule["skill"], "role": rule["role"], "source": "domain_keyword"})
+    if isinstance(lookup_payload, Mapping):
+        for sk in lookup_payload.get("target_skills") or ():
+            sk_name = str(sk).strip()
+            if sk_name and sk_name not in seen_skills:
+                seen_skills.add(sk_name)
+                role = next((r["role"] for r in REUSE_SKILL_RULES if r["skill"] == sk_name), "How-To 路由匹配的领域技能与标准作业流")
+                matched_skills.append({"skill": sk_name, "role": role, "source": "howto_lookup"})
+    if "team-lead" not in seen_skills:
+        matched_skills.append({"skill": "team-lead", "role": "Goal/Task 独立 Worktree 编排与 R10 证据回执门禁", "source": "default_guard"})
+
+    matched_kits = [
+        {"kit": r["kit"], "component": r["component"], "reason": r["reason"]}
+        for r in REUSE_SHARED_KIT_RULES
+        if re.search(r["pattern"], clean_query)
+    ]
+    if not matched_kits:
+        matched_kits.append({
+            "kit": "shared-ci",
+            "component": "RG-001..006 Repo Gates",
+            "reason": "复用仓库级确定性门禁与通用基础设施，禁止重造校验轮子",
+        })
+
+    matched_scripts = [
+        {"script": r["script"], "symbol": r["symbol"], "reason": r["reason"]}
+        for r in REUSE_SCRIPT_RULES
+        if re.search(r["pattern"], clean_query)
+    ]
+
+    blind_critique = {
+        "protocol": "Zero-Hint Blind Critique（一句盲测法）",
+        "rule": "先用不带规则提示的极简指令盲测强模型：若模型自带常识即可一次答对（base_model_blind_pass=true），严禁写入 Skill 文档充数；仅用 --sink-triage 沉淀模型猜不到的本机架构、私有路径或反直觉真 Delta。",
+        "post_flight_audit": "事后由 skill-retro 查重审计（handoff-distill 四象限水位线 + effectiveness-audit T0 验效与冗余常识消融）",
+    }
+
+    skills_md = "；".join(f"`{it['skill']}`（{it['role']}）" for it in matched_skills)
+    kits_md = "；".join(f"`{it['kit']}` · {it['component']}（{it['reason']}）" for it in matched_kits)
+    scripts_md = "；".join(f"`{it['script']}`（`{it['symbol']}`：{it['reason']}）" for it in matched_scripts)
+    md_lines = [
+        "## ♻️ 必复用现成资产（禁止重造）",
+        f"- **任务范围**：{clean_query}",
+        f"- **必复用 Skills (`must_reuse_skills`)**：{skills_md}",
+        f"- **必复用 Shared 组件 (`must_reuse_shared_kits`)**：{kits_md}",
+        f"- **必复用确定性脚本 (`must_reuse_scripts`)**：{scripts_md}",
+        f"- **一句盲测法与事后审计**：{blind_critique['rule']}（{blind_critique['post_flight_audit']}）。",
+    ]
+    reuse_markdown = "\n".join(md_lines)
+
+    return {
+        "ok": True,
+        "mode": "reuse-manifest",
+        "query": clean_query,
+        "task_query": clean_query,
+        "must_reuse_skills": matched_skills,
+        "must_reuse_shared_kits": matched_kits,
+        "must_reuse_scripts": matched_scripts,
+        "zero_hint_blind_critique": blind_critique,
+        "post_flight_audit": blind_critique["post_flight_audit"],
+        "reuse_manifest_markdown": reuse_markdown,
     }

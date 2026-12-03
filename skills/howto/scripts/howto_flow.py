@@ -35,6 +35,7 @@ from howto_map_sink import (  # noqa: E402
     SELF_EVOLUTION_LOOPS,
     SINK_TRIAGE_QUESTIONS,
     build_flow_map_html,
+    build_reuse_manifest,
     render_flow_map,
     triage_anomaly_sink,
 )
@@ -105,16 +106,17 @@ _SKILL_CLI_ROUTES: tuple[dict[str, Any], ...] = (
     {
         "id": "flow-map-sink-triage",
         "keywords": (
-            "flow map", "sink triage", "sink-triage", "crystallization", "self-evolution",
-            "飞轮图", "业务流图", "下沉", "四级下沉", "下沉提案", "自演化回路",
+            "flow map", "sink triage", "sink-triage", "reuse manifest", "reuse-manifest", "zero-hint", "blind critique",
+            "crystallization", "self-evolution", "飞轮图", "业务流图", "下沉", "四级下沉", "下沉提案", "自演化回路", "必复用", "一句盲测法",
         ),
-        "nodes": ["P3", "P7", "I3", "E9", "I5"],
-        "skills": ["howto", "workflow-hub", "skill-contract", "apple-qa-explorer"],
+        "nodes": ["P3", "P7", "I3", "E5", "E9", "I5"],
+        "skills": ["howto", "workflow-hub", "skill-contract", "skill-retro", "apple-qa-explorer"],
         "guidance": (
-            "Minimalist Flow & Self-Evolution Map (--map) + Jev Anomaly Crystallization Triage (--sink-triage): "
-            "4-tier funnel [0] tier_0_none -> [1] tier_1_repo_test -> [2] tier_2_skill_rule -> [3] tier_3_qa_or_shared."
+            "Pre-Flight Reuse Manifest (--reuse-manifest) + Minimalist Flow Map (--map) + Jev Anomaly Crystallization Triage (--sink-triage): "
+            "inject ## ♻️ 必复用现成资产（禁止重造） before coding, enforce Zero-Hint Blind Critique, and route anomalies via [0..3] tiers."
         ),
         "cli_commands": [
+            "python3 skills/howto/scripts/howto_flow.py --reuse-manifest '<task_query>' --json",
             "python3 skills/howto/scripts/howto_flow.py --map --output /tmp/howto-flow-map.html --json",
             "python3 skills/howto/scripts/howto_flow.py --sink-triage '<anomaly>' --json",
         ],
@@ -453,43 +455,20 @@ def build_graph(*, nodes_doc: Path = DEFAULT_NODES_DOC, summary: bool = False) -
 
     stages_payload: list[dict[str, Any]] = []
     for st in _MACRO_PIPELINE_STAGES:
-        stage_nodes = [
-            f"{nid} {by_id[nid]['title']}" if by_id[nid]["title"] != nid else nid
-            for nid in st["node_ids"]
-            if nid in by_id
-        ]
-        stages_payload.append(
-            {
-                "stage": st["stage"],
-                "title": st["title"],
-                "flow": st["flow"],
-                "summary": st["summary"],
-                "nodes": stage_nodes,
-            }
-        )
+        stage_nodes = [f"{nid} {by_id[nid]['title']}" if by_id[nid]["title"] != nid else nid for nid in st["node_ids"] if nid in by_id]
+        stages_payload.append({"stage": st["stage"], "title": st["title"], "flow": st["flow"], "summary": st["summary"], "nodes": stage_nodes})
 
     text = _format_graph_text(
-        node_count=catalog["node_count"],
-        calls_edge_count=len(calls_edges),
-        points_to_edge_count=len(points_to_edges),
-        broken_edge_count=catalog["broken_edge_count"],
-        cybernetic_pyramid=pyramid_payload,
-        stages=stages_payload,
+        node_count=catalog["node_count"], calls_edge_count=len(calls_edges),
+        points_to_edge_count=len(points_to_edges), broken_edge_count=catalog["broken_edge_count"],
+        cybernetic_pyramid=pyramid_payload, stages=stages_payload,
     )
     return {
-        "ok": True,
-        "summary": summary,
-        "node_count": catalog["node_count"],
-        "calls_edge_count": len(calls_edges),
-        "points_to_edge_count": len(points_to_edges),
-        "total_edge_count": len(calls_edges) + len(points_to_edges),
-        "broken_edge_count": catalog["broken_edge_count"],
-        "cybernetic_pyramid": pyramid_payload,
-        "stages": stages_payload,
-        "adjacency": {
-            "calls": [] if summary else calls_edges,
-            "points_to": [] if summary else points_to_edges,
-        },
+        "ok": True, "summary": summary, "node_count": catalog["node_count"],
+        "calls_edge_count": len(calls_edges), "points_to_edge_count": len(points_to_edges),
+        "total_edge_count": len(calls_edges) + len(points_to_edges), "broken_edge_count": catalog["broken_edge_count"],
+        "cybernetic_pyramid": pyramid_payload, "stages": stages_payload,
+        "adjacency": {"calls": [] if summary else calls_edges, "points_to": [] if summary else points_to_edges},
         "text": text,
     }
 
@@ -725,10 +704,22 @@ def scaffold_tuple(
     }
 
 
+def generate_reuse_manifest(
+    task_query: str,
+    *,
+    nodes_doc: Path = DEFAULT_NODES_DOC,
+) -> dict[str, Any]:
+    clean_query = str(task_query or "").strip()
+    if not clean_query:
+        raise ValueError("task_query for --reuse-manifest must be non-empty")
+    lookup = lookup_howto(clean_query, nodes_doc=nodes_doc, summary=True)
+    return build_reuse_manifest(clean_query, lookup_payload=lookup)
+
+
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="howto_flow.py",
-        description="Deterministic /howto default entry CLI (--list-nodes, --graph/--pyramid, --neighbors, --lookup, --scaffold-tuple, --map, --sink-triage).",
+        description="Deterministic /howto default entry CLI (--list-nodes, --graph/--pyramid, --neighbors, --lookup, --scaffold-tuple, --map, --sink-triage, --reuse-manifest).",
     )
     mode = parser.add_mutually_exclusive_group(required=False)
     mode.add_argument("--list-nodes", action="store_true", help="List canonical 30+ How-To nodes and TK-01..TK-16 registry.")
@@ -738,6 +729,7 @@ def _build_parser() -> argparse.ArgumentParser:
     mode.add_argument("--scaffold-tuple", metavar="TASK", help="Generate a howto_guard-validated 5-tuple scaffold.")
     mode.add_argument("--map", action="store_true", help="Generate the minimalist dual-layer Flow & Self-Evolution Map HTML (>70%% whitespace).")
     mode.add_argument("--sink-triage", metavar="ANOMALY", help="Run Jev Speculative Fan-Out + 4-Tier Crystallization Funnel triage and emit a 3-line proposal card.")
+    mode.add_argument("--reuse-manifest", metavar="TASK_QUERY", help="Generate a pre-flight must-reuse manifest (Skills, shared-* kits, scripts) for Brief top injection.")
     parser.add_argument("--output", type=Path, default=DEFAULT_MAP_OUTPUT, help="Output HTML path for --map (default: /tmp/howto-flow-map.html).")
     parser.add_argument("--open", dest="open_browser", action="store_true", help="Open generated --map HTML in the default browser.")
     parser.add_argument("--mock-jev-json", default=None, help="Optional JSON string or file path for offline Jev testing with --sink-triage.")
@@ -754,7 +746,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     if not any((
         ns.list_nodes, ns.graph, ns.neighbors is not None,
         ns.lookup is not None, ns.scaffold_tuple is not None,
-        ns.map, ns.sink_triage is not None,
+        ns.map, ns.sink_triage is not None, ns.reuse_manifest is not None,
     )):
         ns.graph = True
         ns.summary = True
@@ -772,6 +764,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             payload = render_flow_map(output_path=ns.output, open_browser=ns.open_browser)
         elif ns.sink_triage is not None:
             payload = triage_anomaly_sink(ns.sink_triage, mock_jev_json=ns.mock_jev_json)
+        elif ns.reuse_manifest is not None:
+            payload = generate_reuse_manifest(ns.reuse_manifest, nodes_doc=ns.nodes_doc)
         else:
             payload = scaffold_tuple(ns.scaffold_tuple, nodes_doc=ns.nodes_doc)
     except (FileNotFoundError, ValueError) as exc:
@@ -779,12 +773,17 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(json.dumps(err, ensure_ascii=False, indent=2))
         return 1
 
-    if ns.json or (not ns.scaffold_tuple and not ns.graph and ns.neighbors is None and not ns.map and ns.sink_triage is None):
+    if ns.json or (
+        not ns.scaffold_tuple and not ns.graph and ns.neighbors is None
+        and not ns.map and ns.sink_triage is None and ns.reuse_manifest is None
+    ):
         print(json.dumps(payload, ensure_ascii=False, indent=2))
     elif ns.scaffold_tuple:
         sys.stdout.write(payload["markdown"])
     elif ns.sink_triage is not None:
         sys.stdout.write(payload["proposal_card_markdown"] + "\n")
+    elif ns.reuse_manifest is not None:
+        sys.stdout.write(payload["reuse_manifest_markdown"] + "\n")
     else:
         sys.stdout.write(payload["text"])
     return 0 if payload.get("ok") else 1
