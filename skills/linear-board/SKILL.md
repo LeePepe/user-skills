@@ -53,6 +53,8 @@ python3 scripts/linear-sync.py sync-ledger --handoff-dir <dir> --issue TIA-123
 
 `daily-brief.py` 在 CST 06:00 生成 Plan A（或 `--dual-zone` 极简双区 `issue-brief` 视图，`<=15` 行人看区 + `<details>` 折叠上下文 + `<!-- multica-cursor:daily-brief-YYYY-MM-DD -->` 水位线）。支持 `--propose-linear`、`--publish-multica`、`--publish-buddy` 或 `--target linear|multica|buddy|both|all`；Buddy 发布仅写入本地 Cindy Native Schedule 快照（`route=cindy_native_schedule`），不会创建或联系 Herdr Space。`--force-buddy` 可重发同日简报；`--dry-run` 不写文件、不调用 Herdr。
 
+L2 CLI 兼容锁：`daily-brief.py`、`backlog_groomer.py`、`email-action-pipeline.py`、`linear-bot-bridge.py`、`root_tracker.py` 统一接受 `--summary`（离线快照，默认 `<=15_500B`）、`--max-bytes`、`--full`、`--limit/--head` 与路径兼容别名 `--dir`/`--handoff-dir`/`--handoff-root`（相关脚本按 handoff root 或 plans dir 解析，其余脚本容错接受不再 `exit=2`）。
+
 ```bash
 python3 skills/linear-board/scripts/daily-brief.py --date today --dry-run
 python3 skills/linear-board/scripts/daily-brief.py --date today --publish-buddy --dry-run --json
