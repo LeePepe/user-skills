@@ -50,6 +50,64 @@ def _topic_match_score(text: str, topic: dict[str, Any]) -> int:
             score += 4 if candidate == _text(topic.get("target_repo")).casefold() else 2
     return score
 
+def infer_session_topic_and_space(session: dict[str, Any], domain_map: dict[str, Any] | None) -> dict[str, Any]:
+    """Infer a cached session's topic and canonical Space without repo-only guesses."""
+    result = dict(session)
+    topics = list((domain_map or {}).get("topics", []))
+    if not topics:
+        return result
+    by_id = _topic_by_id(domain_map or {})
+    topic_id = _text(result.get("topic_id") or result.get("topicId"))
+    topic = by_id.get(topic_id)
+    if topic is not None:
+        result["topic_id"] = topic["topic_id"]
+        if not _text(result.get("workspace_label") or result.get("workspaceLabel")):
+            result["workspace_label"] = _text(topic.get("space"))
+        return result
+
+    label = _normalise_hint(result.get("workspace_label") or result.get("workspaceLabel"))
+    if label:
+        label_matches = [
+            item for item in topics
+            if label in {_normalise_hint(item.get("space")), *(_normalise_hint(alias) for alias in item.get("space_aliases") or [])}
+        ]
+        if len(label_matches) == 1:
+            topic = label_matches[0]
+
+    if topic is None:
+        identity = " ".join(_text(result.get(key)) for key in (
+            "session_id", "sessionId", "herdr_target", "herdrTarget", "name", "title"
+        )).casefold()
+        slug_matches = [item for item in topics if _text(item.get("topic_id")) and _normalise_hint(item["topic_id"]).replace(" ", "-") in identity.replace(" ", "-")]
+        if len(slug_matches) == 1:
+            topic = slug_matches[0]
+
+    if topic is None:
+        search_text = " ".join(_text(result.get(key)) for key in ("title", "summary", "herdr_target", "session_id"))
+        scored: list[tuple[int, dict[str, Any]]] = []
+        generic_terms = {"m2", "app", "agent", "copilot", "workflow", "linear", "session", "dsh"}
+        for item in topics:
+            score = 0
+            for value in (item.get("title"), *(item.get("keywords") or []), *(item.get("aliases") or [])):
+                candidate = _normalise_hint(value)
+                if candidate in generic_terms or len(candidate) < 4:
+                    continue
+                if candidate and candidate in _normalise_hint(search_text):
+                    score += 2 if candidate == _normalise_hint(item.get("title")) else 1
+            if score > 0:
+                scored.append((score, item))
+        if scored:
+            best = max(score for score, _ in scored)
+            winners = [item for score, item in scored if score == best]
+            if len(winners) == 1:
+                topic = winners[0]
+
+    if topic is not None:
+        result["topic_id"] = topic["topic_id"]
+        if not _text(result.get("workspace_label") or result.get("workspaceLabel")):
+            result["workspace_label"] = _text(topic.get("space"))
+    return result
+
 def _normalise_hint(value: Any) -> str:
     return re.sub(r"[-_\s]+", " ", _text(value)).strip().casefold()
 
@@ -79,26 +137,21 @@ def _target_hint_values(target: dict[str, Any]) -> list[str]:
 
 def _topic_exact_match(topics: list[dict[str, Any]], values: list[str]) -> dict[str, Any] | None:
     wanted = {_normalise_hint(value) for value in values if _normalise_hint(value)}
+    matches = []
     for topic in topics:
-        candidates = [
-            topic.get("space"),
-            *(topic.get("space_aliases") or []),
-        ]
+        candidates = [topic.get("space"), *(topic.get("space_aliases") or [])]
         if any(_normalise_hint(value) in wanted for value in candidates):
-            return topic
-    return None
+            matches.append(topic)
+    return matches[0] if len(matches) == 1 else None
 
 def _topic_keyword_match(topics: list[dict[str, Any]], values: list[str]) -> dict[str, Any] | None:
     wanted = {_normalise_hint(value) for value in values if _normalise_hint(value)}
+    matches = []
     for topic in topics:
-        candidates = [
-            topic.get("title"),
-            *(topic.get("keywords") or []),
-            *(topic.get("aliases") or []),
-        ]
+        candidates = [topic.get("title"), *(topic.get("keywords") or []), *(topic.get("aliases") or [])]
         if any(_normalise_hint(value) in wanted for value in candidates):
-            return topic
-    return None
+            matches.append(topic)
+    return matches[0] if len(matches) == 1 else None
 
 def _topic_has_explicit_hint(target: dict[str, Any], topic: dict[str, Any] | None, domain_map: dict[str, Any]) -> bool:
     if not topic:
@@ -203,40 +256,95 @@ def _matching_topic_sessions(
     domain_map: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
     repo = _clean_target_name(target.get("target_repo"))
-    mapped_space = _text((topic or {}).get("space") or target.get("space") or target.get("target_repo"))
-    aliases = [_text(value) for value in ((topic or {}).get("space_aliases") or target.get("space_aliases") or []) if _text(value)]
-    allowed_spaces = {value.casefold() for value in [mapped_space, *aliases]}
+    proposed = target.get("proposed_domain") if isinstance(target.get("proposed_domain"), dict) else {}
+    mapped_space = _text((topic or {}).get("space") or proposed.get("space") or target.get("space"))
+    if topic is None and _normalise_hint(mapped_space) == _normalise_hint(repo):
+        mapped_space = ""
+    aliases = [_text(value) for value in ((topic or {}).get("space_aliases") or proposed.get("space_aliases") or target.get("space_aliases") or []) if _text(value)]
+    if topic is None:
+        aliases = [value for value in aliases if _normalise_hint(value) != _normalise_hint(repo)]
+    allowed_spaces = {value.casefold() for value in [mapped_space, *aliases] if value}
     if mapped_space.casefold() != "大总管":
         allowed_spaces.discard("大总管")
     target_workspace_id = _text(target.get("target_workspace_id"))
     effective_topic_id = _text((topic or {}).get("topic_id") or target.get("topic_id")).casefold()
-    explicit_unmapped = not topic and effective_topic_id in {"", NEW_UNMAPPED_DOMAIN.lower()}
     session_id = _text(target.get("session_id") or target.get("sessionId"))
     target_cwd = _expand_cwd(_text((topic or {}).get("cwd") or target.get("cwd"))).rstrip("/")
+    proposed_terms = [
+        proposed.get("title"), *(proposed.get("keywords") or []), *(proposed.get("aliases") or []),
+    ]
+    active_map = domain_map or {}
+    explicit_unmapped = topic is None
+    repo_token_set = set(re.findall(r"[a-z0-9]+|[\u4e00-\u9fff]{2,}", repo.casefold()))
+    topic_slug = _normalise_hint(target.get("topic_id"))
+    inferred_shared_topic = bool(repo_token_set and any(
+        _normalise_hint(item.get("topic_id")) != topic_slug
+        and any(token in _normalise_hint(item.get("topic_id")) for token in repo_token_set)
+        for item in sessions
+    ))
+    shared_repo = bool(repo and (
+        sum(1 for item in active_map.get("topics", []) if _clean_target_name(item.get("target_repo")).casefold() == repo.casefold()) > 1
+        or sum(1 for item in sessions if _clean_target_name(item.get("target_repo")).casefold() == repo.casefold()) > 1
+        or inferred_shared_topic
+    ))
+    if explicit_unmapped and shared_repo:
+        proposed_terms = [term for term in proposed_terms if _normalise_hint(term) not in repo_token_set]
+    main_spaces = {
+        _normalise_hint(item.get("space")): _text(item.get("topic_id"))
+        for item in active_map.get("topics", []) if _normalise_hint(item.get("space"))
+    }
     candidates = []
-    for session in sessions:
+    new_domain_scored: list[tuple[int, int, dict[str, Any]]] = []
+    for original in sessions:
+        session = infer_session_topic_and_space(original, active_map)
+        session_topic_id = _text(session.get("topic_id")).casefold()
+        label = _text(session.get("workspace_label") or session.get("workspaceLabel")).casefold()
+        explicit_identity = bool(session_id and session_id == _text(session.get("session_id")))
+        if not explicit_identity and not explicit_unmapped and effective_topic_id not in {"", NEW_UNMAPPED_DOMAIN.lower()} and session_topic_id and session_topic_id != effective_topic_id:
+            continue
+        if not explicit_identity and label and label in main_spaces and main_spaces[label].casefold() != effective_topic_id:
+            continue
         repo_match = bool(repo) and _clean_target_name(session.get("target_repo")).casefold() == repo.casefold()
         sess_cwd = _expand_cwd(_text(session.get("cwd"))).rstrip("/")
         cwd_match = bool(target_cwd and sess_cwd and sess_cwd.casefold() == target_cwd.casefold())
-        label = _text(session.get("workspace_label")).casefold()
         ws_id = _text(session.get("workspace_id"))
         space_match = bool(label and label in allowed_spaces)
         workspace_match = bool(target_workspace_id and ws_id == target_workspace_id)
-        if label and label not in allowed_spaces and not (session.get("source") == "cindy" and cwd_match):
+        if not explicit_identity and label and label not in allowed_spaces and not (session.get("source") == "cindy" and cwd_match) and (not explicit_unmapped or label in main_spaces):
             continue
-        if target_workspace_id and ws_id and ws_id != target_workspace_id and not space_match:
+        if not explicit_identity and target_workspace_id and ws_id and ws_id != target_workspace_id and not space_match:
             continue
-        if repo_match or cwd_match or space_match or workspace_match or (explicit_unmapped and not repo and session_id == session["session_id"]):
+        if explicit_unmapped:
+            identity_match = bool(session_id and session_id == _text(session.get("session_id")))
+            if identity_match:
+                candidates.append(session)
+                continue
+            session_text = " ".join(_text(session.get(key)) for key in ("title", "summary", "workspace_label"))
+            score = sum(1 for term in proposed_terms if _normalise_hint(term) and _normalise_hint(term) in _normalise_hint(session_text))
+            if space_match:
+                score += 1
+            if score:
+                new_domain_scored.append((score, int(bool(repo_match and not shared_repo)), session))
+            continue
+        if repo_match or cwd_match or space_match or workspace_match:
             candidates.append(session)
+    if session_id:
+        explicit_matches = [session for session in candidates if _text(session.get("session_id")) == session_id]
+        if explicit_matches:
+            return explicit_matches
+    if explicit_unmapped:
+        if candidates:
+            return candidates
+        if new_domain_scored:
+            best = max((score, repo_priority) for score, repo_priority, _ in new_domain_scored)
+            return [session for score, repo_priority, session in new_domain_scored if (score, repo_priority) == best]
+        return []
     if effective_topic_id in {"", NEW_UNMAPPED_DOMAIN.lower()}:
         return candidates
     compatible = [session for session in candidates if not _text(session.get("topic_id")) or _text(session.get("topic_id")).casefold() == effective_topic_id]
     exact = [session for session in compatible if _text(session.get("topic_id")).casefold() == effective_topic_id]
     if exact:
         return exact
-    if not topic:
-        return compatible
-    active_map = domain_map or load_domain_map()
     repo_topics = [
         item for item in active_map.get("topics", [])
         if repo and _clean_target_name(item.get("target_repo")).casefold() == repo.casefold()
@@ -244,13 +352,12 @@ def _matching_topic_sessions(
     repo_tokens = set(re.findall(r"[a-z0-9]+|[\u4e00-\u9fff]{2,}", repo.casefold()))
     topic_values = [topic.get("topic_id"), topic.get("title"), *(topic.get("keywords") or []), *(topic.get("aliases") or [])]
     topic_terms = [
-        term
-        for term in re.findall(r"[a-z0-9]+|[\u4e00-\u9fff]{2,}", " ".join(_text(value) for value in topic_values).casefold())
+        term for term in re.findall(r"[a-z0-9]+|[\u4e00-\u9fff]{2,}", " ".join(_text(value) for value in topic_values).casefold())
         if len(term) > 1 and term not in repo_tokens and term not in {"app", "ios", "macos", "web", "m2"}
     ]
     scored: list[tuple[int, dict[str, Any]]] = []
     for session in compatible:
-        haystack = " ".join(_text(session.get(key)) for key in ("title", "summary")).casefold()
+        haystack = " ".join(_text(session.get(key)) for key in ("title", "summary", "workspace_label")).casefold()
         score = sum(1 for term in set(topic_terms) if term in haystack)
         if score > 0:
             scored.append((score, session))

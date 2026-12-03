@@ -38,10 +38,45 @@ def _jev_decision(message: str, sessions: list[dict[str, Any]], domain_map: dict
         assert spec and spec.loader
         spec.loader.exec_module(module)
         topic_ids = [topic["topic_id"] for topic in domain_map.get("topics", [])] + [NEW_UNMAPPED_DOMAIN]
-        state = {"user_message": message, "active_m2_sessions": sessions, "domain_map": domain_map.get("topics", []), "routing_contract": {"target_fields": ["topic_id", "domain_status", "proposed_domain", "target_repo", "sub_prompt", "wave_order", "rag_context_hint"]}}
+        space_profiles = [
+            {key: topic.get(key) for key in ("topic_id", "space", "target_repo", "keywords", "space_aliases")}
+            for topic in domain_map.get("topics", [])
+        ]
+        state = {
+            "user_message": message,
+            "active_m2_sessions": sessions,
+            "domain_spaces": space_profiles,
+            "domain_map": domain_map.get("topics", []),
+            "routing_contract": {
+                "target_fields": [
+                    "topic_id", "space", "domain_status", "proposed_domain", "target_repo",
+                    "sub_prompt", "wave_order", "rag_context_hint", "m2_disposition",
+                    "matched_session_id",
+                ],
+                "m2_dispositions": [
+                    "NEW_M2_EXPLICIT", "NEW_M2_TOPIC_SHIFT",
+                    "REUSE_EXISTING_M2", "REPLACE_STALE_M2",
+                ],
+            },
+        }
         questions = {
             "route_mode": {"type": "choice", "instructions": "Choose the route mode.", "criteria": {route: route for route in sorted(ROUTES)}},
             "primary_topic": {"type": "choice", "instructions": "Choose the primary business topic, or NEW_UNMAPPED_DOMAIN.", "criteria": {topic_id: topic_id for topic_id in topic_ids}},
+            "m2_disposition": {
+                "type": "choice",
+                "instructions": "Choose the single Space/session disposition for this request.",
+                "criteria": {
+                    "NEW_M2_EXPLICIT": "The user explicitly asks for a new/other Agent, task, or discussion.",
+                    "NEW_M2_TOPIC_SHIFT": "The task is unrelated to the existing session; preserve it and open a new Space.",
+                    "REUSE_EXISTING_M2": "The task directly continues or lightly adjusts the existing session.",
+                    "REPLACE_STALE_M2": "The same Space is stale and completed; close it and open a fresh Space.",
+                },
+            },
+            "matched_session_id": {
+                "type": "choice",
+                "instructions": "Choose the exact matching session, or NONE_NEW_SPACE.",
+                "criteria": {**{_text(session.get("session_id")): _text(session.get("session_id")) for session in sessions if _text(session.get("session_id"))}, "NONE_NEW_SPACE": "NONE_NEW_SPACE"},
+            },
             "has_unmapped_domain": {"type": "noul", "instructions": "Is any requested business topic missing from the domain map?"},
         }
         result = module.jev_decide(state, questions, agent_role="personal-m2-assistant", goal_id=goal_id, mock_response=None if mock is None else mock)
@@ -68,13 +103,25 @@ def _decision_answers(decision: dict[str, Any]) -> dict[str, Any]:
     answers = decision.get("answers")
     return answers if isinstance(answers, dict) else decision
 
+def _answer_choice(value: Any) -> str:
+    if isinstance(value, dict):
+        for key in ("choice", "value", "noul", "answer"):
+            if key in value:
+                return _text(value[key])
+    return _text(value)
+
 def _score(message: str, session: dict[str, Any]) -> float:
     haystack = " ".join(session.get(key, "") for key in ("target_repo", "title", "summary", "cwd")).lower()
     words = re.findall(r"[a-z0-9_-]{2,}|[\u4e00-\u9fff]{2,}", message.lower())
     return sum(1.0 for word in set(words) if word in haystack)
 
 _EXPLICIT_NEW_M2_RE = re.compile(
-    r"(?:(?:新建|新开|另开|单开|创建|派发新的)\s*(?:一个\s*)?(?:m2|agent|session|会话)|(?:新的任务|新的讨论)\s*[:：]|单开一个|create\s+(?:a\s+)?new\s+(?:m2|agent|session))",
+    r"(?:"
+    r"(?:新建|新开|另起|另开|单开|创建|派发|启动|开)\s*(?:(?:\d+|[一二两三四五六七八九十百千万]+)\s*)?(?:个|只)?\s*(?:新的?\s*)?(?:m2|agent|session|会话|任务|讨论)"
+    r"|(?:新的任务|新的讨论)\s*[:：]"
+    r"|create\s+(?:a\s+)?new\s+(?:m2|agent|session)"
+    r"|open\s+(?:a\s+)?new\s+(?:m2|agent|session)"
+    r")",
     re.I,
 )
 
@@ -85,6 +132,15 @@ def _is_explicit_new_m2_request(message: str, target: dict[str, Any] | None = No
         if _EXPLICIT_NEW_M2_RE.search(_text(target.get("sub_prompt"))):
             return True
     return bool(_EXPLICIT_NEW_M2_RE.search(_text(message)))
+
+
+def _user_explicitly_requests_session_reuse(message: str, session_id: str) -> bool:
+    """Accept a model-provided session only when the Owner named it as reuse."""
+    sid = _text(session_id)
+    text = _text(message)
+    if not sid or sid.casefold() not in text.casefold():
+        return False
+    return bool(re.search(r"(?:复用|重用|继续使用|指定|使用|reuse|continue|use)\b?", text, re.I))
 
 def _route_from_message(message: str, sessions: list[dict[str, Any]]) -> str:
     if _is_explicit_new_m2_request(message):
@@ -222,6 +278,10 @@ def _extract_jev_plan(
         jev_unmapped = jev_unmapped.get("noul", jev_unmapped.get("choice"))
     jev_unmapped = bool(jev_unmapped) or _text(jev_primary) == NEW_UNMAPPED_DOMAIN
 
+    jev_disposition = _answer_choice(jev_answers.get("m2_disposition"))
+    if jev_disposition not in {"NEW_M2_EXPLICIT", "NEW_M2_TOPIC_SHIFT", "REUSE_EXISTING_M2", "REPLACE_STALE_M2"}:
+        jev_disposition = ""
+    claimed_session_ids: set[str] = set()
     targets: list[dict[str, Any]] = []
     candidates: list[dict[str, Any]] = []
     for index, raw in enumerate(raw_targets):
@@ -262,8 +322,35 @@ def _extract_jev_plan(
         if isinstance(target.get("proposed_domain"), dict):
             target["proposed_domain"]["space"] = _text(target["proposed_domain"].get("space")) or target["target_repo"]
         session_id = _text(target.get("session_id") or target.get("sessionId"))
-        force_new = _is_explicit_new_m2_request(message, target) and not session_id
+        explicit_new = _is_explicit_new_m2_request(message, target)
+        jev_match_id = _answer_choice(jev_answers.get("matched_session_id"))
+        owner_reuse_id = session_id or jev_match_id
+        owner_reuse = explicit_new and _user_explicitly_requests_session_reuse(message, owner_reuse_id)
+        if explicit_new and session_id and not owner_reuse:
+            session_id = ""
+            target.pop("session_id", None)
+            target.pop("sessionId", None)
+        if not session_id and (not explicit_new or owner_reuse) and jev_match_id and jev_match_id != "NONE_NEW_SPACE" and len(raw_targets) == 1:
+            session_id = jev_match_id
+            target["session_id"] = session_id
+        target_disposition = _answer_choice(target.get("m2_disposition")) or jev_disposition
+        if explicit_new:
+            target_disposition = "REUSE_EXISTING_M2" if owner_reuse else "NEW_M2_EXPLICIT"
+        if target_disposition not in {"NEW_M2_EXPLICIT", "NEW_M2_TOPIC_SHIFT", "REUSE_EXISTING_M2", "REPLACE_STALE_M2"}:
+            target_disposition = "REUSE_EXISTING_M2"
+        force_new = target_disposition in {"NEW_M2_EXPLICIT", "NEW_M2_TOPIC_SHIFT"} and not session_id
         match = None if force_new else _target_session(target, topic, sessions, domain_map)
+        if match is None and target_disposition == "REUSE_EXISTING_M2" and not session_id:
+            target_disposition = "NEW_M2_TOPIC_SHIFT"
+        if match and _text(match.get("session_id")) in claimed_session_ids:
+            same_explicit = bool(session_id and session_id == _text(match.get("session_id")) and _text(target.get("topic_id")).casefold() == _text(match.get("topic_id")).casefold())
+            if not same_explicit:
+                match = None
+                session_id = ""
+                force_new = True
+                target_disposition = "NEW_M2_TOPIC_SHIFT"
+                for key in ("session_id", "sessionId", "pane_id", "paneId", "herdr_target", "herdrTarget", "workspace_id", "workspaceId"):
+                    target.pop(key, None)
         if match:
             explicit_target_transport = _text(target.get("transport"))
             target.update({
@@ -278,7 +365,10 @@ def _extract_jev_plan(
                 "title": target.get("title") or match["title"],
                 "base_url": match.get("base_url", ""),
                 "m2_status": "EXISTING_M2",
+                "m2_disposition": target_disposition,
+                "m2_action": target_disposition,
             })
+            claimed_session_ids.add(_text(match.get("session_id")))
             if match.get("agent_session"):
                 target.setdefault("agent_session", dict(match["agent_session"]))
             if _text(match.get("agent_session_id")):
@@ -290,9 +380,11 @@ def _extract_jev_plan(
             elif _text(match.get("last_session_activity_at")):
                 target["last_session_activity_at"] = _text(match.get("last_session_activity_at"))
         else:
-            target["session_id"] = session_id
+            target["session_id"] = "" if force_new else session_id
             target["target_repo"] = _repo_from(target) or "unspecified"
             target["m2_status"] = "NEW_M2"
+            target["m2_disposition"] = target_disposition
+            target["m2_action"] = target_disposition
             target.setdefault("transport", "auto")
         try:
             target["wave_order"] = max(1, int(target["wave_order"]))
@@ -386,10 +478,12 @@ def _request_magpie(message: str, sessions: list[dict[str, Any]], *, base_url: s
         "M3 only routes and forwards the user's follow-up instruction by business topic faithfully to the target M2: "
         "NEVER pre-package or rewrite a follow-up instruction as a Hot-Append merged into the current Goal or split Goals at the M3 layer; "
         "leave Goal boundary judgment (same-page tweak Hot-Append vs. splitting a distinct new Feature into a separate second Goal handoff/<goal-2>/spec.md + separate TL/Task/PR) strictly to the receiving M2-Dispatcher. "
-        "When the user explicitly requests a new task/discussion/M2 (e.g. '新的任务：', '新的讨论：', '单开一个'), use an empty session_id so a fresh M2 is created. "
-        "Bind session_id only when it matches an active session; otherwise use an empty string. "
+        "When the user explicitly requests a new task/discussion/M2 (including quantity wording such as '开两个新的 agent'), use an empty session_id and m2_disposition NEW_M2_EXPLICIT so a fresh M2 is created. "
+        "Never bind by repository alone when the domain is new or unmapped; match the exact topic Space, topic_id, or verified session context. "
+        "For every target, return one m2_disposition from NEW_M2_EXPLICIT, NEW_M2_TOPIC_SHIFT, REUSE_EXISTING_M2, or REPLACE_STALE_M2, plus matched_session_id (or NONE_NEW_SPACE). "
+        "Bind session_id only when it matches an active session and the disposition is REUSE_EXISTING_M2; otherwise use an empty string. "
         "Use route ROUTE_SINGLE, ROUTE_CROSS_SESSION, or CREATE_NEW_M2. "
-        "Return {route, reason, targets:[{target_repo, session_id, sub_prompt, wave_order, rag_context_hint}]}."
+        "Return {route, reason, targets:[{target_repo, topic_id, space, session_id, matched_session_id, m2_disposition, sub_prompt, wave_order, rag_context_hint}]}."
     )
     payload = {
         "model": model,

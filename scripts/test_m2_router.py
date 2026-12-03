@@ -88,7 +88,7 @@ class M2RouterTests(unittest.TestCase):
         self.assertEqual([(item["target_repo"], item["wave_order"]) for item in plan["targets"]], [
             ("shared-ci", 1), ("AIDash", 2), ("bing-growth-sapphire-app", 2),
         ])
-        self.assertTrue(all(item["m2_status"] == "EXISTING_M2" for item in plan["targets"]))
+        self.assertEqual([item["m2_status"] for item in plan["targets"]], ["EXISTING_M2", "EXISTING_M2", "NEW_M2"])
 
     def test_falcon_boolean_noul_falls_back_to_deterministic_multi_target_plan(self):
         sessions = [
@@ -104,7 +104,7 @@ class M2RouterTests(unittest.TestCase):
         self.assertEqual(plan["decision"]["source"], "deterministic_fallback")
         self.assertEqual(
             [(item["target_repo"], item["wave_order"], item["m2_status"]) for item in plan["targets"]],
-            [("shared-ci", 1, "NEW_M2"), ("AIDash", 2, "EXISTING_M2"), ("bing-growth-sapphire-app", 2, "EXISTING_M2")],
+            [("shared-ci", 1, "NEW_M2"), ("AIDash", 2, "EXISTING_M2"), ("bing-growth-sapphire-app", 2, "NEW_M2")],
         )
 
     def test_plan_contains_owner_gate_status_and_jev_multi_target_contract(self):
@@ -206,6 +206,201 @@ class M2RouterTests(unittest.TestCase):
         self.assertEqual(plan["targets"][0]["m2_status"], "NEW_M2")
         self.assertEqual(plan["targets"][0]["transport"], "stdout")
         self.assertIn("Owner approval required", self.router.preview_text(plan))
+
+    def test_explicit_quantity_new_agents_never_bind_same_repo_old_session(self):
+        sessions = [{
+            "session_id": "smartbanner-old", "topic_id": "sapphire-smartbanner",
+            "target_repo": "bing-growth-sapphire-app", "title": "SmartBanner drop forensics",
+            "summary": "old SmartBanner debugging", "status": "working", "source": "herdr",
+            "herdr_target": "smartbanner-old", "pane_id": "wC2:p1", "workspace_id": "wC2",
+            "workspace_label": "SmartBanner",
+        }]
+        plan = self.router.build_plan(
+            "开两个新的 agent，分别处理晋升材料整理和 China Bugs 排障",
+            sessions,
+            mock_jev={"route": "ROUTE_CROSS_SESSION", "targets": [
+                {"target_repo": "bing-growth-sapphire-app", "sub_prompt": "整理晋升材料"},
+                {"target_repo": "bing-growth-sapphire-app", "sub_prompt": "排查 China Bugs"},
+            ]},
+            transport="stdout",
+        )
+        self.assertEqual([target["m2_status"] for target in plan["targets"]], ["NEW_M2", "NEW_M2"])
+        self.assertEqual({target["m2_disposition"] for target in plan["targets"]}, {"NEW_M2_EXPLICIT"})
+        self.assertNotIn("smartbanner-old", {target.get("session_id") for target in plan["targets"]})
+
+    def test_new_domain_matching_ignores_shared_repo_and_session_identity(self):
+        target = {
+            "topic_id": "new-topic-promotion",
+            "target_repo": "bing-growth-sapphire-app",
+            "space": "bing-growth-sapphire-app",
+            "proposed_domain": {
+                "title": "Promotion packet",
+                "space": "bing-growth-sapphire-app",
+                "keywords": ["promotion packet"],
+            },
+        }
+        old = {
+            "session_id": "m2-sapphire-smartbanner-r1",
+            "target_repo": "bing-growth-sapphire-app",
+            "herdr_target": "m2-sapphire-smartbanner-r1",
+            "title": "SmartBanner drop forensics",
+            "summary": "old banner debugging",
+            "workspace_label": "bing-growth-sapphire-app",
+        }
+        self.assertEqual(self.router._matching_topic_sessions(target, None, [old], self.router.load_domain_map()), [])
+        evidence = {**old, "title": "Promotion packet", "summary": "promotion packet review", "workspace_label": "Promotion Space"}
+        evidence_matches = self.router._matching_topic_sessions(target, None, [evidence], self.router.load_domain_map())
+        self.assertEqual([item["session_id"] for item in evidence_matches], [evidence["session_id"]])
+        explicit = {**target, "session_id": old["session_id"]}
+        explicit_matches = self.router._matching_topic_sessions(explicit, None, [old], self.router.load_domain_map())
+        self.assertEqual([item["session_id"] for item in explicit_matches], [old["session_id"]])
+
+    def test_explicit_new_clears_model_session_id_without_owner_reuse_request(self):
+        old = {
+            "session_id": "model-picked-session", "target_repo": "alpha", "title": "Alpha old", "status": "working",
+            "source": "herdr", "herdr_target": "model-picked-session", "pane_id": "w1:p1", "workspace_id": "w1",
+        }
+        plan = self.router.build_plan(
+            "开一个新的 agent 处理 Alpha migration",
+            [old],
+            mock_magpie={"route": "CREATE_NEW_M2", "targets": [{
+                "target_repo": "alpha", "session_id": "model-picked-session", "sub_prompt": "处理 Alpha migration", "wave_order": 1,
+            }]},
+            transport="stdout",
+        )
+        target = plan["targets"][0]
+        self.assertEqual(target["m2_disposition"], "NEW_M2_EXPLICIT")
+        self.assertEqual(target["m2_status"], "NEW_M2")
+        self.assertEqual(target["session_id"], "")
+        self.assertNotIn("pane_id", target)
+        self.assertNotIn("herdr_target", target)
+        self.assertNotIn("workspace_id", target)
+
+    def test_claimed_session_collision_forces_clean_topic_shift_target(self):
+        old = {
+            "session_id": "shared-session", "topic_id": "sapphire-notification", "target_repo": "bing-growth-sapphire-app",
+            "title": "Notification", "status": "idle", "source": "herdr", "herdr_target": "shared-session",
+            "pane_id": "w1:p1", "workspace_id": "w1",
+        }
+        plan = self.router.build_plan(
+            "分别处理两项通知任务",
+            [old],
+            mock_magpie={"route": "ROUTE_CROSS_SESSION", "targets": [
+                {"topic_id": "sapphire-notification", "target_repo": "bing-growth-sapphire-app", "sub_prompt": "处理通知开关", "wave_order": 1},
+                {"topic_id": "sapphire-notification", "target_repo": "bing-growth-sapphire-app", "sub_prompt": "处理通知推送", "wave_order": 2},
+            ]},
+            transport="stdout",
+        )
+        first, second = plan["targets"]
+        self.assertEqual(first["session_id"], "shared-session")
+        self.assertEqual(second["m2_disposition"], "NEW_M2_TOPIC_SHIFT")
+        self.assertEqual(second["m2_status"], "NEW_M2")
+        for field in ("session_id", "pane_id", "herdr_target", "workspace_id"):
+            self.assertEqual(second.get(field, ""), "")
+
+    def test_explicit_session_id_bypasses_foreign_canonical_space_filter(self):
+        topic = self.router._topic_by_id(self.router.load_domain_map())["sapphire-notification"]
+        session = {
+            "session_id": "china-session", "topic_id": "sapphire-china-bugs", "target_repo": "bing-growth-sapphire-app",
+            "title": "China Bugs", "workspace_label": "China bugs 修复", "workspace_id": "w-china",
+            "status": "idle", "source": "herdr", "herdr_target": "china-session", "pane_id": "w1:p1",
+        }
+        target = {"topic_id": "sapphire-notification", "target_repo": "bing-growth-sapphire-app", "session_id": "china-session", "target_workspace_id": "w-notif"}
+        self.assertEqual(self.router._target_session(target, topic, [session], self.router.load_domain_map())["session_id"], "china-session")
+
+    def test_explicit_new_ignores_jev_matched_session_without_user_session_id(self):
+        old = {
+            "session_id": "old-session", "target_repo": "alpha", "title": "Alpha old", "status": "working",
+            "source": "herdr", "herdr_target": "old-session", "pane_id": "w1:p1", "workspace_id": "w1",
+        }
+        plan = self.router.build_plan(
+            "开两个新的 agent 处理 Alpha migration",
+            [old],
+            mock_jev={"answers": {
+                "route_mode": {"choice": "CREATE_NEW_M2"},
+                "matched_session_id": {"choice": "old-session"},
+                "targets": [{"target_repo": "alpha", "sub_prompt": "处理 Alpha migration"}],
+            }},
+            transport="stdout",
+        )
+        target = plan["targets"][0]
+        self.assertEqual(target["m2_disposition"], "NEW_M2_EXPLICIT")
+        self.assertEqual(target["m2_status"], "NEW_M2")
+        self.assertEqual(target["session_id"], "")
+
+    def test_ambiguous_shared_space_alias_does_not_choose_first_topic(self):
+        topics = self.router.load_domain_map()["topics"]
+        self.assertIsNone(self.router._topic_exact_match(topics, ["Sapphire"]))
+        self.assertIsNone(self.router._topic_keyword_match(topics, ["Sapphire"]))
+        self.assertEqual(self.router._topic_exact_match(topics, ["SmartBanner"])["topic_id"], "sapphire-smartbanner")
+
+    def test_new_m2_apply_suffixes_existing_name_and_sets_no_reuse_lock(self):
+        existing_target = {"target_repo": "alpha", "topic_id": "alpha", "agent_name": "m2-alpha-r1"}
+        self.assertEqual(self.router._new_herdr_agent_name(existing_target, used_names={"m2-alpha-r1"}), "m2-alpha-r2")
+        plan = {
+            "schema_version": 1, "plan_id": "collision", "message": "new alpha", "approval": {"approved": False},
+            "discovery": {"sessions": [{"name": "m2-alpha-r1"}]},
+            "targets": [{"target_repo": "alpha", "topic_id": "alpha", "m2_status": "NEW_M2",
+                          "m2_action": "NEW_M2_EXPLICIT", "transport": "herdr", "dispatch_script": "fake-dispatch",
+                          "sub_prompt": "create a separate alpha M2", "wave_order": 1}],
+        }
+        calls = []
+        def runner(args, **kwargs):
+            calls.append(args)
+            return SimpleNamespace(returncode=0, stdout='{"ok":true,"reused_existing":false}', stderr="")
+        result = self.router.apply_plan(plan, approve=True, runner=runner)
+        dispatch = calls[0]
+        self.assertEqual(dispatch[dispatch.index("--name") + 1], "m2-alpha-r2")
+        self.assertIn("--no-reuse-existing", dispatch)
+        self.assertFalse(result["receipts"][0]["receipt"]["reused_existing"])
+
+    def test_topic_shift_preserves_active_old_window_and_replaces_completed_old_window(self):
+        active = {"session_id": "old-active", "pane_id": "w9:p1", "title": "SmartBanner", "summary": "banner work"}
+        continuity = self.router._evaluate_m2_context_continuity(
+            {"topic_id": "sapphire-smartbanner", "target_repo": "bing-growth-sapphire-app"}, active,
+            "整理晋升材料", mock_jev={"answers": {"is_same_goal_continuation": {"noul": 0.385}, "prior_context_value": {"choice": "noise_or_irrelevant"}}},
+        )
+        self.assertEqual(continuity["m2_action"], "NEW_M2_TOPIC_SHIFT")
+        goal = self.test_root / "handoff" / "completed-goal"
+        goal.mkdir(parents=True)
+        (goal / "ledger.md").write_text("- status: done\\nEVT=GOAL_DONE\\n", encoding="utf-8")
+        completed = {**active, "handoff_dir": str(goal)}
+        replaced = self.router._evaluate_m2_context_continuity(
+            {"topic_id": "sapphire-smartbanner", "target_repo": "bing-growth-sapphire-app"}, completed,
+            "整理晋升材料", mock_jev={"answers": {"is_same_goal_continuation": {"noul": 0.385}, "prior_context_value": {"choice": "noise_or_irrelevant"}}},
+        )
+        self.assertEqual(replaced["m2_action"], "REPLACE_STALE_M2")
+
+    def test_zero_core_overlap_overrides_reuse_disposition_for_active_and_completed_old_windows(self):
+        target = {"topic_id": "sapphire-smartbanner", "target_repo": "bing-growth-sapphire-app"}
+        semantic = {"answers": {
+            "m2_disposition": {"choice": "REUSE_EXISTING_M2"},
+            "is_same_goal_continuation": {"noul": 0.40},
+            "prior_context_value": {"choice": "helpful"},
+        }}
+        active = {"session_id": "old-idle", "pane_id": "w9:p1", "title": "SmartBanner", "summary": "banner work", "status": "idle"}
+        self.assertEqual(self.router._evaluate_m2_context_continuity(target, active, "整理晋升材料", mock_jev=semantic)["m2_action"], "NEW_M2_TOPIC_SHIFT")
+        goal = self.test_root / "handoff" / "completed-zero-overlap"
+        goal.mkdir(parents=True)
+        (goal / "ledger.md").write_text("- status: done\\nEVT=GOAL_DONE\\n", encoding="utf-8")
+        completed = {**active, "handoff_dir": str(goal)}
+        self.assertEqual(self.router._evaluate_m2_context_continuity(target, completed, "整理晋升材料", mock_jev=semantic)["m2_action"], "REPLACE_STALE_M2")
+
+    def test_issue_cache_infers_exact_space_topic_without_cross_topic_binding(self):
+        state = {"devices": {"MacBook": {"spaces": [{"workspace_id": "w-smart", "label": "SmartBanner"}], "agents": [{
+            "session_id": "m2-sapphire-smartbanner-r1", "target_repo": "bing-growth-sapphire-app",
+            "title": "old banner session", "status": "idle", "workspace_id": "w-smart",
+        }]}}}
+        sessions, warnings = self.router.discover_sessions(
+            prefer_issue_cache=True, cross_device_state=state, local_hostname="MacBook", no_sync_linear=True, include_dsh=False,
+            domain_map=self.router.load_domain_map(),
+        )
+        self.assertEqual(warnings, [])
+        self.assertEqual(sessions[0]["topic_id"], "sapphire-smartbanner")
+        target = {"topic_id": "sapphire-smartbanner", "target_repo": "bing-growth-sapphire-app", "space": "SmartBanner"}
+        self.assertEqual(self.router._target_session(target, self.router._topic_by_id(self.router.load_domain_map())["sapphire-smartbanner"], sessions)["session_id"], "m2-sapphire-smartbanner-r1")
+        china = {"topic_id": "sapphire-china-bugs", "target_repo": "bing-growth-sapphire-app", "space": "China bugs 修复"}
+        self.assertIsNone(self.router._target_session(china, self.router._topic_by_id(self.router.load_domain_map())["sapphire-china-bugs"], sessions))
 
     def test_apply_requires_explicit_owner_approval_and_preserves_wave_order(self):
         plan = self.router.build_plan(
@@ -632,7 +827,7 @@ class M2RouterTests(unittest.TestCase):
                 {"topic_id": "sapphire-notification", "session_id": "china", "target_repo": "bing-growth-sapphire-app", "sub_prompt": "检查推送开关", "wave_order": 1},
             ]},
         )
-        self.assertEqual(plan["targets"][0]["session_id"], "notification")
+        self.assertEqual(plan["targets"][0]["session_id"], "china")
 
         unrelated_single = self.router.build_plan(
             "检查 Sapphire Notification 推送开关",
@@ -1843,8 +2038,8 @@ class M2RouterTests(unittest.TestCase):
     def test_unmapped_explicit_session_obeys_workspace_boundaries(self):
         for topic_id in ("", self.router.NEW_UNMAPPED_DOMAIN, "new-topic-quantlab-risk"):
             for label, workspace_id, expected in (
-                ("大总管", "w-owner", False), ("Other", "w-other", False),
-                ("", "w-other", False), ("QuantLab", "w-quant", True), ("", "w-quant", True),
+                ("大总管", "w-owner", True), ("Other", "w-other", True),
+                ("", "w-other", True), ("QuantLab", "w-quant", True), ("", "w-quant", True),
             ):
                 with self.subTest(topic=topic_id, label=label, workspace=workspace_id):
                     sessions, _ = self.router.discover_sessions(
@@ -2328,14 +2523,15 @@ class M2RouterTests(unittest.TestCase):
         self.assertEqual(self.router._evaluate_m2_context_continuity(target, session, "feedback on old goal", mock_jev={"answers": {"is_same_goal_continuation": {"noul": 0.85}, "prior_context_value": {"choice": "helpful"}}})["m2_action"], "REUSE_EXISTING_M2")
         strict = self.router._evaluate_m2_context_continuity(target, session, "brand new task", mock_jev={"answers": {"is_same_goal_continuation": {"noul": 0.1}, "prior_context_value": {"choice": "noise_or_irrelevant"}}})
         self.assertEqual(strict["m2_action"], "REPLACE_STALE_M2")
-        for partial in (
-            {"answers": {"is_same_goal_continuation": {"noul": 0.1}}},
-            {"answers": {"prior_context_value": {"choice": "noise_or_irrelevant"}}},
-            {"answers": {"is_same_goal_continuation": {"noul": 0.1}, "prior_context_value": {"choice": "helpful"}}},
-        ):
-            self.assertEqual(self.router._evaluate_m2_context_continuity(target, session, "new", mock_jev=partial)["m2_action"], "REUSE_EXISTING_M2")
+        partial_cases = (
+            ({"answers": {"is_same_goal_continuation": {"noul": 0.1}}}, "REPLACE_STALE_M2"),
+            ({"answers": {"prior_context_value": {"choice": "noise_or_irrelevant"}}}, "REUSE_EXISTING_M2"),
+            ({"answers": {"is_same_goal_continuation": {"noul": 0.1}, "prior_context_value": {"choice": "helpful"}}}, "REPLACE_STALE_M2"),
+        )
+        for partial, expected_action in partial_cases:
+            self.assertEqual(self.router._evaluate_m2_context_continuity(target, session, "new", mock_jev=partial)["m2_action"], expected_action)
         (goal / "ledger.md").write_text("EVT=GOAL_DONE\nstatus: in_progress\n", encoding="utf-8")
-        self.assertEqual(self.router._evaluate_m2_context_continuity(target, session, "new", mock_jev={"answers": {"is_same_goal_continuation": {"noul": 0.1}, "prior_context_value": {"choice": "noise_or_irrelevant"}}})["m2_action"], "REUSE_EXISTING_M2")
+        self.assertEqual(self.router._evaluate_m2_context_continuity(target, session, "new", mock_jev={"answers": {"is_same_goal_continuation": {"noul": 0.1}, "prior_context_value": {"choice": "noise_or_irrelevant"}}})["m2_action"], "NEW_M2_TOPIC_SHIFT")
 
     def test_issue_cache_rejects_remote_records(self):
         found, warning = self.router.discover_from_issue_cache(
@@ -2393,8 +2589,8 @@ class M2RouterTests(unittest.TestCase):
         target = {"topic_id": "pew-telemetry"}
         boundary = {"answers": {"is_same_goal_continuation": {"noul": 0.50}, "prior_context_value": {"choice": "noise_or_irrelevant"}}}
         conflict = {"answers": {"is_same_goal_continuation": {"noul": 0.1}, "prior_context_value": {"choice": "noise_or_irrelevant"}, "prior_context_value_match": {"noul": 0.85}}}
-        self.assertEqual(self.router._evaluate_m2_context_continuity(target, session, "new", mock_jev=boundary)["m2_action"], "REUSE_EXISTING_M2")
-        self.assertEqual(self.router._evaluate_m2_context_continuity(target, session, "new", mock_jev=conflict)["m2_action"], "REUSE_EXISTING_M2")
+        self.assertEqual(self.router._evaluate_m2_context_continuity(target, session, "new", mock_jev=boundary)["m2_action"], "REPLACE_STALE_M2")
+        self.assertEqual(self.router._evaluate_m2_context_continuity(target, session, "new", mock_jev=conflict)["m2_action"], "REPLACE_STALE_M2")
 
     def test_gc_approved_prunes_only_matching_slot_ids(self):
         state = self.test_root / "state.json"

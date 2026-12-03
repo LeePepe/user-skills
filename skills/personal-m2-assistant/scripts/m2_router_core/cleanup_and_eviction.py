@@ -7,7 +7,10 @@ from .constants_and_paths import _run_command
 def _stale_candidates(target: dict[str, Any], sessions: list[dict[str, Any]], domain_map: dict[str, Any]) -> list[dict[str, Any]]:
     """Find only safe-to-close idle Herdr panes for the target topic/repo."""
     topic = _topic_by_id(domain_map).get(_text(target.get("topic_id")))
-    matches = _matching_topic_sessions(target, topic, sessions, domain_map)
+    match_target = dict(target)
+    match_target.pop("session_id", None)
+    match_target.pop("sessionId", None)
+    matches = _matching_topic_sessions(match_target, topic, sessions, domain_map)
     if not matches:
         return []
     current_pane = _text(os.environ.get("HERDR_PANE_ID"))
@@ -90,6 +93,24 @@ def _answer_value(value: Any) -> Any:
                 return value[key]
     return value
 
+def _core_context_overlap(target: dict[str, Any], session: dict[str, Any], message: str, domain_map: dict[str, Any] | None) -> bool:
+    topic = _topic_by_id(domain_map or {}).get(_text(target.get("topic_id"))) if domain_map else None
+    terms = (
+        list(topic.get("keywords") or [])
+        + list(topic.get("aliases") or [])
+        + [topic.get("title")]
+        if topic else []
+    )
+    new_text = " ".join(_text(value) for value in (message, target.get("sub_prompt"), target.get("title")))
+    old_text = " ".join(_text(session.get(key)) for key in ("title", "summary", "target_repo"))
+    new_tokens = {token for token in re.findall(r"[a-z0-9]+|[\u4e00-\u9fff]{2,}", new_text.casefold()) if len(token) > 1}
+    old_tokens = {token for token in re.findall(r"[a-z0-9]+|[\u4e00-\u9fff]{2,}", old_text.casefold()) if len(token) > 1}
+    topic_tokens = {token for value in terms for token in re.findall(r"[a-z0-9]+|[\u4e00-\u9fff]{2,}", _text(value).casefold()) if len(token) > 1}
+    if topic_tokens:
+        new_tokens &= topic_tokens
+        old_tokens &= topic_tokens
+    return bool(new_tokens & old_tokens)
+
 def _evaluate_m2_context_continuity(
     target: dict[str, Any], session: dict[str, Any], message: str, *,
     domain_map: dict[str, Any] | None = None, mock_jev: Any = None,
@@ -124,6 +145,16 @@ def _evaluate_m2_context_continuity(
             spec = importlib.util.spec_from_file_location("m2_router_continuity_jev", jev_path)
             module = importlib.util.module_from_spec(spec); assert spec and spec.loader; spec.loader.exec_module(module)
             questions = {
+                "m2_disposition": {
+                    "type": "choice",
+                    "criteria": {
+                        "NEW_M2_EXPLICIT": "explicit new task/Agent/discussion",
+                        "NEW_M2_TOPIC_SHIFT": "unrelated task; preserve old window",
+                        "REUSE_EXISTING_M2": "direct continuation or same-domain adjustment",
+                        "REPLACE_STALE_M2": "completed stale goal in the same Space",
+                    },
+                    "instructions": "Choose the M2 disposition.",
+                },
                 "is_same_goal_continuation": {"type": "noul", "instructions": "Only a direct follow-up, acceptance feedback, or rework of the completed old Goal itself is continuation; an independent new feature or bug fix in the same repo or topic_id is unrelated."},
                 "prior_context_value": {"type": "choice", "criteria": {"essential":"essential", "helpful":"helpful", "noise_or_irrelevant":"noise_or_irrelevant"}, "instructions": "Classify the old context for this request. Only direct work on the completed old Goal can be essential/helpful; an independent same-repo or same-topic request is noise_or_irrelevant."},
                 "prior_context_value_match": {"type": "noul", "instructions": "Does the prior_context_value classification match the request? For an independent new task, a value below 0.50 means no conflict."},
@@ -147,6 +178,9 @@ def _evaluate_m2_context_continuity(
     except (TypeError, ValueError):
         same_score = None
     value = _text(_answer_value(semantic.get("prior_context_value"))).lower() or None
+    disposition = _text(_answer_value(semantic.get("m2_disposition"))).upper()
+    if disposition not in {"NEW_M2_EXPLICIT", "NEW_M2_TOPIC_SHIFT", "REUSE_EXISTING_M2", "REPLACE_STALE_M2"}:
+        disposition = ""
     match = _answer_value(semantic.get("prior_context_value_match"))
     valid = same_score is not None and 0 <= same_score <= 1 and value in {"essential", "helpful", "noise_or_irrelevant"}
     match_conflict = False
@@ -166,11 +200,36 @@ def _evaluate_m2_context_continuity(
             else:
                 threshold = 0.50 if value == "noise_or_irrelevant" and same_score is not None and same_score < 0.50 else 0.35
                 match_conflict = not (0 <= numeric_match < threshold)
-    unrelated = bool(valid and same_score < 0.50 and value == "noise_or_irrelevant" and not match_conflict and not _has_active_visible_tail(visible_text) and not _gc_protected(session))
-    replace = bool(old_done and unrelated)
+    protected = _has_active_visible_tail(visible_text) or _gc_protected(session)
+    zero_core_overlap = bool(
+        same_score is not None
+        and same_score < 0.55
+        and not _core_context_overlap(target, session, message, domain_map)
+    )
+    unrelated = bool(
+        not protected
+        and (
+            disposition in {"NEW_M2_TOPIC_SHIFT", "REPLACE_STALE_M2"}
+            or zero_core_overlap
+            or (valid and value == "noise_or_irrelevant" and not match_conflict and same_score < 0.50)
+        )
+    )
+    if disposition == "NEW_M2_EXPLICIT":
+        action = "NEW_M2_EXPLICIT"
+        status = "NEW_M2"
+    elif unrelated and old_done:
+        action = "REPLACE_STALE_M2"
+        status = "NEW_M2"
+    elif unrelated:
+        action = "NEW_M2_TOPIC_SHIFT"
+        status = "NEW_M2"
+    else:
+        action = "REUSE_EXISTING_M2"
+        status = "EXISTING_M2"
     return {
-        "m2_action": "REPLACE_STALE_M2" if replace else "REUSE_EXISTING_M2",
-        "m2_status": "NEW_M2" if replace else "EXISTING_M2",
+        "m2_action": action,
+        "m2_status": status,
+        "m2_disposition": disposition or ("REPLACE_STALE_M2" if action == "REPLACE_STALE_M2" else action),
         "old_goal_done": old_done,
         "completion_evidence": completion_evidence,
         "is_same_goal_continuation": same_score,
@@ -178,7 +237,8 @@ def _evaluate_m2_context_continuity(
         "prior_context_value_match": match,
         "semantic_evidence_valid": valid,
         "semantic_unrelated": unrelated,
-        "eviction_reason": "completed_goal_and_strict_jev_unrelatedness" if replace else "conservative_reuse",
+        "zero_core_overlap": zero_core_overlap,
+        "eviction_reason": "completed_goal_and_jev_unrelatedness" if action == "REPLACE_STALE_M2" else "preserve_old_window_topic_shift" if action == "NEW_M2_TOPIC_SHIFT" else "conservative_reuse",
         "stale_session_id": _text(session.get("session_id")),
         "stale_pane_id": _text(session.get("pane_id")),
     }

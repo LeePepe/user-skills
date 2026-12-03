@@ -9,7 +9,7 @@ usage() {
   cat >&2 <<'EOF'
 Usage:
   herdr-dispatch.sh --name <agent-name> --kind <kind> --cwd <worktree-or-dir> --prompt <text> \
-    [--pane <source-pane-id>] [--direction right|down] [--new-workspace] [--workspace-label <label>] \
+    [--pane <source-pane-id>] [--direction right|down] [--new-workspace] [--no-reuse-existing] [--workspace-label <label>] \
     [--role <role>] [--exclude-vendor <vendor>] [--gateway-mode auto|magpie|direct] \
     [--wait] [--timeout <ms>] [--summary] [-- <agent-args>...]
 EOF
@@ -17,7 +17,7 @@ EOF
 NAME=""; KIND=""; CWD=""; PROMPT=""
 SRC_PANE="${HERDR_PANE_ID:-}"
 DIRECTION="right"
-NEW_WORKSPACE=0; WORKSPACE_LABEL=""; NEW_WORKSPACE_ID=""; TARGET_WORKSPACE_ID=""; TAB_LABEL=""; NEW_TAB_ID=""
+NEW_WORKSPACE=0; NO_REUSE_EXISTING=0; WORKSPACE_LABEL=""; NEW_WORKSPACE_ID=""; TARGET_WORKSPACE_ID=""; TAB_LABEL=""; NEW_TAB_ID=""
 WAIT_FLAG=0; SUMMARY_FLAG=0
 TIMEOUT_MS=""; ROLE=""
 EXCLUDE_VENDOR=""
@@ -79,7 +79,8 @@ while [[ $# -gt 0 ]]; do
       DIRECTION="${1#*=}"
       shift
       ;;
-    --new-workspace)
+    --new-workspace|--no-reuse-existing)
+      if [[ "$1" == "--no-reuse-existing" ]]; then NO_REUSE_EXISTING=1; fi
       NEW_WORKSPACE=1
       shift
       ;;
@@ -955,7 +956,7 @@ if [[ "$KIND" == "copilot" ]]; then
 fi
 
 if [[ "$NEW_WORKSPACE" -eq 1 || -n "$TARGET_WORKSPACE_ID" ]]; then
-  # Idempotent live-agent check: never spawn a second TL if <goal>-goal-tl-r1 is already working/idle/done.
+  if [[ "$NO_REUSE_EXISTING" -eq 1 ]]; then STEM="$(printf '%s' "$NAME" | sed -E 's/-r[0-9]+$//')"; REVISION=2; while herdr agent get "$NAME" >/dev/null 2>&1; do SUFFIX="-r${REVISION}"; MAX_STEM=$((32 - ${#SUFFIX})); NAME="${STEM:0:MAX_STEM}${SUFFIX}"; REVISION=$((REVISION + 1)); done; fi
   EXISTING_INFO="$(
     herdr agent get "$NAME" 2>/dev/null | python3 -c '
 import json, sys

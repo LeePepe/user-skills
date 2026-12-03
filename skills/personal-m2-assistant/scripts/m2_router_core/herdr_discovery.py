@@ -3,6 +3,7 @@ from __future__ import annotations
 from ._imports import *
 
 from .constants_and_paths import _run_command, strip_herdr_origin_comments
+from .domain_map import infer_session_topic_and_space
 
 def _herdr_agent_name(value: dict[str, Any]) -> str:
     agent = value.get("agent") or value.get("agent_name") or value.get("agentName") or value.get("provider")
@@ -77,7 +78,7 @@ def _looks_like_m2(value: dict[str, Any], source: str) -> bool:
     )).lower()
     return bool(re.search(r"(?:^|[-_ /])m2(?:[-_ /]|$)|dispatcher|omni-hub|omnihub", haystack))
 
-def normalize_session(value: dict[str, Any], source: str, *, allow_interactive_herdr: bool = False, source_cindy_session_id: Any = "") -> dict[str, Any] | None:
+def normalize_session(value: dict[str, Any], source: str, *, allow_interactive_herdr: bool = False, source_cindy_session_id: Any = "", domain_map: dict[str, Any] | None = None) -> dict[str, Any] | None:
     """Normalize Herdr/dsh/Cindy records without retaining provider-specific secrets."""
     if not isinstance(value, dict):
         return None
@@ -161,6 +162,8 @@ def normalize_session(value: dict[str, Any], source: str, *, allow_interactive_h
         "summary": strip_herdr_origin_comments(_text(value.get("summary") or value.get("contextSummary") or value.get("lastAssistantText")))[:800],
         "base_url": _text(value.get("base_url") or value.get("dsh_base_url")),
     }
+    if domain_map:
+        norm = infer_session_topic_and_space(norm, domain_map)
     if raw_agent_session:
         norm["agent_session"] = dict(raw_agent_session)
     if agent_sid:
@@ -565,7 +568,8 @@ def discover_from_issue_cache(
             "summary": summary,
             "is_m2": True,
         }
-        norm = normalize_session(enriched, _text(rec.get("source"), "herdr"), allow_interactive_herdr=True)
+        enriched = infer_session_topic_and_space(enriched, loaded_domain_map)
+        norm = normalize_session(enriched, _text(rec.get("source"), "herdr"), allow_interactive_herdr=True, domain_map=loaded_domain_map)
         if norm is not None:
             for extra_key in ("linear_issue", "parent_linear_issue", "handoff_dir", "goal_id", "m1_progress"):
                 if _text(rec.get(extra_key)):
@@ -727,6 +731,7 @@ def discover_sessions(
         sessions.extend(found)
         if warning:
             warnings.append(warning)
+<<<<<<< HEAD
     should_include_cindy = include_cindy if include_cindy is not None else bool(
         cindy_payload is not None
         or cindy_mcp_caller is not None
@@ -752,6 +757,10 @@ def discover_sessions(
             s for s in sessions
             if not (s.get("source") == "cindy" and is_cindy_m3_session(s, source_cindy_session_id=source_cindy_session_id))
         ]
+=======
+    if domain_map:
+        sessions = [infer_session_topic_and_space(session, domain_map) for session in sessions]
+>>>>>>> 1c67d0f (feat(personal-m2-assistant): harden Jev M2 Space disposition and session identity locks)
     deduped: dict[tuple[str, str], dict[str, Any]] = {}
     for session in sessions:
         deduped[(session["source"], session["session_id"])] = session

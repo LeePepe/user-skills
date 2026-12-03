@@ -14,8 +14,9 @@ description: 个人跨 M2 唯一入口：将自然语言拆解到业务话题 M2
 - **M3 负责补全 Context 与改写 `sub_prompt`**：
   - `sub_prompt`（`[Dispatched instruction]`）：将 Owner 简短/多目标口语拆解并改写为针对该 M2 的清晰、自包含中文指令（无论执行还是 Phase 0 讨论，均保留目标专属 `sub_prompt`，不将未拆分的总 `message` 混发给多个 Agent）。
   - `rag_context_hint`（`[RAG/context hint]`）：只补充已核实的短事实指针（2~5 行：关联单据/PR/Build 号、真实存在的路径、跨窗前置结论），禁写未经核实的猜测路径或长篇英文禁令说教。
-- 当消息含“新的任务：”“新的讨论：”“单开一个 M2/Agent”等显式新开意图且未指定复用 `session_id` 时，强制走 `NEW_M2`，不误绑同业务域的旧长会话。
-- 业务话题与仓库映射唯一事实源是 [`m2-domain-map.json`](references/m2-domain-map.json)；`space`/`space_aliases` 是 Herdr Space 路由事实源。
+- 当消息含“新的任务：”“新的讨论：”“单开一个 M2/Agent”等显式新开意图（包括“开两个新的 agent”等量词表达）且未指定复用 `session_id` 时，强制走 `NEW_M2`，不误绑同业务域的旧长会话。
+- Jev 统一输出四档 `m2_disposition`：`NEW_M2_EXPLICIT`、`NEW_M2_TOPIC_SHIFT`、`REUSE_EXISTING_M2`、`REPLACE_STALE_M2`；新域不因同仓名相同而盲绑旧 Session，跨话题时保留旧窗并新建独立 Space。
+- 业务话题与仓库映射唯一事实源是 [`m2-domain-map.json`](references/m2-domain-map.json)；`space`/`space_aliases` 是 Herdr Space 路由事实源，issue-cache 缺字段时按专属 Space、session slug 与唯一关键词回填。
 - `--plan` 默认从 Linear `TIA-463` 快照读取 `spaces`/`agents`（`discovery.source="issue_cache"`），只有 `--live-herdr` 才实时扫描 Herdr；`agent_status=done` 可复用，`exited/stopped` 等终止状态不可复用。
 
 ## Owner Gate 与 Phase 0
