@@ -477,6 +477,107 @@ class AgentRetroTests(unittest.TestCase):
         self.assertTrue(all(row["status"] == "healthy_progressive_disclosure" for row in rows))
         self.assertTrue(all(row["upstream_skill"] == "skill-contract" for row in rows))
 
+    def test_i3_positive_runtime_truncation_stub_is_actionable(self):
+        now = datetime.now(timezone.utc).isoformat()
+        events = [
+            {"type": "session.start", "timestamp": now, "data": {"sessionId": "truncated"}},
+            {"type": "skill.invoked", "timestamp": now, "data": {"sessionId": "truncated", "skillName": "agent-retro"}},
+            {"type": "tool.execution_complete", "timestamp": now, "data": {
+                "sessionId": "truncated", "toolName": "bash",
+                "arguments": {"command": "python3 skills/agent-retro/scripts/agent_retro.py horizon --json"},
+                "result": {"content": "Output too large to read at once (27.5 KB). Saved to: /tmp/out.txt"},
+            }},
+        ]
+        rows = [row for row in AR._metric_scan(events, [], {}) if row["metric"] == "I3_l2_exit2_and_output_bloat"]
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["status"], "actionable")
+        self.assertEqual(rows[0]["upstream_skill"], "agent-retro")
+
+    def test_i3_positive_shell_exit2_footer_is_actionable(self):
+        now = datetime.now(timezone.utc).isoformat()
+        events = [
+            {"type": "session.start", "timestamp": now, "data": {"sessionId": "bad-flag"}},
+            {"type": "skill.invoked", "timestamp": now, "data": {"sessionId": "bad-flag", "skillName": "agent-retro"}},
+            {"type": "tool.execution_complete", "timestamp": now, "data": {
+                "sessionId": "bad-flag", "toolName": "bash",
+                "arguments": {"command": "python3 skills/agent-retro/scripts/agent_retro.py --bad-flag"},
+                "result": {"content": "usage: agent_retro.py ...\\n<shellId: 3 completed with exit code 2>"},
+            }},
+        ]
+        event = events[-1]
+        self.assertEqual(AR._exit_code(event), 2)
+        rows = [row for row in AR._metric_scan(events, [], {}) if row["metric"] == "I3_l2_exit2_and_output_bloat"]
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["status"], "actionable")
+
+    def test_i3_source_literals_and_success_footer_are_counter_cases(self):
+        now = datetime.now(timezone.utc).isoformat()
+        literal = 'Python source: "Output too large to read at once" and "exitCode": 2 and exit=2'
+        events = [
+            {"type": "session.start", "timestamp": now, "data": {"sessionId": "source-read"}},
+            {"type": "tool.execution_complete", "timestamp": now, "data": {
+                "sessionId": "source-read", "toolName": "view", "arguments": {"path": "metrics.py", "view_range": [1, 80]},
+                "result": {"content": literal},
+            }},
+            {"type": "tool.execution_complete", "timestamp": now, "data": {
+                "sessionId": "source-read", "toolName": "grep", "arguments": {"path": "test_agent_retro.py"},
+                "result": {"content": literal},
+            }},
+            {"type": "tool.execution_complete", "timestamp": now, "data": {
+                "sessionId": "source-read", "toolName": "bash", "arguments": {"command": "grep -n exitCode scripts/test_agent_retro.py"},
+                "result": {"content": f"<shellId: 1 completed with exit code 0>\\n{literal}"},
+            }},
+        ]
+        self.assertIsNone(AR._exit_code(events[1]))
+        self.assertIsNone(AR._exit_code(events[2]))
+        self.assertEqual(AR._exit_code(events[3]), 0)
+        self.assertFalse(AR._is_tool_output_bloat(literal))
+        rows = [row for row in AR._metric_scan(events, [], {}) if row["metric"] == "I3_l2_exit2_and_output_bloat"]
+        self.assertEqual(rows, [])
+
+    def test_i3_large_source_read_then_narrowed_source_read_is_healthy(self):
+        now = datetime.now(timezone.utc).isoformat()
+        events = [
+            {"type": "session.start", "timestamp": now, "data": {"sessionId": "source-recovery"}},
+            {"type": "skill.invoked", "timestamp": now, "data": {"sessionId": "source-recovery", "skillName": "agent-retro"}},
+            {"type": "tool.execution_complete", "timestamp": now, "data": {
+                "sessionId": "source-recovery", "toolName": "view", "arguments": {"path": "metrics.py"},
+                "result": {"content": "x" * 20_001 + ' source "Output too large to read at once"'},
+            }},
+            {"type": "tool.execution_complete", "timestamp": now, "data": {
+                "sessionId": "source-recovery", "toolName": "view", "arguments": {"path": "metrics.py", "view_range": [150, 180]},
+                "result": {"content": 'source code contains "Output too large to read at once"'},
+            }},
+        ]
+        self.assertTrue(AR._is_tool_output_bloat(AR._result_content(events[2])))
+        self.assertFalse(AR._is_tool_output_bloat(AR._result_content(events[3])))
+        rows = [row for row in AR._metric_scan(events, [], {}) if row["metric"] == "I3_l2_exit2_and_output_bloat"]
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["status"], "healthy_progressive_disclosure")
+
+    def test_output_budget_preserves_schema_keys_for_large_synthetic_payload(self):
+        payload = {
+            "schema": "agent-retro-horizon/v1", "ok": True, "source": {"events": {"items": ["x"] * 100}},
+            "coverage": {"sessions": 1000}, "outcome_gate": {"entries": {f"s{i}": {"status": "OUTCOME_HEALTHY"} for i in range(100)}},
+            "version_watermark": {"target_skill_watermarks": {f"skill-{i}": {"sha": "a" * 40} for i in range(100)}},
+            "skill_attribution": [{"skill": "agent-retro", "metrics": ["I3"]}] * 100,
+            "metrics": [{"metric": "I3", "layer": "invoke", "count": 1}] * 100,
+            "observations": [{"metric": "I3", "layer": "invoke", "evidence": ["e" * 500]}] * 100,
+            "healthy_exemptions": [], "observation_pool": [], "horizon": [{"metric": "HZN5", "session_ids": ["s"]}] * 100,
+            "k_cap": 3,
+        }
+        normal = AR._bounded_json(payload, budget=16_000, summary=False)
+        summary = AR._bounded_json(payload, budget=8_000, summary=True)
+        self.assertLessEqual(len(normal.encode("utf-8")), 16_000)
+        self.assertLessEqual(len(summary.encode("utf-8")), 8_000)
+        normal_obj = json.loads(normal)
+        summary_obj = json.loads(summary)
+        for key in payload:
+            self.assertIn(key, normal_obj)
+            self.assertIn(key, summary_obj)
+        self.assertTrue(normal_obj["truncated"])
+        self.assertEqual(summary_obj["total_horizon_sessions"], 100)
+
     def test_i3_unrecovered_exit2_not_exempted_by_unrelated_commands(self):
         now = datetime.now(timezone.utc).isoformat()
         events = [
