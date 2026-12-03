@@ -21,6 +21,8 @@ description: "3-stage Skill Progressive Self-Evolution: sub-second wide-probe sc
 | Blind-review Repro-Filter (`verify-findings`) | `references/progressive-evolution-playbook.md` | `python3 skills/skill-retro/scripts/skill_retro.py verify-findings --findings-json <file_or_inline> --json` |
 | Decoupled Context Uptake check | `references/uptake_map.json` (Script-Only Data Drawer — query via L2 CLI, never full-file view) | `python3 skills/skill-retro/scripts/skill_retro.py uptake-check [--skill <name>] [--target-dir <dir>] --json` |
 | Rollup `K` M1 receipts to single M2 | `references/progressive-evolution-playbook.md` | `python3 skills/skill-retro/scripts/skill_retro.py rollup --handoff-root ~/Development/handoff --json` |
+| 100% handoff watermark / four quadrants | `references/progressive-evolution-playbook.md` | `python3 skills/skill-retro/scripts/skill_retro.py handoff-distill --json` |
+| Post-T0 efficacy / redundant prior ablation | `references/progressive-evolution-playbook.md` | `python3 skills/skill-retro/scripts/skill_retro.py effectiveness-audit --json` |
 | verification | `references/eval-cases.json` (Script-Only Regression Drawer: run via `skill_contract.py eval`, do not view) | `python3 skills/skill-contract/scripts/skill_contract.py eval --skill skill-retro --strict` |
 
 Falcon `falcon-health`/`jev-health` report anomalies; probe/triage accept --falcon-db
@@ -49,14 +51,13 @@ Falcon `falcon-health`/`jev-health` report anomalies; probe/triage accept --falc
 - **Layer A/B (Soft AST, Package & Eval Hygiene -> Periodic `skill-retro` + `eval`)**: Surface `soft_quality_advisories` (`malformed-code-fence`, `ast-namespace-pollution`, `boilerplate-table-decay`, `vacuous-good-snippet`, `fake-prose-echo-test` / `prose_only_test_advisories` — all `soft_advisory_exit_0`) alongside `.py`/`.md` AST `internal_reality_check` and `>=25%` counter-case replay without blocking commits.
 - **Layer C (`verify-findings` 3-Gate Repro-Filter)**: Gate 1 (`No Repro, No Fix`, `<=10s` `repro_cmd`) drops unreproduced claims (`FALSE_POSITIVE_UNREPRODUCED` -> `AUTO_DROP`); Gate 2 routes reproduced `contract_breach` -> **Class A `AUTO_FIX`**, `architecture_smell` -> **Class B `AUTO_DROP`**, and reproduced `tradeoff` -> **Class C `OWNER_DECISION_BRIEF`**.
 
-## Canonical 3-Stage Prompt Templates & Cross-Skill Anti-Collision Rules
+## Scoped execution & historical distillation
 
-- **Stage 1+2 Prompt (`1 M2 -> 1 Cheap Probe Worker` -> Emit `K=0..3` Per-Skill M1 Goal Specs + `m2_dispatch_plan`)**:
-  > Under `1 M2`, dispatch 1 Cheap Probe Worker (`--role explorer` / `--role mechanical`, `worker` tier `mai-code-2-flash` / `gpt-5.6-luna`; NEVER `group/steering`). Run `skill_retro.py probe [--skill <sk>] --fast --json` and `skill_retro.py triage [--skill <sk>] [--pick-top 3 | --pick-one] --use-jev --emit-briefs ~/Development/handoff --json`. With **zero Owner approval gate**, select `K` (`0..3` cap, NEVER a forced quota) disjoint skills (`K=0` -> `HEALTHY_NO_ISSUES`, `0` M1 TLs); else emit `K` specs (`~/Development/handoff/skill-retro-<sk>/spec.md`) + `m2_dispatch_plan`.
-- **Stage 3A Prompt (`1 M2 -> K Parallel M1 TLs` — Partial Check `--mode partial --aspects <list>`)**:
-  > For each picked skill (`K=1..3`), the single M2 spawns 1 independent M1 TL (`herdr-dispatch.sh --new-workspace --role team_lead --name skill-retro-<sk>-goal-tl-r1 --cwd ~/Development/user-skills`) reading `~/Development/handoff/skill-retro-<sk>/spec.md` in `~/Development/worktrees/skill-retro-<sk>`. If healthy, M1 TL writes `HEALTHY_NO_ISSUES` (`0` Writers/Reviewers); if confirmed, M1 TL runs `Writer -> Reviewer` scoped strictly to `skills/<sk>/**` + `scripts/test_<sk>_*.py`, merges the PR, and writes its R10 receipt.
-- **Stage 3B Prompt (`1 M2 -> K Parallel M1 TLs -> Single M2 Rollup` — Full 6-Dimension Check & Host/Guest Relay `--mode full`)**:
-  > Each M1 TL (`1 M1 TL per skill`) runs full 6-Dimension (`l0,l1,l2,l3,creative,eval`) deep reasoning for `<sk>`. If healthy, write `HEALTHY_NO_ISSUES` (`0` Writers); if a Guest Skill needs changes without `--coupled-with`, emit a Wave 2 Relay (`emit-relay --from <host> --to <guest>`). Once all `K` M1 TLs finish, the single M2 runs `skill_retro.py rollup --handoff-root ~/Development/handoff --json` to aggregate `FIXED_AND_MERGED` | `HEALTHY_NO_ISSUES` | `CROSS_SKILL_RELAY` into `[Skill Retro YYYY-MM-DD]`.
+Stage 1+2 emits `K=0..3` disjoint skill specs + `m2_dispatch_plan`; never force a quota or use `group/steering` for probes. Single M2 dispatches `skill-retro-<sk>-goal-tl-r1` into `worktrees/skill-retro-<sk>`. M1 uses partial `--aspects` or full six-dimension reasoning: healthy -> `HEALTHY_NO_ISSUES` without Writers; confirmed -> `Writer -> Reviewer`, PR merge, R10. Lock `skills/<sk>/**` + skill tests; uncoupled Guest changes become a Wave 2 `emit-relay`. Single M2 rolls up all receipts.
+
+`handoff-distill` performs a **100% Layer-0 scan**, never sampling: Tier A design/architecture outranks Tier B friction; Tier C smooth/empty is ready to archive (no file deletion). Domain filtering only limits `next_batch`; all goals retain watermarks. Four quadrants × seven loops: `experience` ③④, `skill` ①, `tool_shared` ②⑤, `harness` ①⑥⑦. Use `--write-ledger` for the full ledger; stdout candidates are bounded.
+
+`effectiveness-audit` compares post-$T_0$ recurrence/pass rates and 30-day rule hits. **Zero-Hint Blind Critique（一句盲测法）**: strong-model blind pass or zero-hit/zero-recurrence prose -> `PRUNE_REDUNDANT_PRIOR`; recurring prose failure -> `UPGRADE_TO_SCRIPT` (<10ms gate); demonstrated recurrence reduction -> `VERIFIED_EFFECTIVE`. Only retain the model's non-obvious Delta. CLI verdicts recommend changes; they never delete rules automatically.
 
 ## Runtime and execution guardrails
 

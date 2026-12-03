@@ -4151,5 +4151,144 @@ class SkillContractV2Tests(unittest.TestCase):
         self.assertFalse(json.loads(empty_res.stdout)["ok"])
 
 
+class RetroWatermarkTests(unittest.TestCase):
+    def _retro(self, *args, expected_exit=0):
+        result = subprocess.run(
+            [sys.executable, str(SKILLS_DIR / "skill-retro/scripts/skill_retro.py"), *map(str, args)],
+            cwd=REPO_ROOT, capture_output=True, text=True, timeout=10,
+        )
+        self.assertEqual(result.returncode, expected_exit, result.stderr or result.stdout)
+        return json.loads(result.stdout) if result.stdout else result.stderr
+
+    def test_howto_reuse_manifest_injects_real_assets(self):
+        cli = SKILLS_DIR / "howto/scripts/howto_flow.py"
+        query = "重构 VitalStride 运动页面 SwiftUI 120Hz 预览与 Jev 打分；复用 skill_runtime"
+        result = subprocess.run([sys.executable, str(cli), "--reuse-manifest", query, "--json"],
+                                cwd=REPO_ROOT, capture_output=True, text=True, check=True, timeout=10)
+        payload = json.loads(result.stdout)
+        self.assertTrue(payload["ok"])
+        self.assertIn("my-designer", [item["skill"] for item in payload["must_reuse_skills"]])
+        self.assertIn("xcode-cli", [item["skill"] for item in payload["must_reuse_skills"]])
+        self.assertTrue({"shared-swift-kits", "shared-design-system", "shared-ci", "shared-telemetry"}
+                        <= {item["kit"] for item in payload["must_reuse_shared_kits"]})
+        scripts = [item["script"] for item in payload["must_reuse_scripts"]]
+        self.assertIn("skills/team-lead/scripts/jev_client.py", scripts)
+        for path in scripts:
+            self.assertTrue((REPO_ROOT / path).exists(), path)
+        markdown = payload["reuse_manifest_markdown"]
+        self.assertIn("## ♻️ 必复用现成资产（禁止重造）", markdown)
+        for token in ("my-designer", "shared-swift-kits", "jev_client.py"):
+            self.assertIn(token, markdown)
+        plain = subprocess.run([sys.executable, str(cli), "--reuse-manifest", query],
+                               cwd=REPO_ROOT, capture_output=True, text=True, check=True, timeout=10)
+        self.assertIn(markdown.strip(), plain.stdout)
+
+    def test_handoff_full_scan_tiers_projection_and_persistent_watermarks(self):
+        with tempfile.TemporaryDirectory(dir=REPO_ROOT, prefix=".retro-test-") as directory:
+            root = Path(directory)
+            fixtures = {
+                "us-design/design.md": "# UI product\nReuse skills/my-designer/references and shared-design-system; scripts/verify; Jev.",
+                "us-design/ledger.md": "EVT=REVIEW_FAIL\nEVT=RULING",
+                "us-friction/receipts/nested/T1.md": "receipt\n" * 10000 + "EVT=REVIEW_FAIL\nRULING: narrow scope",
+                "fin-smooth/ledger.md": "REVIEW_FAIL: 0\n0 FAIL\nFIX=0\nREVIEW_PASS exit=0",
+                "vs-arch/spec.md": "## Architecture / ADR\nBoundary decision",
+                "vs-tasks/briefs/T1.md": "First task",
+                "vs-tasks/briefs/T2.md": "Second task",
+                "vs-tasks/briefs/T3.md": "Third task",
+            }
+            for name, text in fixtures.items():
+                path = root / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(text, encoding="utf-8")
+            for name in ("aidash-empty", ".hidden", "_watch"):
+                (root / name).mkdir()
+            ledger_path = root / "watermarks.json"
+            args = ("handoff-distill", "--handoff-root", root, "--write-ledger", ledger_path, "--json")
+            payload = self._retro(*args)
+            self.assertEqual(payload["scanned_total"], 6)
+            self.assertEqual(payload["scanned_total"], payload["total_dirs"])
+            self.assertEqual([payload["tier_counts"][key] for key in ("tier_a", "tier_b", "tier_c")], [3, 1, 2])
+            self.assertEqual(payload["tier_counts"]["tier_a_design_arch"], 3)
+            self.assertEqual(payload["tier_counts"]["tier_b_friction"], 1)
+            self.assertEqual(payload["tier_counts"]["tier_c_smooth_or_empty"], 2)
+            self.assertEqual(payload["domain_breakdown"]["us"]["total"], 2)
+            self.assertEqual(payload["domain_breakdown"]["vs"]["tier_a"], 2)
+            for key, loops in {"experience": [3, 4], "skill": [1], "tool_shared": [2, 5], "harness": [1, 6, 7]}.items():
+                quadrant = payload["quadrant_candidates"][key]
+                self.assertGreater(quadrant["count"], 0)
+                self.assertEqual(quadrant["loops"], loops)
+                self.assertIn("us-design", [item["goal"] for item in quadrant["candidates"]])
+            full = json.loads(ledger_path.read_text())
+            self.assertEqual(len(full["entries"]), 6)
+            entries = {item["goal"]: item for item in full["entries"]}
+            self.assertEqual(entries["us-design"]["tier"], "tier_a")
+            self.assertIn("REVIEW_FAIL", entries["us-design"]["friction_signals"])
+            self.assertEqual(entries["fin-smooth"]["friction_signals"], [])
+            self.assertEqual(entries["aidash-empty"]["watermark_status"], "tier_c_ready_to_archive")
+            self.assertEqual(payload["watermark_summary"]["tier_c_archived"], 2)
+            self.assertEqual(full["status_counts"]["tier_c_ready_to_archive"], 2)
+            self.assertEqual(payload["next_batch"][0]["tier"], "tier_a")
+            entries["us-design"]["watermark_status"] = "distilled"
+            ledger_path.write_text(json.dumps(full), encoding="utf-8")
+            filtered = self._retro(*args, "--domain", "us", "--batch-size", 1)
+            self.assertEqual(filtered["scanned_total"], 6)
+            self.assertEqual([item["goal"] for item in filtered["next_batch"]], ["us-friction"])
+            self.assertEqual(filtered["watermark_ledger"]["status_counts"]["distilled"], 1)
+            self.assertEqual(len(json.loads(ledger_path.read_text())["entries"]), 6)
+            for index in range(60):
+                goal = root / f"us-extra-{index:02d}"
+                goal.mkdir()
+                (goal / "design.md").touch()
+            bounded = self._retro(*args)
+            self.assertEqual(bounded["scanned_total"], 66)
+            self.assertEqual(len(bounded["next_batch"]), 20)
+            self.assertLess(len(json.dumps(bounded).encode()), 20000)
+            self.assertEqual(len(json.loads(ledger_path.read_text())["entries"]), 66)
+            self.assertEqual(self._retro(*args), bounded)
+            self.assertEqual(self._retro(*args, "--domain", "missing")["next_batch"], [])
+
+    def test_effectiveness_baseline_inline_file_and_verdict_precedence(self):
+        baseline = self._retro("effectiveness-audit", "--json")
+        self.assertTrue(baseline["ok"])
+        canonical = ("VERIFIED_EFFECTIVE", "UPGRADE_TO_SCRIPT", "PRUNE_REDUNDANT_PRIOR")
+        self.assertEqual([baseline["verdict_counts"][key] for key in canonical], [1, 1, 1])
+        common = {"skill": "skill-retro", "t0": "2026-12-01", "recurrence_rate_before": 0.4,
+                  "recurrence_rate_after": 0.1, "pass_rate_before": 0.6, "pass_rate_after": 0.9, "hit_count_30d": 2}
+        variants = [({}, "VERIFIED_EFFECTIVE"),
+                    ({"recurrence_rate_after": 0.4}, "UPGRADE_TO_SCRIPT"),
+                    ({"recurrence_rate_after": 0.8, "base_model_blind_pass": True}, "PRUNE_REDUNDANT_PRIOR"),
+                    ({"hit_count_30d": 0, "recurrence_rate_after": 0, "is_prose_prior": True}, "PRUNE_REDUNDANT_PRIOR"),
+                    ({"hit_count_30d": 0, "pass_rate_after": 0.6}, "VERIFIED_EFFECTIVE"),
+                    ({"hit_count_30d": 0, "pass_rate_after": 0.5}, "INCONCLUSIVE_OBSERVE"),
+                    ({"recurrence_rate_before": 0, "recurrence_rate_after": 0}, "INCONCLUSIVE_OBSERVE")]
+        rules = [{**common, "rule_id": f"rule-{index}", **changes} for index, (changes, _) in enumerate(variants)]
+        inline = self._retro("effectiveness-audit", "--watermark-json", json.dumps(rules), "--json")
+        self.assertEqual([item["verdict"] for item in inline["results"]], [verdict for _, verdict in variants])
+        self.assertEqual(inline["total_rules"], len(rules))
+        self.assertTrue(all(item["reason"] and item["recommended_action"] for item in inline["results"]))
+        with tempfile.TemporaryDirectory(dir=REPO_ROOT, prefix=".retro-test-") as directory:
+            path = Path(directory) / "rules.json"
+            path.write_text(json.dumps({"rules": rules}), encoding="utf-8")
+            self.assertEqual(self._retro("effectiveness-audit", "--watermark-json", path), inline)
+
+    def test_watermark_cli_rejects_bad_inputs_without_tracebacks(self):
+        for command, args in [
+            ("handoff-distill", ["--batch-size", "0"]),
+            ("handoff-distill", ["--handoff-root", "not-an-existing-handoff-root"]),
+            ("effectiveness-audit", ["--watermark-json", '{"rules":"invalid"}']),
+            ("effectiveness-audit", ["--watermark-json", '[{"rule_id":"bad"}]']),
+        ]:
+            with self.subTest(command=command, args=args):
+                error = self._retro(command, *args, "--json", expected_exit=2)
+                self.assertNotIn("Traceback", error)
+                self.assertLessEqual(len(error.splitlines()), 3)
+                self.assertIn("progressive-evolution-playbook.md", error)
+        common = {"rule_id": "invalid", "skill": "skill-retro", "recurrence_rate_before": 0.4,
+                  "recurrence_rate_after": 0.1, "pass_rate_before": 0.6, "pass_rate_after": 0.9, "hit_count_30d": 2}
+        for changes in ({"recurrence_rate_after": -1}, {"pass_rate_after": float("nan")},
+                        {"hit_count_30d": True}, {"base_model_blind_pass": "false"}):
+            self._retro("effectiveness-audit", "--watermark-json", json.dumps([common | changes]), expected_exit=2)
+
+
 if __name__ == "__main__":
     unittest.main()

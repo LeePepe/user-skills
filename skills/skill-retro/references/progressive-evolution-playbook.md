@@ -1,6 +1,6 @@
 # Progressive Self-Evolution Playbook (`Probe -> Jev Triage -> Scoped 6D Deep Reasoning`)
 
-> Core Philosophy: Treat runtime friction and `R1 -> R2` convergence as **runtime progressive disclosure**. Keep `SKILL.md` focused on direction and hard redlines; rely on L2 scripts and L1 drawers to disclose details on demand. Owner acts as **Judge**, never **Detective**.
+> Runtime friction and healthy `R1 -> R2` convergence are progressive disclosure, not automatic rule failures. L0 holds direction; L2 gates disclose L1 details on demand. Owner is Judge, not Detective.
 
 ## 1. Three-Stage Execution Architecture (`1 M2 -> 1 Cheap Probe Worker -> K (0..3) Parallel M1 TLs -> Rollup`)
 
@@ -8,14 +8,10 @@
 |---|---|---|---|
 | **Stage 1 · Fast Probe** | `skill_retro.py probe [--skill <sk>] [--aspect <dim>] --fast --json` | `0` Token · `< 1s` script | **Global Sweep** (all skills) or **Direct Single-Skill (`--skill <sk>`)** (millisecond scoped probe). |
 | **Stage 2 · Cheap Worker + Jev Triage (`1 M2`)** | `skill_retro.py triage [--skill <sk>] [--pick-top 3 \| --pick-one] [--use-jev] [--emit-briefs <dir>] --json` | **1 Cheap Worker (`--role explorer` / `--role mechanical`, `worker` tier `mai-code-2-flash` / `gpt-5.6-luna` + Jev `timeout=1.5s`) — NEVER `group/steering`!** | Picks `K` (`0..3` honest cap) disjoint skills: `K=0` -> `HEALTHY_NO_ISSUES` (`0` M1 TLs); `K=1..3` -> writes `K` M1 Goal specs (`<dir>/skill-retro-<sk>/spec.md`) + `m2_dispatch_plan`. |
-| **Stage 3 · `1 M2 -> K Parallel M1 TLs -> Rollup`** | `skill_retro.py emit-briefs [--skill <sk>] [--pick-top 3 \| --pick-one] --mode full\|partial [--aspects ...] --emit-briefs <dir> --json` + `skill_retro.py rollup` | **`1 M1-TL per Skill` (`K=1..3` `skill-retro-<sk>-goal-tl-r1`) -> (`Writer -> Reviewer` if needed) -> Rollup to `1 M2`** | Deep reasoning runs in **M1** (`~/Development/worktrees/skill-retro-<sk>`): benign signal -> `HEALTHY_NO_ISSUES` receipt (`0` Writers); real issue -> `Writer -> Reviewer` + PR merge + `skill_retro.py rollup`. |
+| **Stage 3 · Parallel M1 TLs -> Rollup** | `skill_retro.py emit-briefs --mode full --emit-briefs <dir> --json` + `skill_retro.py rollup` | **1 M1-TL per Skill**, `K=1..3`, `skill-retro-<sk>-goal-tl-r1` | M1 deep-reasons in `worktrees/skill-retro-<sk>`: benign -> `HEALTHY_NO_ISSUES` receipt (0 Writers); fix -> `Writer -> Reviewer`, PR merge, R10, single M2 rollup. |
 
-### Stage 2 Jev Decision & Deterministic Fallback Rules
-- `jev_decide` inputs: `route_mode` (`skip` | `partial` | `full`) and `noul` (`[0.0, 1.0]`). `noul > 0.70` confirms action; `< 0.30` forces `skip`; `0.30..0.70` or offline Jev uses deterministic fallback:
-  - Only CLI `exit=2`, rubber-stamp, or slow script -> `partial` (`--aspects l2`)
-  - Unwired drawer (`exit=1` without reading ref) + script friction -> `partial` (`--aspects l1,l2`)
-  - Repeated manual shell probes (`>=5x`) -> `partial` (`--aspects l3`)
-  - Variant homogenization or `>=3` aspects triggered -> `full` (`--aspects l0,l1,l2,l3,creative,eval`).
+### Jev decision & deterministic fallback
+`jev_decide`: `route_mode=skip|partial|full`, `noul=0..1`. Above .70 confirms; below .30 skips. Offline/.30...70 fallback: CLI `exit=2`/rubber-stamp/slow -> partial `l2`; unwired drawer + script friction -> partial `l1,l2`; >=5 manual probes -> partial `l3`; homogenization or >=3 triggered aspects -> full six dimensions.
 
 ---
 
@@ -30,13 +26,8 @@
 | **`creative`** | **Dim 5 · Creative & Product Spectrum** | Inspect `preview-selection.json` stars, rejections, notes, and variant titles across sessions to detect **Variant Homogenization / Collapse**. | Enforce **3-Tier Creative Spectrum**: Tier 1 Universal Invariants, Tier 2 Product Persona Weighting, Tier 3 Controlled Exploration (`2+1+1` Quota). |
 | **`eval`** | **Dim 6 · 3-Tier Eval, S4 Counter-Case, Escape Gap, Grounding & `Outcome Delta` (`S4`)** | Audit L1/L2/L3 Evals, `eval_counter_case_ratio >= 0.25`, `eval_escape_gap` (`domain_failures + skill_escapes >= 3` while `eval_case_weekly_delta == 0`), **Receipt-to-Trace Grounding** (`receipt_grounded`, `grounding_issues`), and **Trigger -> Context Uptake -> Outcome Delta** (`uptake-check` / `uptake_map.json`). | Maintain `>=25%` counter-cases; verify `FIXED_AND_MERGED` M1 receipts carry valid `commit_sha`/`pr_url` (`UNGROUNDED_RECEIPT` if fabricated); diagnose routing vs skill-body failures via the **3-Condition `Outcome Delta` Matrix**. |
 
-### 2.1 Three-Condition `Outcome Delta` Matrix & Decoupled `uptake_map.json` (`TK08`)
-- **Decoupled `skill_map` + 4-State Engagement Gating (`references/uptake_map.json`)**: `skill_map` is the sole `skill_id -> [check_id, ...]` mapping, decoupled from atomic `path_exists`/`path_absent`, lexical (`text_any`/`text_absent`), and `python_ast` checkers (including React Native / cross-platform UI anti-patterns `rn_no_dimensions_get` banning `Dimensions.get(` and `rn_no_legacy_safe_area_view` banning `SafeAreaView` from `react-native`). Each check returns 4-state status (`passed`, `failed`, `not_applicable`, `unavailable`), gating negative checks via `engagement_glob` / `engagement_any` so untouched domains do not inflate `uptake_rate = passed / total`.
-- **Three-Condition Controlled Harness Matrix (`Outcome Delta = skill_evaluator_pct - baseline_evaluator_pct`)**:
-  1. `skills_unavailable`: bare baseline with skills removed (`expected_skills = []`).
-  2. `skills_available_unmentioned`: skills mounted in workspace without prompt hints (measures autonomous trigger recall/precision + auto-discovery outcome).
-  3. `skills_available_mentioned`: skill explicitly named in prompt (measures upper-bound ceiling when triggered).
-  - **Diagnostic Interpretation**: **Routing Failure (`available_unmentioned == unavailable < mentioned`)** means the skill body works when forced, but agents fail to discover it -> fix L0 `SKILL.md` description/trigger keywords; **Skill-Body Failure (`mentioned <= unavailable`)** means even when loaded, the skill fails to improve `build_success` or evaluator score (or `uptake_rate` is low) -> sink deterministic gates into L2 scripts and sharpen L1 drawers.
+### 2.1 Three-Condition `Outcome Delta` Matrix (`TK08`)
+`uptake-check` queries decoupled `references/uptake_map.json`: `skill_map` maps skills to atomic checks; engagement gating excludes untouched domains. States: `passed`, `failed`, `not_applicable`, `unavailable`. Compare `skills_unavailable` (bare), `skills_available_unmentioned` (autonomous discovery), `skills_available_mentioned` (forced load). `Outcome Delta = skill_evaluator_pct - baseline_evaluator_pct`. **Routing Failure** (`unmentioned == unavailable < mentioned`) -> fix L0 triggers. **Skill-Body Failure** (`mentioned <= unavailable`, or low `uptake_rate`) -> deepen L2 gates/L1 guidance.
 
 ---
 
@@ -52,19 +43,27 @@ Before single-session feedback modifies a skill or script, answer:
 ## 4. Cross-Skill Relay & Multi-Skill Parallel Locks (`--pick-top 3`)
 
 - **Host/Guest Relay Protocol**: Focus on **1 Host Skill** (`skills/<host>/**` + `scripts/test_<host>_*.py`). If a **Guest Skill** is implicated: (1) **Weak Coupling**: add adapters/aliases in Host Skill; (2) **Wave 2 Relay**: run `skill_retro.py emit-relay --from <host> --to <guest> --requirement "..." --emit-briefs <handoff_dir>` (`cross_skill_relays`); (3) **Tightly Coupled (`--coupled-with <guest>`)**: lock both skills into one worktree/task.
-- **Parallel Anti-Collision Locks (`0..3` Honest Cap)**:
-  - **Zero Owner Gate & Honest Zero-Issue Rule**: No Owner gate before fixing; `K=0` -> `status="HEALTHY_NO_ISSUES"` (`0` M1 TLs); benign M1 TL finding -> `HEALTHY_NO_ISSUES` receipt (`0` Writers/Reviewers).
-  - **Lock 1 (Disjoint Owned-Paths)**: Edit only `skills/<skill>/**` and `scripts/test_<skill>_*.py` — never shared root files (`README.md`, `AGENTS.md`, `.claude-plugin/marketplace.json`).
-  - **Lock 2 (Active Lease Exclusion)**: Exclude skills leased in active `~/Development/worktrees/*` or `in_progress` `ledger.md`.
-  - **Lock 3 (Wave Scheduling)**: Wave 1 runs `0..3` disjoint M1 TLs in parallel; Wave 2 runs `cross_skill_relays` after Wave 1 merges.
+- **Parallel Anti-Collision Locks (`0..3` Honest Cap)**: No Owner gate before fixing; `K=0` or benign M1 finding -> `HEALTHY_NO_ISSUES`, no Writers/Reviewers. (1) Disjoint `skills/<skill>/**` + skill tests only, never shared root files. (2) Exclude active worktree/`in_progress` ledger leases. (3) Wave 1 runs `0..3` disjoint M1 TLs; Wave 2 relays follow Wave 1 merges.
 
 ---
 
-## 5. `1 M2 -> 1 Probe Worker -> K (0..3) Parallel M1 TLs -> Rollup`
+## 5. Full handoff watermarks & post-$T_0$ effectiveness
 
-- **`1 M2` + `1 Cheap Probe Worker`**: Spawns 1 `explorer`/`mechanical` worker (`worker` tier + `jev_decide`, `0` steering tokens) for Stage 1+2 (`probe --fast` -> `triage --pick-top 3 --use-jev --emit-briefs ~/Development/handoff`), writing `K` (`0..3`) isolated M1 specs + `m2_dispatch_plan`.
-- **`K` Parallel `M1-TL` Slots (`K = 1..3`)**: Single M2 dispatches `K` M1 TLs (`herdr-dispatch.sh --new-workspace --role team_lead --name skill-retro-<sk>-goal-tl-r1 --kind claude --cwd ~/Development/user-skills`) in `~/Development/worktrees/skill-retro-<sk>`. Healthy -> `receipts/m1-tl-receipt.json` (`status="HEALTHY_NO_ISSUES"`, `writers_spawned=0`); confirmed issue -> `Writer -> Reviewer` + `feedback_guard.py pre-review-check` + `./scripts/verify` + PR merge (`status="FIXED_AND_MERGED"` or `"CROSS_SKILL_RELAY"`).
-- **Single M2 Rollup**: `python3 skills/skill-retro/scripts/skill_retro.py rollup --handoff-root ~/Development/handoff --json` aggregates all `K` receipts into the daily `[Skill Retro YYYY-MM-DD]` summary.
+`python3 skills/skill-retro/scripts/skill_retro.py handoff-distill --handoff-root ~/Development/handoff --domain us --batch-size 20 --write-ledger ./handoff-watermarks.json --json`
+
+- **100% Layer-0 coverage, no sampling**: `total_dirs` counts all immediate goal directories except dot/underscore-prefixed non-goals (e.g. `_watch`). Classify every goal; unreadable evidence fails closed. Friction uses the ledger or first receipt witness, not raw-log replay. `scanned_total == total_dirs` even with `--domain`.
+- **A > B > C**: A = `design.md`, >=3 Markdown briefs, or ADR/architecture headings in spec/briefs. B = ledger/receipt event tokens (`REVIEW_FAIL`, `HOT_APPEND`, `RULING`, `BLOCKED`, `FAIL`, `FIX`, etc.); explicit zero counters do not count. A retains friction signals. C = smooth/empty. `tier_counts` exposes `tier_a/b/c` and descriptive aliases.
+- A/B -> `tier_ab_queued`; C -> `tier_c_ready_to_archive` (`tier_c_archived` summary alias means eligible, **not moved/deleted**). Reusing `--write-ledger` reloads existing `distilled` entries; mark completed goal entries there after deep reading. Rescans still classify every goal.
+- Domain = prefix before first hyphen. `--domain` filters only `next_batch` (A first, stable name order; default batch=20). Without it, batch across domains.
+- **4 quadrants × 7 loops**, multi-label candidates: `experience` ③④ (design/product/cognition); `skill` ① (skills/references/workflows); `tool_shared` ②⑤ (`shared-*`, Falcon/Jev); `harness` ①⑥⑦ (scripts/verify/repo-kit, model routing, QA). Unlabelled rulings default to experience. Counts cover every A/B goal; stdout lists show at most 3 per quadrant. `--write-ledger` persists every per-goal watermark; stdout ledger is a preview. Paths are redacted.
+
+`python3 skills/skill-retro/scripts/skill_retro.py effectiveness-audit --watermark-json ./rule-watermarks.json --json`
+
+Input: array or `{"rules":[...]}`, inline JSON or file. Rules require `rule_id`, `skill`, optional `t0`, `recurrence_rate_before/after`, `pass_rate_before/after` (finite 0..1), `hit_count_30d` (integer >=0). Booleans `base_model_blind_pass`/`is_prose_prior` default false. Omit input for a representative baseline, not measured production evidence. Compare equivalent pre/post-$T_0$ windows. Verdict precedence:
+1. `PRUNE_REDUNDANT_PRIOR`: **Zero-Hint Blind Critique（一句盲测法）** passes without hints, OR zero hits/zero post-recurrence for a prose prior. Recommend deleting redundant prose to save tokens; retain only non-obvious Delta.
+2. `UPGRADE_TO_SCRIPT`: post-recurrence >= pre-recurrence and >0; upgrade ineffective prose to a **<10ms deterministic Python gate** with counter-case replay.
+3. `VERIFIED_EFFECTIVE`: recurrence fell AND (hits >0 OR pass rate maintained/improved); keep.
+4. Else `INCONCLUSIVE_OBSERVE`; no unjustified deletion/efficacy claim. Results give reasons/actions, never automatic mutations.
 
 ---
 

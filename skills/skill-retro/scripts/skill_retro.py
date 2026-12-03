@@ -38,6 +38,11 @@ def _sync_facade_state() -> None:
 
 def _make_facade_function(name):
     def _facade_call(*args, **kwargs):
+        if name == "main":
+            from retro_core.cli import dispatch
+            result = dispatch(*args, **kwargs)
+            if result is not None:
+                return result
         _sync_facade_state()
         return _CORE_FUNCTIONS[name](*args, **kwargs)
     _facade_call.__name__ = name
