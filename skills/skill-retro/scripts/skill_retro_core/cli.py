@@ -3,7 +3,8 @@ from .common import *
 
 """Cli implementation for the skill-retro engine."""
 
-_CLI_MAX_OUTPUT_BYTES = 16_000
+# Keep one JSON invocation small enough that a short shell chain cannot overflow ACI output.
+_CLI_MAX_OUTPUT_BYTES = 8_000
 _COMPACT_SENTINEL = "__COMPACT_OUTPUT__"
 _COMPACT_PROFILES: tuple[dict[str, int], ...] = (
     {"max_depth": 6, "list_default": 10, "list_priority": 14, "dict_default": 8, "string_max": 1400},
@@ -56,6 +57,17 @@ _FALLBACK_PRIORITY_KEYS = frozenset(
         "writers_spawned",
         "cross_skill_relays",
     }
+)
+_DIAGNOSTIC_ACTIONABLE_FIELDS = (
+    "aspects",
+    "proposals",
+    "soft_quality_advisories",
+    "layer0_direction_and_triggers",
+    "layer1_drawer_metabolism",
+    "layer2_script_efficacy_and_speed",
+    "layer3_wild_patterns_and_eval",
+    "problem_discovery_dimensions",
+    "observation_pool",
 )
 
 
@@ -126,12 +138,159 @@ def _fallback_compact_payload(payload: Any) -> Any:
     return out
 
 
+def _compact_proposal_entry(entry: Mapping[str, Any]) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for key in ("id", "ref", "metric_id", "layer", "category", "skill", "priority", "title", "detail", "action", "recommended_action", "plain_reason", "scope_verdict", "emit_proposal"):
+        if key in entry:
+            value = entry[key]
+            out[key] = _truncate_utf8_string(value, 600) if isinstance(value, str) else value
+    for key in ("evidence", "samples", "failing_command_samples"):
+        raw = entry.get(key)
+        if isinstance(raw, list):
+            out[key] = [
+                _truncate_utf8_string(str(item), 260) if not isinstance(item, Mapping)
+                else _compact_value(item, depth=1, path=(key,), profile=_COMPACT_PROFILES[3])
+                for item in raw[:3]
+            ]
+            if len(raw) > 3:
+                out[f"{key}_omitted"] = len(raw) - 3
+    return out
+
+
+def _summarize_nested(value: Any, *, top_items: int=3, field: str="") -> Any:
+    if isinstance(value, Mapping):
+        counts = {k: len(v) for k, v in value.items() if isinstance(v, list)}
+        scalars = {k: v for k, v in value.items() if not isinstance(v, (list, dict))}
+        out: dict[str, Any] = {}
+        if counts:
+            out["counts"] = counts
+        if scalars:
+            out["summary"] = _compact_value(scalars, depth=1, path=(field,), profile=_COMPACT_PROFILES[3])
+        samples: dict[str, Any] = {}
+        for key, child in value.items():
+            if isinstance(child, list):
+                samples[key] = [_compact_value(item, depth=1, path=(field, str(key)), profile=_COMPACT_PROFILES[4]) for item in child[:top_items]]
+                if len(child) > top_items:
+                    samples[f"{key}_omitted"] = len(child) - top_items
+            elif isinstance(child, Mapping):
+                samples[key] = _compact_value(child, depth=1, path=(field, str(key)), profile=_COMPACT_PROFILES[4])
+        if samples:
+            out["sample"] = samples
+        return out or {"count": len(value)}
+    if isinstance(value, list):
+        compact_items = [_compact_value(item, depth=1, path=(field,), profile=_COMPACT_PROFILES[4]) for item in value[:top_items]]
+        if len(value) > top_items:
+            compact_items.append({"_omitted_items": len(value) - top_items})
+        return compact_items
+    return value
+
+
+def _compact_diagnostic_payload(payload: Mapping[str, Any], *, proposal_limit: int=8, observation_limit: int=5, top_items: int=3) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for key, value in payload.items():
+        if key in _DIAGNOSTIC_ACTIONABLE_FIELDS:
+            continue
+        if key in {"inventory_snapshot", "emitted_briefs"}:
+            if isinstance(value, Mapping):
+                out[key] = {"keys": list(value.keys())[:3], "total_keys": len(value)}
+            else:
+                out[key] = {"type": type(value).__name__}
+            continue
+        if key in {"cross_repo_gate_health", "context_uptake_triad"}:
+            out[key] = _summarize_nested(value, top_items=1, field=key)
+            continue
+        if isinstance(value, list):
+            out[key] = _summarize_nested(value, top_items=top_items, field=key)
+        elif isinstance(value, Mapping):
+            out[key] = _summarize_nested(value, top_items=top_items, field=key)
+        else:
+            out[key] = value
+    aspects = payload.get("aspects")
+    if isinstance(aspects, list):
+        out["aspects"] = list(aspects)
+    proposals = payload.get("proposals")
+    if isinstance(proposals, list):
+        out["proposals_total"] = len(proposals)
+        out["proposals"] = [_compact_proposal_entry(item) if isinstance(item, Mapping) else {"value": _truncate_utf8_string(str(item), 240)} for item in proposals[:proposal_limit]]
+        if len(proposals) > proposal_limit:
+            out["proposals"].append({"_omitted_items": len(proposals) - proposal_limit})
+    for key in ("soft_quality_advisories", "layer0_direction_and_triggers", "layer1_drawer_metabolism", "layer2_script_efficacy_and_speed", "layer3_wild_patterns_and_eval", "problem_discovery_dimensions"):
+        if key in payload:
+            out[key] = _summarize_nested(payload.get(key), field=key, top_items=top_items)
+    observation_pool = payload.get("observation_pool")
+    if isinstance(observation_pool, list):
+        out["observation_pool_total"] = len(observation_pool)
+        out["observation_pool"] = [_compact_value(item, depth=1, path=("observation_pool",), profile=_COMPACT_PROFILES[4]) for item in observation_pool[:observation_limit]]
+        if len(observation_pool) > observation_limit:
+            out["observation_pool"].append({"_omitted_items": len(observation_pool) - observation_limit})
+    return out
+
+
+def _minimal_diagnostic_payload(payload: Mapping[str, Any]) -> dict[str, Any]:
+    def _section_meta(value: Any) -> Any:
+        if isinstance(value, Mapping):
+            return {"total_keys": len(value), "keys": list(value.keys())[:5]}
+        if isinstance(value, list):
+            return {"count": len(value)}
+        return value
+
+    proposals = payload.get("proposals")
+    compact_proposals = []
+    if isinstance(proposals, list):
+        compact_proposals = [_compact_proposal_entry(item) if isinstance(item, Mapping) else {"value": _truncate_utf8_string(str(item), 180)} for item in proposals[:3]]
+        if len(proposals) > 3:
+            compact_proposals.append({"_omitted_items": len(proposals) - 3})
+    return {
+        "ok": payload.get("ok"),
+        "schema": payload.get("schema"),
+        "status": payload.get("status"),
+        "status_message": payload.get("status_message"),
+        "skill_filter": payload.get("skill_filter"),
+        "mode": payload.get("mode"),
+        "aspects": list(payload.get("aspects") or []) if isinstance(payload.get("aspects"), list) else [],
+        "proposals_total": len(proposals) if isinstance(proposals, list) else 0,
+        "proposals": compact_proposals,
+        "soft_quality_advisories": _section_meta(payload.get("soft_quality_advisories")),
+        "layer0_direction_and_triggers": _section_meta(payload.get("layer0_direction_and_triggers")),
+        "layer1_drawer_metabolism": _section_meta(payload.get("layer1_drawer_metabolism")),
+        "layer2_script_efficacy_and_speed": _section_meta(payload.get("layer2_script_efficacy_and_speed")),
+        "layer3_wild_patterns_and_eval": _section_meta(payload.get("layer3_wild_patterns_and_eval")),
+        "problem_discovery_dimensions": _section_meta(payload.get("problem_discovery_dimensions")),
+        "observation_pool_total": len(payload.get("observation_pool") or []) if isinstance(payload.get("observation_pool"), list) else 0,
+        "observation_pool": [_compact_value(item, depth=1, path=("observation_pool",), profile=_COMPACT_PROFILES[4]) for item in (payload.get("observation_pool") or [])[:2]] if isinstance(payload.get("observation_pool"), list) else [],
+    }
+
+
+def _resolve_output_budget(payload: Any, *, summary: bool, max_bytes: int) -> int:
+    if max_bytes != _CLI_MAX_OUTPUT_BYTES:
+        return max_bytes
+    schema = str(payload.get("schema") or "") if isinstance(payload, Mapping) else ""
+    subcommand = str(payload.get("subcommand") or "") if isinstance(payload, Mapping) else ""
+    if subcommand in {"handoff-distill", "effectiveness-audit"}:
+        return 8_000 if summary else 16_000
+    if schema == "skill-retro-probe/v1":
+        return 8_000
+    if schema == "skill-retro-diagnostic/v1":
+        return 10_000 if summary else 12_000
+    return 8_000 if summary else _CLI_MAX_OUTPUT_BYTES
+
+
 def _render_json_payload(payload: Any, *, summary: bool, force_full: bool, max_bytes: int=_CLI_MAX_OUTPUT_BYTES) -> str:
+    max_bytes = _resolve_output_budget(payload, summary=summary, max_bytes=max_bytes)
     pretty = json.dumps(payload, ensure_ascii=False, indent=2)
     if force_full:
         return pretty
     if not summary and len(pretty.encode("utf-8")) <= max_bytes:
         return pretty
+    if isinstance(payload, Mapping) and str(payload.get("schema") or "") == "skill-retro-diagnostic/v1":
+        for proposal_limit, observation_limit, top_items in ((8, 5, 3), (6, 4, 2), (4, 3, 2), (3, 2, 1)):
+            compact_diagnostic = _compact_diagnostic_payload(payload, proposal_limit=proposal_limit, observation_limit=observation_limit, top_items=top_items)
+            compact_text = json.dumps(compact_diagnostic, ensure_ascii=False, separators=(",", ":"))
+            if len(compact_text.encode("utf-8")) <= max_bytes:
+                return compact_text
+        minimal_text = json.dumps(_minimal_diagnostic_payload(payload), ensure_ascii=False, separators=(",", ":"))
+        if len(minimal_text.encode("utf-8")) <= max_bytes:
+            return minimal_text
     for profile in _COMPACT_PROFILES:
         compact_payload = _compact_value(payload, depth=0, path=(), profile=profile)
         compact_text = json.dumps(compact_payload, ensure_ascii=False, separators=(",", ":"))
