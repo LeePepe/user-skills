@@ -54,7 +54,7 @@ Before single-session feedback modifies a skill or script, answer:
 
 - **100% Layer-0 coverage, no sampling**: `total_dirs` counts all immediate goal directories except dot/underscore-prefixed non-goals (`_watch`). Classify every goal; unreadable evidence fails closed. Friction needs one witness; quadrants union all spec/design/ledger/brief/receipt Markdown. `scanned_total == total_dirs` even with `--domain`.
 - **A > B > C**: A = `design.md`, >=3 Markdown briefs, or ADR/architecture headings in spec/briefs. B = ledger/receipt event tokens (`REVIEW_FAIL`, `HOT_APPEND`, `RULING`, `BLOCKED`, `FAIL`, `FIX`, etc.); explicit zero counters do not count. A retains friction signals. C = smooth/empty (`tier_counts` exposes `tier_a/b/c` and aliases).
-- A/B -> `tier_ab_queued`; C -> `tier_c_ready_to_archive` (`tier_c_archived` summary alias means eligible, **not moved/deleted** unless `--archive-tier-c` moves idle `>12h` Tier C dirs into `--archive-dir` and returns `archived_count`/`archived_dirs`). Reusing `--write-ledger` reloads `distilled` entries.
+- A/B -> `tier_ab_queued`; C -> `tier_c_ready_to_archive` (`tier_c_archived` summary alias means eligible, **not moved/deleted** unless `--archive-tier-c` moves non-active `>24h` Tier C dirs into `--archive-dir` and returns `archived_count`/`archived_dirs`). Reusing `--write-ledger` reloads `distilled` entries.
 - Domain = prefix before first hyphen; `--domain` filters only `next_batch` (A first, default 20). **4 quadrants × 7 loops**: `experience` ③④, `skill` ①, `tool_shared` ②⑤, `harness` ①⑥⑦ (unlabelled rulings default to experience; stdout previews `<=3` per quadrant; paths redacted).
 
 `python3 skills/skill-retro/scripts/skill_retro.py effectiveness-audit --watermark-json ./rule-watermarks.json --json`
