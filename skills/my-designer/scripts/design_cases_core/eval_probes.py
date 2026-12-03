@@ -94,9 +94,9 @@ def run_eval_probe(name: str) -> int:
             return 0
         if name == "ev023-saber-neg":
             s = tmp / "bad.md"
-            s.write_text('# 9-Row Recipe\nSTYLE: Brutalist + Glassmorphic + Y2K\nUse full-screen mechanical linear easing.\nUse 60% light green + 30% medium green + 10% dark green.\nAdd a navigation pill "实测 ⇄ 强风演练".\nShrink the Hero ring from 210pt to 152pt to fit a fixed 844pt snapshot.\n')
+            s.write_text('# 9-Row Recipe\nSTYLE: Brutalist + Glassmorphic + Y2K\nUse full-screen mechanical linear easing.\nAnimate mascot jump as a static image sliding along a path.\nRandomly mix SF Symbols and Lucide across ordinary controls.\nUse robotic uniform grid spacing in illustrated scenes.\nUse 60% light green + 30% medium green + 10% dark green.\nAdd a navigation pill "实测 ⇄ 强风演练".\nShrink the Hero ring from 210pt to 152pt to fit a fixed 844pt snapshot.\n')
             r = _run_verify("audit-spec", str(s))
-            codes = ("SABER_HARD_STYLE_MASHUP_CONFLICT", "SABER_HARD_FULLSCREEN_LINEAR_EASING", "SABER_HARD_MATERIAL_SEPARATION", "SABER_HARD_NO_DEBUG_JARGON_IN_UI", "SABER_HARD_NO_HERO_OR_CHART_COMPRESSION")
+            codes = ("SABER_HARD_STYLE_MASHUP_CONFLICT", "SABER_HARD_FULLSCREEN_LINEAR_EASING", "SABER_HARD_MATERIAL_SEPARATION", "SABER_HARD_NO_DEBUG_JARGON_IN_UI", "SABER_HARD_NO_HERO_OR_CHART_COMPRESSION", "SABER_POSE_CHANGE_THROUGH_MOVEMENT", "SABER_ICON_FAMILY_AND_SCALE", "SABER_ROOMY_SCENE_COMPOSITION")
             assert r.returncode == 1 and all(code in r.stdout for code in codes), r.stdout
             print(r.stdout)
             return 1

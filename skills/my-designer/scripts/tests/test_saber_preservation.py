@@ -16,6 +16,9 @@ VERIFY = SCRIPTS / "verify_design_cases.py"
 MATERIAL = "SABER_HARD_MATERIAL_SEPARATION"
 DEBUG = "SABER_HARD_NO_DEBUG_JARGON_IN_UI"
 COMPRESSION = "SABER_HARD_NO_HERO_OR_CHART_COMPRESSION"
+POSE_MOVEMENT = "SABER_POSE_CHANGE_THROUGH_MOVEMENT"
+ICON_FAMILY = "SABER_ICON_FAMILY_AND_SCALE"
+ROOMY_SCENE = "SABER_ROOMY_SCENE_COMPOSITION"
 
 
 def run_cli(*args: str) -> subprocess.CompletedProcess[str]:
@@ -147,6 +150,94 @@ class SaberPreservationTests(unittest.TestCase):
             result = run_cli("audit-spec", "--strict-spec-gaps", str(spec))
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertTrue(json.loads(result.stdout)["ok"])
+
+    def test_t1_pose_change_through_movement_hard_and_soft_twins(self) -> None:
+        for proposal in (
+            "Animate mascot jump as a static image sliding along a path from pad A to pad B",
+            "Slide a static sprite mechanically from A to B without pose change",
+            "角色跳跃采用静态图片沿路径机械平移",
+        ):
+            with self.subTest(proposal=proposal):
+                self.assert_codes(proposal, {POSE_MOVEMENT})
+                self.assert_codes("Forbid " + proposal, set())
+                self.assert_codes("严禁" + proposal, set())
+
+        # Locomotion without 4-stage pose sequence -> soft advisory SABER_POSE_CHANGE_THROUGH_MOVEMENT pointing to interaction-layering.md
+        missing_stages = audit_saber_dual_track("Mascot frog jumps across lilypads on tap.")
+        self.assertEqual(missing_stages["hard_violations"], [])
+        self.assertEqual({a["code"] for a in missing_stages["soft_advisories"]}, {POSE_MOVEMENT})
+        self.assertEqual(
+            missing_stages["soft_advisories"][0]["reference_drawer"],
+            "skills/my-designer/references/interaction-layering.md",
+        )
+
+        # Locomotion with 4-stage pose sequence + negated static slide -> 0 hard violations, 0 soft advisories
+        complete_pose = audit_saber_dual_track(
+            "Mascot frog jumps across lilypads using 4-stage pose change: "
+            "Prepare -> Face travel direction -> Leave surface -> Landing response "
+            "(forbid static image sliding along a path; prefers-reduced-motion crossfade fallback)."
+        )
+        self.assertEqual(complete_pose["hard_violations"], [])
+        self.assertEqual(complete_pose["soft_advisories"], [])
+
+    def test_t1_icon_family_exceptions_and_dual_scale_inspection_twins(self) -> None:
+        for proposal in (
+            "Mix line and filled icon families across toolbar and card controls",
+            "Randomly mix SF Symbols and Lucide across ordinary navigation controls",
+            "在普通导航与卡片控件中随机混用线性与填充图标",
+        ):
+            with self.subTest(proposal=proposal):
+                self.assert_codes(proposal, {ICON_FAMILY})
+                self.assert_codes("Never " + proposal, set())
+
+        # Useful domain silhouette exception while keeping 1 global icon family -> passes cleanly
+        exception_ok = audit_saber_dual_track(
+            "Lock 1 global icon family (SF Symbols) for ordinary controls; never mix line and filled icon families randomly. "
+            "Keep useful workout posture silhouette exceptions for exercise cards, and inspect custom icons at actual small display size (16-28pt) and enlarged size."
+        )
+        self.assertEqual(exception_ok["hard_violations"], [])
+        self.assertEqual(exception_ok["soft_advisories"], [])
+
+        # Custom icons/mascots without 16-28pt + enlarged dual-scale check -> soft advisory SABER_ICON_FAMILY_AND_SCALE
+        no_scale_check = audit_saber_dual_track("Design custom mascots and custom badges for achievement milestones.")
+        self.assertEqual(no_scale_check["hard_violations"], [])
+        self.assertEqual({a["code"] for a in no_scale_check["soft_advisories"]}, {ICON_FAMILY})
+        self.assertEqual(
+            no_scale_check["soft_advisories"][0]["reference_drawer"],
+            "skills/my-designer/references/appearance-ledger.md",
+        )
+
+    def test_t1_roomy_scene_composition_proportions_and_real_user_photo_twins(self) -> None:
+        for proposal in (
+            "Use robotic uniform grid spacing in illustrated scenes",
+            "Render a giant teacup towering over a chair with mismatched object proportions",
+            "Verify sticker frames using studio-only placeholders beside user-generated photos",
+            "采用机械均匀间距的场景，茶杯比椅子大，仅用摄影棚占位图测试用户照片",
+        ):
+            with self.subTest(proposal=proposal):
+                self.assert_codes(proposal, {ROOMY_SCENE})
+                self.assert_codes("Forbid " + proposal, set())
+                self.assert_codes("严禁" + proposal, set())
+
+        # Spatial scene / user-photo overlay missing Empty/Sparse/Full or real user photo side-by-side check -> soft advisory
+        missing_scene_checks = audit_saber_dual_track(
+            "Compose an illustrated scene and sticker board where custom stickers sit beside user photos."
+        )
+        self.assertEqual(missing_scene_checks["hard_violations"], [])
+        self.assertEqual({a["code"] for a in missing_scene_checks["soft_advisories"]}, {ROOMY_SCENE})
+        self.assertEqual(
+            missing_scene_checks["soft_advisories"][0]["reference_drawer"],
+            "skills/my-designer/references/breathing-and-clarity.md",
+        )
+
+        # Complete roomy scene spec -> 0 hard violations, 0 soft advisories
+        clean_scene = audit_saber_dual_track(
+            "Compose an illustrated scene and sticker board with varied organic grouping, believable real-world relative proportions, "
+            "and shared perspective (forbid robotic uniform grid spacing in illustrated scenes). "
+            "Verify Empty / Sparse / Full states, and when custom stickers sit beside user photos, run side-by-side verification next to real user photos."
+        )
+        self.assertEqual(clean_scene["hard_violations"], [])
+        self.assertEqual(clean_scene["soft_advisories"], [])
 
 
 if __name__ == "__main__":

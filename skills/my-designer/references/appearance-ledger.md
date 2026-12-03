@@ -34,6 +34,12 @@ Balance **Rainbow Clutter** and **Dead Gray Monotony** without overruling materi
 3. **Tonal Data-Graphic Gradients (Multi-Step Opacity & Soft Area Glow)**: Retain charts and bullet bars. Use independent secondary material for ordinary bars; reserve the focal accent/glow for the top 1–2 best windows or today's peak, not every bar.
 4. **Subtle Semantic Status Pills**: Quiet secondary-material fills and semantic dots convey status. Avoid broad ambient accent washes that erase the 60/30/10 separation.
 
+## Single Global Icon Family + High-Legibility Exceptions + Dual-Scale Inspection (`SABER_ICON_FAMILY_AND_SCALE`)
+
+1. **Single Global Icon Family**: Lock **1 global icon family** per app (`SF Symbols` OR `Lucide 1.5px` OR `Hugeicons` — never mix line and filled icon families randomly across ordinary navigation, toolbar, or card controls).
+2. **Keep Useful Exceptions (Saber Prompt #10)**: Explicitly allow domain-specific silhouette/glyph exceptions (e.g., workout/exercise/activity silhouettes, anatomical or sport posture glyphs) where silhouettes communicate domain meaning faster than generic line icons, provided ordinary chrome stays locked to the single icon family.
+3. **Actual Display Size + Enlarged Dual-Scale Inspection (Saber Prompt #5)**: Check custom icons, badges, and mascots at **both actual small display size (`16–28pt`) and enlarged size**, preserving inner frame breathing room so strokes and silhouettes never muddy or clip at `16–28pt`.
+
 **`DC-014` / `SABER_HARD_NO_DEBUG_JARGON_IN_UI`**: forbid user-facing navigation pills, headers, toggles, or copy such as `实测 ⇄ 强风演练`, `强风演练`, `模拟演练`, `Debug Mode`, `Mock 演练`, `演练模式`, or `Simulation Mode`. Debug instrumentation is not product navigation.
 
 | ID | Archetype | Default Persona Fit | Use |
