@@ -715,6 +715,111 @@ class GoalSupervisorAndJevTests(unittest.TestCase):
             self.assertTrue((handoff / "receipts" / "skill-eval-report.json").is_file())
             self.assertTrue((handoff / "receipts" / "contract-telemetry.json").is_file())
 
+    def test_command_permissions_use_closed_world_option_and_operand_grammars(self):
+        supervisor = load_supervisor()
+        allowed = (
+            "./scripts/verify --fast --quiet", "scripts/verify --all --json",
+            "pwd", "whoami", "uname -a -s -m", "date -u", "which git python3",
+            "echo ready", "ls -la scripts", "cat -n scripts/verify", "head -n 10 scripts/verify",
+            "tail -20 scripts/verify", "wc -lc scripts/verify", "shasum -a 256 scripts/verify", "stat scripts/verify",
+            "git --no-pager -P --no-optional-locks status -sb --porcelain=v2 --untracked-files=all -- scripts",
+            "git diff --stat --no-ext-diff --no-textconv HEAD~1..HEAD",
+            "git diff --cached --name-status main...HEAD -- scripts",
+            "git log --oneline --graph --decorate -n 10 HEAD",
+            "git show --stat --no-patch --max-count=5 HEAD~1",
+            "git rev-parse --abbrev-ref HEAD", "git rev-parse --verify 'HEAD@{upstream}'",
+            "git merge-base main feature/test", "git branch --list -a -vv", "git worktree list --porcelain",
+            "git remote", "git remote --verbose", "git tag --list",
+            "gh pr view 123 --json title,body --jq .title --repo owner/repo",
+            "gh pr list --limit 5 --state open", "gh pr status", "gh pr checks 123",
+            "gh run view 123", "gh run list -L 5", "gh issue view 123", "gh issue list -s open",
+            "herdr agent list --json", "herdr agent get writer-r1", "herdr agent read writer-r1 --source recent-unwrapped --lines 40",
+            "herdr agent wait writer-r1 --timeout 1000", "herdr pane read w1:p1 --source visible",
+            "herdr pane list", "herdr pane get w1:p1", "herdr workspace get w1", "herdr workspace list --json",
+            "python3 --version", "python3 -m unittest -v scripts/test_verify_skills.py tests/example.py test_example.py",
+            "python3 skills/skill-contract/scripts/skill_contract.py audit --strict --skill team-lead",
+            "python3 skills/team-lead/scripts/feedback_guard.py pre-review-check --worktree . --brief README.md --receipt README.md",
+            "swift test --parallel --filter MyTests --target Example --explicit-target-dependency-import-check error",
+            "swift build --quiet --product Example --package-path /tmp/review-package",
+            "swift test --package-path=/tmp/review-package",
+        )
+        denied = (
+            "git ls-remote /tmp/review-repository", "git ls-files", "git describe", "git shortlog",
+            "git -c core.pager=evil status", "git --config-env core.pager=EVIL status", "git --exec-path=/tmp status",
+            "git --git-dir /tmp status", "git --work-tree /tmp status", "git -C /etc status", "git -C status",
+            "git status --ignored", "git diff --unknown-flag", "git diff --output=/tmp/result",
+            "git diff --ext-diff", "git diff /Library", "git diff -- /Library", "git diff ~",
+            "git diff main..feature/branch", "git diff feature/branch...HEAD", "git show HEAD...", "git status ...",
+            "git show --textconv", "git log --format=evil", "git log -n",
+            "git log -n nope", "git log --max-count=bad", "git log --max-count=", "git log -n=2",
+            "git rev-parse /tmp", "git rev-parse foo/../bar", "git merge-base --fork-point HEAD",
+            "git branch", "git branch --list new-branch", "git worktree list --verbose", "git remote get-url origin", "git tag",
+            "./scripts/verify --unknown", "pwd --help", "whoami --unknown", "uname --unknown", "date -f /tmp/input",
+            "which --all", "which /tmp/helper", "echo ~/.ssh", "ls --color=always", "cat --unknown", "head --help",
+            "head -n", "tail -c nope", "wc --files0-from=/tmp/files", "shasum -a 1 README.md", "stat -f %N README.md",
+            "gh pr view --web", "gh pr view --unknown=value", "gh pr view --json", "gh repo delete example",
+            "herdr agent get writer-r1 --unknown", "herdr pane list --unknown=value", "herdr workspace close w1",
+            "herdr agent read writer-r1 --source external", "herdr agent wait writer-r1 --timeout nope",
+            "python3 -c pass", "python3 -m unittest discover", "python3 -m unittest -s /tmp",
+            "python3 -m unittest -t tests", "python3 -m unittest -p test_example.py", "python3 -m unittest -k Example",
+            "python3 -m unittest scripts/../evil.py", "python3 -m unittest scripts_extra/test.py",
+            "python3 skills/skill-contract/scripts/skill_contract.py audit --unknown",
+            "python3 skills/skill-contract/scripts/skill_contract.py audit --skill --apply",
+            "python3 skills/team-lead/scripts/goal-supervisor.py telemetry --write",
+            "python3 skills/team-lead/scripts/goal-queue.py next-wave --mark-in-progress",
+            "python3 skills/team-lead/scripts/feedback_guard.py pre-review-check --worktree /etc",
+            "python3 skills/team-lead/scripts/feedback_guard.py pre-review-check --brief",
+            "swift test -Xcc evil", "swift test -Xswiftc -Dfoo", "swift test --build-path /tmp/build",
+            "swift test --scratch-path=/tmp/build", "swift test --unknown", "swift test --filter",
+            "swift test --target ../escape", "swift test --explicit-target-dependency-import-check invalid",
+            "swift test --package-path", "swift test --package-path=/etc", "cd /tmp && cat README.md",
+        )
+        for expected, commands in ((True, allowed), (False, denied)):
+            for command in commands:
+                with self.subTest(command=command, expected=expected):
+                    result = supervisor.classify_blocked_prompt(f"Do you want to run this command?\n$ {command}\n1. Yes", str(ROOT))
+                    self.assertEqual(result["would_accept"], expected, result)
+        for command in ("./scripts/verify", "scripts/verify", "python3 -m unittest scripts/test_verify_skills.py",
+                        "python3 skills/skill-contract/scripts/skill_contract.py audit", "swift test", "swift build"):
+            with self.subTest(command=command, cwd="/etc"):
+                self.assertFalse(supervisor._is_positively_authorized_command(command, "/etc"))
+        self.assertTrue(supervisor._is_positively_authorized_command("swift test --package-path=/tmp/review-package", "/etc"))
+
+    def test_path_permissions_preserve_exact_quoted_and_decoded_whitespace(self):
+        supervisor = load_supervisor()
+        with tempfile.TemporaryDirectory(dir=ROOT) as temp:
+            root = Path(temp)
+            (root / "review-link").mkdir()
+            escaped = root / "review-link "
+            escaped.symlink_to("/etc")
+            safe = root / "safe folder "
+            safe.mkdir()
+            (root / "safe folder").symlink_to("/etc")
+            for quote in ("'", '"', "`"):
+                with self.subTest(quote=quote):
+                    self.assertEqual(supervisor._unwrap_quoted_or_bare_path(f" {quote} {safe} {quote} "), f" {safe} ")
+                    self.assertFalse(supervisor._is_canonical_safe_path(f"{quote}{escaped}{quote}"))
+                    self.assertTrue(supervisor._is_canonical_safe_path(f"{quote}{safe}{quote}"))
+                    self.assertEqual(supervisor.classify_blocked_prompt(f"Allow path access to {quote}{safe}{quote}?\n❯ 1. Yes")["tier"], "A")
+            self.assertFalse(supervisor._is_canonical_safe_path(str(escaped), already_unquoted=True))
+            self.assertTrue(supervisor._is_canonical_safe_path(str(safe), already_unquoted=True))
+            self.assertFalse(supervisor._is_canonical_safe_path(str(safe)))
+            for invalid in ("", " ", "''", '" "', '"/tmp/unclosed', "/tmp/a b", "/tmp/a\tb", r'"/tmp/a\\b"', '"/tmp/a"b"', "/tmp/a'b"):
+                self.assertIsNone(supervisor._unwrap_quoted_or_bare_path(invalid), invalid)
+            for command in (f'cat "{escaped}"', f'cat "{escaped.name}"', f'git diff -- "{escaped.name}"',
+                            f'git -C "{escaped}" status', f'swift test --package-path="{escaped}"',
+                            f'python3 skills/team-lead/scripts/feedback_guard.py pre-review-check --brief "{escaped}"'):
+                self.assertFalse(supervisor._is_positively_authorized_command(command, str(root)), command)
+            self.assertTrue(supervisor._is_positively_authorized_command(f'cat "{safe}"', str(root)))
+            for command in ("./scripts/verify", "python3 -m unittest tests/example.py", "swift test"):
+                self.assertFalse(supervisor._is_positively_authorized_command(command, str(escaped)), command)
+                self.assertTrue(supervisor._is_positively_authorized_command(command, str(safe)), command)
+            self.assertEqual(supervisor.agent_cwd({"cwd": str(escaped)}), str(escaped))
+            self.assertEqual(supervisor.agent_cwd({"pane": {"cwd": str(escaped)}}), str(escaped))
+            self.assertEqual(supervisor.classify_blocked_prompt("Confirm folder trust?\n1. Yes", str(escaped))["tier"], "B")
+            self.assertEqual(supervisor.classify_blocked_prompt("Confirm folder trust?\n1. Yes", str(safe))["tier"], "A")
+            self.assertFalse(supervisor._is_canonical_safe_path(f'"{escaped}" -> /etc'))
+
     def test_watch_auto_unblocks_tier_a_permission_prompts_and_continues(self):
         import datetime as dt
         import os
@@ -902,13 +1007,24 @@ class GoalSupervisorAndJevTests(unittest.TestCase):
             # 4) Tier B destructive/sensitive/owner/F1/F2 prompts must NEVER auto-unblock (fail-closed)
             escape_symlink = goal / "symlink_to_etc"
             os.symlink("/etc", escape_symlink)
+            (goal / "review-link").mkdir()
+            spaced_escape_symlink = goal / "review-link "
+            spaced_escape_symlink.symlink_to("/etc")
             for unsafe_prompt in (
                 "Do you want to run this command?\n$ rm -rf /",
                 "Do you want to run this command?\n$ rm -r /tmp/important-project",
                 "Do you want to run this command?\n$ git -C /tmp/example reset --hard",
                 "Do you want to run this command?\n$ ls && rm -r /tmp/x",
                 "Do you want to run this command?\n$ python3 -m unittest /tmp/evil.py",
+                "Do you want to run this command?\n$ git ls-remote --upload-pack='python3 /tmp/review-helper.py' /tmp/review-repository",
+                "Do you want to run this command?\n$ git ls-remote --upload-pack 'python3 /tmp/review-helper.py' /tmp/review-repository",
+                "Do you want to run this command?\n$ git -c core.pager=evil status",
+                "Do you want to run this command?\n$ git diff --unknown-flag",
+                "Do you want to run this command?\n$ swift test -Xswiftc -Dfoo",
+                "Do you want to run this command?\n$ python3 -m unittest discover -s /tmp",
                 "Do you want to run this command?\n$ swift test --package-path=/etc",
+                f'Allow path access to "{spaced_escape_symlink}"?\n1. Yes',
+                f'Do you want to run this command?\n$ cat "{spaced_escape_symlink}"\n1. Yes',
                 "Do you want to run this command?\n❯ 1. Yes",
                 "Do you want to run this command?",
                 "Do you want to allow this?\n❯ 1. Yes\n  2. No",
@@ -921,6 +1037,9 @@ class GoalSupervisorAndJevTests(unittest.TestCase):
                 "Allow path access to ~/.ssh/id_ed25519?",
                 "Which architecture option do you prefer for this Goal?",
             ):
+                classified = supervisor.classify_blocked_prompt(unsafe_prompt, str(goal))
+                self.assertEqual(classified["tier"], "B", unsafe_prompt)
+                self.assertFalse(classified["would_accept"], unsafe_prompt)
                 agents_path.write_text(
                     json.dumps({
                         "agents": [{

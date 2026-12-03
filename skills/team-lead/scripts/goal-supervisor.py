@@ -151,13 +151,13 @@ def agent_cwd(agent: dict[str, Any]) -> str:
     for key in _CWD_KEYS:
         value = agent.get(key)
         if isinstance(value, str) and value.strip():
-            return value.strip()
+            return value
     pane = agent.get("pane")
     if isinstance(pane, dict):
         for key in _CWD_KEYS:
             value = pane.get(key)
             if isinstance(value, str) and value.strip():
-                return value.strip()
+                return value
     return ""
 
 def ledger_tl_name(text: str) -> str:
@@ -451,46 +451,43 @@ def _canonical_safe_roots(cwd: str = "", *, include_cwd: bool = True) -> list[st
     raw_roots.extend(p.strip() for p in os.environ.get("HERDR_EXTRA_ADD_DIRS", "").split(":") if p.strip())
     canonical: list[str] = []
     for raw in raw_roots:
-        exp = os.path.expanduser(raw).rstrip("/") or "/"
-        real = os.path.realpath(exp).rstrip("/") or "/"
+        exp = os.path.expanduser(raw).rstrip("/") or "/"; real = os.path.realpath(exp).rstrip("/") or "/"
         if exp in forbidden or real in forbidden or _SENSITIVE_PATH_RE.search(exp) or _SENSITIVE_PATH_RE.search(real):
             continue
-        if real not in canonical:
-            canonical.append(real)
-    if include_cwd and cwd.strip():
-        real_cwd = os.path.realpath(os.path.expanduser(cwd.strip())).rstrip("/") or "/"
-        if real_cwd not in forbidden and not _SENSITIVE_PATH_RE.search(real_cwd):
-            if any(os.path.commonpath([real_cwd, br]) == br for br in canonical):
-                if real_cwd not in canonical:
-                    canonical.append(real_cwd)
+        if real not in canonical: canonical.append(real)
+    if include_cwd and cwd and not cwd.isspace():
+        real_cwd = os.path.realpath(os.path.expanduser(cwd)).rstrip("/") or "/"
+        if real_cwd not in forbidden and not _SENSITIVE_PATH_RE.search(real_cwd) and real_cwd not in canonical and any(os.path.commonpath([real_cwd, br]) == br for br in canonical):
+            canonical.append(real_cwd)
     return canonical
 
-def _unwrap_single_quoted_token(raw: str) -> str | None:
+def _unwrap_quoted_or_bare_path(raw: str) -> str | None:
     s = raw.strip()
     if not s: return None
     if s[0] in {"'", '"', "`"}:
-        return (s[1:-1].strip() or None) if len(s) >= 2 and s[-1] == s[0] and s[1:-1].count(s[0]) == 0 else None
-    return None if any(q in s for q in ("'", '"', "`")) else s
+        if len(s) < 2 or s[-1] != s[0]: return None
+        inner = s[1:-1]
+        return inner if inner and not inner.isspace() and s[0] not in inner and "\\" not in inner else None
+    return None if any(ch.isspace() or ch in "'\"`\\" for ch in s) else s
 
-def _is_canonical_safe_path(raw_path: str, cwd: str = "") -> bool:
-    s = (raw_path or "").strip()
-    if not s or any(c in s for c in ("\n", "\r", "\x00")) or "..." in s or "…" in s: return False
-    if "->" in s or "→" in s:
-        parts = re.split(r"\s*(?:->|→)\s*", s)
+def _is_canonical_safe_path(raw_path: str, cwd: str = "", *, already_unquoted: bool = False) -> bool:
+    if not already_unquoted and ("->" in raw_path or "→" in raw_path):
+        parts = re.split(r"\s*(?:->|→)\s*", raw_path)
         if len(parts) != 2: return False
-        src, dst = _unwrap_single_quoted_token(parts[0]), _unwrap_single_quoted_token(parts[1])
+        src, dst = (_unwrap_quoted_or_bare_path(p) for p in parts)
         if not src or not dst or not (src.startswith("/") or src == "~" or src.startswith("~/")): return False
         if not (dst.startswith("/") or dst == "~" or dst.startswith("~/")):
             dst = os.path.join(os.path.dirname(os.path.expanduser(src)), dst)
-        return _is_canonical_safe_path(src, cwd) and _is_canonical_safe_path(dst, cwd)
-    unwrapped = _unwrap_single_quoted_token(s)
-    if not unwrapped or re.search(r"[*?\[\]{}$`<>|;]", unwrapped) or re.search(r"\s+(?:~/|/)", unwrapped): return False
+        return all(_is_canonical_safe_path(p, cwd, already_unquoted=True) for p in (src, dst))
+    unwrapped = raw_path if already_unquoted else _unwrap_quoted_or_bare_path(raw_path)
+    if not unwrapped or unwrapped.isspace() or any(c in unwrapped for c in ("\n", "\r", "\x00")) or "..." in unwrapped or "…" in unwrapped or re.search(r"[*?\[\]{}$`<>|;]", unwrapped): return False
     if not (unwrapped.startswith("/") or unwrapped == "~" or unwrapped.startswith("~/")): return False
-    exp = os.path.expanduser(unwrapped)
-    forbidden = _forbidden_roots()
-    if not os.path.isabs(exp) or (exp.rstrip("/") or "/") in forbidden or _SENSITIVE_PATH_RE.search(exp): return False
-    try: real_cand = os.path.realpath(exp).rstrip("/") or "/"
-    except OSError: return False
+    exp, forbidden = os.path.expanduser(unwrapped), _forbidden_roots()
+    if (exp.rstrip("/") or "/") in forbidden or _SENSITIVE_PATH_RE.search(exp): return False
+    try:
+        if os.path.islink(exp) and _SENSITIVE_PATH_RE.search(os.readlink(exp)): return False
+        real_cand = os.path.realpath(exp).rstrip("/") or "/"
+    except (OSError, ValueError): return False
     if real_cand in forbidden or _SENSITIVE_PATH_RE.search(real_cand): return False
     for real_root in _canonical_safe_roots(cwd):
         try:
@@ -507,20 +504,18 @@ def _extract_prompt_paths(unboxed: str, *, require_explicit: bool = True, cwd_fa
     while i < len(raw_lines):
         if (raw_lines[i].endswith("->") or raw_lines[i].endswith("→")) and i + 1 < len(raw_lines):
             merged.append(f"{raw_lines[i]} {raw_lines[i + 1]}"); i += 2
-        else:
-            merged.append(raw_lines[i]); i += 1
+        else: merged.append(raw_lines[i]); i += 1
     paths: list[str] = []
     for ln in merged:
         if opt_re.match(ln) or hdr_only_re.match(ln): continue
         m = inline_re.match(ln)
         cand = m.group(1).strip() if m else ln
-        if cand.endswith("?") and not (len(cand) >= 2 and cand[0] == cand[-1] and cand[0] in {"'", '"', "`"}):
-            cand = cand[:-1].strip()
+        if cand.endswith("?"): cand = cand[:-1].rstrip()
         if not cand or "..." in cand or "…" in cand: return None
         if not m and not cand.startswith(("/", "~", "'/", '"/', "`/", "'~", '"~', "`~")): return None
         if cand not in paths: paths.append(cand)
     if paths: return paths
-    return [cwd_fallback.strip()] if (not require_explicit and cwd_fallback.strip() and not re.search(r"(?:^|[\s'\"`:])(?:~|/)", unboxed)) else None
+    return [f'"{cwd_fallback}"'] if (not require_explicit and cwd_fallback.strip() and not re.search(r"(?:^|[\s'\"`:])(?:~|/)", unboxed)) else None
 
 def _extract_prompt_command(unboxed: str) -> str | None:
     opt_re = re.compile(r"^(?:[>❯●◉▶]\s*)?(?:\d+[.)]\s+|\[[yn/]+\]$|(?:Yes|No|Cancel)\b)", re.I)
@@ -534,10 +529,10 @@ def _extract_prompt_command(unboxed: str) -> str | None:
         elif ln.startswith("$ "): cmds.append(ln[2:].strip())
         elif ln.endswith("?"): return None
         else: cmds.append(ln)
-    return cmds[0] if len(cmds) == 1 and cmds[0] and "..." not in cmds[0] and "…" not in cmds[0] else None
+    return cmds[0] if len(cmds) == 1 and cmds[0] and not re.search(r"(?<![A-Za-z0-9_~^-])\.{3}|\.{3}(?![A-Za-z0-9_~^-])|…", cmds[0]) else None
 
 def _split_compound_command(cmd: str) -> list[str] | None:
-    if any(tok in cmd for tok in ("\n", "\r", "\x00", "`", "$(", "${")) or re.search(r"[><(){}*?\[\]]", cmd): return None
+    if any(tok in cmd for tok in ("\n", "\r", "\x00", "`", "$(", "${")) or re.search(r"[><()*?\[\]]", cmd): return None
     try: shlex.split(cmd, comments=False)
     except ValueError: return None
     segs, cur = [], ""
@@ -558,55 +553,84 @@ def _is_safe_command_segment(seg: str, cwd: str = "") -> bool:
         if k not in {"GTT_LINEAR_SYNC", "NO_COLOR", "TERM", "LANG", "LC_ALL", "CI", "TZ"} or not re.fullmatch(r"[A-Za-z0-9_.:/-]+", v): return False
         argv.pop(0)
     if not argv: return False
-    def _arg_ok(tok: str) -> bool:
-        if tok.startswith(("/", "~")): return _is_canonical_safe_path(tok, cwd)
-        if ".." in Path(tok).parts:
-            return bool(cwd.strip() and _is_canonical_safe_path(cwd, "") and _is_canonical_safe_path(os.path.join(os.path.expanduser(cwd.strip()), tok), cwd))
-        return not bool(_SENSITIVE_PATH_RE.search(tok))
-    def _tok_ok(tok: str) -> bool:
-        return (".." not in tok and (_arg_ok(tok.split("=", 1)[1]) if "=" in tok else not _SENSITIVE_PATH_RE.search(tok))) if tok.startswith("-") else _arg_ok(tok)
+    def _path(tok: str) -> bool: return _is_canonical_safe_path(tok, cwd, already_unquoted=True)
+    def _safe_operand(tok: str) -> bool:
+        return bool(tok and not tok.startswith("-") and not _SENSITIVE_PATH_RE.search(tok) and _path(tok if tok.startswith(("/", "~")) else os.path.join(os.path.expanduser(cwd or os.getcwd()), tok)))
+    def _matches(pattern: str): return lambda tok: bool(not tok.startswith("-") and re.fullmatch(pattern, tok) and ".." not in Path(tok).parts and not _SENSITIVE_PATH_RE.search(tok))
+    scalar, ident, digits = _matches(r"[A-Za-z0-9_.,:/@+~^=-]+"), _matches(r"[A-Za-z0-9_:.-]+"), _matches(r"[0-9]+")
+    def _grammar(words, flags="", values=None, operand=None) -> bool:
+        flags, values, i, ended = set(flags.split()), values or {}, 0, False
+        while i < len(words):
+            tok = words[i]
+            if not ended and tok in flags:
+                ended = tok == "--"; i += 1; continue
+            key, eq, value = tok.partition("="); key = key + "=" if eq else tok
+            if not ended and key in values:
+                if not eq:
+                    i += 1
+                    if i >= len(words): return False
+                    value = words[i]
+                if not values[key](value): return False
+            elif tok.startswith("-") or operand is None or not (_safe_operand(tok) if ended else operand(tok)): return False
+            i += 1
+        return True
     cmd0, args = argv[0], argv[1:]
-    if cmd0 in {"./scripts/verify", "scripts/verify"} or (cmd0.endswith("/scripts/verify") and _is_canonical_safe_path(cmd0, cwd)):
-        return all(a in {"--help", "-h", "--fast", "--all", "--json", "--quiet", "-q"} for a in args)
+    cwd_ok = not cwd or _is_canonical_safe_path(cwd, already_unquoted=True)
+    if cmd0 in {"./scripts/verify", "scripts/verify"} or (cmd0.endswith("/scripts/verify") and _path(cmd0)):
+        return (cmd0.startswith("/") or cwd_ok) and _grammar(args, "--help -h --fast --all --json --quiet -q")
     if "/" in cmd0 and os.path.dirname(cmd0) not in {"/bin", "/usr/bin", "/usr/local/bin", "/opt/homebrew/bin"}: return False
     b = os.path.basename(cmd0)
-    if b == "cd": return len(args) == 1 and _is_canonical_safe_path(args[0], cwd)
-    if b in {"pwd", "whoami", "uname", "date"}: return not any(a in {"-s", "--set"} or a.startswith("--set=") for a in args)
-    if b == "which": return bool(args) and all(re.fullmatch(r"[A-Za-z0-9_./-]+", a) is not None for a in args)
-    if b == "echo": return True
-    if b in {"ls", "cat", "head", "tail", "wc", "shasum", "stat"}: return all(_tok_ok(a) for a in args)
+    if b in {"pwd", "whoami", "uname", "date"}: return _grammar(args, {"uname": "-a -s -m", "date": "-u"}.get(b, ""))
+    if b == "which": return bool(args) and all(_matches(r"[A-Za-z0-9_.-]+")(a) for a in args)
+    if b == "echo": return not any(_SENSITIVE_PATH_RE.search(a) for a in args)
+    if b in {"head", "tail"}:
+        return _grammar(args, " ".join(a for a in args if re.fullmatch(r"-[0-9]+", a)), {"-n": digits, "-c": digits}, _safe_operand)
+    file_flags = {"ls": "-l -a -la -al -lh -1 -F --", "cat": "-n --", "wc": "-l -c -w -lc --", "shasum": "", "stat": ""}
+    if b in file_flags: return _grammar(args, file_flags[b], {"-a": lambda v: v == "256"} if b == "shasum" else {}, _safe_operand)
     if b == "git":
         idx = 0
         while idx < len(args):
             if args[idx] in {"--no-pager", "-P", "--no-optional-locks"}: idx += 1
             elif args[idx] == "-C":
-                if idx + 1 >= len(args) or not _is_canonical_safe_path(args[idx + 1], cwd): return False
-                idx += 2
+                if idx + 1 >= len(args) or not _path(args[idx + 1]): return False
+                cwd = args[idx + 1]; idx += 2
             elif args[idx].startswith("-"): return False
             else: break
         if idx >= len(args): return False
-        sub, rest = args[idx], args[idx + 1 :]
-        if any(a in {"--output", "--ext-diff", "--textconv"} or a.startswith("--output=") for a in rest): return False
-        if sub in {"status", "diff", "log", "show", "rev-parse", "ls-files", "ls-remote", "merge-base", "describe", "shortlog"}:
-            return all(a == "--" or _tok_ok(a) for a in rest)
-        if sub == "branch": return bool(rest) and all(a in {"--list", "-l", "-a", "--all", "-r", "--remotes", "-v", "-vv", "--show-current"} for a in rest)
+        sub, rest = args[idx], args[idx + 1:]
+        rev = _matches(r"[A-Za-z0-9_~^@{}/.-]+")
+        def revision_or_path(tok):
+            plain = not tok.startswith(("/", "~")) and re.fullmatch(r"[A-Za-z0-9_./~^-]+", tok) and ".." not in tok
+            ranged = re.fullmatch(r"[A-Za-z0-9_~^-]+\.{2,3}[A-Za-z0-9_~^-]+", tok)
+            return bool(ranged) or (".." not in tok and (bool(plain and not _SENSITIVE_PATH_RE.search(tok)) or _safe_operand(tok)))
+        if sub == "status": return _grammar(rest, "-s -b -sb --short --branch --porcelain --porcelain=v1 --porcelain=v2 -u -uno --untracked-files=no --untracked-files=all --", operand=_safe_operand)
+        if sub == "diff": return _grammar(rest, "--stat --numstat --shortstat --name-only --name-status --cached --staged --check --no-color --no-ext-diff --no-textconv --", operand=revision_or_path)
+        if sub in {"log", "show"}: return _grammar(rest, "--oneline --graph --decorate --stat --name-only --name-status --no-patch -s --no-merges -1 -2 -3 -5 -10 -20 --", {"-n": digits, "--max-count=": digits}, revision_or_path)
+        if sub in {"rev-parse", "merge-base"}: return _grammar(rest, "--abbrev-ref --short --verify --show-toplevel --git-dir --is-inside-work-tree", operand=lambda a: not a.startswith("/") and rev(a))
+        if sub == "branch": return bool(rest) and _grammar(rest, "--list -l -a --all -r --remotes -v -vv --show-current")
         if sub == "worktree": return rest in (["list"], ["list", "--porcelain"])
         if sub == "remote": return rest in ([], ["-v"], ["--verbose"])
         return sub == "tag" and rest in (["-l"], ["--list"])
     if b == "gh":
-        return len(args) >= 2 and (args[0], args[1]) in {("pr", "view"), ("pr", "list"), ("pr", "status"), ("pr", "checks"), ("run", "view"), ("run", "list"), ("issue", "view"), ("issue", "list")} and not any(a in {"-w", "--web"} or a.startswith("--output") for a in args[2:])
+        return len(args) >= 2 and (args[0], args[1]) in {("pr", "view"), ("pr", "list"), ("pr", "status"), ("pr", "checks"), ("run", "view"), ("run", "list"), ("issue", "view"), ("issue", "list")} and _grammar(args[2:], values={f: scalar for f in ("--json", "-q", "--jq", "--limit", "-L", "--state", "-s", "--repo", "-R")}, operand=scalar)
     if b == "herdr":
-        return len(args) >= 2 and ((args[0] == "agent" and args[1] in {"list", "get", "read", "wait"}) or (args[0] == "pane" and args[1] in {"list", "get", "read"}) or (args[0] == "workspace" and args[1] in {"list", "get"}))
+        return len(args) >= 2 and args[1] in {"agent": {"list", "get", "read", "wait"}, "pane": {"list", "get", "read"}, "workspace": {"list", "get"}}.get(args[0], set()) and _grammar(args[2:], "--json", {"--source": lambda v: v in {"visible", "recent", "recent-unwrapped"}, "--lines": digits, "--timeout": digits, "--workspace": ident}, ident)
     if b == "python3":
         if args in (["--version"], ["-V"], ["--help"], ["-h"]): return True
-        if len(args) >= 2 and args[0] == "-m" and args[1] == "unittest":
-            return all((a in {"-v", "--verbose", "-q", "--quiet", "-f", "--failfast", "-b", "--buffer", "discover", "-p", "-k"}) or (not a.startswith(("-", "/", "~")) and ".." not in Path(a).parts and a.startswith(("scripts", "skills", "tests", "test_")) and _arg_ok(a)) for a in args[2:])
+        if args[:2] == ["-m", "unittest"]:
+            return cwd_ok and _grammar(args[2:], "-v --verbose -q --quiet -f --failfast -b --buffer", operand=lambda a: bool(_matches(r"(?:scripts|skills|tests)/[A-Za-z0-9_./-]+|test_[A-Za-z0-9_.]+\.py")(a) and _safe_operand(a)))
         if len(args) >= 2 and ".." not in Path(args[0]).parts:
             for suffix, subs in _SAFE_PY_SCRIPTS.items():
-                if (args[0] == suffix or (args[0].endswith("/" + suffix) and _is_canonical_safe_path(args[0], cwd))) and args[1] in subs:
-                    return "--apply" not in args[2:] and "--mark-in-progress" not in args[2:] and all(_tok_ok(a) for a in args[2:])
+                if (args[0] == suffix and cwd_ok and _safe_operand(args[0]) or args[0].startswith("/") and args[0].endswith("/" + suffix) and _path(args[0])) and args[1] in subs:
+                    path_flags = "--handoff-dir --handoff-root --worktree --brief --receipt".split()
+                    values = {f: _safe_operand for f in path_flags} | {f: scalar for f in ("--skill", "--goal", "--base-ref", "--head-ref")}
+                    return _grammar(args[2:], "--help -h --strict --json --summary --compact --check --no-cache", values)
         return False
-    return b == "swift" and len(args) >= 1 and args[0] in {"test", "build"} and all(_tok_ok(a) for a in args[1:])
+    if b == "swift" and args[:1] in (["test"], ["build"]):
+        values = {f: _matches(r"[A-Za-z0-9_.-]+") for f in ("--filter", "--target", "--product")}
+        values.update({"--explicit-target-dependency-import-check": lambda v: v in {"error", "warn", "none"}, "--package-path": _path, "--package-path=": _path})
+        return (cwd_ok or any(a == "--package-path" or a.startswith("--package-path=") for a in args[1:])) and _grammar(args[1:], "--parallel --quiet -q -v --verbose", values)
+    return False
 
 def _is_positively_authorized_command(cmd: str, cwd: str = "") -> bool:
     segs = _split_compound_command(cmd)
