@@ -1596,7 +1596,8 @@ class BuddiesSecretaryTests(unittest.TestCase):
         markdown, todos = daily_brief.render_brief(self.target, eligible, [], [], [], ledger_active=active_ledgers)
         self.assertEqual(daily_brief.validate_markdown(markdown), [])
         summaries = [row["summary"] for row in todos]
-        self.assertNotIn("TIA-483", markdown)
+        todo_and_completed = markdown.split("## 🗂️", 1)[0]
+        self.assertNotIn("TIA-483", todo_and_completed)
         self.assertNotIn("TIA-463", markdown)
         self.assertNotIn("TIA-981", markdown)
         self.assertNotIn("TIA-1111", markdown)
@@ -2000,23 +2001,37 @@ class BuddiesSecretaryTests(unittest.TestCase):
                 if "pulls?" in cmd[-1]:
                     attempts["pr_list"] += 1
                     if attempts["pr_list"] < 2:
-                        raise subprocess.TimeoutExpired(cmd, 25)
-                    return json.dumps([{"number": 545, "title": "feat: 4-orb dock", "html_url": "https://github.com/LeePepe/VitalStride/pull/545", "merged_at": "2026-11-28T11:00:00+08:00"}])
+                        raise subprocess.TimeoutExpired(cmd, 20)
+                    if cmd[-1].endswith("page=1"):
+                        # 100 newer closed PRs on page 1 (all updated after target date) to force page 2 fetch
+                        return json.dumps([
+                            {"number": 600 + idx, "title": f"newer {idx}", "html_url": f"https://github.com/LeePepe/VitalStride/pull/{600 + idx}",
+                             "merged_at": "2026-11-29T05:00:00+08:00", "updated_at": "2026-11-29T05:00:00+08:00"}
+                            for idx in range(100)
+                        ])
+                    return json.dumps([
+                        {"number": 545, "title": "feat: 4-orb dock", "html_url": "https://github.com/LeePepe/VitalStride/pull/545",
+                         "merged_at": "2026-11-28T11:00:00+08:00", "updated_at": "2026-11-28T11:00:00+08:00"},
+                        {"number": 540, "title": "older", "html_url": "https://github.com/LeePepe/VitalStride/pull/540",
+                         "merged_at": "2026-11-25T11:00:00+08:00", "updated_at": "2026-11-25T11:00:00+08:00"},
+                    ])
                 return json.dumps({"additions": 120, "deletions": 20, "changed_files": 4})
 
             with mock.patch.object(daily_brief.subprocess, "check_output", flaky_check_output):
-                pr_rows, pr_warns = daily_brief.collect_prs(("LeePepe/VitalStride",), date(2026, 11, 28), runner=daily_brief.subprocess.check_output)
-            self.assertEqual(len(pr_rows), 1)
+                pr_rows, pr_warns = daily_brief.collect_prs(("LeePepe/VitalStride",), date(2026, 11, 28))
+            self.assertEqual([r["number"] for r in pr_rows], [545])
             self.assertFalse(pr_warns)
 
-        # Zombie cleanup & truncated outcome=supersed… blacklist across handoff, rollup, next-hop, buddies, and M3 in_flight
+        # Zombie cleanup, truncated outcome=supersed…, and immediate superseded_by=<val> blacklist across handoff, rollup, next-hop, buddies, and M3 in_flight
         zombie_event = {"goal": "sds-zombie", "repo": "LeePepe/shared-design-system", "EVT": "GOAL_DONE", "timestamp": "2026-11-28T12:00:00+08:00", "note": "Historical zombie goal cleaned up per Owner instruction"}
+        superseded_by_event = {"goal": "vs-old-goal", "repo": "LeePepe/VitalStride", "EVT": "DONE", "timestamp": "2026-11-28T12:30:00+08:00", "note": "superseded_by=vs-new-goal TIA-925"}
         superseded_m3 = {
             "schema": "m2-cross-device-sync/v1",
             "devices": {
                 "leedeMac-Mini": {
                     "in_flight": [
                         {"slot_id": "vitalstride", "topic_id": "vitalstride", "session_id": "m2-vs", "pane_id": "wHN:p1", "issue": "TIA-924", "summary": "2026-11-28T19:16:29+08:00 | id=E4 | note=outcome=supersed…", "scope": "non-work"},
+                        {"slot_id": "vs-repl", "topic_id": "vitalstride", "session_id": "m2-vs2", "pane_id": "wHN:p2", "issue": "TIA-925", "summary": "superseded_by=TIA-1168", "scope": "non-work"},
                         {"slot_id": "done-slot", "topic_id": "user-skills", "session_id": "m2-us", "pane_id": "wKB:p1", "issue": "TIA-870", "summary": "T1-watchdog-aidata (done)", "scope": "non-work"},
                     ]
                 }
@@ -2024,13 +2039,19 @@ class BuddiesSecretaryTests(unittest.TestCase):
         }
         hub = issue("TIA-463", "[M2-Sync] 跨设备总账本", "In Progress", "started", description=f"<!-- M2-SYNC-STATE-START -->```json\n{json.dumps(superseded_m3)}\n```<!-- M2-SYNC-STATE-END -->")
         stale_924 = issue("TIA-924", "[Goal] vs-old-runner: 旧版 Runner 封装", "In Progress", "started", project={"name": "VitalStride"})
-        section, sec_payload = self.collect(linear=[hub, stale_924], events=[zombie_event])
+        stale_925 = issue("TIA-925", "[Goal] vs-old-goal: 旧版目标", "In Progress", "started", project={"name": "VitalStride"})
+        section, sec_payload = self.collect(linear=[hub, stale_924, stale_925], events=[zombie_event, superseded_by_event])
         self.assertEqual(sec_payload["buddies"], [])
         self.assertNotIn("Historical zombie goal", section)
-        markdown, todos = daily_brief.render_brief(self.target, [hub, stale_924], [], [zombie_event], [], buddies_section=section)
+        markdown, todos = daily_brief.render_brief(
+            self.target, [hub, stale_924, stale_925], [], [zombie_event, superseded_by_event], [],
+            buddies_section=section, jev_runner=mock.Mock(return_value=None)
+        )
         self.assertEqual(daily_brief.validate_markdown(markdown), [])
         self.assertEqual(todos, [])
         self.assertNotIn("TIA-924", markdown)
+        self.assertNotIn("TIA-925", markdown)
+        self.assertNotIn("vs-new-goal", markdown)
         self.assertNotIn("Historical zombie goal", markdown)
 
     def test_c2_c3_actionable_todo_guides_readable_m3_titles_and_numbered_buddy_highlights(self):
@@ -2076,7 +2097,10 @@ class BuddiesSecretaryTests(unittest.TestCase):
         self.assertIn("① 🌟 亮点：落地单行 4-Orb 动作底栏并打通 TestFlight 手表心率", buddies["VitalStride"])
         self.assertIn("② 修复动作选择页滚动劫持与动态键盘安全区", buddies["VitalStride"])
 
-        markdown, todos = daily_brief.render_brief(self.target, [hub, slug_only_bound, mail_issue], [], [gate_event], [], prs=prs, buddies_section=section, dev_root=self.dev_root)
+        markdown, todos = daily_brief.render_brief(
+            self.target, [hub, slug_only_bound, mail_issue], [], [gate_event], [],
+            prs=prs, buddies_section=section, dev_root=self.dev_root, jev_runner=mock.Mock(return_value=None)
+        )
         self.assertEqual(daily_brief.validate_markdown(markdown), [])
         sec_md = secretary.build_secretary_markdown(daily_brief._brief_title(self.target), todos, section)
         self.assertIn("👉 点「打开」看原邮件，回复 `@bot 1` 批准执行", sec_md)
@@ -2130,6 +2154,43 @@ class BuddiesSecretaryTests(unittest.TestCase):
         self.assertIn("[TIA-501](https://linear.app/test/TIA-501)", radar_by_id["voxpocket"]["next_step"])
         self.assertEqual(radar_by_id["financial"]["status"], "❄️ 已停滞 10 天")
         self.assertIn("👉", radar_by_id["financial"]["next_step"])
+
+        # F3 + F4 + F5: Linear-only activation (no git repos), unprefixed Todo handles, and per-domain Linear updatedAt fallback alongside partial git checkout
+        linear_only_section, linear_only_payload = self.collect(
+            dev_root=self.root / "empty-no-git-dev",
+            use_host_sources=False,
+            linear=[
+                issue("TIA-502", "VoxPocket EventKit 双向同步", "Todo", "unstarted", updatedAt="2026-11-29T04:00:00+08:00", project={"name": "Personal Products & Home"}),
+            ],
+        )
+        self.assert_valid_section(linear_only_section)
+        self.assertIn("**🧭 /workflow-hub 全域推进与 Backlog 雷达**", linear_only_section)
+        lo_vox = next(r for r in linear_only_payload["workflow_hub_radar"] if r["id"] == "voxpocket")
+        self.assertIn("🔥 推进中", lo_vox["status"])
+        self.assertIn("[TIA-502](https://linear.app/test/TIA-502)", lo_vox["next_step"])
+
+        # Partial git checkout (only user-skills has .git, VoxPocket has no .git or older git, Linear updated today)
+        partial_dev = self.root / "partial-git-dev"
+        (partial_dev / "user-skills").mkdir(parents=True, exist_ok=True)
+        subprocess.run(["git", "init", "--quiet", str(partial_dev / "user-skills")], env=env, check=True, capture_output=True)
+        subprocess.run(
+            ["git", "-C", str(partial_dev / "user-skills"), "-c", "commit.gpgsign=false", "commit", "--quiet", "--allow-empty", "-m", "old"],
+            env={**env, "GIT_AUTHOR_DATE": "2026-11-10T10:00:00+08:00", "GIT_COMMITTER_DATE": "2026-11-10T10:00:00+08:00"},
+            check=True,
+            capture_output=True,
+        )
+        partial_sec, partial_payload = self.collect(
+            dev_root=partial_dev,
+            use_host_sources=False,
+            linear=[
+                issue("TIA-503", "VoxPocket 热键状态同步", "Todo", "unstarted", updatedAt="2026-11-29T05:00:00+08:00", project={"name": "Personal Products & Home"}),
+            ],
+        )
+        self.assert_valid_section(partial_sec)
+        p_radar = {r["id"]: r for r in partial_payload["workflow_hub_radar"]}
+        self.assertIn("🔥 推进中", p_radar["voxpocket"]["status"])
+        self.assertIn("[TIA-503](https://linear.app/test/TIA-503)", p_radar["voxpocket"]["next_step"])
+        self.assertEqual(p_radar["workflows-and-blog"]["status"], "❄️ 已停滞 19 天")
 
         # Misordered radar section must be rejected by validate_markdown
         markdown, _ = daily_brief.render_brief(self.target, [], [], [], [], buddies_section=section)

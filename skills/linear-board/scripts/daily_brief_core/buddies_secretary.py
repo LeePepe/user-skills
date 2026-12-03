@@ -8,7 +8,7 @@ PR_RE = re.compile(r"(?:https://github\.com/([^/\s()]+/[^/\s()]+)/pull/(\d+)|(?<
 WORK_RE = re.compile(r"(?i)(?:sapphire[-_ ]|flightbook|webiq[-_ ]|china[-_ ]backport|work[-_ ]business|work-recruitment|bing-growth|devsync|intern\s*招聘|招聘|info-teams|info-email|my-pr-supervisor)")
 JOB_IDS = ("spec-code-drift-patrol", "local-herdr-worktree-gc", "skills-roi-diagnostic", "agent-retro-diagnostic", "backlog-grooming-and-push", "design-taste-evolution", "autopilot-health-watchdog")
 AIDASH_JOB_IDS = ("aidata-digest", "daily-learning", "linear-bot-bridge", "teams-digest")
-SUPERSEDED_RE = re.compile(r"(?i)(?:(?<![A-Za-z0-9_])(?:outcome\s*=\s*supersed\w*|superseded_by\s*=|status\s*=\s*cancel(?:ed|led)?)(?![A-Za-z0-9_])|historical\s+zombie\s+goal(?:\s+cleaned\s+up)?|zombie\s+goal\s+cleaned\s+up)")
+SUPERSEDED_RE = re.compile(r"(?i)(?:(?<![A-Za-z0-9_])(?:(?:outcome\s*=\s*supersed\w*|status\s*=\s*cancel(?:ed|led)?)(?![A-Za-z0-9_])|superseded_by\s*=)|historical\s+zombie\s+goal(?:\s+cleaned\s+up)?|zombie\s+goal\s+cleaned\s+up)")
 CINDY_BOT_ID = "bot_1796018800000_buddiesdaily"
 CINDY_SESSION_ID = "68f5d5e2-0600-4b8d-9b88-202611300600"
 CINDY_DELIVERY_INFO = {"bot_id": CINDY_BOT_ID, "canonical_session_id": CINDY_SESSION_ID}
@@ -705,19 +705,26 @@ def _is_radar_backlog_candidate(issue: dict[str, Any]) -> bool:
     if not title or title.casefold() == "test" or WORK_RE.search(f"{title} {proj}"): return False
     if re.match(r"^\s*\[(?:Teams|Email(?:\s+Action)?|Agent Retro|Skill Retro|Daily Learn|Root)\b", title, re.I): return False
     is_epic_or_roadmap = bool(re.match(r"^\s*\[(?:Epic|Roadmap|Backlog)\]", title, re.I))
-    is_backlog_state = st_type == "backlog" or st_name == "backlog"
-    return is_epic_or_roadmap or is_backlog_state
+    is_backlog_or_todo = st_type in {"backlog", "unstarted"} or st_name in {"backlog", "todo"}
+    return is_epic_or_roadmap or is_backlog_or_todo
 def _workflow_hub_radar(target: date, linear_rows: list[dict[str, Any]], commits: list[dict[str, Any]], prs: list[dict[str, Any]], dev_root: Path | None, issue_urls: dict[str, str], use_host_sources: bool) -> list[dict[str, Any]]:
     has_git_repos = bool(dev_root and any((dev_root / repo / ".git").exists() for domain in WORKFLOW_HUB_RADAR_DOMAINS for repo in domain["repos"]))
     backlog_pool = [item for item in linear_rows if _is_radar_backlog_candidate(item)]
-    if not (use_host_sources or has_git_repos):
+    has_domain_backlog = any(
+        any(kw.casefold() in f"{iss.get('title') or ''} {(iss.get('project') or {}).get('name') or ''} {iss.get('description') or ''}".casefold() for domain in WORKFLOW_HUB_RADAR_DOMAINS for kw in domain["keywords"])
+        for iss in backlog_pool
+    )
+    if not (use_host_sources or has_git_repos or has_domain_backlog):
         return []
     rows: list[dict[str, Any]] = []
     for domain in WORKFLOW_HUB_RADAR_DOMAINS:
         latest_dt: datetime | None = None
+        domain_has_git = False
         repo_set = {r.casefold() for r in domain["repos"]}
         if dev_root:
             for repo_name in domain["repos"]:
+                if (dev_root / repo_name / ".git").exists():
+                    domain_has_git = True
                 ts = _git_head_timestamp(dev_root / repo_name)
                 if ts and (latest_dt is None or ts > latest_dt): latest_dt = ts
         for c in commits:
@@ -743,8 +750,7 @@ def _workflow_hub_radar(target: date, linear_rows: list[dict[str, Any]], commits
                 for key in ("completedAt", "updatedAt"):
                     ts = _timestamp(iss.get(key))
                     if ts and ts.date() <= target and (latest_dt is None or ts > latest_dt):
-                        if key == "completedAt" or not has_git_repos:
-                            latest_dt = ts
+                        latest_dt = ts
         if latest_dt is None:
             days = None
             status_text = "⏸️ 待盘点"

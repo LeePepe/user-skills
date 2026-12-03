@@ -152,14 +152,22 @@ def collect_git(dev_root: Path, target: date, *, runner: Callable[..., Any] = su
     return rows, warnings
 def _repo_name(repo: str) -> str:
     return re.split(r"\s+", str(repo or "").strip(), maxsplit=1)[0].rstrip("/").rsplit("/", 1)[-1]
-def collect_prs(repos: tuple[str, ...], target: date, *, runner: Callable[..., Any] = subprocess.check_output) -> tuple[list[dict[str, Any]], list[str]]:
-    rows, warnings, live = [], [], runner is subprocess.check_output
+def collect_prs(repos: tuple[str, ...], target: date, *, runner: Callable[..., Any] | None = None) -> tuple[list[dict[str, Any]], list[str]]:
+    live, active_runner, rows, warnings = (runner is None or runner is subprocess.check_output), (subprocess.check_output if runner is None else runner), [], []
     for repo in repos:
         try:
-            list_cmd = ["gh", "api", f"repos/{repo}/pulls?state=closed&sort=updated&direction=desc&per_page=100"] if live else ["gh", "api", "--paginate", "--slurp", f"repos/{repo}/pulls?state=closed&per_page=100"]
-            data = json.loads(_call_with_retry(lambda: _run(list_cmd, timeout=25 if live else 15, runner=runner), enabled=live))
-            if isinstance(data, list) and data and all(isinstance(page, list) for page in data): data = [item for page in data for item in page]
-            if not isinstance(data, list) or any(not isinstance(pr, dict) for pr in data): raise ValueError("Invalid PR pages")
+            if live:
+                data, page = [], 1
+                while True:
+                    page_items = json.loads(_call_with_retry(lambda p=page: _run(["gh", "api", f"repos/{repo}/pulls?state=closed&sort=updated&direction=desc&per_page=100&page={p}"], timeout=20, runner=active_runner), enabled=True))
+                    if not isinstance(page_items, list) or any(not isinstance(pr, dict) for pr in page_items): raise ValueError("Invalid PR pages")
+                    data.extend(page_items)
+                    if len(page_items) < 100 or page >= 50 or ((last_upd := _timestamp(page_items[-1].get("updated_at"))) is not None and last_upd.date() < target): break
+                    page += 1
+            else:
+                data = json.loads(_run(["gh", "api", "--paginate", "--slurp", f"repos/{repo}/pulls?state=closed&per_page=100"], runner=active_runner))
+                if isinstance(data, list) and data and all(isinstance(page, list) for page in data): data = [item for page in data for item in page]
+                if not isinstance(data, list) or any(not isinstance(pr, dict) for pr in data): raise ValueError("Invalid PR pages")
         except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired, ValueError): warnings.append(f"PR source unavailable: {repo}"); continue
         seen = set()
         for pr in data:
@@ -167,7 +175,7 @@ def collect_prs(repos: tuple[str, ...], target: date, *, runner: Callable[..., A
             seen.add(number); detail = {}
             try:
                 if not isinstance(number, int): raise ValueError("Missing PR number")
-                detail = json.loads(_call_with_retry(lambda n=number: _run(["gh", "api", f"repos/{repo}/pulls/{n}"], timeout=20 if live else 15, runner=runner), enabled=live))
+                detail = json.loads(_call_with_retry(lambda n=number: _run(["gh", "api", f"repos/{repo}/pulls/{n}"], timeout=20 if live else 15, runner=active_runner), enabled=live))
                 if not isinstance(detail, dict) or any(detail.get(k) is None for k in ("additions", "deletions", "changed_files")): raise ValueError("Missing PR metrics")
             except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired, ValueError):
                 warnings.append(f"PR metrics unavailable: {repo}"); detail = {"_metrics_unavailable": True}
