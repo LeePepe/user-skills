@@ -189,7 +189,7 @@ def compute_skill_retro_diagnostics(*, inventory: Mapping[str, Mapping[str, Any]
         total_domain_failures = unresolved_validator_failures + escape_counts.get('impl_bug', 0) + escape_counts.get('spec_gap', 0)
         for ref_info in ref_entries:
             rel_ref = str(ref_info.get('rel_path') or '')
-            if not rel_ref.startswith('references/'):
+            if not rel_ref.startswith('references/') or _is_script_only_regression_drawer(rel_ref):
                 continue
             hit_sessions: set[str] = set()
             total_hits = 0

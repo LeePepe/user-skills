@@ -5,9 +5,14 @@ from collections import Counter
 import json
 from pathlib import Path
 import re
+import shutil
+import time
 
-from skill_runtime.cli_contract import redact_payload
+from skill_runtime.cli_contract import redact_payload, redact_text
 from skill_runtime.fs_guard import atomic_write_json
+
+DEFAULT_ARCHIVE_DIR = Path("~/Development/worktree-archives/handoff-tier-c")
+ARCHIVE_MIN_IDLE_SECONDS = 12 * 3600.0
 
 TIER_ALIASES = {
     "tier_a": "tier_a_design_arch",
@@ -123,8 +128,44 @@ def _candidate(entry: dict) -> dict:
     return {key: entry[key] for key in ("goal", "tier")}
 
 
-def handoff_distill(handoff_root: Path, *, domain: str | None = None,
-                    batch_size: int = 20, write_ledger: Path | None = None) -> dict:
+def _goal_last_modified_epoch(goal: Path) -> float:
+    mtimes: list[float] = []
+    try:
+        mtimes.append(float(goal.stat().st_mtime))
+    except OSError:
+        pass
+    try:
+        for child in goal.rglob("*"):
+            try:
+                mtimes.append(float(child.stat().st_mtime))
+            except OSError:
+                continue
+    except OSError:
+        pass
+    return max(mtimes) if mtimes else 0.0
+
+
+def _safe_archive_goal_dir(goal: Path, dest_root: Path) -> Path:
+    dest_root.mkdir(parents=True, exist_ok=True)
+    candidate = dest_root / goal.name
+    if candidate.exists():
+        suffix = 1
+        while (dest_root / f"{goal.name}-{suffix}").exists():
+            suffix += 1
+        candidate = dest_root / f"{goal.name}-{suffix}"
+    shutil.move(str(goal), str(candidate))
+    return candidate
+
+
+def handoff_distill(
+    handoff_root: Path,
+    *,
+    domain: str | None = None,
+    batch_size: int = 20,
+    write_ledger: Path | None = None,
+    archive_tier_c: bool = False,
+    archive_dir: Path | str | None = None,
+) -> dict:
     if batch_size < 1:
         raise ValueError("batch-size must be positive")
     root = handoff_root.expanduser()
@@ -135,11 +176,28 @@ def handoff_distill(handoff_root: Path, *, domain: str | None = None,
     goals = sorted(path for path in root.iterdir()
                    if not path.name.startswith((".", "_")) and path.is_dir())
     entries = []
+    goal_by_name: dict[str, Path] = {}
     for goal in goals:
+        goal_by_name[goal.name] = goal
         entry = _classify(goal)
         if previous.get(goal.name) == "distilled":
             entry["watermark_status"] = "distilled"
         entries.append(entry)
+    resolved_archive_dir = Path(archive_dir or DEFAULT_ARCHIVE_DIR).expanduser()
+    archived_dirs: list[str] = []
+    if archive_tier_c:
+        now_epoch = time.time()
+        for entry in entries:
+            if entry["watermark_status"] != "tier_c_ready_to_archive":
+                continue
+            goal_path = goal_by_name.get(entry["goal"])
+            if goal_path is None or not goal_path.is_dir():
+                continue
+            last_mod = _goal_last_modified_epoch(goal_path)
+            if now_epoch - last_mod <= ARCHIVE_MIN_IDLE_SECONDS:
+                continue
+            _safe_archive_goal_dir(goal_path, resolved_archive_dir)
+            archived_dirs.append(entry["goal"])
     statuses = Counter(entry["watermark_status"] for entry in entries)
     status_counts = {key: statuses[key] for key in ("tier_c_ready_to_archive", "tier_ab_queued", "distilled")}
     ledger = {
@@ -175,7 +233,15 @@ def handoff_distill(handoff_root: Path, *, domain: str | None = None,
         "next_batch": [_candidate(entry) for entry in queued[:batch_size]],
         "queued_in_scope": len(queued),
         "watermark_summary": {**status_counts, "tier_c_archived": statuses["tier_c_ready_to_archive"]},
-        "archive_note": "tier_c_archived is a ready-to-archive alias, not a filesystem archive action",
+        "archive_note": (
+            f"archived {len(archived_dirs)} idle (>12h) tier_c_ready_to_archive goal dir(s) to {redact_text(str(resolved_archive_dir))}"
+            if archive_tier_c
+            else "tier_c_archived is a ready-to-archive alias, not a filesystem archive action"
+        ),
+        "archive_tier_c": bool(archive_tier_c),
+        "archive_dir": redact_text(str(resolved_archive_dir)) if archive_tier_c else None,
+        "archived_count": len(archived_dirs),
+        "archived_dirs": archived_dirs,
         "watermark_ledger": {**ledger, "entries": entries[:_PREVIEW_LIMIT],
                              "entries_total": len(entries), "entries_truncated": len(entries) > _PREVIEW_LIMIT},
         "ledger_written": str(target) if target else None,

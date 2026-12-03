@@ -90,9 +90,24 @@ def _extract_tree_cli_symbols(src: str, filename: str) -> tuple[bool, bool, set[
                             subcommands.update(vals)
                             has_subparsers = True
 
+    _COMPOUND_STMT_TYPES = (
+        ast.FunctionDef,
+        ast.AsyncFunctionDef,
+        ast.ClassDef,
+        ast.For,
+        ast.AsyncFor,
+        ast.While,
+        ast.If,
+        ast.With,
+        ast.AsyncWith,
+        ast.Try,
+    )
+
     def _inspect_expr(expr: ast.AST, loop_env: Mapping[str, list[str]]) -> None:
         nonlocal has_subparsers
-        for subnode in ast.walk(expr):
+        stack: list[ast.AST] = [expr]
+        while stack:
+            subnode = stack.pop()
             if isinstance(subnode, ast.Call) and isinstance(subnode.func, ast.Attribute):
                 attr = subnode.func.attr
                 if attr == 'add_argument':
@@ -120,6 +135,9 @@ def _extract_tree_cli_symbols(src: str, filename: str) -> tuple[bool, bool, set[
                     for kw in subnode.keywords:
                         if kw.arg == 'aliases':
                             subcommands.update(_ast_seq_strings(kw.value, const_seqs))
+            for child in ast.iter_child_nodes(subnode):
+                if not isinstance(child, _COMPOUND_STMT_TYPES):
+                    stack.append(child)
 
     def _walk_stmts(stmts: Sequence[ast.stmt], loop_env: Mapping[str, list[str]]) -> None:
         for stmt in stmts:

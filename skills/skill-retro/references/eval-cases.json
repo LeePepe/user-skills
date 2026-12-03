@@ -231,15 +231,27 @@
     },
     {
       "id": "EV-015",
-      "title": "Full handoff watermark coverage, four quadrants, persisted distilled status and T0 verdict precedence",
+      "title": "Handoff watermark (--archive-tier-c), T0 verdict precedence, Falcon T0 watermark filter, and Shared-First & Auto-Sync Diagnosis (cross_repo_shared_drift -> shared-ci + sync-all)",
       "tags": [
         "watermark",
         "handoff",
+        "archive-tier-c",
+        "shared-first",
+        "sync-all",
         "ablation",
         "counter-case"
       ],
-      "cmd": "python3 -m unittest scripts.test_verify_skills.RetroWatermarkTests",
+      "cmd": "python3 -c \"import json, subprocess, sys; subprocess.run([sys.executable,'-m','unittest','scripts.test_verify_skills.RetroWatermarkTests'],check=True); r1=subprocess.run([sys.executable,'skills/skill-retro/scripts/skill_retro.py','handoff-distill','--help'],check=True,capture_output=True,text=True); assert '--archive-tier-c' in r1.stdout and '--archive-dir' in r1.stdout; r2=subprocess.run([sys.executable,'skills/howto/scripts/howto_flow.py','--sink-triage','VitalStride、Financial 和 shared-* 多个仓库缺失或漂移 scripts/verify 提交检查脚本','--json'],check=True,capture_output=True,text=True); d2=json.loads(r2.stdout); assert d2['ok'] and d2['root_cause']=='cross_repo_shared_drift' and d2['sink_tier']=='tier_3_qa_or_shared' and 'shared-ci' in d2['recommended_target'] and 'sync-all' in d2['recommended_target']\"",
       "expect_exit": 0,
+      "file": "skills/skill-retro/references/progressive-evolution-playbook.md",
+      "must_contain": [
+        "Shared-First & Auto-Sync Diagnosis",
+        "cross_repo_shared_drift",
+        "tier_3_qa_or_shared",
+        "shared-ci",
+        "sync-all",
+        "--archive-tier-c"
+      ],
       "registered_at": "2026-12-03"
     }
   ]
