@@ -51,8 +51,15 @@ DEFAULT_COLLECT_OUTPUT = Path("/tmp/multica-skills-autopilot-collect.json")
 DEFAULT_ANALYSIS_OUTPUT = Path("/tmp/multica-skills-autopilot-analysis.md")
 DEFAULT_ISSUE_STATUS = "backlog"
 DEFAULT_ISSUE_PRIORITY = "medium"
+MAX_STDOUT_BYTES = 16_000
 
 CST = timezone(timedelta(hours=8))
+
+
+class SelfDisclosingArgumentParser(argparse.ArgumentParser):
+    def error(self, message: str) -> None:
+        sys.stderr.write(f"{self.prog}: {message}\nTry --help for supported retro-loop commands.\nReference: skills/retro-loop/SKILL.md\n")
+        raise SystemExit(2)
 
 
 def _is_safe_local_file(path: Path | None, *, timeout_sec: float = 0.5) -> bool:
@@ -657,6 +664,16 @@ def collect_skill_retro_snapshot(
 
 # Thin backward-compatible alias routed exclusively to pure `skill-retro`
 collect_skills_roi_snapshot = collect_skill_retro_snapshot
+
+
+def _emit_json(payload: Mapping[str, Any], *, output_path: Path | None, summary: bool = False, full: bool = False) -> None:
+    text = json.dumps(payload, ensure_ascii=False, indent=2)
+    if full or (not summary and output_path is None and len(text.encode("utf-8")) <= MAX_STDOUT_BYTES):
+        print(text)
+        return
+    src = payload.get("skill_retro") if isinstance(payload.get("skill_retro"), Mapping) else {}
+    picks = [str(x.get("skill")) for x in (payload.get("top_findings") or []) if isinstance(x, Mapping) and x.get("skill")]
+    print(json.dumps({"schema": payload.get("schema"), "ok": bool(payload.get("ok")), "collected_at": payload.get("collected_at"), "collected_date": payload.get("collected_date"), "dedup_key": payload.get("dedup_key"), "cohort_gate": payload.get("cohort_gate"), "target_priority": payload.get("target_priority"), "output_path": str(output_path) if output_path else None, "summary_truncated": True, "top_findings_count": len(payload.get("top_findings") or []), "top_skills": picks[:8], "skill_retro_proposals_count": len(src.get("proposals") or payload.get("recommendations") or []), "collect_output": payload.get("collect_output"), "issue_result": payload.get("issue_result"), "action": payload.get("action"), "issue": payload.get("issue")}, ensure_ascii=False, indent=2))
 
 
 def build_issue_title(snapshot: Mapping[str, Any]) -> str:
@@ -1418,17 +1435,8 @@ def run_once_pipeline(
 
 
 def _add_retro_source_args(subparser: argparse.ArgumentParser) -> None:
-    for flag in (
-        "--warehouse-db",
-        "--copilot-db",
-        "--copilot-sessions-dir",
-        "--usage-jsonl",
-        "--handoff-root",
-        "--skills-root",
-        "--dev-root",
-        "--proposals-path",
-    ):
-        subparser.add_argument(flag, type=Path, default=None)
+    for flags in (("--warehouse-db",), ("--copilot-db",), ("--copilot-sessions-dir",), ("--usage-jsonl",), ("--handoff-root", "--handoff-dir", "--dir"), ("--skills-root",), ("--dev-root",), ("--proposals-path",)):
+        subparser.add_argument(*flags, type=Path, default=None)
     subparser.add_argument("--skill", default=None, help="Optional single skill filter.")
     subparser.add_argument("--days", type=int, default=30, help="Observation window in days (default: 30).")
     subparser.add_argument("--skill-retro-auto-propose", action="store_true", help="Queue gated high-signal skill-retro proposals to proposals.jsonl.")
@@ -1443,14 +1451,14 @@ def _add_issue_publish_args(subparser: argparse.ArgumentParser) -> None:
     subparser.add_argument("--workspace-id", default=DEFAULT_WORKSPACE_ID)
     subparser.add_argument("--multica-bin", default=None)
     subparser.add_argument("--allow-duplicate", action="store_true")
-    subparser.add_argument("--refresh-existing", action="store_true", help="Update matching open issue body in place.")
-    subparser.add_argument("--update-existing", action="store_true", help="Update matching same-day issue in place via multica issue update.")
+    subparser.add_argument("--refresh-existing", "--update-existing", dest="refresh_existing", action="store_true", help="Update matching open issue body in place.")
+    subparser.add_argument("--update-existing-in-place", dest="update_existing", action="store_true", help="Update matching same-day issue in place via multica issue update.")
     subparser.add_argument("--update-issue-id", default=None, help="Explicit Multica issue ID/key (e.g. TIA-1) to update in place.")
     subparser.add_argument("--dry-run", action="store_true")
 
 
 def _build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(
+    parser = SelfDisclosingArgumentParser(
         prog="multica_skills_autopilot.py",
         description="Pure 4-Layer Skill Progressive Retro NAS Multica Autopilot (collect -> analyze -> file P3 issue / sync autopilot).",
     )
@@ -1461,6 +1469,8 @@ def _build_parser() -> argparse.ArgumentParser:
     p_collect.add_argument("--top-n", type=int, default=5)
     p_collect.add_argument("--output", type=Path, default=None, help="Optional JSON output file path.")
     p_collect.add_argument("--markdown-output", type=Path, default=None, help="Optional rendered Markdown output path.")
+    p_collect.add_argument("--summary", action="store_true", help="Emit bounded stdout JSON summary (<16KB).")
+    p_collect.add_argument("--full", action="store_true", help="Force full stdout JSON even when --output is set.")
 
     p_issue = sub.add_parser("file-issue", help="Create or deduplicate a Priority 3 (medium) Actionable Issue assigned to Owner.")
     p_issue.add_argument("--input", type=Path, default=DEFAULT_COLLECT_OUTPUT, help="Collected snapshot JSON path.")
@@ -1487,6 +1497,8 @@ def _build_parser() -> argparse.ArgumentParser:
 
     p_run = sub.add_parser("run-once", help="Collect pure 4-layer skill-retro snapshot, attach analysis, and file P3 issue to Owner.")
     p_run.add_argument("--output", type=Path, default=DEFAULT_COLLECT_OUTPUT)
+    p_run.add_argument("--summary", action="store_true", help="Emit bounded stdout JSON summary (<16KB).")
+    p_run.add_argument("--full", action="store_true", help="Force full stdout JSON.")
     p_run.add_argument("--analysis-file", type=Path, default=None)
     p_run.add_argument("--analysis-cmd", default=None, help="Optional shell command to generate Agent analysis before filing.")
     _add_retro_source_args(p_run)
@@ -1522,7 +1534,7 @@ def main(argv: list[str] | None = None) -> int:
         if ns.markdown_output is not None:
             ns.markdown_output.parent.mkdir(parents=True, exist_ok=True)
             ns.markdown_output.write_text(str(snapshot.get("markdown_brief") or ""), encoding="utf-8")
-        print(json.dumps(snapshot, ensure_ascii=False, indent=2))
+        _emit_json(snapshot, output_path=ns.output, summary=bool(ns.summary), full=bool(ns.full))
         return 0
 
     if ns.subcommand == "file-issue":
@@ -1555,7 +1567,7 @@ def main(argv: list[str] | None = None) -> int:
             dry_run=ns.dry_run,
             multica_bin=ns.multica_bin,
         )
-        print(json.dumps(result, ensure_ascii=False, indent=2))
+        _emit_json(result, output_path=None, summary=False, full=True)
         return 0
 
     if ns.subcommand == "setup-autopilot":
@@ -1608,7 +1620,7 @@ def main(argv: list[str] | None = None) -> int:
             skip_if_no_cohort_delta=bool(ns.skip_if_no_delta),
             multica_bin=ns.multica_bin,
         )
-        print(json.dumps(result, ensure_ascii=False, indent=2))
+        _emit_json(result, output_path=ns.output, summary=bool(ns.summary), full=bool(ns.full))
         return 0
 
     raise SystemExit(f"Unsupported subcommand: {ns.subcommand}")

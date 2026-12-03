@@ -72,6 +72,7 @@ _PRIORITY_MAP = {
     "low": "low",
 }
 _CST_TZ = timezone(timedelta(hours=8))
+_MAX_CLI_OUTPUT_BYTES = 15_500
 
 def _cst_today_str() -> str:
     return datetime.now(_CST_TZ).date().isoformat()
@@ -1096,10 +1097,10 @@ route_retro_Candidate = route_retro_candidate
 
 
 def _emit_cli_report(report: dict[str, Any], summary: bool, preserve_keys: tuple[str, ...]) -> None:
-    if summary:
-        print(compact_json_dumps(report, summary=True, preserve_keys=preserve_keys))
-    else:
-        print(json.dumps(report, ensure_ascii=False, indent=2))
+    rendered = "" if summary else json.dumps(report, ensure_ascii=False, indent=2)
+    if rendered and len(rendered.encode("utf-8")) <= _MAX_CLI_OUTPUT_BYTES:
+        print(rendered); return
+    print(compact_json_dumps(report, max_bytes=_MAX_CLI_OUTPUT_BYTES, summary=True, preserve_keys=preserve_keys))
 def _add_window_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--days", "--window-days", dest="window_days", type=int, default=None)
 def _add_auto_propose_args(parser: argparse.ArgumentParser, *, default: bool) -> None:
