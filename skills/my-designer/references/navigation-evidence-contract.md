@@ -21,6 +21,12 @@ The two-stage route uses `magpie/group/designer` then `magpie/group/coding`. Eve
 
 Geometry evidence must show accessible targets without visual inflation: use `>=44×44pt` on mobile and `>=28×28pt` on desktop, while keeping compact pills/cards at their intended visual size. Put the expansion inside the `Button` label (`content.padding(...).contentShape(Rectangle())`) and reduce outer spacing correspondingly. Do not append a blind outer `frame(44×44)+Rectangle` hit shape to a compact Button or pill; it triggers `UI_BLIND_OUTER_FRAME_HIT_TARGET` and can distort card spacing.
 
+## Scrollable Canvas & Anti-Cramming Preservation Rule
+
+**`SABER_HARD_NO_HERO_OR_CHART_COMPRESSION`**: on scrollable mobile dashboards (`ScrollView`), a clean **L2 Card Peek** above the bottom dock or a full-height scrollable snapshot is valid evidence, not clipping. Workers and Reviewers must preserve declared Hero dimensions, data-ink charts / Stephen Few bullet progress bars, and single-column card topology. They are strictly forbidden from shrinking a `210pt` Hero ring to `152pt`, deleting charts/bullet bars, or cramming 5 full-width cards into a `148pt` 2-column micro-Bento merely to squeeze the page into a fixed `844pt` (`390x844`) non-scrolling snapshot for `--check-edge-clipping` / `vision-audit`.
+
+Respect safe areas and dock clearance for visible text/controls; capture full scroll content or additional scroll positions when needed. This is not a waiver for real text clipping or overlap. Changes to declared geometry require upstream spec revision, never a Reviewer-directed screenshot workaround.
+
 ## Preview, viewport edge, and Visual Grader Zero-Score Veto gates
 
 - `UI_HARDCODED_PREVIEW_DEVICE_FRAME`: mobile `#Preview` blocks must not clamp to device-specific `.frame(width: ..., height: ...)` values. Use natural sizing or `.frame(maxWidth: .infinity, maxHeight: .infinity)` so newer 402pt/440pt devices fill edge-to-edge.

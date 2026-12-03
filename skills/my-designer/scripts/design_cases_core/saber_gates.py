@@ -4,14 +4,28 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from .spec_preservation import compression_issue, debug_ui_issue, material_separation_issue
+
 SABER_NINE_ROW_RECIPE: dict[str, Any] = {
     "rows": ["WHAT", "STYLE", "LAYOUT", "TYPE", "COLOR", "SURFACE", "MOTION", "INTERACTION", "CONSTRAINTS"],
+    "material_separation": {
+        "name": "True 60-30-10 Material Separation Rule",
+        "canvas_60": "0% accent hue tint; Light #FAF8F5 Warm Cotton Ivory / Dark #0E0D0C Warm Obsidian Carbon",
+        "structure_30": {
+            "role": "Independent Non-Accent Material with rich structural contrast",
+            "light": "Warm Sandstone #F2EFE9 / #E2DDD3 + Deep Warm Charcoal Ink #272522",
+            "dark": "Warm Basalt #181614 / #221F1C + Warm Stone #A8A096",
+        },
+        "accent_10": "P0 only: Hero progress arc, verdict badge, top 1–2 best time window bars, today's peak bar, active checkmarks",
+        "ratio_tier": "soft_advisory_exit_0",
+        "material_independence_tier": "hard_structural_gate",
+    },
     "template": {
         "WHAT": "Single primary job & focal P0 hierarchy per viewport",
         "STYLE": "1 named style (no conflicting style mashups) + Ref A (composition/proportion) & Ref B (texture/color) with conflict pre-check",
         "LAYOUT": "Grid rhythm, platform-diverged navigation, and spatial breathing budget",
         "TYPE": "Headline / Body / Label hierarchy with zero truncation or AABB overlap (advisory: 1.25 scale, 50-75ch measure, 1.4-1.6 line-height)",
-        "COLOR": "Canvas / Structure / Single Accent roles + WCAG AA >=4.5:1 body / >=3:1 large text (advisory: 60:30:10 ratio)",
+        "COLOR": "True 60-30-10 Material Separation Rule: neutral Canvas (0% accent tint) / independent non-accent Structure / P0-only Single Accent; no monochrome tint soup or dead cement gray + WCAG AA >=4.5:1 body / >=3:1 large text (advisory: 60:30:10 ratio)",
         "SURFACE": "Solid task content vs functional-only Liquid Glass chrome and tactile elevation",
         "MOTION": "Pose/state change through movement + prefers-reduced-motion fallback; forbid full-screen mechanical linear easing (advisory: 150-200ms micro, 500-700ms reveal, 60-80ms stagger, <=2 signature motions)",
         "INTERACTION": "Direct Manipulation First on the object (keep unselected state quiet, avoid redundant bottom control bars) + Default/Active/Disabled discoverability + In-App Tunable Tokens (Expose -> Tune -> Save -> Lock in)",
@@ -31,6 +45,15 @@ SABER_NINE_ROW_RECIPE: dict[str, Any] = {
 def build_three_layer_funnel(*, skip_layer2_native_demo: bool = False) -> dict[str, Any]:
     return {
         "skip_layer2_native_demo": bool(skip_layer2_native_demo),
+        "layer_1_owner_taste_gate": {
+            "name": "Layer 1 Owner Taste Gate",
+            "required_when": "Layer 1 HTML Fast-Explore v01..v04 runs for a UI redesign",
+            "action": "Open the HTML comparison for the Owner and pause",
+            "event": "EVT=NEED_OWNER_DECISION",
+            "blocks": "Any Layer 2/3 native Swift or production code changes",
+            "resume_when": "selected_layer1_variant is already explicitly recorded by the Owner",
+            "layer2_skip_bypasses_gate": False,
+        },
         "active_path": "Layer 1 -> Layer 3 (Layer 2 bypassed via --skip-layer2-native-demo)" if skip_layer2_native_demo else "Layer 1 -> Layer 2 -> Layer 3",
         "layers": {
             "layer_1_html_fast_explore": {
@@ -67,6 +90,7 @@ def compact_saber_route_t3(t3: dict[str, Any]) -> None:
         t3["three_layer_prototype_funnel"] = {
             "skip_layer2_native_demo": f.get("skip_layer2_native_demo", False),
             "active_path": f.get("active_path"),
+            "layer_1_owner_taste_gate": f.get("layer_1_owner_taste_gate"),
             "layer_1": "HTML Fast-Explore (v01..v04)",
             "layer_2": "iOS Native PreviewHostKit + #Preview (DC-018) [--skip-layer2-native-demo]",
             "layer_3": "Production + In-App Fine-Tuning Panel (Expose -> Tune -> Save -> Lock in)",
@@ -382,6 +406,23 @@ def audit_saber_dual_track(
             "message": f"Motion hard gate: forbid full-screen mechanical linear easing; declare spring/pose state change and prefers-reduced-motion fallback. Match: {linear_line}",
             "reference_drawer": "skills/my-designer/references/interaction-layering.md",
         })
+
+    # Explicit product redlines apply even to legacy specs without Saber opt-in.
+    for detector, dimension, code, rule, drawer in (
+        (material_separation_issue, "color", "SABER_HARD_MATERIAL_SEPARATION",
+         "Use a 0%-accent neutral Canvas, independent non-accent Structure, and P0-only Single Accent; forbid monochrome tint soup and dead cement gray.", "appearance-ledger"),
+        (debug_ui_issue, "typography", "SABER_HARD_NO_DEBUG_JARGON_IN_UI",
+         "Remove debug/simulation navigation pills, headers, toggles, and user-facing copy (DC-014).", "breathing-and-clarity"),
+        (compression_issue, "layout", "SABER_HARD_NO_HERO_OR_CHART_COMPRESSION",
+         "Preserve declared Hero dimensions, data-ink charts/bullet bars, and full-width cards; accept L2 Card Peek or full-height scrollable snapshots instead of cramming a ScrollView into 844pt.", "navigation-evidence-contract"),
+    ):
+        match = detector(content)
+        if match:
+            hard_violations.append({
+                "dimension": dimension, "code": code, "tier": "hard_structural_gate", "file": source,
+                "message": f"{rule} Match: {match}",
+                "reference_drawer": f"skills/my-designer/references/{drawer}.md",
+            })
 
     # Check the 6 Hard Structural Contracts when strict_saber or Saber 9-Row opt-in is active
     has_color_roles = bool(

@@ -88,13 +88,16 @@ def run_eval_probe(name: str) -> int:
         if name == "ev023-saber-pos":
             r = subprocess.run([sys.executable, "-m", "unittest", "scripts.test_my_designer_retro.MyDesignerRetroTests.test_saber_9row_recipe_6dim_dual_track_8symptom_menu_and_3layer_funnel", "scripts.test_my_designer_retro.SaberContractReviewTests"], capture_output=True, text=True, check=False)
             assert r.returncode == 0, r.stdout + r.stderr
-            print(r.stdout + r.stderr)
+            regression = subprocess.run([sys.executable, str(_SCRIPTS_DIR / "tests" / "test_saber_preservation.py")], capture_output=True, text=True, check=False)
+            assert regression.returncode == 0, regression.stdout + regression.stderr
+            print(r.stdout + r.stderr + regression.stdout + regression.stderr)
             return 0
         if name == "ev023-saber-neg":
             s = tmp / "bad.md"
-            s.write_text("# 9-Row Recipe\nSTYLE: Brutalist + Glassmorphic + Y2K\nUse full-screen mechanical linear easing.\n")
+            s.write_text('# 9-Row Recipe\nSTYLE: Brutalist + Glassmorphic + Y2K\nUse full-screen mechanical linear easing.\nUse 60% light green + 30% medium green + 10% dark green.\nAdd a navigation pill "实测 ⇄ 强风演练".\nShrink the Hero ring from 210pt to 152pt to fit a fixed 844pt snapshot.\n')
             r = _run_verify("audit-spec", str(s))
-            assert r.returncode == 1 and "SABER_HARD_STYLE_MASHUP_CONFLICT" in r.stdout and "SABER_HARD_FULLSCREEN_LINEAR_EASING" in r.stdout, r.stdout
+            codes = ("SABER_HARD_STYLE_MASHUP_CONFLICT", "SABER_HARD_FULLSCREEN_LINEAR_EASING", "SABER_HARD_MATERIAL_SEPARATION", "SABER_HARD_NO_DEBUG_JARGON_IN_UI", "SABER_HARD_NO_HERO_OR_CHART_COMPRESSION")
+            assert r.returncode == 1 and all(code in r.stdout for code in codes), r.stdout
             print(r.stdout)
             return 1
         if name == "ev023-pos":

@@ -1,6 +1,6 @@
 # Breathing and Clarity
 
-Treat whitespace as a task affordance: reserve a clear focal region, protect labels from controls, and keep one primary action per viewport. Validate compact and expanded states, CJK wrapping, Dynamic Type, and reduced motion.
+Reserve one focal region/action; separate labels and controls. Verify compact/expanded states, CJK wrapping, Dynamic Type, and reduced motion.
 
 ## Context-Scoped Density Triage (Tier 2 Persona Guard)
 
@@ -22,20 +22,20 @@ Treat whitespace as a task affordance: reserve a clear focal region, protect lab
 Encode state, mutability, baselines, thresholds, and trends through preattentive visual channels instead of explanatory prose labels:
 
 1. **Jacques Bertin's *Retinal Variables* (1967) & Colin Ware's *Preattentive Processing* (2004)**:
-   - The visual cortex decodes **7 retinal variables** in 100–200ms before serial text reading:
-     - `Position`: metric placement along a shared scale/tick (highest quantitative precision, Cleveland & McGill).
-     - `Value / Luminance`: surface depth and opacity encoding hierarchy and read-only/synced vs elevated interactive state.
-     - `Hue`: qualitative category or continuous safety spectrum (emerald comfort ➔ sky degradation ➔ amber warning ➔ crimson limit).
-     - `Size / Length`: magnitude and proportional weight.
-     - `Shape / Glyph`: domain source or entity identity (e.g., `❤️` physiological source, `🧭` wind vector, `🎙️` voice modality).
-     - `Orientation`: vector direction and rate-of-change trend (`↗` climb, wind angle).
-     - `Texture / Dash`: certainty and commit state (solid line = committed route, dashed line = streaming/draft proposal).
-   - **Design Rule**: Any state, source, trend, or certainty that maps to these 7 retinal variables must be encoded visually rather than degraded into explanatory prose labels.
+   - Encode state, source, trend, and certainty through **7 retinal variables**, decoded in 100–200ms before serial reading—not explanatory prose:
+     - `Position`: shared scale/tick (highest precision, Cleveland & McGill).
+     - `Value / Luminance`: surface depth, hierarchy, read-only vs elevated interactive state.
+     - `Hue`: category or safety spectrum (emerald comfort ➔ sky degradation ➔ amber warning ➔ crimson limit).
+     - `Size / Length`: magnitude and weight.
+     - `Shape / Glyph`: source/entity (`❤️` physiology, `🧭` wind, `🎙️` voice).
+     - `Orientation`: direction/trend (`↗` climb, wind angle).
+     - `Texture / Dash`: certainty/commit state (solid = committed, dashed = streaming/draft).
 2. **Edward Tufte's *Data-Ink Ratio, Sparklines & Small Multiples* (1983/2006)**:
    - **Maximize Data-Ink Ratio (`Data-Ink Ratio = Data Pixels / Total Card Pixels`)**: strip non-data meta-ink and chartjunk (explanatory rule labels like `"只读"`, `"默认值"`, `"100%自动同步"`, `"点击查看详情"`, internal spec IDs like `"A1 ·"` / `"[24/24格]"`, duplicate unit strings, and rainbow primary numerals). Keep primary large numerals (`>= 24pt`) in high-contrast monochrome `.primary`, reserving chromatic hue for status strips or threshold badges (`UI_COCKPIT_RAINBOW_NUMERAL_NOISE`).
-   - **Tonal Vitality Without Rainbow Noise (`Tonal Surface & Graphic Hierarchy`)**: avoid both **Rainbow Clutter** (4 adjacent numerals in 4 bright text colors) and **Dead Gray Monotony** (everything stripped to flat black/white/gray). Keep primary numerals/titles in `.primary` and labels in `.secondary`, while injecting rich warmth through (a) **Tinted Icon Badges** (`tint.opacity(0.12)` background + `tint` symbol per domain: amber sun/time, sky weather/wind, coral/emerald body/heart, indigo/blue hydration/gear), (b) **Tonal Data-Graphic Gradients** (replace flat dead-gray `Color.primary.opacity(0.12)` chart bars with multi-step domain tonal opacities such as `clGood.opacity(0.28)` for normal hours and `clOptimal` + soft area gradient glow for golden hours), and (c) **Subtle Semantic Status Pills** (`tint.opacity(0.10)` fill + `tint` dot on header trailing status).
-   - **UI-Agnostic Token Vocabulary vs. Repo-Local Card Master (`<App>CardScaffold`)**: `shared-design-system` (`DesignTokens` / `Strata`) exposes strictly UI-agnostic semantic tokens (`largeTitle / title / title2 / title3 / headline / body / callout / subheadline / footnote / caption / caption2 / number`, `spacing.xs..xxxl`, `radius.small/medium/large/pill`)—never `StrataCardScaffold` or `heroScore`/`bentoHeader`. Product repos define one repo-local `<App>CardScaffold` locking card geometry, header anatomy (tinted icon badge + `footnote`/`subheadline` title + `caption` status pill + `↗` expand button with `DC-017` hit target), and optional `title2` readout. Never apply `design: .monospaced` or `design: .rounded` to CJK text literals (`UI_CJK_FONT_DESIGN_MISUSE`); use semantic typography tokens + `.monospacedDigit()`.
-   - **Word-Sized Sparklines, Synchronized Small Multiples & Cell Spatial Fill**: in compact grid cells (`compact` persona `1×1` / `2×1` / `2×2` tiles), avoid hollow cards with a single small number over blank canvas; pair a dominant typographic reading (~50% cell height with `.monospacedDigit()`) with an edge-hugged ambient Sparkline or zone strip. Never overlay `>= 3` multi-unit curves (e.g. elevation + speed + heart rate) in a `< 80pt` box (`UI_MINI_SPAGHETTI_CHART_COLLAPSE`); split them into **Synchronized Small Multiples** (independent single-series micro-sparkline rows sharing the time axis).
+   - **Tonal Vitality Without Rainbow Noise (`Tonal Surface & Graphic Hierarchy`)**: avoid **Rainbow Clutter** and **Dead Gray Monotony**. Keep primary numerals/titles `.primary`, labels `.secondary`; use small **Tinted Icon Badges** (`tint.opacity(0.12)` + symbol), **Tonal Data-Graphic Gradients**, and **Subtle Semantic Status Pills** (`tint.opacity(0.10)` + dot), subordinate to the material rule below—not broad accent washes.
+   - **True 60-30-10 Material Separation Rule** (`SABER_HARD_MATERIAL_SEPARATION`): **60% Dominant Canvas** = neutral paper/obsidian, **0% accent hue tint** (`#FAF8F5` Warm Cotton Ivory Light / `#0E0D0C` Warm Obsidian Carbon Dark). **30% Secondary Material (Independent Non-Accent Material)** = Light Warm Sandstone `#F2EFE9` / `#E2DDD3` + Deep Warm Charcoal Ink `#272522`; Dark Warm Basalt `#181614` / `#221F1C` + Warm Stone `#A8A096`. **10% Single Focal Accent** = P0 only: Hero progress arc, verdict badge, top 1–2 best time window bars, today's peak bar, active checkmarks. Forbid accent-tinted canvas/structure, monochrome tint soup (`60% light green + 30% medium green + 10% dark green`), and `90% dead cement gray` (`Color.primary.opacity(0.08)` everywhere). Keep ordinary bars in independent secondary material. Ratios remain advisory; material independence is structural. See [appearance-ledger.md](appearance-ledger.md).
+   - **UI-Agnostic Token Vocabulary vs. Repo-Local Card Master (`<App>CardScaffold`)**: `shared-design-system` (`DesignTokens` / `Strata`) owns semantic typography (`largeTitle / title / title2 / title3 / headline / body / callout / subheadline / footnote / caption / caption2 / number`), `spacing.xs..xxxl`, `radius.small/medium/large/pill`; never `StrataCardScaffold`, `heroScore`, or `bentoHeader`. One product-local Card Master locks geometry, icon + title + status + `↗` header (`DC-017`), and optional `title2` readout. Never apply `design: .monospaced` / `design: .rounded` to CJK literals (`UI_CJK_FONT_DESIGN_MISUSE`); use semantic tokens + `.monospacedDigit()`.
+   - **Word-Sized Sparklines, Synchronized Small Multiples & Cell Spatial Fill**: `compact` `1×1` / `2×1` / `2×2` tiles pair a dominant reading (~50% height, `.monospacedDigit()`) with an edge-hugged Sparkline or zone strip, not hollow blank space. Never overlay `>= 3` multi-unit curves in `< 80pt` (`UI_MINI_SPAGHETTI_CHART_COLLAPSE`); use independent single-series rows sharing a time axis.
 3. **Stephen Few's *Bullet Graph Specification* (*Information Dashboard Design*, 2006)**:
    - For metrics combining live reading, default baseline, warning threshold, and hard limit, use a compact **3-layer Bullet Graph (~16–20pt height)** instead of prose rules (`"一票否决"`, `"默认值 39 km/h"`):
      - **Layer 1 · Qualitative Range Bands**: continuous chromatic/luminance bands (Comfort ➔ Degradation ➔ Warning Threshold ➔ Hard Limit).
@@ -54,7 +54,7 @@ Encode state, mutability, baselines, thresholds, and trends through preattentive
 
 ## Saber 8-Symptom Diagnostic Menu & 9-Row Clarity Rules
 
-Translate subjective visual feedback into a single-variable edit (`verify_design_cases.py --lookup-defect <symptom>`) while protecting existing geometry via a `Preserve` boundary list (`WHAT / STYLE / LAYOUT / TYPE / COLOR / SURFACE / MOTION / INTERACTION / CONSTRAINTS` + `Ref A + Ref B` conflict pre-check):
+Use `--lookup-defect <symptom>` for single-variable edits. Protect geometry with `Preserve`; declare the 9 rows (`WHAT / STYLE / LAYOUT / TYPE / COLOR / SURFACE / MOTION / INTERACTION / CONSTRAINTS`) and `Ref A + Ref B` conflict pre-check:
 
 | Symptom (`--lookup-defect`) | Single-Variable Lever | Concrete Prescription |
 |---|---|---|
@@ -80,4 +80,4 @@ Translate subjective visual feedback into a single-variable edit (`verify_design
 | **7. Spinner Wipe** (wiping cached items to flash full-screen spinner) | **`Loading != Empty != Error != Stale-While-Revalidate`**; keep cached content visible on refresh. |
 | **8. Magic Safe-Area** (hardcoded `50pt` top / `34pt` bottom padding) | System containers or **dynamic safe-area insets** across rotations and Split View/Stage Manager. |
 
-Capture the persona scope in `design.md`, then let the Writer implement it in product code.
+**`DC-014` / `SABER_HARD_NO_DEBUG_JARGON_IN_UI`**: forbid user-facing pills/headers/toggles or copy containing `实测 ⇄ 强风演练`, `强风演练`, `模拟演练`, `Debug Mode`, `Mock 演练`, `演练模式`, or `Simulation Mode`. Debug instrumentation is not navigation. Capture persona scope in `design.md`; Writer implements in product code.
