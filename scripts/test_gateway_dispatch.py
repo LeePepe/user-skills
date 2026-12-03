@@ -87,7 +87,9 @@ elif args[:2] == ["agent", "prompt"]:
         self.assertIn('fallback_models: {copilot: "gemini-4-argon"}', text)
         self.assertIn("gemini-4-carbon: google", text)
         self.assertIn("mai-code-2: microsoft", text)
-        self.assertIn("grok-4.7: xai", text)
+        self.assertIn("grok-4.7: xai", text)  # Explicit user model compatibility remains.
+        self.assertNotIn('fallback_models: {copilot: "gemini-4-argon", codex: "gpt-6.1-sol", cursor:', text)
+        self.assertNotIn('fallback_models: {codex: "gpt-6-astra", copilot: "grok-4.7"}', text)
         self.assertIn("alt_by_excluded_vendor: {google: \"group/reviewing-openai\"", text)
 
     def test_steering_copilot_online_and_offline_fallback(self):
@@ -216,7 +218,7 @@ elif args[:2] == ["agent", "prompt"]:
                 self.assertIn("effort: high, context: long_context", line)
                 self.assertIn("--reasoning-effort high --context long_context", line)
         self.assertEqual(text.count("fresh_eyes: {cli: codex, model: gpt-6-astra, vendor: openai"), 2)
-        self.assertIn('fallback_models: {codex: "gpt-6-astra", copilot: "grok-4.7"}', text)
+        self.assertIn('fallback_models: {codex: "gpt-6-astra", copilot: "gemini-4-carbon"}', text)
         readonly = re.search(r'readonly_receipt_flags: &(\w+) ("[^\n]+")', text)
         self.assertIsNotNone(readonly)
         self.assert_reviewer_receipt_permissions(shlex.split(json.loads(readonly.group(2))))
@@ -240,29 +242,48 @@ elif args[:2] == ["agent", "prompt"]:
 
     def test_fresh_eyes_fallback_stays_cross_vendor_and_rejects_collisions(self):
         for online in ("0", "1"):
-            with self.subTest(online=online):
-                result = self.run_dispatch("fresh_eyes", kind="copilot", online=online,
-                                           extra=("--exclude-vendor", "google"),
-                                           agent_args=("--allow-tool", "url") if online == "1" else ())
-                self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertEqual(json.loads(result.stdout)["resolved_model"], "grok-4.7")
-                self.assert_reviewer_receipt_permissions(json.loads(result.mock_log.splitlines()[0]))
-                self.assertIn('"--reasoning-effort", "high"', result.mock_log)
-                self.assertIn('"--context", "long_context"', result.mock_log)
-                native = self.run_dispatch("fresh_eyes", kind="codex", online=online,
-                                           agent_args=("--model", "magpie/group/design-reviewing"))
-                self.assertEqual(native.returncode, 0, native.stderr)
-                self.assertEqual(json.loads(native.stdout)["resolved_model"], "gpt-6-astra")
-        for kind, vendor in (("codex", "openai"), ("copilot", "xai")):
-            result = self.run_dispatch("fresh_eyes", kind=kind, extra=("--exclude-vendor", vendor))
-            self.assertEqual(result.returncode, 2)
-            self.assertIn("is excluded", result.stderr)
-            self.assertEqual(result.mock_log, "")
+            for excluded_vendor, expected_model in (("google", "gpt-6.1-sol"), ("openai", "gemini-4-carbon")):
+                with self.subTest(online=online, excluded_vendor=excluded_vendor):
+                    result = self.run_dispatch("fresh_eyes", kind="copilot", online=online,
+                                               extra=("--exclude-vendor", excluded_vendor),
+                                               agent_args=("--allow-tool", "url") if online == "1" else ())
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(json.loads(result.stdout)["resolved_model"], expected_model)
+                    self.assert_reviewer_receipt_permissions(json.loads(result.mock_log.splitlines()[0]))
+                    self.assertIn('"--reasoning-effort", "high"', result.mock_log)
+                    self.assertIn('"--context", "long_context"', result.mock_log)
+            native = self.run_dispatch("fresh_eyes", kind="codex", online=online,
+                                       agent_args=("--model", "magpie/group/design-reviewing"))
+            self.assertEqual(native.returncode, 0, native.stderr)
+            self.assertEqual(json.loads(native.stdout)["resolved_model"], "gpt-6-astra")
+        result = self.run_dispatch("fresh_eyes", kind="codex", extra=("--exclude-vendor", "openai"))
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("is excluded", result.stderr)
+        self.assertEqual(result.mock_log, "")
+        explicit = self.run_dispatch("fresh_eyes", kind="copilot", agent_args=("--model", "grok-4.7"))
+        self.assertEqual(explicit.returncode, 0, explicit.stderr)
+        self.assertEqual(json.loads(explicit.stdout)["resolved_model"], "grok-4.7")
+        self.assertIn('"--context", "long_context"', explicit.mock_log)
         for kind, args in (("claude", ()), ("copilot", ("--model", "gemini-4-argon")),
                            ("codex", ("--model", "magpie/group/designer"))):
             result = self.run_dispatch("fresh_eyes", kind=kind, agent_args=args)
             self.assertEqual(result.returncode, 2)
             self.assertEqual(result.mock_log, "")
+
+    def test_research_co_defaults_to_raven_local_and_preserves_explicit_cursor(self):
+        default = self.run_dispatch("research_co", kind=None, online="0")
+        self.assertEqual(default.returncode, 0, default.stderr)
+        self.assertEqual(json.loads(default.stdout)["resolved_kind"], "codex")
+        self.assertEqual(json.loads(default.stdout)["resolved_model"], "gpt-6.1-sol")
+        copilot = self.run_dispatch("research_co", kind="copilot", online="0")
+        self.assertEqual(copilot.returncode, 0, copilot.stderr)
+        self.assertEqual(json.loads(copilot.stdout)["resolved_model"], "gemini-4-argon")
+        self.assert_reviewer_receipt_permissions(json.loads(copilot.mock_log.splitlines()[0]))
+        explicit = self.run_dispatch("research_co", kind="cursor", online="0", agent_args=("--model", "kimi"))
+        self.assertEqual(explicit.returncode, 0, explicit.stderr)
+        self.assertEqual(json.loads(explicit.stdout)["resolved_kind"], "cursor")
+        self.assertEqual(json.loads(explicit.stdout)["resolved_model"], "kimi")
+        self.assertIn('"--model", "kimi"', explicit.mock_log)
 
     def test_writer_online_and_offline(self):
         online = self.run_dispatch("writer", online="1")

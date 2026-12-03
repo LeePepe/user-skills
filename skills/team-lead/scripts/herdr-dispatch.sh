@@ -196,7 +196,7 @@ case "$ROLE" in
   team_lead|arbitration) [[ -n "$KIND" ]] || KIND="claude" ;;
   writer_escalated|planner|fresh_eyes) [[ -n "$KIND" ]] || KIND="codex" ;;
   writer|explorer|pr_monitor|mechanical|code_reviewer|planner_reviewer|designer|research_primary) [[ -n "$KIND" ]] || KIND="copilot" ;;
-  research_co) [[ -n "$KIND" ]] || KIND="cursor" ;;
+  research_co) [[ -n "$KIND" ]] || KIND="codex" ;;
 esac
 ORIGIN_ROLE="writer"
 if [[ "$RAW_ROLE" == "m2" || "$RAW_ROLE" == "m2-dispatcher" || "$RAW_ROLE" == "m2_dispatcher" || ( -z "$RAW_ROLE" && "$ORIGINAL_NAME" =~ ^m2- ) ]]; then ORIGIN_ROLE="m2"
@@ -320,9 +320,9 @@ case "$ROLE" in
   designer) LOGICAL_GROUP="group/designer" ;;
   fresh_eyes)
     LOGICAL_GROUP="group/design-reviewing"; GATEWAY_MODE="direct"
-    case "$KIND" in codex) REVIEW_VENDOR="openai"; REVIEW_MODEL="gpt-6-astra" ;; copilot) REVIEW_VENDOR="xai"; REVIEW_MODEL="grok-4.7" ;; *) die_usage "fresh_eyes requires codex (Astra) or copilot (xAI fallback)" ;; esac
+    case "$KIND" in codex) REVIEW_VENDOR="openai"; REVIEW_MODEL="gpt-6-astra" ;; copilot) REVIEW_VENDOR="google"; REVIEW_MODEL="gemini-4-carbon"; if [[ "$EXCLUDE_VENDOR" == "google" ]]; then REVIEW_VENDOR="openai"; REVIEW_MODEL="gpt-6.1-sol"; fi ;; *) die_usage "fresh_eyes requires codex (Astra) or copilot (raven-local fallback)" ;; esac
     [[ "$EXCLUDE_VENDOR" != "$REVIEW_VENDOR" ]] || die_usage "fresh_eyes vendor $REVIEW_VENDOR is excluded; choose an independent reviewer"
-    [[ -z "$REQUESTED_MODEL" || "$REQUESTED_MODEL" == "$REVIEW_MODEL" || "$REQUESTED_MODEL" == "group/design-reviewing" || "$REQUESTED_MODEL" == "magpie/group/design-reviewing" ]] || die_usage "fresh_eyes requires $REVIEW_MODEL for $KIND"
+    [[ -z "$REQUESTED_MODEL" || "$REQUESTED_MODEL" == "$REVIEW_MODEL" || "$REQUESTED_MODEL" == "grok-4.7" || "$REQUESTED_MODEL" == "group/design-reviewing" || "$REQUESTED_MODEL" == "magpie/group/design-reviewing" ]] || die_usage "fresh_eyes requires $REVIEW_MODEL for $KIND"
     [[ "$KIND" != "codex" ]] || AGENT_ARGS+=(-c 'model_reasoning_effort="high"' -c model_context_window=1000000 -s read-only)
     ;;
   *) die_usage "unsupported --role '$ROLE'" ;;
@@ -592,7 +592,7 @@ if [[ -n "$LOGICAL_GROUP" ]]; then
     group/reviewing-openai)
       case "$KIND" in copilot|codex) FALLBACK_MODEL="gpt-6.1-sol" ;; esac ;;
     group/reviewing)
-      case "$KIND" in copilot) FALLBACK_MODEL="gemini-4-argon" ;; codex) FALLBACK_MODEL="gpt-6.1-sol" ;; cursor) FALLBACK_MODEL="kimi" ;; esac ;;
+      case "$KIND" in copilot) FALLBACK_MODEL="gemini-4-argon" ;; codex) FALLBACK_MODEL="gpt-6.1-sol" ;; esac ;;
     group/coding)
       if [[ "$ROLE" == "pr_monitor" ]]; then
         [[ "$KIND" == "copilot" ]] && FALLBACK_MODEL="mai-code-2-flash"
@@ -644,7 +644,7 @@ if [[ -n "$LOGICAL_GROUP" ]]; then
         ;;
     esac
   else
-    case "$KIND" in copilot|codex|claude|cursor) AGENT_ARGS+=(--model "$FALLBACK_MODEL") ;; esac
+    case "$KIND" in copilot|codex|claude|cursor) [[ -z "$FALLBACK_MODEL" ]] || AGENT_ARGS+=(--model "$FALLBACK_MODEL") ;; esac
   fi
   RESOLVED_MODEL="$FALLBACK_MODEL"
   if [[ "$MODEL_INDEX" -ge 0 && "$REQUESTED_MODEL" != group/* && "$REQUESTED_MODEL" != magpie/group/* ]]; then
@@ -652,7 +652,7 @@ if [[ -n "$LOGICAL_GROUP" ]]; then
   fi
   [[ "$GATEWAY_ONLINE" -eq 1 && "$KIND" != "copilot" ]] && RESOLVED_MODEL="$LOGICAL_GROUP"
   [[ "$GATEWAY_ONLINE" -eq 1 && "$KIND" == "copilot" && "${AGENT_ARGS[*]}" == *"magpie/$LOGICAL_GROUP"* ]] && RESOLVED_MODEL="magpie/$LOGICAL_GROUP"
-  if [[ "$GATEWAY_ONLINE" -eq 0 && "$KIND" == "copilot" && "$RESOLVED_MODEL" == "$FALLBACK_MODEL" && -n "$RESOLVED_MODEL" ]]; then
+  if [[ "$GATEWAY_ONLINE" -eq 0 && "$KIND" == "copilot" && ( "$RESOLVED_MODEL" == "$FALLBACK_MODEL" || "$RESOLVED_MODEL" == "grok-4.7" ) && -n "$RESOLVED_MODEL" ]]; then
     HAS_REASONING_EFFORT=0
     HAS_CONTEXT_TIER=0
     for arg in "${AGENT_ARGS[@]+"${AGENT_ARGS[@]}"}"; do
@@ -874,7 +874,7 @@ if [[ "$KIND" == "copilot" ]]; then
   [[ "$HAS_ALLOW_ALL" -eq 1 ]] || AGENT_ARGS+=(--allow-all)
   REQUIRED_DENY_TOOLS=("shell(rm -rf /:*)" "shell(herdr server stop:*)")
   case "$ROLE" in
-    code_reviewer|planner_reviewer|explorer|research_primary|fresh_eyes)
+    code_reviewer|planner_reviewer|explorer|research_primary|research_co|fresh_eyes)
       REQUIRED_DENY_TOOLS=("shell(git commit:*)" "shell(git push:*)" "shell(git merge:*)" "shell(git rebase:*)" "shell(git reset:*)" "shell(git checkout:*)" "${REQUIRED_DENY_TOOLS[@]}") ;;
     pr_monitor) REQUIRED_DENY_TOOLS=("shell(git commit:*)" "shell(git push:*)" "shell(git reset:*)" "${REQUIRED_DENY_TOOLS[@]}") ;;
   esac

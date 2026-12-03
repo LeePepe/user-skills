@@ -64,7 +64,7 @@ description: "Goal/Task work must load this skill: coordinate Steering -> Writer
 |---|---|
 | Steering / 主控（TL / `group/steering`） | 探查规划、加载 `my-designer` 写 `spec.md`／`design.md`、冲突判定、以 `background` 异步派发与裁决（`EVT=RULING`） |
 | Primary Designer（`designer` / `group/designer`） | Gemini 4 `gemini-4-argon` / `gemini-4-neon`；10 个 UI Demo Prompt（`v01..v10`／`app01..app04`），不改 Spec 或生产代码 |
-| Fresh Eyes Design Cross-Reviewer（`fresh_eyes`） | Astra（Codex `gpt-6-astra`）；独立异厂商 Phase 0 Spec / Phase 1 Visual Traceback，不自审、不改实现；Discoverability／运动姿态／8-Symptom 检查与 xAI 回退见 `bots-and-agents.md` |
+| Fresh Eyes Design Cross-Reviewer（`fresh_eyes`） | Astra（Codex `gpt-6-astra`）；独立异厂商 Phase 0 Spec / Phase 1 Visual Traceback，不自审、不改实现；Discoverability／运动姿态／8-Symptom 检查与 raven-local 回退见 `bots-and-agents.md` |
 | 探查者（Explorer，可选） | `>8` 文件高噪声搜索时只读核实事实（附 `file:line`）并写 R10 回执（R11） |
 | Task 写者（Writer / `writer_escalated`） | 实现、验证与 commit（同分支或子 Worktree `keep` 合回退出）；守 **5s Foreground-to-Background Rule**（`>5s` 走异步，禁 `gh run watch`／`sleep >= 30`）；超界 `set-status --status handback`；首轮 `group/coding`，V3 第 2 轮 `writer_escalated` |
 | 独立验收（Reviewer） | Goal 收口执行 **1 次** V1–V5 双轴跨厂商审查（若 PR CI 已跑 `codex-review-target` 则复用） |
