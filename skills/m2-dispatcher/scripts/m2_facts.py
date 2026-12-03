@@ -3,8 +3,13 @@ from __future__ import annotations
 import argparse, json, re, subprocess
 from pathlib import Path
 from skill_runtime import is_safe_local_file, redact_text, safe_read_text
-def add_compat(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument("--summary", "--compact", "--full", dest="_compat", action="store_true", default=False)
+def add_compat(parser: argparse.ArgumentParser, suppress: bool = False) -> None:
+    kwargs = {"dest": "_compat", "action": "store_true"}
+    if suppress:
+        kwargs["default"] = argparse.SUPPRESS
+    else:
+        kwargs["default"] = False
+    parser.add_argument("--summary", "--compact", "--full", **kwargs)
 def facts(args: argparse.Namespace, emit, cli_fail) -> int:
     cwd = Path(args.cwd or ".").expanduser()
     if not cwd.is_dir(): return cli_fail(f"invalid --cwd directory: {cwd}")
