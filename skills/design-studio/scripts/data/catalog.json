@@ -425,6 +425,151 @@
       "rating": "unrated",
       "last_used_at": null,
       "usage_history": []
+    },
+    {
+      "id": "T-021",
+      "name": "Geist",
+      "aliases": [
+        "Geist Sans",
+        "Geist Mono",
+        "vercel/geist-font",
+        "Google Fonts"
+      ],
+      "category": "typography-foundation",
+      "platforms": [
+        "desktop",
+        "web",
+        "mobile",
+        "shared"
+      ],
+      "surface_modes": [
+        "Operate",
+        "Read",
+        "Persuade",
+        "Experience"
+      ],
+      "motion_tier": "M1",
+      "automation_mode": "direct-code",
+      "token_integration": "Pairs Geist Sans/Mono variable axes (or Google Fonts fallback) with DesignTokens/Basalt tabular-nums and optical tracking.",
+      "usage_count": 0,
+      "rating": "unrated",
+      "last_used_at": null,
+      "usage_history": []
+    },
+    {
+      "id": "T-022",
+      "name": "Timeless",
+      "aliases": [
+        "Timeless Serif",
+        "Saber Editorial Serif",
+        "Google Fonts Editorial"
+      ],
+      "category": "typography-foundation",
+      "platforms": [
+        "desktop",
+        "web",
+        "mobile",
+        "shared"
+      ],
+      "surface_modes": [
+        "Read",
+        "Persuade",
+        "Experience"
+      ],
+      "motion_tier": "M1",
+      "automation_mode": "direct-code",
+      "token_integration": "Maps Saber editorial display serif contrast against neutral #FAF8F5/#0E0D0C canvas tokens while keeping body copy crisp.",
+      "usage_count": 0,
+      "rating": "unrated",
+      "last_used_at": null,
+      "usage_history": []
+    },
+    {
+      "id": "T-023",
+      "name": "Lucide",
+      "aliases": [
+        "lucide.dev",
+        "lucide-icons/lucide",
+        "SF Symbols"
+      ],
+      "category": "iconography-system",
+      "platforms": [
+        "desktop",
+        "web",
+        "mobile",
+        "shared"
+      ],
+      "surface_modes": [
+        "Operate",
+        "Read",
+        "Persuade",
+        "Experience"
+      ],
+      "motion_tier": "M1",
+      "automation_mode": "direct-code",
+      "token_integration": "Locks a single 1.5px stroke icon family on Web/cross-platform (paired with SF Symbols on Apple Native) with 16-28pt + enlarged dual-scale legibility.",
+      "usage_count": 0,
+      "rating": "unrated",
+      "last_used_at": null,
+      "usage_history": []
+    },
+    {
+      "id": "T-024",
+      "name": "Hugeicons",
+      "aliases": [
+        "hugeicons.com",
+        "hugeicons"
+      ],
+      "category": "iconography-system",
+      "platforms": [
+        "desktop",
+        "web",
+        "mobile",
+        "shared"
+      ],
+      "surface_modes": [
+        "Operate",
+        "Read",
+        "Persuade",
+        "Experience"
+      ],
+      "motion_tier": "M1",
+      "automation_mode": "direct-code",
+      "token_integration": "Provides rounded stroke/solid single-family iconography bound to semantic foreground tokens without mixing random icon packs.",
+      "usage_count": 0,
+      "rating": "unrated",
+      "last_used_at": null,
+      "usage_history": []
+    },
+    {
+      "id": "T-025",
+      "name": "recent.design",
+      "aliases": [
+        "recent.design",
+        "awwwards.com",
+        "Pinterest",
+        "Saber Inspiration Portals"
+      ],
+      "category": "inspiration-portal",
+      "platforms": [
+        "desktop",
+        "web",
+        "mobile",
+        "shared"
+      ],
+      "surface_modes": [
+        "Operate",
+        "Read",
+        "Persuade",
+        "Experience"
+      ],
+      "motion_tier": "M1",
+      "automation_mode": "human-gui-only",
+      "token_integration": "Feeds curated iOS/Web product references (recent.design, Awwwards) and cross-domain Ref A/Ref B moodboards (Pinterest) into vault-ingest --measure-palette.",
+      "usage_count": 0,
+      "rating": "unrated",
+      "last_used_at": null,
+      "usage_history": []
     }
   ],
   "patterns": [
@@ -986,6 +1131,40 @@
       "web_implementation": "Motion pointer drag with stacked card preview transforms, drop-target rule validation, and spring snap-back on invalid drop.",
       "mobile_implementation": "SwiftUI `.swipeActionsContainer()`, `.reorderContainer`, `.dragContainer(for:)`, `.dragPreviewsFormation(.stack)`, `.dropPreviewsFormation(.stack)`, and `.dropConfiguration` with `SensoryFeedback`.",
       "token_guardrails": "Keep source data unchanged until a valid `.move` drop commits; provide an accessible ContextMenu / keyboard move equivalent and respect Reduce Motion.",
+      "usage_count": 0,
+      "rating": "unrated",
+      "last_used_at": null,
+      "usage_history": []
+    },
+    {
+      "id": "MP-010",
+      "name": "流光边框着色器 (Metal Border Beam — ismnoiet/border-beam-ios)",
+      "aliases": [
+        "BorderBeam",
+        "border-beam-ios",
+        "ismnoiet/border-beam-ios",
+        "流光边框",
+        "Metal border beam"
+      ],
+      "category": "core-ui-motion",
+      "platforms": [
+        "desktop",
+        "web",
+        "mobile",
+        "shared"
+      ],
+      "surface_modes": [
+        "Operate",
+        "Persuade",
+        "Experience"
+      ],
+      "motion_tier": "M2",
+      "source_prompt_zh": "参考 ismnoiet/border-beam-ios：为焦点输入框、主操作胶囊或高亮卡片外框绘制单通（single-pass）Metal 着色器无缝流光光束（BorderBeam），支持圆角矩形/胶囊/圆形、深浅双外观与状态驱动渐显渐隐，开启减弱动态效果时回退为静态柔光描边。",
+      "canonical_prompt": "Render a state-driven single-pass Metal shader border beam (ismnoiet/border-beam-ios) around focused inputs, capsules, or hero cards with seam-free SDF glow, Light/Dark polarity, and static beam fallback under Reduce Motion.",
+      "state_machine": "inactive -> active_state_enter -> fade_in_single_pass_beam(angle_t) -> active_state_exit -> fade_out_settle",
+      "web_implementation": "CSS @property conic-gradient mask or WebGL SDF border shader gated to a single focal control with prefers-reduced-motion static border fallback.",
+      "mobile_implementation": "SwiftUI single-pass Metal shader overlay (ismnoiet/border-beam-ios pattern) on RoundedRectangle/Capsule/Circle driven by TimelineView(paused: !active || reduceMotion).",
+      "token_guardrails": "Restrict to 1 focal control per viewport (single_accent 10% budget); zero blur-layer stacking; static border when accessibilityReduceMotion is enabled.",
       "usage_count": 0,
       "rating": "unrated",
       "last_used_at": null,

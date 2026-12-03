@@ -67,11 +67,13 @@ class DesignCatalogTests(unittest.TestCase):
     def test_repository_schema_and_render(self):
         catalog = json.loads(CATALOG.read_text(encoding="utf-8"))
         self.assertIsInstance(catalog, dict)
-        self.assertEqual(len(catalog["tools"]), 20)
-        self.assertEqual(len(catalog["patterns"]), 17)
+        self.assertEqual(len(catalog["tools"]), 25)
+        self.assertEqual(len(catalog["patterns"]), 18)
         self.assertEqual(run("render", "--check").returncode, 0)
         smoke = subprocess.run([sys.executable, str(SCRIPT), "render", "--check"], text=True, capture_output=True)
         self.assertEqual(smoke.returncode, 0, smoke.stderr)
+        self.assertIn("MP-010", run("search", "--query", "border-beam-ios").stdout)
+        self.assertIn("T-023", run("search", "--query", "Lucide").stdout)
 
     def test_top_level_query_searches_catalog_and_vault_with_top_k(self):
         result = run("--query", "filter", "--top", "3", "--platform", "mobile")
@@ -883,7 +885,7 @@ class IngestTests(unittest.TestCase):
                 data = json.loads(result.stdout)
                 self.assertEqual(data["classification"]["category"], category)
                 self.assertEqual(data["classification"]["prefix"], prefix)
-                self.assertEqual(data["pattern"]["id"], "IP-009" if prefix == "IP" else "MP-010")
+                self.assertEqual(data["pattern"]["id"], "IP-009" if prefix == "IP" else "MP-011")
                 self.assertEqual(data["pattern"]["motion_tier"], "M1" if prefix == "IP" else "M2")
                 self.assertTrue(data["dry_run"])
                 self.assertFalse(data["created"])
@@ -896,7 +898,7 @@ class IngestTests(unittest.TestCase):
         catalog["patterns"].insert(0, extra)
         self.catalog.write_text(json.dumps(catalog), encoding="utf-8")
         for text, expected in (("Responsive editorial grid", "IP-043"),
-                               ("Swipe an elastic paper edge", "MP-010"),
+                               ("Swipe an elastic paper edge", "MP-011"),
                                ("Align a compact calendar layout", "IP-044")):
             with self.subTest(expected=expected):
                 result = self.ingest("--text", text)
@@ -988,7 +990,7 @@ class IngestTests(unittest.TestCase):
         result = self.ingest("--text", prompt, "--no-jev", "--compact")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(len(result.stdout.splitlines()), 5)
-        self.assertEqual(len(json.loads(self.catalog.read_text(encoding="utf-8"))["patterns"]), 22)
+        self.assertEqual(len(json.loads(self.catalog.read_text(encoding="utf-8"))["patterns"]), 23)
         single = self.ingest("--text", "- first\n- second", "--no-split", "--no-jev", "--dry-run")
         self.assertEqual(single.returncode, 0, single.stderr)
         self.assertEqual(json.loads(single.stdout)["pattern"]["source_prompt_zh"], "- first\n- second")
