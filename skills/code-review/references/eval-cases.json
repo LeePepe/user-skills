@@ -254,6 +254,60 @@
         }
       ],
       "registered_at": "2026-11-26"
+    },
+    {
+      "id": "EV-010",
+      "title": "Positive Replay Advertises Bounded Batch and Diff Scoping Flags",
+      "layers": [
+        "standards"
+      ],
+      "cmd": "python3 skills/code-review/scripts/discover_review_context.py --help",
+      "expect_exit": 0,
+      "expect_stdout_contains": [
+        "--max-bytes",
+        "--repos",
+        "--diff-file",
+        "--offset-lines",
+        "--limit-lines",
+        "--handoff-dir"
+      ],
+      "verify_lines": [
+        "CLI help advertises bounded output, batch repositories, and scoped diff inspection"
+      ],
+      "assertions": [
+        {
+          "severity": "hard",
+          "fatal": true,
+          "passed": true,
+          "check": "bounded batch and scoped diff flags are advertised"
+        }
+      ],
+      "registered_at": "2026-12-04"
+    },
+    {
+      "id": "EV-011",
+      "title": "Counter-Case Replay Rejects Zero Output Budget",
+      "layers": [
+        "standards"
+      ],
+      "negative_cmd": "python3 skills/code-review/scripts/discover_review_context.py --max-bytes 0",
+      "expect_fail_exit": 2,
+      "negative_stderr_contains": [
+        "--max-bytes/--limit",
+        "skills/code-review/references/review-rubric.md"
+      ],
+      "verify_lines": [
+        "Invalid output budgets fail closed with a self-disclosing reference"
+      ],
+      "assertions": [
+        {
+          "severity": "hard",
+          "fatal": true,
+          "passed": true,
+          "check": "zero-byte budget is rejected without an unbounded run"
+        }
+      ],
+      "registered_at": "2026-12-04"
     }
   ]
 }
