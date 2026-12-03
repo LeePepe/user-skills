@@ -22,6 +22,7 @@ from .shared import (
     _load_json, _mask_swift, _normalize_platform, _resolve_persona_whitespace, _spec_gap_warning,
 )
 from .semiotics_gates import _strip_swift_comments_preserve_strings
+from .spec_preservation import DEBUG_JARGON_RE
 from .motion_gates import audit_web_motion_and_hover_gates, detect_motion_and_false_friend_spec_gaps
 from .occlusion_and_hit_targets import scan_swift_defects
 from .saber_gates import build_audit_spec_saber_summary, lookup_saber_symptoms
@@ -308,6 +309,8 @@ def command_audit_code(args: argparse.Namespace) -> int:
                     'match': text[start:end].replace('\n', ' ')[:240],
                     'reference_drawer': ref_path,
                 }
+                if cid == 'DC-014' and DEBUG_JARGON_RE.search(target_text[start:end]):
+                    entry_finding['code'] = 'SABER_HARD_NO_DEBUG_JARGON_IN_UI'
                 if case.get('fix_rule'):
                     entry_finding['fix_rule'] = case['fix_rule']
                 findings.append(entry_finding)
@@ -322,6 +325,7 @@ def command_audit_code(args: argparse.Namespace) -> int:
                     f.get('file') == str(path)
                     and f.get('line') == line
                     and f.get('case_id') in {'DC-014', 'UI_INSTRUCTIONAL_CLUTTER', 'UI_SCROLL_PROMPT_CLUTTER'}
+                    and f.get('code') != 'SABER_HARD_NO_DEBUG_JARGON_IN_UI'
                     and (f.get('match') == match_str.replace('\n', ' ')[:240] or f.get('case_id') == 'UI_SCROLL_PROMPT_CLUTTER')
                 )
             ]

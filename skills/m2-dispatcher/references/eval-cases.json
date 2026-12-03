@@ -342,6 +342,34 @@
         "\"allowed\":false"
       ],
       "registered_at": "2026-12-03"
+    },
+    {
+      "id": "EV-M2-016",
+      "title": "check-layer1-gate enforces EVT=NEED_OWNER_DECISION before Layer 2/3 code execution unless selected_layer1_variant is recorded",
+      "tags": [
+        "layer1-taste-gate",
+        "owner-decision",
+        "counter-case"
+      ],
+      "forbidden_regex": "selected_layer1_variant\\s*:\\s*(?:TBD|none|null|pending)\\b[^\\n]*\\bLayer\\s*2\\b",
+      "bad_snippet": "Layer 1 HTML Fast-Explore v01..v04 completed; selected_layer1_variant: TBD -> proceed directly to Layer 2 Swift code execution",
+      "good_snippet": "Layer 1 HTML Fast-Explore v01..v04 completed; selected_layer1_variant: v02 -> pause at EVT=NEED_OWNER_DECISION until Owner selects v02 before Layer 2 Swift code execution",
+      "cmd": "python3 -c 'import json,pathlib,subprocess,tempfile\np=pathlib.Path('\"'\"'skills/m2-dispatcher/scripts/m2_preflight.py'\"'\"')\nwith tempfile.TemporaryDirectory() as d:\n    h=pathlib.Path(d)/'\"'\"'ui-l1'\"'\"'\n    (h/'\"'\"'r1'\"'\"').mkdir(parents=True)\n    (h/'\"'\"'r1'\"'\"'/'\"'\"'v01.html'\"'\"').write_text('\"'\"'<html>v01</html>'\"'\"')\n    (h/'\"'\"'spec.md'\"'\"').write_text('\"'\"'Layer 1 HTML Fast-Explore v01..v04\\nselected_layer1_variant: v02\\n'\"'\"')\n    r=subprocess.run(['\"'\"'python3'\"'\"',str(p),'\"'\"'check-layer1-gate'\"'\"','\"'\"'--handoff-dir'\"'\"',str(h),'\"'\"'--target-layer'\"'\"','\"'\"'layer2'\"'\"','\"'\"'--json'\"'\"'],capture_output=True,text=True)\n    x=json.loads(r.stdout)\n    print(json.dumps({'\"'\"'ok'\"'\"':r.returncode==0 and x['\"'\"'ok'\"'\"'] and x['\"'\"'selected_layer1_variant'\"'\"']=='\"'\"'v02'\"'\"' and x['\"'\"'gate_status'\"'\"']=='\"'\"'UNLOCKED_BY_OWNER_SELECTION'\"'\"'}))\n'",
+      "expect_exit": 0,
+      "expect_json_subset": {
+        "ok": true
+      },
+      "negative_cmd": "python3 -c 'import pathlib,subprocess,sys,tempfile\np=pathlib.Path('\"'\"'skills/m2-dispatcher/scripts/m2_preflight.py'\"'\"')\nwith tempfile.TemporaryDirectory() as d:\n    h=pathlib.Path(d)/'\"'\"'ui-l1-blocked'\"'\"'\n    (h/'\"'\"'r1'\"'\"').mkdir(parents=True)\n    (h/'\"'\"'r1'\"'\"'/'\"'\"'v01.html'\"'\"').write_text('\"'\"'<html>v01</html>'\"'\"')\n    (h/'\"'\"'spec.md'\"'\"').write_text('\"'\"'Layer 1 HTML Fast-Explore v01..v04\\nselected_layer1_variant: TBD\\n'\"'\"')\n    r=subprocess.run(['\"'\"'python3'\"'\"',str(p),'\"'\"'check-layer1-gate'\"'\"','\"'\"'--handoff-dir'\"'\"',str(h),'\"'\"'--target-layer'\"'\"','\"'\"'layer2'\"'\"','\"'\"'--json'\"'\"'],capture_output=True,text=True)\n    sys.stdout.write(r.stdout)\n    sys.stderr.write(r.stderr)\n    raise SystemExit(r.returncode)\n'",
+      "expect_fail_exit": 1,
+      "negative_stdout_contains": [
+        "LAYER1_OWNER_TASTE_GATE_REQUIRED",
+        "EVT=NEED_OWNER_DECISION",
+        "selected_layer1_variant"
+      ],
+      "negative_stderr_contains": [
+        "skills/m2-dispatcher/references/pr-dag-auto-heal.md"
+      ],
+      "registered_at": "2026-12-03"
     }
   ],
   "updated": "2026-12-03"

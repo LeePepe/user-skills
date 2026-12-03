@@ -3,6 +3,8 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from .spec_preservation import DEBUG_JARGON_RE
+
 SCROLL_EXPAND_PROMPT_TEXT_RE = re.compile(
     r"(?:"
     r"(?:[⌄∨↓↑]\s*)?(?:下拉|上滑|向上滑动|向下滑动|滑动)[^\n\"'<>]{0,16}?(?:查看|展开|浏览|更多|详情|分项|指标)"
@@ -34,7 +36,8 @@ INSTRUCTIONAL_MICRO_COPY_TEXT_RE = re.compile(
 
 UI_INSTRUCTIONAL_CLUTTER_RE = re.compile(
     rf"(?:\b(?:Text|Label)\s*\(\s*\"[^\n\"]*{INSTRUCTIONAL_MICRO_COPY_TEXT_RE.pattern}[^\n\"]*\""
-    rf"|>[^<>\n]*{INSTRUCTIONAL_MICRO_COPY_TEXT_RE.pattern}[^<>\n]*<)",
+    rf"|\b(?:Text|Label|Button|Picker|Toggle)\s*\(\s*(?:verbatim\s*:\s*)?\"[^\n\"]*(?:{DEBUG_JARGON_RE.pattern})[^\n\"]*\""
+    rf"|>[^<>\n]*(?:{INSTRUCTIONAL_MICRO_COPY_TEXT_RE.pattern}|{DEBUG_JARGON_RE.pattern})[^<>\n]*<)",
     re.IGNORECASE,
 )
 
