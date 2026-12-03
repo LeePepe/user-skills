@@ -69,6 +69,7 @@ SINK_TRIAGE_QUESTIONS: dict[str, dict[str, Any]] = {
         "criteria": {
             "spec_gap": "Requirement omission, ambiguous specification, or one-off human typo",
             "static_antipattern": "Static source pattern, AST structure, modifier order, or build configuration defect",
+            "cross_repo_shared_drift": "Missing or drifted shared scripts, git hooks, repo contracts, or CI gates across >=2 repositories",
             "runtime_ui_perf": "Runtime layout clipping, view overlap, hit-testing failure, frame drop, or shared UI mechanism defect",
             "domain_state_edge": "Application-specific state machine transition, domain boundary condition, or business rule edge case",
         },
@@ -104,6 +105,20 @@ _LEVEL_TO_TIER: dict[int, str] = {item["level"]: item["tier"] for item in CRYSTA
 _TYPO_RE = re.compile(
     r"(?i)(?:\btypo\b|\btypos\b|\bspelling\b|\bone[-_\s]?off\b|笔误|拼写|打错字|手误|偶发笔误|一次性偶发|文案错字)"
 )
+_MULTI_REPO_CUE_RE = re.compile(
+    r"(?i)(?:多个仓库|两个仓库|多仓库|多仓|跨仓|各仓库|所有仓库|全仓|(?:>=?\s*)?(?:[2-9]|[1-9]\d+)\s*个?\s*(?:仓库|repo)|"
+    r"\bmultiple\s+repos(?:itories)?\b|\bcross[-_\s]?repo\b|\bacross\s+repos(?:itories)?\b)"
+)
+_KNOWN_REPO_NAME_RE = re.compile(
+    r"(?i)\b(?:vitalstride|financial|aidash|voxpocket|user-skills|shared-[a-z0-9_*-]+)\b"
+)
+_SHARED_DRIFT_ASSET_RE = re.compile(
+    r"(?i)(?:scripts/verify|\bverify\b|\.githooks|pre-push|\bhooks?\b|repo-contract\.json|"
+    r"\brg-00[1-6]\b|shared-ci|sync-all|shared-[\w*-]+|提交检查|门禁|共用脚本|通用配置|共用组件|shared\s+(?:scripts?|components?|gates?))"
+)
+_SHARED_DRIFT_SYMPTOM_RE = re.compile(
+    r"(?i)(?:缺失|缺少|漂移|失步|不同步|不一致|漏配|\b(?:missing|drift(?:ed|ing)?|absent|outdated|inconsistent)\b)"
+)
 _RUNTIME_UI_PERF_RE = re.compile(
     r"(?i)(?:遮挡|截断|掉帧|卡顿|画面塌陷|溢出|重叠|热区失灵|闪烁|白屏|帧率|真机异常|"
     r"\bclipping\b|\btruncated\b|\btruncation\b|\bhit[-_\s]?test(?:ing)?\b|\bhitch(?:es|ing)?\b|"
@@ -120,6 +135,15 @@ _DOMAIN_STATE_EDGE_RE = re.compile(
     r"(?i)(?:\.unreachable\b|\bwatch\b|心率|未连接|等待采样|组间休息|计时|状态机|"
     r"\bfifo\b|赎回|业务(?:状态|规则|边界|逻辑)|单仓|\bstate[-_\s]?machine\b|\bdomain\b)"
 )
+
+
+def _is_cross_repo_shared_drift(text: str) -> bool:
+    if not (_SHARED_DRIFT_ASSET_RE.search(text) and _SHARED_DRIFT_SYMPTOM_RE.search(text)):
+        return False
+    if _MULTI_REPO_CUE_RE.search(text):
+        return True
+    repo_matches = {m.group(0).lower() for m in _KNOWN_REPO_NAME_RE.finditer(text)}
+    return len(repo_matches) >= 2
 
 
 def _load_jev_client() -> Any:
@@ -179,6 +203,11 @@ def _recommend_target_and_reason(
             "特定业务状态转换或领域边界漏判，锁死在单仓状态机单测最稳妥",
         )
     if sink_tier == "tier_3_qa_or_shared":
+        if root_cause == "cross_repo_shared_drift" or _is_cross_repo_shared_drift(combined):
+            return (
+                "收口至 shared-ci / shared-* 唯一共用脚本 + repo_gate_auditor.py sync-all（repo-kit sync-all）自动同步，严禁逐仓复制粘贴修补",
+                "跨仓库（>=2 仓）共性脚本/门禁/Hook 缺失或漂移，必须收归 shared-ci 唯一事实源并一键全仓同步，禁止逐仓手改复制",
+            )
         if any(tok in combined for tok in ("shared-", ">=2", "跨 app", "跨仓", "纯机制")):
             return (
                 "shared-design-system / shared-swift-kits（仅下沉 >=2 App 复用且零业务语义的纯机制 Mechanism）",
@@ -199,6 +228,7 @@ def _recommend_target_and_reason(
         skill_target = "对应领域现有 Skill 的 references/ 案例表（3–5行）或 scripts/ 静态门禁（<10ms；禁盲拆新 Skill）"
     reason_map = {
         "static_antipattern": "跨任务可复现的静态写法/配置反模式，可由 <10ms 静态脚本或 L1 案例表确定性拦截",
+        "cross_repo_shared_drift": "跨仓库共性脚本/门禁/配置漂移，必须收口至 shared-ci + repo-kit sync-all 统一同步",
         "spec_gap": "前置契约或流程规则缺口，适合补入现有 Skill 的 L1 检查表",
         "runtime_ui_perf": "跨任务 UI/性能约束缺口，下沉至对应 Skill 门禁",
         "domain_state_edge": "跨项目共性状态边界模式，浓缩为现有 Skill L1 3–5 行案例卡",
@@ -208,6 +238,8 @@ def _recommend_target_and_reason(
 
 def _deterministic_heuristic(anomaly_text: str, file_hint: str = "") -> tuple[str, str, float]:
     combined = f"{anomaly_text} {file_hint}".strip()
+    if _is_cross_repo_shared_drift(combined):
+        return "cross_repo_shared_drift", "tier_3_qa_or_shared", 1.0
     if _TYPO_RE.search(combined) and not _STATIC_ANTIPATTERN_RE.search(combined) and not _RUNTIME_UI_PERF_RE.search(combined):
         return "spec_gap", "tier_0_none", 0.0
     if _STATIC_ANTIPATTERN_RE.search(combined):
@@ -297,14 +329,19 @@ def triage_anomaly_sink(
                     reusability_score = round(float(norm_score), 4)
                 if st_choice is not None:
                     sink_tier = st_choice
+                elif root_cause in {"runtime_ui_perf", "cross_repo_shared_drift"} and reusability_score >= 0.60:
+                    sink_tier = "tier_3_qa_or_shared"
                 elif reusability_score < 0.20:
                     sink_tier = "tier_0_none"
-                elif root_cause == "runtime_ui_perf" and reusability_score >= 0.60:
-                    sink_tier = "tier_3_qa_or_shared"
                 elif root_cause == "static_antipattern" and reusability_score >= 0.50:
                     sink_tier = "tier_2_skill_rule"
                 elif root_cause == "domain_state_edge":
                     sink_tier = "tier_1_repo_test" if reusability_score < 0.75 else "tier_2_skill_rule"
+    if h_cause == "cross_repo_shared_drift":
+        root_cause = h_cause
+        sink_tier = h_tier
+        reusability_score = h_score
+        jev_source = "deterministic_shared_first"
 
     sink_level_num = _TIER_TO_LEVEL.get(sink_tier, 1)
     sink_tier = _LEVEL_TO_TIER[sink_level_num]

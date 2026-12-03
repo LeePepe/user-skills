@@ -534,6 +534,8 @@ def _fast_telemetry_signals(*, inv: Mapping[str, Mapping[str, Any]], warehouse_d
                     if sk in out:
                         out[sk]['l0_zero_action_loads'] = max(out[sk]['l0_zero_action_loads'], int(ze.get('zero_action_sessions') or 0))
                 for uw in l1.get('unwired_disconnected_drawers') or []:
+                    if _is_script_only_regression_drawer(str(uw.get('drawer') or '')):
+                        continue
                     sk = _norm_skill(str(uw.get('skill') or ''))
                     if sk in out:
                         cur_ver, wm_epoch = _resolve_script_watermark(sk, None)

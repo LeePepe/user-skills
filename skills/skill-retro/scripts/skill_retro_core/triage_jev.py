@@ -1,16 +1,8 @@
 from __future__ import annotations
 from .common import *
+from .falcon_jev import extract_falcon_jev_anomalies, probe_falcon_jev_health
 
 """Triage Jev implementation for the skill-retro engine."""
-
-def probe_falcon_jev_health(*args: Any, **kwargs: Any) -> dict[str, Any]:
-    from .falcon_jev import probe_falcon_jev_health as probe
-    return probe(*args, **kwargs)
-
-
-def extract_falcon_jev_anomalies(*args: Any, **kwargs: Any) -> dict[str, Any]:
-    from .falcon_jev import extract_falcon_jev_anomalies as extract
-    return extract(*args, **kwargs)
 
 
 def _falcon_skill_signals(health: Mapping[str, Any], skill_name: str) -> dict[str, Any]:
@@ -21,6 +13,7 @@ def _falcon_skill_signals(health: Mapping[str, Any], skill_name: str) -> dict[st
     low = agent.get("choice_low_discrimination") if isinstance(agent, Mapping) else {}
     return {
         "falcon_jev_rejected_count": int((rejected or {}).get("rejected_count") or 0),
+        "falcon_jev_historical_rejected_before_t0": int((rejected or {}).get("historical_rejected_before_t0") or 0),
         "falcon_jev_rejected_rate": float((rejected or {}).get("rejected_rate") or 0.0),
         "falcon_jev_grey_questions": int((grey or {}).get("anomalous_question_count") or 0),
         "falcon_jev_low_discrimination_questions": int((low or {}).get("anomalous_question_count") or 0),
@@ -33,7 +26,7 @@ def probe_skills(*, skill: str | None=None, aspect: str | None=None, fast: bool=
     t0 = time.monotonic()
     s_root = skills_root or DEFAULT_SKILLS_ROOT
     d_root = dev_root or DEFAULT_DEV_ROOT
-    falcon_health = probe_falcon_jev_health(falcon_db)
+    falcon_health = probe_falcon_jev_health(falcon_db, skills_root=s_root)
     norm_sk = _norm_skill(skill) if skill else None
     entry_mode = 'direct_single_skill' if norm_sk else 'global_sweep'
     aspect_filter = _normalize_aspects(aspect, mode='partial' if aspect else 'full') if aspect else list(CANONICAL_ASPECTS)
@@ -141,6 +134,8 @@ def probe_skills(*, skill: str | None=None, aspect: str | None=None, fast: bool=
             unwired_zero_hit = 0
             for ref_e in meta.get('reference_entries') or []:
                 rel_r = str(ref_e.get('rel_path') or '')
+                if _is_script_only_regression_drawer(rel_r):
+                    continue
                 if rel_r.startswith('references/') and _drawer_linked_in_l0(pkg_p, rel_r) and (not _drawer_linked_in_scripts(pkg_p, rel_r)):
                     if rel_r not in ref_hits_set:
                         unwired_zero_hit += 1

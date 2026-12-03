@@ -85,7 +85,7 @@ def _collect_skill_details(*, inventory: Mapping[str, Mapping[str, Any]], skill_
             obs_bytes = int(o_info['max_bytes']) if o_info else 0
             tok_est = int(p_info['tokens_est']) if p_info else max(1, obs_bytes // 4)
             ln_cnt = int(p_info['line_count']) if p_info else max(1, obs_bytes // 48) if obs_bytes else 0
-            ref_item: dict[str, Any] = {'rel_path': rel_p, 'line_count': ln_cnt, 'tokens_est': tok_est, 'hits_30d': hits_val, 'sessions_30d': sessions_val, 'is_unhit': bool(hits_val == 0)}
+            ref_item: dict[str, Any] = {'rel_path': rel_p, 'line_count': ln_cnt, 'tokens_est': tok_est, 'hits_30d': hits_val, 'sessions_30d': sessions_val, 'is_unhit': bool(hits_val == 0), 'script_only_whitelisted': _is_script_only_regression_drawer(rel_p)}
             if p_info and isinstance(p_info.get('doc_preview'), str) and p_info['doc_preview']:
                 ref_item['doc_preview'] = p_info['doc_preview']
             ref_items.append(ref_item)

@@ -383,6 +383,20 @@ _GATE_SCRIPT_BASENAMES = {
     "contract_check.sh",
 }
 
+SCRIPT_ONLY_REGRESSION_DRAWERS = frozenset(
+    {
+        "eval-cases.json",
+        "references/eval-cases.json",
+        "uptake_map.json",
+        "references/uptake_map.json",
+    }
+)
+
+
+def _is_script_only_regression_drawer(rel_path: str) -> bool:
+    cleaned = str(rel_path or "").strip().replace("\\", "/").lstrip("/")
+    return cleaned in SCRIPT_ONLY_REGRESSION_DRAWERS or Path(cleaned).name == "eval-cases.json"
+
 CST = timezone(timedelta(hours=8))
 
 UPTAKE_STATUS_PASSED = "passed"
