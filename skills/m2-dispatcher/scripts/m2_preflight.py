@@ -8,16 +8,14 @@ sys.path.insert(0, str(SCRIPT_DIR))
 from skill_runtime import (SelfDisclosingArgumentParser, atomic_write_json, compact_json_dumps, is_safe_local_dir, is_safe_local_file, is_valid_skill_slug, redact_text, safe_read_text)  # noqa: E402
 from m2_ledger_delta import _event_id, _render_output, build_delta  # noqa: E402
 from m2_facts import add_compat, facts  # noqa: E402
+from m2_layer1_gate import run_check_layer1_gate  # noqa: E402
 REFERENCE = "skills/m2-dispatcher/references/pr-dag-auto-heal.md"
 EVAL_REFERENCE = "skills/m2-dispatcher/references/eval-cases.json"
-_TERMINAL = {"done", "cancelled"}
-_EVENT_RE = re.compile(r"\|\s*EVT=([^|\s]+)")
+_TERMINAL = {"done", "cancelled"}; _EVENT_RE = re.compile(r"\|\s*EVT=([^|\s]+)")
 TRACKED_TASK_FIELDS = {"feedback_ids", "acceptance_mapping", "acceptance_evidence", "superseded_by", "cancellation_authorization", "replacement_of"}; _ID_RE = re.compile(r"(?:^|\|\s*)id=([A-Za-z]+\d+)(?:\s*\||$)"); SCRIPT_REPO_ROOT = SCRIPT_DIR.parents[2].resolve()
 class _M2PreflightArgumentParser(SelfDisclosingArgumentParser):
     def error(self, message: str) -> None:
-        sys.stderr.write(f"{self.prog}: {redact_text(message)}\n")
-        sys.stderr.write("Try `python3 skills/m2-dispatcher/scripts/m2_preflight.py --help`.\n")
-        sys.stderr.write(f"Reference: {REFERENCE} · {EVAL_REFERENCE}\n")
+        sys.stderr.write(f"{self.prog}: {redact_text(message)}\nTry `python3 skills/m2-dispatcher/scripts/m2_preflight.py --help`.\nReference: {REFERENCE} · {EVAL_REFERENCE}\n")
         raise SystemExit(2)
 def _cli_fail(message: str) -> int:
     sys.stderr.write(f"m2_preflight: {redact_text(message)}\nTry `python3 skills/m2-dispatcher/scripts/m2_preflight.py facts --help`.\nReference: {REFERENCE} · {EVAL_REFERENCE}\n")
@@ -28,7 +26,7 @@ def _fail(message: str) -> int:
 def _emit(payload: dict, as_json: bool) -> None:
     text = _render_output(payload, as_json)
     if len(text.encode("utf-8")) > 3900:
-        safe = json.loads(compact_json_dumps(payload, max_bytes=3700, preserve_keys=("ok", "goal", "old_goal", "new_goal", "cancelled_tasks", "error_code", "missing", "guidance", "reference")))
+        safe = json.loads(compact_json_dumps(payload, max_bytes=3700, preserve_keys=("ok", "goal", "old_goal", "new_goal", "cancelled_tasks", "error_code", "required_event", "missing", "guidance", "reference")))
         text = _render_output(safe, as_json)
     print(text)
 def _split_row(line: str) -> list[str] | None:
@@ -317,6 +315,8 @@ def _parser() -> argparse.ArgumentParser:
     ui_closeout = sub.add_parser("check-ui-closeout", aliases=["check-ui-dispatch"]); add_compat(ui_closeout); ui_closeout.add_argument("--handoff-dir", required=True)
     ui_closeout.add_argument("--receipt", "--receipt-file", dest="receipt", default=None)
     ui_closeout.add_argument("--brief", "--brief-file", dest="brief", default=None); ui_closeout.add_argument("--json", action="store_true")
+    layer1 = sub.add_parser("check-layer1-gate", aliases=["check-taste-gate"]); add_compat(layer1); layer1.add_argument("--handoff-dir", required=True)
+    layer1.add_argument("--target-layer", choices=("layer1", "layer2", "layer3"), default=None); layer1.add_argument("--selected-variant", default=None); layer1.add_argument("--json", action="store_true")
     facts_parser = sub.add_parser("facts", aliases=["inspect-facts"]); add_compat(facts_parser)
     facts_parser.add_argument("--worktrees", "--worktree", action="store_true"); facts_parser.add_argument("--diff-stat", action="store_true"); facts_parser.add_argument("--json-file")
     facts_parser.add_argument("--key-path", "--query-key", dest="key_path"); facts_parser.add_argument("--cwd", default=None); facts_parser.add_argument("--json", action="store_true")
@@ -332,13 +332,13 @@ def main(argv: list[str] | None = None) -> int:
                 return _supersede_goal(args)
             lock_path = old / ".queue.lock"
             with open(lock_path, "a+", encoding="utf-8") as handle:
-                fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
-                result = _supersede_goal(args)
-                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+                fcntl.flock(handle.fileno(), fcntl.LOCK_EX); result = _supersede_goal(args); fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
                 return result
         return _supersede_goal(args)
     if args.command in {"check-ui-closeout", "check-ui-dispatch"}:
         return _check_ui_closeout(args)
+    if args.command in {"check-layer1-gate", "check-taste-gate"}:
+        return run_check_layer1_gate(args, _emit, _fail)
     if args.command in {"facts", "inspect-facts"}:
         return facts(args, _emit, _cli_fail)
     return _check_write_path(args)
