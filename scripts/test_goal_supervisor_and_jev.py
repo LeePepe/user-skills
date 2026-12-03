@@ -746,7 +746,7 @@ class GoalSupervisorAndJevTests(unittest.TestCase):
                         "name": "allow-goal-goal-tl-r1",
                         "agent_status": "blocked",
                         "cwd": str(goal),
-                        "visible": "Do you want to allow this?\n❯ 1. Yes\n  2. No",
+                        "visible": "Tool: linear/get_issue\nDo you want to use this tool?\n❯ 1. Yes\n  2. No",
                     },
                     {"name": "allow-goal-writer-r1", "agent_status": "working", "cwd": str(goal)},
                 ],
@@ -755,7 +755,7 @@ class GoalSupervisorAndJevTests(unittest.TestCase):
                         "name": "allow-goal-goal-tl-r1",
                         "agent_status": "blocked",
                         "cwd": str(goal),
-                        "visible": "Do you want to run this command?\n$ git status --short\n❯ 1. Yes",
+                        "visible": "Do you want to run this command?\n$ git -C /tmp/wt status -sb && python3 -m unittest scripts/test_verify_skills.py\n❯ 1. Yes",
                     },
                     {"name": "allow-goal-writer-r1", "agent_status": "working", "cwd": str(goal)},
                 ],
@@ -844,6 +844,7 @@ class GoalSupervisorAndJevTests(unittest.TestCase):
 
     def test_watch_dry_run_opt_out_and_tier_b_safety_guards(self):
         import datetime as dt
+        import os
 
         supervisor = load_supervisor()
         with tempfile.TemporaryDirectory() as temp:
@@ -898,10 +899,25 @@ class GoalSupervisorAndJevTests(unittest.TestCase):
             self.assertEqual(obs_payload["anomalies"][0]["decision"], "observe (would accept)")
             self.assertTrue(obs_payload["anomalies"][0]["would_accept"])
 
-            # 4) Tier B destructive/sensitive/owner prompts must NEVER auto-unblock
+            # 4) Tier B destructive/sensitive/owner/F1/F2 prompts must NEVER auto-unblock (fail-closed)
+            escape_symlink = goal / "symlink_to_etc"
+            os.symlink("/etc", escape_symlink)
             for unsafe_prompt in (
                 "Do you want to run this command?\n$ rm -rf /",
+                "Do you want to run this command?\n$ rm -r /tmp/important-project",
+                "Do you want to run this command?\n$ git -C /tmp/example reset --hard",
+                "Do you want to run this command?\n$ ls && rm -r /tmp/x",
+                "Do you want to run this command?\n$ python3 -m unittest /tmp/evil.py",
+                "Do you want to run this command?\n$ swift test --package-path=/etc",
+                "Do you want to run this command?\n❯ 1. Yes",
+                "Do you want to run this command?",
+                "Do you want to allow this?\n❯ 1. Yes\n  2. No",
                 "Do you want to run this command?\n$ herdr server stop",
+                "Allow path access to /?",
+                "Allow path access",
+                'Allow path access to "/Volumes/SSD/unclosed',
+                "Allow path access to /tmp/sub/../../etc/passwd?",
+                f"Allow path access to {escape_symlink}?",
                 "Allow path access to ~/.ssh/id_ed25519?",
                 "Which architecture option do you prefer for this Goal?",
             ):
@@ -926,6 +942,19 @@ class GoalSupervisorAndJevTests(unittest.TestCase):
                 self.assertEqual(res["reason"], "ANOMALY", unsafe_prompt)
                 self.assertFalse(res["auto_unblocked"], unsafe_prompt)
                 self.assertFalse(res["anomalies"][0]["would_accept"], unsafe_prompt)
+
+            # 4b) F1 & F2 positive verification: canonical safe paths (including spaces) and safe commands auto-unblock
+            spaced_safe_dir = goal / "Safe Subdir"
+            spaced_safe_dir.mkdir()
+            for safe_prompt in (
+                "Allow path access to /Volumes/SSD/Development/foo?\n❯ 1. Yes",
+                f'Allow path access to "{spaced_safe_dir}"?\n❯ 1. Yes',
+                "Do you want to run this command?\n$ python3 -m unittest scripts/test_verify_skills.py\n❯ 1. Yes",
+                "Do you want to run this command?\n$ git -C /tmp/wt status -sb\n❯ 1. Yes",
+            ):
+                cls = supervisor.classify_blocked_prompt(safe_prompt, str(goal))
+                self.assertTrue(cls["would_accept"], f"{safe_prompt} -> {cls}")
+                self.assertEqual(cls["tier"], "A", safe_prompt)
 
             # 5) Identical prompt staying blocked across polls sends enter only once then surfaces ANOMALY
             agents_path.write_text(
