@@ -13,6 +13,11 @@ from typing import Any, Mapping, Sequence
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 SKILLS_ROOT = SCRIPT_DIR.parents[1]
+CONTRACT_SCRIPTS_DIR = SKILLS_ROOT / "skill-contract" / "scripts"
+if str(CONTRACT_SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(CONTRACT_SCRIPTS_DIR))
+from skill_runtime.cli_contract import redact_obj, redact_text  # noqa: E402
+
 JEV_CLIENT_PATH = SKILLS_ROOT / "team-lead" / "scripts" / "jev_client.py"
 DEFAULT_MAP_OUTPUT = Path("/tmp/howto-flow-map.html")
 
@@ -692,7 +697,7 @@ def build_reuse_manifest(
     *,
     lookup_payload: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
-    clean_query = str(task_query or "").strip()
+    clean_query = redact_text(str(task_query or "").strip())
     if not clean_query:
         raise ValueError("task_query for --reuse-manifest must be non-empty")
 
@@ -718,11 +723,7 @@ def build_reuse_manifest(
         if re.search(r["pattern"], clean_query)
     ]
     if not matched_kits:
-        matched_kits.append({
-            "kit": "shared-ci",
-            "component": "RG-001..006 Repo Gates",
-            "reason": "复用仓库级确定性门禁与通用基础设施，禁止重造校验轮子",
-        })
+        matched_kits.append({"kit": "shared-ci", "component": "RG-001..006 Repo Gates", "reason": "复用仓库级确定性门禁与通用基础设施，禁止重造校验轮子"})
 
     matched_scripts = [
         {"script": r["script"], "symbol": r["symbol"], "reason": r["reason"]}
@@ -749,15 +750,9 @@ def build_reuse_manifest(
     ]
     reuse_markdown = "\n".join(md_lines)
 
-    return {
-        "ok": True,
-        "mode": "reuse-manifest",
-        "query": clean_query,
-        "task_query": clean_query,
-        "must_reuse_skills": matched_skills,
-        "must_reuse_shared_kits": matched_kits,
-        "must_reuse_scripts": matched_scripts,
-        "zero_hint_blind_critique": blind_critique,
-        "post_flight_audit": blind_critique["post_flight_audit"],
-        "reuse_manifest_markdown": reuse_markdown,
-    }
+    return redact_obj({
+        "ok": True, "mode": "reuse-manifest", "query": clean_query, "task_query": clean_query,
+        "must_reuse_skills": matched_skills, "must_reuse_shared_kits": matched_kits,
+        "must_reuse_scripts": matched_scripts, "zero_hint_blind_critique": blind_critique,
+        "post_flight_audit": blind_critique["post_flight_audit"], "reuse_manifest_markdown": reuse_markdown,
+    })

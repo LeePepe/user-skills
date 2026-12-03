@@ -36,6 +36,7 @@ from howto_map_sink import (  # noqa: E402
     SINK_TRIAGE_QUESTIONS,
     build_flow_map_html,
     build_reuse_manifest,
+    redact_text,
     render_flow_map,
     triage_anomaly_sink,
 )
@@ -704,12 +705,8 @@ def scaffold_tuple(
     }
 
 
-def generate_reuse_manifest(
-    task_query: str,
-    *,
-    nodes_doc: Path = DEFAULT_NODES_DOC,
-) -> dict[str, Any]:
-    clean_query = str(task_query or "").strip()
+def generate_reuse_manifest(task_query: str, *, nodes_doc: Path = DEFAULT_NODES_DOC) -> dict[str, Any]:
+    clean_query = redact_text(str(task_query or "").strip())
     if not clean_query:
         raise ValueError("task_query for --reuse-manifest must be non-empty")
     lookup = lookup_howto(clean_query, nodes_doc=nodes_doc, summary=True)
