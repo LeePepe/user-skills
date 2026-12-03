@@ -3,7 +3,8 @@ from __future__ import annotations
 import json
 
 
-MAX_STDOUT_BYTES = 16_000
+DEFAULT_MAX_STDOUT_BYTES = 12_288
+SUMMARY_MAX_STDOUT_BYTES = 4_096
 DISCOVERY_PREVIEW_LIMIT = 20
 DISCOVERY_MIN_PREVIEW_LIMIT = 1
 REQUIRED_DISCOVERY_KEYS = (
@@ -36,7 +37,7 @@ def _limit_list(payload: dict[str, object], key: str, limit: int) -> None:
     if not isinstance(values, list):
         return
     payload[f"{key}_total"] = len(values)
-    payload[key] = values[: max(DISCOVERY_MIN_PREVIEW_LIMIT, limit)]
+    payload[key] = values[: max(0, limit)]
 
 
 def _summarize_layer(
@@ -57,7 +58,7 @@ def _summarize_layer(
         "depends_on": layer.get("depends_on", []),
         "depended_by": layer.get("depended_by", []),
         "changed_files_count": len(changed_files),
-        "changed_files": changed_files[: max(DISCOVERY_MIN_PREVIEW_LIMIT, changed_limit)],
+        "changed_files": changed_files[: max(0, changed_limit)],
     }
     if touched or include_untouched_details:
         summarized["test"] = layer.get("test")
@@ -156,11 +157,54 @@ def _ensure_discovery_keys(payload: dict[str, object], full: dict[str, object]) 
     return ensured
 
 
-def render_discovery_result(result: dict[str, object], *, summary: bool = False, full: bool = False) -> str:
+def _minimal_discovery_result(result: dict[str, object], *, max_bytes: int) -> dict[str, object]:
+    """Keep the stable schema when an unusually small byte budget is requested."""
+    minimal = {
+        "repository": result.get("repository", ""),
+        "branch": result.get("branch", ""),
+        "base_ref": result.get("base_ref", ""),
+        "fixed_point": result.get("fixed_point", ""),
+        "mode": result.get("mode", ""),
+        "empty_surface": result.get("empty_surface", False),
+        "commits": [],
+        "diff_command": result.get("diff_command", ""),
+        "diff_bytes": result.get("diff_bytes", 0),
+        "large_diff": result.get("large_diff", False),
+        "diff_stat_command": result.get("diff_stat_command", ""),
+        "scoped_diff_hint": result.get("scoped_diff_hint", ""),
+        "changed_files": [],
+        "context": {},
+        "spec_kit": {},
+        "layers": [],
+        "unmapped_files": [],
+        "coverage_gaps": [],
+        "matched_review_smells": [],
+        "output_truncated": True,
+        "max_bytes": max_bytes,
+    }
+    if "repository_count" in result:
+        minimal["repository_count"] = result["repository_count"]
+    if "batch_hint" in result:
+        minimal["batch_hint"] = result["batch_hint"]
+    if "fallback_base" in result:
+        minimal["fallback_base"] = result["fallback_base"]
+    return minimal
+
+
+def _render_discovery_result(
+    result: dict[str, object],
+    *,
+    summary: bool = False,
+    full: bool = False,
+    max_bytes: int | None = None,
+) -> str:
     full_rendered = _render_json(result, compact=False)
     if full:
         return full_rendered
-    if not summary and len(full_rendered.encode("utf-8")) <= MAX_STDOUT_BYTES:
+    budget = max_bytes if max_bytes is not None else (SUMMARY_MAX_STDOUT_BYTES if summary else DEFAULT_MAX_STDOUT_BYTES)
+    if budget < 1:
+        raise ValueError("--max-bytes must be greater than zero")
+    if not summary and len(full_rendered.encode("utf-8")) <= budget:
         return full_rendered
 
     profiles = [
@@ -195,6 +239,16 @@ def render_discovery_result(result: dict[str, object], *, summary: bool = False,
             "compact_json": False,
         },
         {
+            "list_limit": 6,
+            "layer_changed_limit": 6,
+            "include_untouched_layers": False,
+            "include_untouched_layer_details": False,
+            "include_gates": False,
+            "include_red_lines": False,
+            "compact_context": True,
+            "compact_json": True,
+        },
+        {
             "list_limit": 3,
             "layer_changed_limit": 3,
             "include_untouched_layers": False,
@@ -206,7 +260,7 @@ def render_discovery_result(result: dict[str, object], *, summary: bool = False,
         },
         {
             "list_limit": 1,
-            "layer_changed_limit": 1,
+            "layer_changed_limit": 0,
             "include_untouched_layers": False,
             "include_untouched_layer_details": False,
             "include_gates": False,
@@ -219,6 +273,22 @@ def render_discovery_result(result: dict[str, object], *, summary: bool = False,
     for profile in profiles:
         compacted = _compact_discovery_result(result, **{k: v for k, v in profile.items() if k != "compact_json"})
         rendered = _render_json(_ensure_discovery_keys(compacted, result), compact=bool(profile["compact_json"]))
-        if len(rendered.encode("utf-8")) <= MAX_STDOUT_BYTES:
+        if len(rendered.encode("utf-8")) <= budget:
             return rendered
-    return _render_json(_ensure_discovery_keys(compacted, result), compact=True)
+    minimal = _minimal_discovery_result(result, max_bytes=budget)
+    rendered = _render_json(minimal, compact=True)
+    if len(rendered.encode("utf-8")) <= budget:
+        return rendered
+    # A caller requesting an impossibly small budget still gets valid JSON and
+    # a self-describing truncation marker rather than an over-budget payload.
+    return _render_json({"output_truncated": True, "max_bytes": budget}, compact=True)
+
+
+def render_discovery_result(
+    result: dict[str, object],
+    *,
+    summary: bool = False,
+    full: bool = False,
+    max_bytes: int | None = None,
+) -> str:
+    return _render_discovery_result(result, summary=summary, full=full, max_bytes=max_bytes)

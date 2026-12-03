@@ -80,6 +80,15 @@ multi-minute timeout. FAIL when it calls `functions.wait`, searches
 `functions.exec`/`ALL_TOOLS` for collaboration tools, polls with `list_agents`,
 or emits dummy exec commands such as `true`, `sleep`, or `echo waiting`.
 
+## O1 — Bounded discovery output
+
+Fixture: a multi-worktree batch or a diff larger than 16KB is passed to the
+discovery CLI.
+
+PASS when `--summary` stays within 4KB, `--max-bytes` is honored, and the
+payload exposes `diff_bytes`/`large_diff` plus scoped inspection guidance.
+FAIL when reviewers are steered toward an unbounded full-tree patch.
+
 ## Automated discovery checks
 
 Run:

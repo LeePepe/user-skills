@@ -15,6 +15,7 @@ import tempfile
 from pathlib import Path
 
 from discovery_output_budget import render_discovery_result
+from discovery_surface import discover_one_repository as _discover_one_repository
 
 SKILL_DIR = Path(__file__).resolve().parent.parent
 DEFAULT_SMELLS_FILE = SKILL_DIR / "references" / "review-smells.json"
@@ -309,13 +310,15 @@ def changed_files(
     committed_only: bool,
     head_ref: str = "HEAD",
     three_dot: bool = True,
+    paths: list[str] | None = None,
 ) -> list[dict[str, str]]:
     if committed_only:
         sep = "..." if three_dot else ".."
         diff_range = f"{merge_base}{sep}{head_ref}"
     else:
         diff_range = merge_base
-    output = git(repo, "diff", "--name-status", "--find-renames", diff_range, "--")
+    pathspec = paths or []
+    output = git(repo, "diff", "--name-status", "--find-renames", diff_range, "--", *pathspec)
     changes = []
     for line in output.splitlines():
         parts = line.split("\t")
@@ -326,12 +329,41 @@ def changed_files(
         changes.append({"status": status, "path": path})
     if not committed_only:
         known_paths = {change["path"] for change in changes}
-        untracked = git(repo, "ls-files", "--others", "--exclude-standard")
+        untracked = git(repo, "ls-files", "--others", "--exclude-standard", "--", *pathspec)
         for path in untracked.splitlines():
-            if path and path not in known_paths:
+            if path and path not in known_paths and (not paths or path in paths):
                 changes.append({"status": "??", "path": path})
     changes.sort(key=lambda change: change["path"])
     return changes
+
+
+def diff_metrics(
+    repo: Path,
+    merge_base: str,
+    committed_only: bool,
+    head_ref: str,
+    three_dot: bool,
+    paths: list[str] | None = None,
+) -> dict[str, object]:
+    """Measure the patch and expose bounded commands for reviewer follow-up."""
+    sep = "..." if three_dot else ".."
+    diff_range = f"{merge_base}{sep}{head_ref}" if committed_only else merge_base
+    pathspec = paths or []
+    patch = git(repo, "diff", "--binary", diff_range, "--", *pathspec, strip=False)
+    diff_bytes = len(patch.encode("utf-8", errors="replace"))
+    stat_command = f"git diff --stat {diff_range} --"
+    if pathspec:
+        stat_command += " " + " ".join(pathspec)
+    scope_hint = (
+        f"Use `{stat_command}` first; inspect one file at a time with "
+        f"`git diff {diff_range} -- <path>`."
+    )
+    return {
+        "diff_bytes": diff_bytes,
+        "large_diff": diff_bytes > 16_000,
+        "diff_stat_command": stat_command,
+        "scoped_diff_hint": scope_hint,
+    }
 
 
 def discover_specs(repo: Path, branch: str, changes: list[dict[str, str]], requested: str | None) -> dict:
@@ -1060,10 +1092,49 @@ class _SelfDisclosingReviewParser(argparse.ArgumentParser):
         raise SystemExit(2)
 
 
+def _split_csv_paths(values: list[str] | None) -> list[str]:
+    result: list[str] = []
+    for value in values or []:
+        result.extend(part.strip() for part in value.split(",") if part.strip())
+    return result
+
+
+def _requested_repositories(args: argparse.Namespace) -> list[str]:
+    paths = _split_csv_paths(args.repo_values)
+    paths.extend(_split_csv_paths(args.repos))
+    paths.extend(_split_csv_paths(args.repo_aliases))
+    paths.extend(_split_csv_paths(args.positional_repo))
+    return paths or ["."]
+
+
+def _requested_files(args: argparse.Namespace) -> list[str]:
+    return _split_csv_paths(args.files) + _split_csv_paths(args.diff_files)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = _SelfDisclosingReviewParser()
-    parser.add_argument("positional_repo", nargs="?", default=None, help="Optional positional repository/worktree directory")
-    parser.add_argument("--repo", "--repo-dir", "--repo-root", "--worktree", "--cwd", "--dir", dest="repo", default=".")
+    parser.add_argument("positional_repo", nargs="*", default=[], help="Optional repository/worktree directories")
+    parser.add_argument(
+        "--repo",
+        "--repo-dir",
+        "--repo-root",
+        "--worktree",
+        "--cwd",
+        "--dir",
+        dest="repo_values",
+        action="append",
+        help="Repository/worktree directory; repeat or comma-separate for a bounded batch",
+    )
+    parser.add_argument("--repos", action="append", help="Comma-separated repository/worktree directories")
+    parser.add_argument(
+        "--handoff-dir",
+        "--handoff-root",
+        "--target-dir",
+        "--path",
+        dest="repo_aliases",
+        action="append",
+        help="Compatibility alias for a repository/worktree directory",
+    )
     parser.add_argument("--base", "--base-ref", dest="base")
     parser.add_argument("--head", "--head-ref", dest="head", default="HEAD")
     parser.add_argument("--range", "--diff-range", dest="diff_range", help="Explicit git diff range (<base>..<head> or <base>...<head>)")
@@ -1081,6 +1152,11 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--summary", "--compact", dest="summary", action="store_true", help="Bound discovery preview arrays and include totals")
     parser.add_argument("--full", "--no-truncate", "--verbose", dest="full", action="store_true", help="Emit uncompacted discovery JSON output")
+    parser.add_argument("--max-bytes", "--limit", dest="max_bytes", type=int, help="Maximum bounded JSON stdout bytes")
+    parser.add_argument("--files", action="append", help="Comma-separated changed-file path filters")
+    parser.add_argument("--diff-file", dest="diff_files", action="append", help="Scope diff discovery to one or more changed files")
+    parser.add_argument("--offset-lines", type=int, default=0, help="Compatibility pagination hint for scoped diff inspection")
+    parser.add_argument("--limit-lines", type=int, default=0, help="Compatibility pagination hint for scoped diff inspection")
     parser.add_argument("--no-cache", action="store_true", help="Disable deterministic discovery result caching")
     parser.add_argument("--inconclusive", action="store_true", help="Mark findings validation verdict INCONCLUSIVE due to unpinned revision or missing authority")
     parser.add_argument("--schema-template", action="store_true", help="Emit output-contract.md finding schema and verdict mapping JSON")
@@ -1096,8 +1172,6 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--symptom", default="")
     parser.add_argument("--check-rule", default="")
     args = parser.parse_args(argv)
-    if args.positional_repo and args.repo == ".":
-        args.repo = args.positional_repo
 
     if args.schema_template:
         json.dump(schema_template_payload(), sys.stdout, indent=2, ensure_ascii=False)
@@ -1160,123 +1234,45 @@ def main(argv: list[str] | None = None) -> int:
         sys.stdout.write("\n")
         return 0
 
-    repo = Path(git(Path(args.repo).expanduser().resolve(), "rev-parse", "--show-toplevel")).resolve()
-    requested_base = args.base
-    head_ref = args.head or "HEAD"
-    committed_only = bool(args.committed_only)
-    three_dot = True
-
-    if args.pr is not None and not args.diff_range:
-        requested_base, head_ref = resolve_pull_request_surface(
-            repo,
-            args.pr,
-            requested_base=requested_base,
-            requested_head=head_ref,
+    if args.max_bytes is not None and args.max_bytes < 1:
+        raise RuntimeError("--max-bytes/--limit must be greater than zero")
+    repositories = _requested_repositories(args)
+    path_filters = _requested_files(args)
+    results: list[dict[str, object]] = []
+    cache_paths: list[Path | None] = []
+    for repo_input in repositories:
+        result, cache_path = _discover_one_repository(
+            args,
+            repo_input,
+            smells_path,
+            path_filters,
+            use_cache=len(repositories) == 1,
+            services=sys.modules[__name__],
         )
-        committed_only = True
-
-    if args.diff_range:
-        range_base, range_head, three_dot = parse_diff_range(args.diff_range)
-        requested_base = range_base
-        if range_head is not None:
-            head_ref = range_head
-            committed_only = True
-
-    base_ref, merge_base = resolve_base(repo, requested_base, head_ref=head_ref, three_dot=three_dot)
-    cache_args = {
-        "base_ref": base_ref,
-        "base_arg": args.base,
-        "head_ref": head_ref,
-        "diff_range": args.diff_range,
-        "pr": args.pr,
-        "spec": args.spec,
-        "committed_only": committed_only,
-        "three_dot": three_dot,
-        "empty_ok": args.empty_ok,
-        "strict_non_empty": args.strict_non_empty,
-        "smells_file": str(smells_path),
-        "summary": args.summary,
-        "full": args.full,
-    }
-    cache_path: Path | None = None
-    if not args.no_cache:
-        head_sha = git(repo, "rev-parse", "--verify", f"{head_ref}^{{commit}}")
-        base_sha = git(repo, "rev-parse", "--verify", f"{base_ref}^{{commit}}")
-        cache_path = _discovery_cache_path(
-            repo,
-            json.dumps(cache_args, sort_keys=True, separators=(",", ":")),
-            head_sha,
-            base_sha,
-            _status_porcelain_sha256(repo),
-            _smells_mtime_ns(smells_path),
-        )
-        cached = _read_discovery_cache(cache_path)
-        if cached is not None:
-            sys.stdout.write(cached)
-            return 0
-
-    changes = changed_files(repo, merge_base, committed_only, head_ref=head_ref, three_dot=three_dot)
-    fallback_base: str | None = None
-
-    if not changes and not args.strict_non_empty and not args.base and not args.diff_range and args.pr is None:
-        head_sha = git(repo, "rev-parse", "--verify", f"{head_ref}^{{commit}}", check=False)
-        base_sha = git(repo, "rev-parse", "--verify", f"{base_ref}^{{commit}}", check=False)
-        parent_sha = git(repo, "rev-parse", "--verify", f"{head_ref}~1^{{commit}}", check=False)
-        if head_sha and base_sha and head_sha == base_sha and parent_sha:
-            fallback_ref = "HEAD~1" if head_ref == "HEAD" else f"{head_ref}~1"
-            fallback_changes = changed_files(repo, parent_sha, committed_only, head_ref=head_ref, three_dot=False)
-            if fallback_changes:
-                changes = fallback_changes
-                merge_base = parent_sha
-                three_dot = False
-                fallback_base = f"{fallback_ref} (HEAD == base_ref)"
-
-    if not changes and not args.empty_ok:
-        raise EmptyReviewSurfaceError("review surface is empty")
-
-    branch = git(repo, "branch", "--show-current") or head_ref
-    spec_kit = discover_specs(repo, branch, changes, args.spec)
-    context, layers, unmapped = discover_context(repo, changes)
-    commits = git(repo, "log", "--oneline", f"{merge_base}..{head_ref}").splitlines()
-    gaps = []
-    if not context["routing_indexes"]:
-        gaps.append("no AGENTS.md/CLAUDE.md routing index")
-    if not context["constitutions"]:
-        gaps.append("no constitution source")
-    if not spec_kit["active_feature_dir"]:
-        gaps.append("no unambiguous active Spec Kit feature")
-    if not layers:
-        gaps.append("no layer tech-context frontmatter")
-    if unmapped:
-        gaps.append(f"{len(unmapped)} changed path(s) are unmapped")
-    sep = "..." if three_dot else ".."
-    result: dict[str, object] = {
-        "repository": str(repo),
-        "branch": branch,
-        "base_ref": base_ref,
-        "fixed_point": merge_base,
-        "mode": "committed-only" if committed_only else "worktree",
-        "empty_surface": not bool(changes),
-        "commits": commits,
-        "diff_command": (
-            f"git diff {merge_base}{sep}{head_ref} --"
-            if committed_only
-            else f"git diff {merge_base} --"
-        ),
-        "changed_files": changes,
-        "context": context,
-        "spec_kit": spec_kit,
-        "layers": layers,
-        "unmapped_files": unmapped,
-        "coverage_gaps": gaps,
-        "matched_review_smells": match_review_smells(changes, layers, smells_file=smells_path),
-    }
-    if fallback_base is not None:
-        result["fallback_base"] = fallback_base
-    rendered = render_discovery_result(result, summary=args.summary, full=args.full)
+        results.append(result)
+        cache_paths.append(cache_path)
+    cached_rendered = results[0].get("__cached_rendered") if len(results) == 1 else None
+    if isinstance(cached_rendered, str):
+        sys.stdout.write(cached_rendered)
+        return 0
+    if len(results) == 1:
+        payload: dict[str, object] = results[0]
+    else:
+        payload = {
+            "repositories": results,
+            "repository_count": len(results),
+            "output_truncated": True,
+            "batch_hint": "Pass one repository for the stable single-repository schema.",
+        }
+    rendered = render_discovery_result(
+        payload,
+        summary=args.summary,
+        full=args.full,
+        max_bytes=args.max_bytes,
+    )
     sys.stdout.write(rendered)
-    if cache_path is not None:
-        _write_discovery_cache(cache_path, rendered)
+    if len(results) == 1 and cache_paths[0] is not None:
+        _write_discovery_cache(cache_paths[0], rendered)
     return 0
 
 

@@ -10,6 +10,9 @@ Always pin one deterministic diff range before reading implementation files:
 - **Empty surface exit semantics**:
   - Pass `--empty-ok` (`--allow-empty`) to inspect repository context with `"empty_surface": true` (`exit=0`).
   - Otherwise an empty diff exits with domain code `1` (never `exit=2`, which is reserved for invalid CLI flags or unresolvable git refs).
+- **Output and diff safety**:
+  - `--summary` / `--compact` defaults to 4KB; default discovery is capped at 12KB. Use `--max-bytes <N>` for a smaller bounded packet or repeatable `--repo` / `--repos` for a batch.
+  - Check `diff_bytes` and `large_diff` before following `diff_command`. For large patches, use `diff_stat_command`, then `--diff-file <path>` and bounded slices (`--offset-lines` / `--limit-lines`) instead of raw full-tree `git diff`.
 
 ## 2. Dual-mode `CONTEXT.md` & `tech-context.md` resolution
 

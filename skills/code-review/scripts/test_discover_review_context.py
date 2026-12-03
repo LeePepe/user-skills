@@ -535,6 +535,91 @@ class DiscoveryTests(unittest.TestCase):
         self.assertNotIn("output_truncated", full_payload)
         self.assertTrue(any(layer.get("gates") for layer in full_payload["layers"]))
 
+    def test_summary_budget_diff_metrics_and_max_bytes_replay(self) -> None:
+        root = self.make_repo()
+        write(root, "AGENTS.md", "# Index\n")
+        write(root, "app.py", "base = True\n")
+        self.commit(root, "base")
+        run("git", "checkout", "-b", "large-review", cwd=root)
+        for idx in range(80):
+            write(root, f"src/file_{idx:03d}.py", ("value = %d\n" % idx) + ("# large patch\n" * 24))
+        self.commit(root, "large review surface")
+
+        for _ in range(4):
+            summary = run(
+                "python3",
+                str(SCRIPT),
+                "--repo",
+                str(root),
+                "--range",
+                "main..HEAD",
+                "--summary",
+                "--no-cache",
+                cwd=root,
+            )
+            self.assertEqual(summary.returncode, 0)
+            self.assertLessEqual(len(summary.stdout.encode("utf-8")), 4_096)
+        payload = json.loads(summary.stdout)
+        self.assertGreater(payload["diff_bytes"], 16_000)
+        self.assertTrue(payload["large_diff"])
+        self.assertIn("diff_stat_command", payload)
+        self.assertIn("scoped_diff_hint", payload)
+
+        bounded = run(
+            "python3",
+            str(SCRIPT),
+            "--repo",
+            str(root),
+            "--range",
+            "main..HEAD",
+            "--summary",
+            "--max-bytes",
+            "2048",
+            "--no-cache",
+            cwd=root,
+        )
+        self.assertEqual(bounded.returncode, 0)
+        self.assertLessEqual(len(bounded.stdout.encode("utf-8")), 2_048)
+
+    def test_multi_repo_batch_and_handoff_alias_replay(self) -> None:
+        first = self.make_repo()
+        second = self.make_repo()
+        for root, name in ((first, "first.py"), (second, "second.py")):
+            write(root, "AGENTS.md", "# Index\n")
+            write(root, name, "value = 1\n")
+            self.commit(root, "base")
+            write(root, name, "value = 2\n")
+
+        batch = run(
+            "python3",
+            str(SCRIPT),
+            "--repos",
+            f"{first},{second}",
+            "--base",
+            "main",
+            "--summary",
+            "--no-cache",
+            cwd=first,
+        )
+        self.assertEqual(batch.returncode, 0)
+        self.assertLessEqual(len(batch.stdout.encode("utf-8")), 4_096)
+        batch_payload = json.loads(batch.stdout)
+        self.assertEqual(batch_payload["repository_count"], 2)
+
+        alias = run(
+            "python3",
+            str(SCRIPT),
+            "--handoff-dir",
+            str(first),
+            "--base",
+            "main",
+            "--summary",
+            "--no-cache",
+            cwd=first,
+        )
+        self.assertEqual(alias.returncode, 0)
+        self.assertEqual(json.loads(alias.stdout)["repository"], str(first.resolve()))
+
     def test_pr_flag_resolves_pull_ref_and_fails_closed_when_unresolvable(self) -> None:
         root = self.make_repo()
         write(root, "AGENTS.md", "# Index\n")
