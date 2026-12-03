@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import closing
 import json
 import importlib.util
 import os
@@ -12,6 +13,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from dataclasses import dataclass
 from pathlib import Path
@@ -4149,6 +4151,254 @@ class SkillContractV2Tests(unittest.TestCase):
         )
         self.assertEqual(empty_res.returncode, 1)
         self.assertFalse(json.loads(empty_res.stdout)["ok"])
+
+
+class WaveOneRegressionTests(unittest.TestCase):
+    auditor = SKILLS_DIR / "repo-kit/scripts/repo_gate_auditor.py"
+
+    def _cli(self, script, *args, exit_code=0):
+        proc = subprocess.run([sys.executable, str(script), *map(str, args)], cwd=REPO_ROOT,
+                              capture_output=True, text=True, timeout=30)
+        self.assertEqual(proc.returncode, exit_code, proc.stderr or proc.stdout)
+        return json.loads(proc.stdout)
+
+    def _repo(self, root, name, *, origin=True):
+        repo = root / name
+        repo.mkdir(parents=True)
+        subprocess.run(["git", "init", "-q", str(repo)], check=True, capture_output=True)
+        if origin:
+            subprocess.run(["git", "-C", str(repo), "remote", "add", "origin",
+                            f"https://example.invalid/fixture/{name}.git"], check=True, capture_output=True)
+        return repo
+
+    def _provider(self, root):
+        provider = self._repo(root, "shared-ci")
+        for name, body in {
+            "templates/scripts/verify": "#!/bin/sh\n# --changed\nexit 0\n",
+            "templates/githooks/pre-push": '#!/bin/sh\nexec "$(git rev-parse --show-toplevel)/scripts/verify"\n',
+            "templates/repo-contract.json": json.dumps({"schema": 1, "guide": "docs/repository-guide.md",
+                                                        "shared_ci": "<40-char-sha>", "dependencies": {}}) + "\n",
+        }.items():
+            path = provider / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(body)
+        subprocess.run(["git", "-C", str(provider), "add", "templates"], check=True, capture_output=True)
+        subprocess.run(["git", "-C", str(provider), "-c", "user.name=Fixture",
+                        "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false",
+                        "-c", "core.hooksPath=/dev/null", "commit", "-qm", "templates"], check=True, capture_output=True)
+        sha = subprocess.check_output(["git", "-C", str(provider), "rev-parse", "HEAD"], text=True).strip()
+        return provider, sha
+
+    def test_discovery_skips_local_only_and_archive_containers(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._repo(root, "active")
+            self._repo(root, "local-only", origin=False)
+            other = self._repo(root, "upstream-only", origin=False)
+            subprocess.run(["git", "-C", str(other), "remote", "add", "upstream",
+                            "https://example.invalid/fixture/upstream.git"], check=True)
+            archived = ("worktree-archives", "user-skills-worktrees", "worktrees", "old-archives", "archived")
+            for name in archived:
+                self._repo(root, name)
+            for command in ("scan", "loop-check", "bottlenecks"):
+                with self.subTest(command=command):
+                    out = self._cli(self.auditor, command, "--dev-root", root, "--no-cache", "--full", "--json")
+                    self.assertEqual([repo["repo"] for repo in out["repos"]], ["active"])
+                    included = self._cli(self.auditor, command, "--dev-root", root,
+                                         "--include-local-only", "--no-cache", "--full", "--json")
+                    self.assertEqual({repo["repo"] for repo in included["repos"]},
+                                     {"active", "local-only", "upstream-only"})
+            for selector in ("--repo", "--repos"):
+                out = self._cli(self.auditor, "scan", "--dev-root", root, selector,
+                                root / "local-only" if selector == "--repo" else "local-only", "--no-cache", "--json")
+                self.assertEqual(out["repos_scanned"], 1)
+
+    def test_sync_all_dry_run_apply_and_idempotence(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            provider, sha = self._provider(root)
+            repo = self._repo(root, "consumer")
+            custom = self._repo(root, "custom")
+            local = self._repo(root, "local-only", origin=False)
+            self._repo(root, "old-archives")
+            for dest in ("scripts/verify", ".githooks/pre-push"):
+                path = custom / dest
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text("#!/bin/sh\necho custom-policy\n")
+                path.chmod(0o644)
+            contract = custom / ".github/repo-contract.json"
+            contract.parent.mkdir()
+            original = '{\n\t"schema": 1,\n\t"dependencies": {"lib": {"shared_ci": "leave-me"}},\n\t"shared_ci": "' + "a" * 40 + '",\n\t"guide": "custom.md"\n}\n'
+            contract.write_text(original)
+            # Uncommitted provider edits must not be copied as canonical templates.
+            (provider / "templates/scripts/verify").write_text("uncommitted source\n")
+            args = ("sync-all", "--dev-root", root, "--shared-ci-dir", provider, "--json")
+            plan = self._cli(self.auditor, *args)
+            self.assertEqual(plan["repos_scanned"], 2)
+            self.assertEqual(plan["needs_sync_count"], 2)
+            self.assertEqual(plan["shared_ci_head_sha"], sha)
+            self.assertFalse(plan["applied"])
+            self.assertFalse((repo / "scripts").exists())
+            self.assertEqual(contract.read_text(), original)
+            entry = next(item for item in plan["sync_plan"] if item["repo"] == "consumer")
+            self.assertEqual(entry["rules"], ["RG-001", "RG-006"])
+            self.assertTrue(all(action["template_source"].startswith("templates/") for action in entry["planned_actions"]))
+            applied = self._cli(self.auditor, *args, "--apply")
+            self.assertTrue(applied["applied"])
+            self.assertEqual(set(applied["synced_repos"]), {"consumer", "custom"})
+            self.assertEqual(applied["synced_count"], 2)
+            self.assertEqual(json.loads((repo / ".github/repo-contract.json").read_text())["shared_ci"], sha)
+            self.assertEqual(contract.read_text(), original.replace("a" * 40, sha))
+            self.assertFalse((local / "scripts").exists())
+            for target in (repo, custom):
+                for dest in ("scripts/verify", ".githooks/pre-push"):
+                    self.assertEqual((target / dest).stat().st_mode & 0o777, 0o755)
+            self.assertIn("--changed", (repo / "scripts/verify").read_text())
+            self.assertIn("custom-policy", (custom / "scripts/verify").read_text())
+            self.assertEqual(self._cli(self.auditor, *args)["sync_plan"], [])
+            local_plan = self._cli(self.auditor, *args, "--include-local-only")
+            self.assertEqual([item["repo"] for item in local_plan["sync_plan"]], ["local-only"])
+            explicit = self._cli(self.auditor, *args, "--repos", "local-only")
+            self.assertEqual(explicit["repos_scanned"], 1)
+
+    def test_sync_all_refuses_invalid_contracts_and_symlink_targets_before_writing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            provider, _ = self._provider(root)
+            good = self._repo(root, "a-good")
+            bad = self._repo(root, "z-bad")
+            (bad / ".github").mkdir()
+            contract = bad / ".github/repo-contract.json"
+            args = ("sync-all", "--dev-root", root, "--shared-ci-dir", provider, "--apply", "--json")
+            for text in ('', '{broken', '{"shared_ci":"a","shared_ci":"b"}', '[]'):
+                with self.subTest(text=text):
+                    contract.write_text(text)
+                    result = self._cli(self.auditor, *args, exit_code=2)
+                    self.assertFalse(result["ok"])
+                    self.assertFalse((good / "scripts").exists())
+                    self.assertEqual(contract.read_text(), text)
+            contract.unlink()
+            outside = root / "outside"
+            outside.mkdir()
+            (bad / "scripts").symlink_to(outside, target_is_directory=True)
+            result = self._cli(self.auditor, *args, exit_code=2)
+            self.assertIn("symlink", result["error"])
+            self.assertFalse(list(outside.iterdir()))
+            self.assertFalse((good / "scripts").exists())
+
+    def test_shared_first_diagnosis(self):
+        query = "VitalStride、Financial 和 shared-* 多个仓库缺失或漂移 scripts/verify 提交检查脚本"
+        out = self._cli(SKILLS_DIR / "howto/scripts/howto_flow.py", "--sink-triage", query, "--json")
+        self.assertEqual(out["root_cause"], "cross_repo_shared_drift")
+        self.assertEqual(out["sink_tier"], "tier_3_qa_or_shared")
+        text = json.dumps(out, ensure_ascii=False)
+        self.assertIn("shared-ci", text)
+        self.assertIn("repo_gate_auditor.py sync-all", text)
+        self.assertIn("严禁逐仓复制粘贴", text)
+        one_repo = self._cli(SKILLS_DIR / "howto/scripts/howto_flow.py", "--sink-triage",
+                             "单仓业务状态机错误", "--json")
+        self.assertNotEqual(one_repo["root_cause"], "cross_repo_shared_drift")
+
+    def test_falcon_t0_watermark_preserves_history_and_alerts_only_after_fix(self):
+        scripts = SKILLS_DIR / "skill-retro/scripts"
+        if str(scripts) not in sys.path:
+            sys.path.insert(0, str(scripts))
+        from skill_retro_core.falcon_jev import probe_falcon_jev_health
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            skill = root / "skills/watermark-fixture"
+            (skill / "scripts").mkdir(parents=True)
+            fix = skill / "scripts/fix.py"
+            fix.write_text("pass\n")
+            os.utime(fix, (1000, 1000))
+            db = root / "falcon.sqlite"
+            with closing(sqlite3.connect(db)) as con, con:
+                con.executescript("CREATE TABLE requests (id INTEGER, source_id INTEGER, received_at TEXT, "
+                                  "status TEXT, review_state TEXT, summary_json TEXT, received_request TEXT);"
+                                  "CREATE TABLE questions (request_id INTEGER, question_id TEXT, type TEXT, "
+                                  "confidence REAL, margin REAL, numeric_value REAL);")
+                summary = json.dumps({"metadata": {"X-Falcon-Agent": "watermark-fixture"}, "errorCode": "fixed"})
+                for index, timestamp in enumerate(("999", "1000", "1970-01-01T00:16:40Z")):
+                    con.execute("INSERT INTO requests VALUES (?, 1, ?, 'rejected', '', ?, '{}')",
+                                (index, timestamp, summary))
+                    con.execute("INSERT INTO questions VALUES (?, 'grey', 'noul', NULL, NULL, 0.5)", (index,))
+            before = probe_falcon_jev_health(db, skills_root=root / "skills", min_samples=1)
+            self.assertTrue(before["ok"])
+            self.assertEqual(before["post_t0_rejected"], 0)
+            self.assertEqual(before["historical_rejected_before_t0"], 3)
+            self.assertEqual(before["anomaly_count"], 0)
+            with closing(sqlite3.connect(db)) as con, con:
+                con.execute("INSERT INTO requests VALUES (4, 1, '1001', 'rejected', '', ?, '{}')", (summary,))
+            after = probe_falcon_jev_health(db, skills_root=root / "skills", min_samples=1)
+            self.assertEqual(after["post_t0_rejected"], 1)
+            self.assertEqual(after["historical_rejected_before_t0"], 3)
+            self.assertEqual(after["agents"][0]["rejected"]["rejected_count"], 1)
+            self.assertEqual(after["anomaly_count"], 1)
+
+    def test_eval_drawer_is_not_an_unwired_zombie(self):
+        scripts = SKILLS_DIR / "skill-retro/scripts"
+        if str(scripts) not in sys.path:
+            sys.path.insert(0, str(scripts))
+        from skill_retro_core.triage_jev import probe_skills
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            skill = root / "skills/drawer-fixture"
+            (skill / "references").mkdir(parents=True)
+            (skill / "SKILL.md").write_text("---\nname: drawer-fixture\ndescription: Fixture\n---\n"
+                                            "See [eval](references/eval-cases.json).\n")
+            (skill / "references/eval-cases.json").write_text('{"active_cases": []}\n')
+            (skill / "scripts").mkdir()
+            (skill / "scripts/check.py").write_text("pass\n")
+            missing = root / "absent"
+            kwargs = dict(skill="drawer-fixture", skills_root=root / "skills", dev_root=missing,
+                          handoff_root=missing, falcon_db=missing)
+            with patch("skill_retro_core.triage_jev._fast_telemetry_signals",
+                       return_value={"drawer-fixture": {"domain_failures": 1}}):
+                clean = probe_skills(**kwargs)
+            self.assertEqual(clean["skills"][0]["signals"]["l1_unwired_drawers"], 0)
+            with (skill / "SKILL.md").open("a") as handle:
+                handle.write("See [unwired](references/unwired.md).\n")
+            (skill / "references/unwired.md").write_text("# Real unwired drawer\n")
+            with patch("skill_retro_core.triage_jev._fast_telemetry_signals",
+                       return_value={"drawer-fixture": {"domain_failures": 1}}):
+                noisy = probe_skills(**kwargs)
+            self.assertEqual(noisy["skills"][0]["signals"]["l1_unwired_drawers"], 1)
+
+    def test_handoff_archive_moves_only_idle_tier_c_and_is_idempotent(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            handoffs = root / "handoff"
+            handoffs.mkdir()
+            for name in ("old-empty", "recent-empty", "active", "architecture", "old-active", "18h-recent"):
+                (handoffs / name).mkdir()
+            (handoffs / "active/ledger.md").write_text("T1 in_progress\n")
+            (handoffs / "architecture/design.md").write_text("# Architecture\n")
+            (handoffs / "old-active/ledger.md").write_text("status: in_progress\n")
+            (handoffs / "old-active/receipts").mkdir()
+            (handoffs / "old-active/receipts/T1.md").write_text("Partial task receipt; goal still active\n")
+            old = 1_000_000_000
+            old_paths = [handoffs / "old-empty", handoffs / "architecture/design.md", handoffs / "architecture",
+                         *sorted((handoffs / "old-active").rglob("*"), reverse=True), handoffs / "old-active"]
+            for path in old_paths:
+                os.utime(path, (old, old))
+            eighteen_hours_ago = time.time() - 18 * 3600
+            os.utime(handoffs / "18h-recent", (eighteen_hours_ago, eighteen_hours_ago))
+            archive = root / "archive"
+            (archive / "old-empty").mkdir(parents=True)
+            (archive / "old-empty/sentinel").write_text("preserve existing cold archive\n")
+            args = ("handoff-distill", "--handoff-root", handoffs, "--archive-dir", archive, "--json")
+            dry = self._cli(SKILLS_DIR / "skill-retro/scripts/skill_retro.py", *args)
+            self.assertEqual(dry["archived_count"], 0)
+            self.assertTrue((handoffs / "old-empty").exists())
+            result = self._cli(SKILLS_DIR / "skill-retro/scripts/skill_retro.py", *args, "--archive-tier-c")
+            self.assertEqual(result["archived_count"], 1)
+            self.assertEqual(result["archived_dirs"], ["old-empty"])
+            self.assertTrue((archive / "old-empty-1").is_dir())
+            self.assertEqual((archive / "old-empty/sentinel").read_text(), "preserve existing cold archive\n")
+            for name in ("recent-empty", "active", "architecture", "old-active", "18h-recent"):
+                self.assertTrue((handoffs / name).is_dir())
+            again = self._cli(SKILLS_DIR / "skill-retro/scripts/skill_retro.py", *args, "--archive-tier-c")
+            self.assertEqual(again["archived_count"], 0)
 
 
 class RetroWatermarkTests(unittest.TestCase):

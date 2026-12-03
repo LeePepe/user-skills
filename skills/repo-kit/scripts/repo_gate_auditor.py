@@ -43,13 +43,13 @@ from gate_scope import is_self_provider_verify as _is_self_provider_verify
 from gate_scope import local_git_config as _local_git_config
 from gate_scope import repo_scope as _repo_scope
 from worktree_facts import collect_worktree_facts
+from repo_sync import discover_target_repos as _discover_target_repos, run_sync_cli
 DEFAULT_DEV_ROOT = Path.home() / "Development"
 REFERENCE_DOC = "skills/repo-kit/references/repo-bound-skills-and-gates.md"
 CACHE_DIR = Path(tempfile.gettempdir()) / "repo-kit-gate-audit-cache"
 CACHE_TTL_SECONDS = 60.0
 MAX_JSON_BYTES = 15_000
 COMPACT_JSON_BYTES = 15_000
-UF_DATALESS = 0x40000000
 
 RULE_METADATA: dict[str, dict[str, str]] = {
     "RG-001": {
@@ -99,16 +99,6 @@ RULE_PENALTIES: dict[str, int] = {
     "RG-006": 10,
 }
 
-_SKIP_DEV_DIRS = {
-    "handoff",
-    "handoffs",
-    "worktrees",
-    "worktree-archives",
-    "artifacts",
-    "workflow-evidence",
-    ".ruff_cache",
-}
-
 _USER_HOME_PREFIX = "/" + "Users/"
 _LINUX_HOME_PREFIX = "/" + "home/"
 _USER_HOME_PATH_RE = re.compile(
@@ -146,7 +136,7 @@ class _SelfDisclosingRepoKitParser(argparse.ArgumentParser):
     def error(self, message: str) -> None:
         sys.stderr.write(
             f"[repo-kit] CLI error: {message}\n"
-            "  Fix: run `python3 skills/repo-kit/scripts/repo_gate_auditor.py {scan,check,audit,bottlenecks,loop-check,worktree-facts,pr-facts} [--repo <dir> | --dev-root <dir>] --json`\n"
+            "  Fix: run `python3 skills/repo-kit/scripts/repo_gate_auditor.py {scan,check,audit,bottlenecks,loop-check,sync-all,worktree-facts,pr-facts} [--repo <dir> | --dev-root <dir>] --json`\n"
             f"  Reference: {REFERENCE_DOC} | skills/repo-kit/references/eval-cases.json\n"
         )
         raise SystemExit(2)
@@ -195,17 +185,6 @@ def _read_text(path: Path) -> str:
         return path.read_text(encoding="utf-8", errors="replace")
     except OSError:
         return ""
-
-
-def _is_dataless_or_external(path: Path) -> bool:
-    """Avoid probing cloud-only or separately mounted entries during root scans."""
-    try:
-        stat_result = path.stat()
-        if getattr(stat_result, "st_flags", 0) & UF_DATALESS:
-            return True
-        return path.is_mount()
-    except OSError:
-        return True
 
 
 def _gate_file_paths(repo_dir: Path) -> list[Path]:
@@ -323,55 +302,6 @@ def _strip_shell_comments(text: str) -> str:
     return "\n".join(
         line for line in text.splitlines() if not line.lstrip().startswith("#")
     )
-
-
-def _discover_target_repos(
-    *,
-    repo: Path | None = None,
-    dev_root: Path | None = None,
-    repos_csv: str | Sequence[str] | None = None,
-) -> tuple[list[Path], Path]:
-    if repo is not None:
-        resolved_repo = repo.expanduser().resolve()
-        inferred_dev_root = dev_root.expanduser().resolve() if dev_root is not None else resolved_repo.parent
-        return [resolved_repo], inferred_dev_root
-
-    eff_dev_root = (dev_root or DEFAULT_DEV_ROOT).expanduser().resolve()
-    filter_names: list[str] = []
-    if isinstance(repos_csv, str):
-        filter_names = [x.strip() for x in re.split(r"[,;\s]+", repos_csv) if x.strip()]
-    elif isinstance(repos_csv, Sequence):
-        for item in repos_csv:
-            for x in re.split(r"[,;\s]+", str(item)):
-                if x.strip():
-                    filter_names.append(x.strip())
-
-    if filter_names:
-        selected: list[Path] = []
-        for name in filter_names:
-            cand = Path(name).expanduser()
-            if not cand.is_absolute():
-                cand = eff_dev_root / name
-            if cand.is_dir():
-                selected.append(cand.resolve())
-        return selected, eff_dev_root
-
-    repos: list[Path] = []
-    if not eff_dev_root.is_dir():
-        return repos, eff_dev_root
-    try:
-        entries = sorted(eff_dev_root.iterdir(), key=lambda p: p.name.lower())
-    except OSError:
-        return repos, eff_dev_root
-
-    for entry in entries:
-        if entry.name.startswith(".") or entry.name in _SKIP_DEV_DIRS:
-            continue
-        if entry.is_symlink() or _is_dataless_or_external(entry):
-            continue
-        if _is_git_repo(entry):
-            repos.append(entry)
-    return repos, eff_dev_root
 
 
 def _extract_shared_ci_pin_info(repo_dir: Path) -> dict[str, Any]:
@@ -944,9 +874,12 @@ def scan_repositories(
     compact: bool = False,
     full: bool = False,
     no_cache: bool = False,
+    include_local_only: bool = True,
 ) -> dict[str, Any]:
-    """Scan one repository or all repositories under dev_root for RG-001..RG-006."""
-    target_repos, eff_dev_root = _discover_target_repos(repo=repo, dev_root=dev_root, repos_csv=repos)
+    """Scan RG-001..RG-006; embedded callers retain local-only discovery unless opted out."""
+    target_repos, eff_dev_root = _discover_target_repos(
+        repo=repo, dev_root=dev_root, repos_csv=repos, include_local_only=include_local_only
+    )
     shared_ci_head = _resolve_shared_ci_head(eff_dev_root)
     reports: list[dict[str, Any]] = []
     scan_errors: list[dict[str, str]] = []
@@ -1082,6 +1015,7 @@ def _add_common_args(parser: argparse.ArgumentParser) -> None:
         dest="dev_root", type=Path, default=None, help="Development root containing multiple repositories (default ~/Development).",
     )
     parser.add_argument("--cwd", dest="cwd", type=Path, default=None, help="Working directory for worktree-facts (default current directory).")
+    parser.add_argument("--include-local-only", action="store_true", help="Include no-origin repositories during root discovery.")
     parser.add_argument("--repos", dest="repos", default=None, help="Comma-separated repository names under --dev-root to scan.")
     parser.add_argument("--flow-map", dest="flow_map", action="store_true", default=False, help="Include repo-kit -> skill-retro flow map.")
     parser.add_argument("--strict", action="store_true", default=False, help="Exit 1 when any RG-001..RG-006 finding is detected.")
@@ -1093,7 +1027,7 @@ def _add_common_args(parser: argparse.ArgumentParser) -> None:
 
 def main(argv: Sequence[str] | None = None) -> int:
     args_list = list(sys.argv[1:] if argv is None else argv)
-    valid_subcommands = {"scan", "check", "audit", "bottlenecks", "loop-check", "worktree-facts", "worktrees", "pr-facts", "pr-status"}
+    valid_subcommands = {"scan", "check", "audit", "bottlenecks", "loop-check", "sync-all", "worktree-facts", "worktrees", "pr-facts", "pr-status"}
 
     if not args_list or args_list[0] in {"-h", "--help"}:
         top = _SelfDisclosingRepoKitParser(
@@ -1104,11 +1038,11 @@ def main(argv: Sequence[str] | None = None) -> int:
             "command",
             nargs="?",
             choices=sorted(valid_subcommands),
-            help="Subcommand: scan | check | audit | bottlenecks | loop-check | worktree-facts (alias worktrees) | pr-facts (alias pr-status).",
+            help="Subcommand: scan | check | audit | bottlenecks | loop-check | sync-all | worktree-facts (alias worktrees) | pr-facts (alias pr-status).",
         )
         _add_common_args(top)
         top.parse_args(args_list)
-        out = scan_repositories()
+        out = scan_repositories(include_local_only=False)
         print(json.dumps(out, ensure_ascii=False, indent=2))
         return 0
 
@@ -1121,11 +1055,21 @@ def main(argv: Sequence[str] | None = None) -> int:
         rest = args_list[1:]
     else:
         sys.stderr.write(
-            f"[repo-kit] Unknown subcommand: {first!r} (choose from: scan, check, audit, bottlenecks, loop-check, worktree-facts, pr-facts)\n"
-            "  Fix: run `python3 skills/repo-kit/scripts/repo_gate_auditor.py {scan,check,audit,bottlenecks,loop-check,worktree-facts,pr-facts} [--repo <dir> | --dev-root <dir>] --json`\n"
+            f"[repo-kit] Unknown subcommand: {first!r} (choose from: scan, check, audit, bottlenecks, loop-check, sync-all, worktree-facts, pr-facts)\n"
+            "  Fix: run `python3 skills/repo-kit/scripts/repo_gate_auditor.py {scan,check,audit,bottlenecks,loop-check,sync-all,worktree-facts,pr-facts} [--repo <dir> | --dev-root <dir>] --json`\n"
             f"  Reference: {REFERENCE_DOC}\n"
         )
         raise SystemExit(2)
+
+    if subcmd == "sync-all":
+        sync_parser = _SelfDisclosingRepoKitParser(prog="repo_gate_auditor.py sync-all")
+        sync_parser.add_argument("--dev-root", type=Path, default=DEFAULT_DEV_ROOT)
+        sync_parser.add_argument("--shared-ci-dir", type=Path, default=Path("~/Development/shared-ci").expanduser())
+        sync_parser.add_argument("--repos")
+        sync_parser.add_argument("--include-local-only", action="store_true")
+        sync_parser.add_argument("--apply", action="store_true")
+        sync_parser.add_argument("--json", action="store_true")
+        return run_sync_cli(sync_parser.parse_args(rest), redact=_redact_path)
 
     if subcmd in {"pr-facts", "pr-status"}:
         pr_parser = _SelfDisclosingRepoKitParser(prog=f"repo_gate_auditor.py {subcmd}")
@@ -1159,6 +1103,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         "compact": ns.compact,
         "full": ns.full,
         "no_cache": ns.no_cache,
+        "include_local_only": ns.include_local_only,
     }
     if subcmd in {"worktree-facts", "worktrees"}:
         try:

@@ -258,6 +258,29 @@
       "verify_lines": ["Invalid worktree-facts repositories fail closed with a short reference pointer."],
       "assertions": [{"severity": "hard", "fatal": true, "passed": true, "check": "Invalid worktree-facts repository returns bounded exit 2 guidance"}],
       "registered_at": "2026-12-01"
+    },
+    {
+      "id": "EV-RK-013",
+      "title": "查问题跨仓共用优先（shared-ci + repo-kit sync-all）",
+      "tags": [
+        "positive",
+        "shared-first",
+        "sync-all"
+      ],
+      "cmd": "python3 -m unittest scripts.test_verify_skills.WaveOneRegressionTests.test_shared_first_diagnosis scripts.test_verify_skills.WaveOneRegressionTests.test_sync_all_dry_run_apply_and_idempotence",
+      "expect_exit": 0,
+      "verify_lines": [
+        "跨仓门禁缺失归 tier_3_qa_or_shared，共用模板同步，禁止逐仓复制。"
+      ],
+      "assertions": [
+        {
+          "severity": "hard",
+          "fatal": true,
+          "passed": true,
+          "check": "Shared-first diagnosis and actual dry-run/apply regression tests pass"
+        }
+      ],
+      "registered_at": "2026-12-03"
     }
   ],
   "trigger_evals": [
