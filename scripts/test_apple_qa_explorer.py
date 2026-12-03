@@ -14,8 +14,9 @@ ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "skills/apple-qa-explorer/scripts/apple_qa_explorer.py"
 sys.path.insert(0, str(SCRIPT.parent))
 import apple_qa_explorer as cli
-from qa_explorer_core import (audit_behavior_state_machine, audit_interaction_closed_loop,
-                              audit_perf_metrics, audit_runtime_state, default_screenshots_path,
+from qa_explorer_core import (audit_behavior_state_machine, audit_first_time_discoverability,
+                              audit_interaction_closed_loop, audit_perf_metrics,
+                              audit_runtime_state, default_screenshots_path,
                               default_state_path, discover_qa_auth_token, normalize_runtime_state)
 from qa_explorer_core import driver_and_bridge as driver
 
@@ -244,16 +245,83 @@ class AppleQAExplorerTests(unittest.TestCase):
         self.assertEqual(audit_interaction_closed_loop({"focusState": {"focusExpected": True, "focusedElement": "button"}}), [])
         self.assertEqual(audit_interaction_closed_loop({"focusState": {"focusExpected": False, "focusedElement": None}}), [])
 
+    def test_qa009_no_walkthrough_discoverability_and_understated_controls(self):
+        understated_cases = (
+            {"controls": [{"id": "soundSwitcher", "role": "StaticText", "isSwitch": True, "looksLikeStaticText": True, "affordanceStyle": "plain_text"}]},
+            {"controls": [{"id": "soundSwitcher", "interactive": True, "hasVisualSignifier": False}]},
+            {"axSnapshot": {"children": [{"AXIdentifier": "soundCaptionSwitch", "AXRole": "AXStaticText", "AXActions": ["AXPress"]}]}},
+            {"discoverabilityAudit": {"controls": [{"id": "modePicker", "onTap": "cycle_mode", "distinctFromStaticCaption": False}]}},
+        )
+        for bad in understated_cases:
+            with self.subTest(bad=bad):
+                findings = self.assert_rule(audit_first_time_discoverability, bad, "QA-009")
+                self.assertEqual(findings[0]["evidence"]["category"], "understated_control_as_static_label")
+
+        breach_cases = (
+            {"firstTimeObservation": {"flowTier": "primary", "id": "startPondSession", "firstActionHesitationMs": 3001}},
+            {"discoverabilityAudit": {"primaryFlows": [{"id": "ambientEntry", "timeToFirstSignifierMs": 4200}]}},
+            {"discoverabilityAudit": {"secondaryFlows": [{"id": "exportClip", "hasClearSignifierWithin3s": False}]}},
+            {"firstTimeObservation": {"id": "soundOnboarding", "requiresWalkthroughHint": True, "coachMarkText": "Tap here to switch pond sound"}},
+            {"controls": [{"id": "primaryStart", "flowTier": "primary", "interactive": True, "missingVisualSignifier": True}]},
+        )
+        for bad in breach_cases:
+            with self.subTest(bad=bad):
+                findings = [f for f in audit_first_time_discoverability(bad) if f["evidence"].get("category") == "three_second_discoverability_breach"]
+                self.assertEqual(len(findings), 1, findings)
+                self.assertEqual(findings[0]["rule_id"], "QA-009")
+        self.assertEqual(audit_first_time_discoverability({"firstTimeObservation": {"flowTier": "primary", "id": "startPondSession", "firstActionHesitationMs": 3000}}), [])
+
+        clean_state = {
+            "controls": [
+                {"id": "soundSwitcher", "role": "segmented_control", "interactive": True, "affordanceSignifier": "segmented_pill", "hesitationMs": 950, "requiresWalkthroughHint": False},
+                {"id": "moreOptions", "role": "button", "interactive": True, "affordanceSignifier": "chevron_row", "firstSignifierLatencyMs": 3000, "requiresWalkthroughHint": False},
+                {"id": "pondSubtitle", "role": "StaticText", "interactive": False, "affordanceStyle": "plain_text"},
+            ],
+            "axSnapshot": {
+                "children": [
+                    {"AXIdentifier": "staticHeader", "AXRole": "AXStaticText"},
+                    {"AXIdentifier": "playBtn", "AXRole": "AXButton", "AXFrame": {"width": 44, "height": 44}, "affordanceSignifier": "icon_button"},
+                ]
+            },
+            "discoverabilityAudit": {
+                "firstActionHesitationMs": 1200,
+                "hasClearSignifierWithin3s": True,
+                "requiresWalkthroughHint": False,
+                "primaryFlows": [{"id": "playSound", "hesitationMs": 3000, "hasClearSignifierWithin3s": True}],
+                "secondaryFlows": [{"id": "timerSheet", "timeToFirstSignifierMs": 1800, "requiresWalkthroughHint": False}],
+            },
+        }
+        self.assertEqual(audit_first_time_discoverability(clean_state), [])
+        code_ok, payload_ok = self.run_cli("inspect-app", "--spec-json", json.dumps(clean_state), "--strict")
+        self.assertEqual(code_ok, 0, payload_ok)
+        self.assertEqual(payload_ok["discoverability_bug_count"], 0)
+        self.assertEqual(payload_ok["total_findings"], 0)
+
+        combined_bad = {
+            "controls": [{"id": "daypondSoundSwitcher", "role": "StaticText", "onTap": "cycleSound", "affordanceSignifier": "plain_text"}],
+            "firstTimeObservation": {"id": "homeColdStart", "firstActionHesitationMs": 3450, "walkthroughOverlayRequired": True},
+        }
+        code_bad, payload_bad = self.run_cli("inspect-app", "--spec-json", json.dumps(combined_bad), "--dimension", "discoverability", "--strict")
+        self.assertEqual(code_bad, 2)
+        self.assertEqual(payload_bad["discoverability_bug_count"], 2)
+        self.assertEqual(payload_bad["counts_by_rule"], {"QA-009": 2})
+
     def test_cli_all_dimensions_and_legacy_alias(self):
-        state = {"overall": {"title": "NaN"}, "perfMetrics": {"hitchCount": 1}, "statusBar": {"stateKind": "loading", "loadingElapsedMs": 5001}, "focusState": {"focusExpected": True}}
-        for dimension, rule in (("all", None), ("func", "QA-004"), ("perf", "QA-006"), ("behavior", "QA-007"), ("interaction", "QA-008"), ("ui", "QA-005")):
+        state = {
+            "overall": {"title": "NaN"},
+            "perfMetrics": {"hitchCount": 1},
+            "statusBar": {"stateKind": "loading", "loadingElapsedMs": 5001},
+            "focusState": {"focusExpected": True},
+            "firstTimeObservation": {"id": "coldStart", "hesitationMs": 3100},
+        }
+        for dimension, rule in (("all", None), ("func", "QA-004"), ("perf", "QA-006"), ("behavior", "QA-007"), ("interaction", "QA-008"), ("discoverability", "QA-009"), ("ui", "QA-005")):
             with self.subTest(dimension=dimension):
                 code, payload = self.run_cli("audit-bugs", "--spec-json", json.dumps(state), "--dimension", dimension, "--with-designer", "--synthetic-dead-space-png", "--json", "--strict")
                 self.assertEqual(code, 2)
-                self.assertEqual(payload["total_findings"], 5 if dimension == "all" else 1)
+                self.assertEqual(payload["total_findings"], 6 if dimension == "all" else 1)
                 if rule:
                     self.assertEqual(payload["counts_by_rule"], {rule: 1})
-                for key in ("functional_bug_count", "ui_defect_count", "perf_bug_count", "behavior_bug_count", "interaction_bug_count"):
+                for key in ("functional_bug_count", "ui_defect_count", "perf_bug_count", "behavior_bug_count", "interaction_bug_count", "discoverability_bug_count"):
                     self.assertIn(key, payload)
         code, payload = self.run_cli("inspect-app", "--spec-json", json.dumps(state), "--dimension", "ui", "--strict")
         self.assertEqual(code, 0)
@@ -262,7 +330,7 @@ class AppleQAExplorerTests(unittest.TestCase):
     def test_cli_list_rules_snapshot_nested_json_and_action_encoding(self):
         code, rules = self.run_cli("list-rules", "--json")
         self.assertEqual(code, 0)
-        self.assertEqual(rules["rule_count"], 8)
+        self.assertEqual(rules["rule_count"], 9)
         with tempfile.TemporaryDirectory() as tmp:
             state_file = Path(tmp) / "state.json"
             state_file.write_text('{"overall": {"title": "Live"}}')

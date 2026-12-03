@@ -15,6 +15,7 @@ RULES: tuple[dict[str, Any], ...] = (
     {"rule_id": "QA-006", "code": "UI_PERF_HITCH_AND_REDRAW_STORM", "kind": "[PERF_BUG]", "severity": "high", "surfaces": ["perfMetrics", "scrollTrace", "interactionLog"], "summary": "Scroll/transition frames hitch, UI actions exceed latency or main-thread budgets, or view-body work redraws excessively."},
     {"rule_id": "QA-007", "code": "BEHAVIOR_STATE_MACHINE_DESYNC", "kind": "[BEHAVIOR_BUG]", "severity": "high", "surfaces": ["navigationState", "loadingState", "selectionState", "overall", "goalWorkbench", "statusBar"], "summary": "Loading, empty/error, or navigation/selection state contradicts rendered data and detail context."},
     {"rule_id": "QA-008", "code": "INTERACTION_CLOSED_LOOP_FAILURE", "kind": "[INTERACTION_BUG]", "severity": "high", "surfaces": ["interactionLog", "axSnapshot", "focusState", "scrollState"], "summary": "Toggle round-trips, scroll anchors, scroll movement, hit targets, or focus reachability fail their closed-loop contract."},
+    {"rule_id": "QA-009", "code": "FIRST_TIME_DISCOVERABILITY_OR_UNDERSTATED_CONTROL", "kind": "[DISCOVERABILITY_BUG]", "severity": "high", "surfaces": ["discoverabilityAudit", "firstTimeObservation", "controls", "axSnapshot"], "summary": "No-Walkthrough silent cold-start audit caught interactive controls disguised as static labels/captions, >3s first-time signifier hesitation, or coach-mark/walkthrough crutches."},
 )
 
 FORMAT_SPECIFIER_RE = re.compile(r"%(?:\d+\$)?[-+#0 ]*\d*(?:\.\d+)?(?:ll|l|hh|h|z|t)?[dDuUxXoOfFeEgGcCsSpa@]")
@@ -26,6 +27,8 @@ IGNORED_TEXT_KEYS = frozenset({
     "coverageStatus", "badgeMetricPreference", "memoryPressure", "health", "action",
     "target", "schema", "runtimeLogs", "consoleLogs", "consoleErrors", "agenticSteps",
     "iosAgenticSteps", "platformScores", "platform_scores", "compressedTree", "accessibilityTree",
+    "discoverabilityAudit", "firstTimeObservation", "controls",
+    "affordanceStyle", "affordanceSignifier", "signifierKind",
 })
 
 
