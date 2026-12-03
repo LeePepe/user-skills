@@ -2022,6 +2022,29 @@ class BuddiesSecretaryTests(unittest.TestCase):
             self.assertEqual([r["number"] for r in pr_rows], [545])
             self.assertFalse(pr_warns)
 
+        self.assertEqual(daily_brief._LIVE_PR_MAX_PAGES, 50)
+        cap_warning = "PR pagination cap reached (incomplete): LeePepe/VitalStride"
+        first_page = [{"number": 1000 + index, "updated_at": "2026-11-29T05:00:00+08:00"} for index in range(100)]
+        for label, item_count, updated_at, expected_warnings in (
+            ("newer full page", 100, "2026-11-29T05:00:00+08:00", [cap_warning]),
+            ("target-date full page", 100, "2026-11-28T11:00:00+08:00", [cap_warning]),
+            ("missing update full page", 100, None, [cap_warning]),
+            ("older full page", 100, "2026-11-27T23:59:59+08:00", []),
+            ("short page", 99, "2026-11-29T05:00:00+08:00", []),
+            ("empty page", 0, None, []),
+        ):
+            with self.subTest(pagination_boundary=label):
+                last_page = [{"number": index, "updated_at": updated_at} for index in range(item_count)]
+                with mock.patch.object(daily_brief, "_LIVE_PR_MAX_PAGES", 2), \
+                     mock.patch.object(daily_brief.subprocess, "check_output", side_effect=[json.dumps(first_page), json.dumps(last_page)]) as live_runner:
+                    pr_rows, pr_warns = daily_brief.collect_prs(("LeePepe/VitalStride",), date(2026, 11, 28))
+                self.assertEqual(pr_rows, [])
+                self.assertEqual(pr_warns, expected_warnings)
+                self.assertEqual(
+                    [call.args[0][-1] for call in live_runner.call_args_list],
+                    [f"repos/LeePepe/VitalStride/pulls?state=closed&sort=updated&direction=desc&per_page=100&page={page}" for page in (1, 2)],
+                )
+
         # Zombie cleanup, truncated outcome=supersed…, and immediate superseded_by=<val> blacklist across handoff, rollup, next-hop, buddies, and M3 in_flight
         zombie_event = {"goal": "sds-zombie", "repo": "LeePepe/shared-design-system", "EVT": "GOAL_DONE", "timestamp": "2026-11-28T12:00:00+08:00", "note": "Historical zombie goal cleaned up per Owner instruction"}
         superseded_by_event = {"goal": "vs-old-goal", "repo": "LeePepe/VitalStride", "EVT": "DONE", "timestamp": "2026-11-28T12:30:00+08:00", "note": "superseded_by=vs-new-goal TIA-925"}

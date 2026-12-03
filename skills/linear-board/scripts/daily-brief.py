@@ -21,6 +21,7 @@ DEFAULT_PARENT = ""
 DEFAULT_PROJECT = "user-skills"
 DEFAULT_MILESTONE = "Skills Workflow"
 PERSONAL_REPOS = ("VitalStride", "CyclingApp", "VoxPocket", "AIDash", "Financial", "shared-design-system", "user-skills", "leepepe.github.io")
+_LIVE_PR_MAX_PAGES = 50
 EXCLUDED_TERMS = ("work business", "bing", "workplace", "webiq", "sapphire", "flightbook", "china-backport", "devsync")
 LEDGER_TOKENS = ("work", "sapphire", "flightbook", "webiq", "bing", "devsync", "china-backport")
 CONTAINER_ISSUE_PREFIX_RE = re.compile(r"^\s*\[(?:Epic|Root|M2-Sync)\]", re.I)
@@ -162,7 +163,8 @@ def collect_prs(repos: tuple[str, ...], target: date, *, runner: Callable[..., A
                     page_items = json.loads(_call_with_retry(lambda p=page: _run(["gh", "api", f"repos/{repo}/pulls?state=closed&sort=updated&direction=desc&per_page=100&page={p}"], timeout=20, runner=active_runner), enabled=True))
                     if not isinstance(page_items, list) or any(not isinstance(pr, dict) for pr in page_items): raise ValueError("Invalid PR pages")
                     data.extend(page_items)
-                    if len(page_items) < 100 or page >= 50 or ((last_upd := _timestamp(page_items[-1].get("updated_at"))) is not None and last_upd.date() < target): break
+                    if len(page_items) < 100 or ((last_upd := _timestamp(page_items[-1].get("updated_at"))) is not None and last_upd.date() < target): break
+                    if page >= _LIVE_PR_MAX_PAGES: warnings.append(f"PR pagination cap reached (incomplete): {repo}"); break
                     page += 1
             else:
                 data = json.loads(_run(["gh", "api", "--paginate", "--slurp", f"repos/{repo}/pulls?state=closed&per_page=100"], runner=active_runner))
