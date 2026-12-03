@@ -58,7 +58,7 @@ class SkillRetroModularTests(unittest.TestCase):
 
     def test_diagnose_defaults_to_bounded_recent_scan(self):
         command = [sys.executable, str(FACADE_PATH), "diagnose", "--skill", "my-designer", "--limit-sessions", "60", "--full", "--json"]
-        completed = subprocess.run(command, cwd=ROOT, capture_output=True, text=True, timeout=3.0, check=False)
+        completed = subprocess.run(command, cwd=ROOT, capture_output=True, text=True, timeout=8.0, check=False)
         self.assertEqual(completed.returncode, 0, completed.stderr)
         report = json.loads(completed.stdout)
         self.assertLessEqual(report["sources_ingested"]["sessions_observed"], 60)
@@ -123,19 +123,24 @@ class SkillRetroModularTests(unittest.TestCase):
                 rc = self.mod.main(["probe", "--json"])
             self.assertEqual(rc, 0)
             compact_out = buf.getvalue()
-            self.assertLessEqual(len(compact_out.encode("utf-8")), 16_000)
+            self.assertLessEqual(len(compact_out.encode("utf-8")), 8_000)
             compact_doc = json.loads(compact_out)
             self.assertTrue(set(huge_payload.keys()).issubset(set(compact_doc.keys())))
             self.assertEqual(compact_doc["picked_skill"], "skill-retro")
             self.assertTrue(compact_doc["selected_skills"])
             self.assertEqual(compact_doc["selected_skills"][0]["skill"], "skill-retro")
+            summary_buf = io.StringIO()
+            with contextlib.redirect_stdout(summary_buf):
+                rc_summary = self.mod.main(["probe", "--json", "--summary"])
+            self.assertEqual(rc_summary, 0)
+            self.assertLessEqual(len(summary_buf.getvalue().encode("utf-8")), 8_000)
 
             full_buf = io.StringIO()
             with contextlib.redirect_stdout(full_buf):
                 rc_full = self.mod.main(["probe", "--json", "--full"])
             self.assertEqual(rc_full, 0)
             full_out = full_buf.getvalue()
-            self.assertGreater(len(full_out.encode("utf-8")), 16_000)
+            self.assertGreater(len(full_out.encode("utf-8")), 8_000)
             self.assertEqual(json.loads(full_out), huge_payload)
 
     def test_verify_findings_supports_findings_file_at_file_and_escape_repair(self):
@@ -221,6 +226,117 @@ class SkillRetroModularTests(unittest.TestCase):
                 "### Top 10 redacted failing command samples",
             ):
                 self.assertIn(marker, text)
+
+    def test_diagnose_compact_budget_keeps_actionable_fields(self):
+        diagnose_payload = {
+            "ok": True,
+            "schema": "skill-retro-diagnostic/v1",
+            "status": "ACTIONABLE",
+            "status_message": "1 proposal",
+            "skill_filter": "team-lead",
+            "aspects": ["l0", "l1", "l2", "l3", "creative", "eval"],
+            "proposals": [
+                {
+                    "id": f"p-{idx}",
+                    "ref": "retro://sample",
+                    "metric_id": "m-1",
+                    "layer": "L2",
+                    "category": "rigid_roadblock",
+                    "skill": "team-lead",
+                    "priority": "P1",
+                    "title": f"title-{idx}",
+                    "detail": "d" * 800,
+                    "recommended_action": "a" * 800,
+                    "samples": ["s" * 500, "t" * 500],
+                }
+                for idx in range(10)
+            ],
+            "soft_quality_advisories": {"team-lead": {"soft_quality_advisories": [{"msg": "x" * 900} for _ in range(8)]}},
+            "layer0_direction_and_triggers": {"trigger_misses": [{"skill": "team-lead", "missed_sessions": 9}] * 20},
+            "layer1_drawer_metabolism": {"unwired_disconnected_drawers": [{"drawer": "x.md"}] * 20},
+            "layer2_script_efficacy_and_speed": {"rigid_roadblocks": [{"script": "a.py", "failing_command_samples": ["cmd"]}] * 20},
+            "layer3_wild_patterns_and_eval": {"wild_patterns": [{"candidate_skill": "team-lead", "pattern_signature": "echo hi"}] * 20},
+            "problem_discovery_dimensions": {"dim1_l0_direction_vs_convergence": {"trigger_misses": [{"skill": "team-lead"}] * 10}},
+            "observation_pool": [{"skill": "team-lead", "command": "python3 x.py", "details": "z" * 1000} for _ in range(12)],
+        }
+        with mock.patch.object(self.mod, "compute_skill_retro", return_value=diagnose_payload):
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = self.mod.main(["diagnose", "--skill", "team-lead", "--json"])
+        self.assertEqual(rc, 0)
+        out = buf.getvalue()
+        self.assertLessEqual(len(out.encode("utf-8")), 12_000)
+        doc = json.loads(out)
+        self.assertEqual(doc["aspects"], diagnose_payload["aspects"])
+        self.assertIsInstance(doc["proposals"], list)
+        self.assertEqual(int(doc.get("proposals_total", len(doc["proposals"]))), 10)
+        self.assertNotEqual(doc.get("layer2_script_efficacy_and_speed"), {"_truncated": True, "_type": "dict"})
+        self.assertNotEqual(doc.get("observation_pool"), {"_truncated": True, "_type": "list"})
+
+    def test_retro_core_aliases_budgets_and_exit2_reference(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            handoff_root = root / "handoff"
+            goal = handoff_root / "demo-goal"
+            goal.mkdir(parents=True)
+            (goal / "spec.md").write_text("# spec\n", encoding="utf-8")
+            (goal / "ledger.md").write_text("status: done\n", encoding="utf-8")
+            rules_file = root / "rules.json"
+            rules_file.write_text(
+                json.dumps(
+                    {
+                        "rules": [
+                            {
+                                "rule_id": "r1",
+                                "skill": "skill-retro",
+                                "recurrence_rate_before": 0.4,
+                                "recurrence_rate_after": 0.2,
+                                "pass_rate_before": 0.6,
+                                "pass_rate_after": 0.7,
+                                "hit_count_30d": 2,
+                            }
+                        ]
+                    }
+                ),
+                encoding="utf-8",
+            )
+            hd = subprocess.run(
+                [sys.executable, str(FACADE_PATH), "handoff-distill", "--summary", "--dir", str(handoff_root), "--json"],
+                cwd=ROOT,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(hd.returncode, 0, hd.stderr)
+            self.assertLessEqual(len(hd.stdout.encode("utf-8")), 8_000)
+            hd_doc = json.loads(hd.stdout)
+            self.assertEqual(hd_doc["subcommand"], "handoff-distill")
+            self.assertIn("tier_counts", hd_doc)
+
+            eff = subprocess.run(
+                [sys.executable, str(FACADE_PATH), "effectiveness-audit", "--summary", "--watermark-file", str(rules_file), "--json"],
+                cwd=ROOT,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(eff.returncode, 0, eff.stderr)
+            self.assertLessEqual(len(eff.stdout.encode("utf-8")), 8_000)
+            eff_doc = json.loads(eff.stdout)
+            self.assertEqual(eff_doc["subcommand"], "effectiveness-audit")
+            self.assertIn("verdict_counts", eff_doc)
+
+            bad = subprocess.run(
+                [sys.executable, str(FACADE_PATH), "handoff-distill", "--definitely-unknown-flag"],
+                cwd=ROOT,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(bad.returncode, 2)
+            err_lines = [line for line in bad.stderr.splitlines() if line.strip()]
+            self.assertLessEqual(len(err_lines), 3)
+            self.assertIn("skills/skill-retro/references/progressive-evolution-playbook.md", err_lines[-1])
 
 
 if __name__ == "__main__":

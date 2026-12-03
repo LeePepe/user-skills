@@ -121,7 +121,7 @@
         "negative",
         "anti-collision"
       ],
-      "negative_cmd": "python3 skills/skill-retro/scripts/skill_retro.py emit-relay --from my-designer --to my-designer --requirement 'invalid self relay' --emit-briefs /tmp/skill-retro-neg-test",
+      "negative_cmd": "python3 skills/skill-retro/scripts/skill_retro.py emit-relay --from my-designer --to my-designer --requirement 'invalid self relay' --emit-briefs skills/skill-retro/references/neg-test-relay",
       "expect_fail_exit": 2,
       "negative_stderr_contains": [
         "progressive-evolution-playbook.md"
@@ -213,18 +213,18 @@
     },
     {
       "id": "EV-013",
-      "title": "Positive Falcon health route emits a bounded JSON report",
-      "tags": ["jev", "falcon-health", "positive-replay"],
-      "cmd": "python3 skills/skill-retro/scripts/skill_retro.py falcon-health --json",
+      "title": "Positive replay: diagnose keeps actionable proposals bounded; handoff-distill/effectiveness-audit support summary aliases with key schema intact",
+      "tags": ["positive-replay", "bounded-output", "aliases", "watermark"],
+      "cmd": "python3 -c \"import json, shutil, subprocess, sys, pathlib; root=pathlib.Path('skills/skill-retro/references/eval-fixtures-runtime'); handoff=root/'handoff'; goal=handoff/'demo-goal'; goal.mkdir(parents=True, exist_ok=True); (goal/'spec.md').write_text('# spec\\n', encoding='utf-8'); (goal/'ledger.md').write_text('status: done\\n', encoding='utf-8'); d=subprocess.run([sys.executable,'skills/skill-retro/scripts/skill_retro.py','diagnose','--skill','team-lead','--mode','full','--json'],capture_output=True,text=True,check=True); dj=json.loads(d.stdout); assert isinstance(dj.get('aspects'), list); assert isinstance(dj.get('proposals'), list); assert not isinstance(dj.get('proposals'), dict); assert len(d.stdout.encode('utf-8')) <= 12000; hd=subprocess.run([sys.executable,'skills/skill-retro/scripts/skill_retro.py','handoff-distill','--summary','--dir',str(handoff),'--json'],capture_output=True,text=True,check=True); h=json.loads(hd.stdout); assert h.get('subcommand')=='handoff-distill' and 'tier_counts' in h and len(hd.stdout.encode('utf-8'))<=16000; rules=json.dumps({'rules':[{'rule_id':'r1','skill':'skill-retro','recurrence_rate_before':0.4,'recurrence_rate_after':0.2,'pass_rate_before':0.6,'pass_rate_after':0.7,'hit_count_30d':2}]}); ef=subprocess.run([sys.executable,'skills/skill-retro/scripts/skill_retro.py','effectiveness-audit','--summary','--watermark-json',rules,'--json'],capture_output=True,text=True,check=True); e=json.loads(ef.stdout); assert e.get('subcommand')=='effectiveness-audit' and 'verdict_counts' in e and len(ef.stdout.encode('utf-8'))<=16000; shutil.rmtree(root, ignore_errors=True)\"",
       "expect_exit": 0,
-      "expect_stdout_contains": ["falcon-jev-health/v1"],
+      "expect_stdout_contains": [],
       "registered_at": "2026-12-02"
     },
     {
       "id": "EV-014",
-      "title": "Counter-case: unknown Falcon health route remains self-disclosing",
-      "tags": ["jev", "negative", "counter-case"],
-      "negative_cmd": "python3 skills/skill-retro/scripts/skill_retro.py falcon-health --definitely-invalid-flag",
+      "title": "Counter-case: watermark subcommands fail closed with exit=2 and playbook pointer on invalid flag",
+      "tags": ["negative", "counter-case", "watermark"],
+      "negative_cmd": "python3 skills/skill-retro/scripts/skill_retro.py handoff-distill --definitely-invalid-flag",
       "expect_fail_exit": 2,
       "negative_stderr_contains": ["progressive-evolution-playbook.md"],
       "registered_at": "2026-12-02"
