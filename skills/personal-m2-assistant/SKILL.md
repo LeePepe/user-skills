@@ -64,6 +64,8 @@ python3 skills/personal-m2-assistant/scripts/m2-router.py --watch \
 
 常用离线参数：`--targets-json`、`--mock-jev-json`、`--mock-magpie-json`、`--mock-cindy-mcp-json`、`--domain-map-file`、`--handoff-root`、`--rag-top-k`、`--preview-md-file`、`--transport cindy|herdr|dsh|stdout`、`--no-herdr`、`--no-dsh`。完整参数以 `--help` 为准。
 
+JSON 输出默认启用 stdout 预算锁：`--json` 默认 `<=12288` bytes，`--summary`/`--compact` 默认 `<=4096` bytes，`--full` 可输出完整负载，`--max-bytes <N>` 可覆盖预算（`N>=1`）。`--plan-out`/`--output` 可将完整 `--plan` JSON 落盘；`--dir`/`--handoff-dir` 是 `--handoff-root` 别名。
+
 ## 相关节点与验证
 
 - How-To：[`I7 Unified M2 Ingress`](../workflow-hub/references/how-to-nodes.md)。

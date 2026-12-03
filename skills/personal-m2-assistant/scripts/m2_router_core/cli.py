@@ -7,6 +7,14 @@ from skill_runtime.cli_contract import SelfDisclosingArgumentParser, redact_text
 from skill_runtime.fs_guard import safe_read_text
 
 from .constants_and_paths import _run_command
+from .output_budget import COMPACT_JSON_MAX_BYTES, DEFAULT_JSON_MAX_BYTES, bounded_json_payload
+
+
+def _write_json_file(path_value: str | Path, payload: dict[str, Any]) -> Path:
+    target = Path(path_value).expanduser()
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    return target
 
 def compute_board_fingerprint(state_or_path: dict[str, Any] | str | Path | None = None) -> str:
     """Compute a deterministic SHA-256 fingerprint of local supervision slot statuses and summaries."""
@@ -242,8 +250,8 @@ class _SelfDisclosingRouterParser(SelfDisclosingArgumentParser):
     def error(self, message: str) -> None:
         sys.stderr.write(
             f"m2-router: {message}\n"
-            "  Fix: pass one mode flag (`--plan`, `--rag-query`, `--apply`, `--watch`, `--status`, `--gc`, `--sync-linear`, `--board-fingerprint`, or `--install-hook`).\n"
-            "  Reference: skills/personal-m2-assistant/references/eval-cases.json · skills/m2-dispatcher/references/bots-and-agents.md · skills/m2-dispatcher/references/pr-dag-auto-heal.md · skills/m2-dispatcher/references/runtime-profiles.yaml\n"
+            "  Fix: run `python3 skills/personal-m2-assistant/scripts/m2-router.py --help` and pass a supported mode/flag.\n"
+            "  Reference: skills/personal-m2-assistant/SKILL.md\n"
         )
         raise SystemExit(2)
 
@@ -282,9 +290,11 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--spawn-post-apply-sync", action="store_true", help="spawn detached background --sync-herdr-to-issue process during --apply")
     parser.add_argument("--local-hostname", default=os.environ.get("M2_LOCAL_HOSTNAME", ""), help="override local device hostname shard key")
     parser.add_argument("--handoff-root", help="Goal ledger root (default: M2_HANDOFF_ROOT or ~/Development/handoff)")
+    parser.add_argument("--dir", "--handoff-dir", dest="handoff_dir", help="alias of --handoff-root")
     parser.add_argument("--message")
     parser.add_argument("--message-file")
     parser.add_argument("--plan-file")
+    parser.add_argument("--plan-out", "--output", dest="plan_out", help="write full --plan JSON to file")
     parser.add_argument("--apply-receipt-file", help="optional apply receipt JSON file for --watch")
     parser.add_argument("--state-file", help="optional supervision state JSON file for per-M2 cumulative rollup")
     parser.add_argument("--reset-state", action="store_true", help="reset supervision state ledger before --apply")
@@ -320,6 +330,9 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--no-supervision", action="store_true", help="disable background --watch watchdog tasks for quota-sensitive callers")
     parser.add_argument("--no-routine", action="store_true", help="disable periodic routine polling for quota-sensitive callers")
     parser.add_argument("--force-watch", action="store_true", help="force --watch polling even when Grok Bot quota protection is active")
+    parser.add_argument("--summary", "--compact", dest="summary", action="store_true", help="compact --json output (default <=4KB)")
+    parser.add_argument("--full", action="store_true", help="disable JSON stdout budget compaction")
+    parser.add_argument("--max-bytes", type=int, default=None, help="override --json stdout budget (>=1)")
     parser.add_argument("--json", action="store_true", help="print machine-readable JSON")
     parser.add_argument("--no-herdr", action="store_true")
     parser.add_argument("--no-dsh", action="store_true")
@@ -351,6 +364,13 @@ def _cindy_report_text(args: argparse.Namespace) -> str:
 def main(argv: list[str] | None = None) -> int:
     parser = _parser()
     args = parser.parse_args(argv)
+    if args.handoff_root is None and _text(getattr(args, "handoff_dir", "")):
+        args.handoff_root = args.handoff_dir
+    if args.max_bytes is not None and int(args.max_bytes) < 1:
+        parser.error("--max-bytes must be >= 1")
+    if args.summary and args.full:
+        parser.error("--summary/--compact cannot be combined with --full")
+
     if args.subcommand is not None:
         if is_status_subcommand_query(args.subcommand):
             if not (
@@ -384,7 +404,16 @@ def main(argv: list[str] | None = None) -> int:
                 mock_jev=_json_value(args.mock_jev_json) if args.mock_jev_json else None,
             )
             if args.json:
-                print(json.dumps(rag_res, ensure_ascii=False, sort_keys=True))
+                print(json.dumps(
+                    bounded_json_payload(
+                        rag_res,
+                        max_bytes=args.max_bytes,
+                        compact_mode=bool(args.summary),
+                        full=bool(args.full),
+                    ),
+                    ensure_ascii=False,
+                    sort_keys=True,
+                ))
             else:
                 print(format_rag_query_text(rag_res))
             return 0
@@ -513,6 +542,10 @@ def main(argv: list[str] | None = None) -> int:
                     plan["gc_candidates"] = discover_gc_candidates(raw_gc_records, handoff_root=args.handoff_root)
                 if args.dsh_state_url:
                     plan["discovery"]["dsh_state_url"] = args.dsh_state_url
+                plan_out_path = _text(args.plan_out or args.plan_file)
+                if plan_out_path:
+                    saved_plan = _write_json_file(plan_out_path, plan)
+                    plan["plan_file"] = str(saved_plan)
                 output = plan if args.json else preview_text(plan)
         elif args.gc:
             agent_payload = _json_value(args.herdr_agent_json) if args.herdr_agent_json else (_json_value(args.herdr_json) if args.herdr_json else None)
@@ -644,6 +677,13 @@ def main(argv: list[str] | None = None) -> int:
                 agent_records=_records(_json_value(args.herdr_agent_json or args.herdr_json)) if (args.herdr_agent_json or args.herdr_json) else ([] if args.no_herdr else None),
             )
             output = watch_result if args.json else watch_result["summary_markdown"]
+        if args.json and isinstance(output, dict):
+            output = bounded_json_payload(
+                output,
+                max_bytes=args.max_bytes,
+                compact_mode=bool(args.summary),
+                full=bool(args.full),
+            )
         print(json.dumps(output, ensure_ascii=False, indent=None if args.json else 2, sort_keys=True) if isinstance(output, dict) else output)
         return 0
     except (OSError, ValueError, RouterError, json.JSONDecodeError) as error:
