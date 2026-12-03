@@ -8,9 +8,11 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import sys
 from typing import Any, Sequence
 
 
+REFERENCE_DOC = "skills/repo-kit/references/repo-bound-skills-and-gates.md"
 DEFAULT_DEV_ROOT = Path("~/Development").expanduser()
 DEFAULT_SHARED_CI_DIR = Path("~/Development/shared-ci").expanduser()
 _SKIP_DEV_DIRS = {
@@ -218,3 +220,28 @@ def run_sync_cli(args: argparse.Namespace, *, redact: Any) -> int:
             for action in entry["planned_actions"]:
                 print(f"    {action['action']} {action['target']}")
     return 0
+
+
+class _SelfDisclosingParser(argparse.ArgumentParser):
+    def error(self, message: str) -> None:
+        sys.stderr.write(
+            f"[repo-kit] CLI error: {message}\n"
+            "  Fix: run repo_sync.py with --dev-root <dir> and optionally --repos <csv> --json.\n"
+            f"  Reference: {REFERENCE_DOC}\n"
+        )
+        raise SystemExit(2)
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = _SelfDisclosingParser(prog="repo_sync.py", description="Conservative shared-ci gate synchronization.")
+    parser.add_argument("--dev-root", type=Path, default=DEFAULT_DEV_ROOT)
+    parser.add_argument("--shared-ci-dir", type=Path, default=DEFAULT_SHARED_CI_DIR)
+    parser.add_argument("--repos")
+    parser.add_argument("--include-local-only", action="store_true")
+    parser.add_argument("--apply", action="store_true")
+    parser.add_argument("--json", action="store_true")
+    return run_sync_cli(parser.parse_args(list(sys.argv[1:] if argv is None else argv)), redact=lambda value: value)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

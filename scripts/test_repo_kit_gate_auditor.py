@@ -29,6 +29,9 @@ def _load_mod(name: str, path: Path):
 
 AUDITOR = _load_mod("test_repo_gate_auditor_mod", AUDITOR_PATH)
 WORKTREE = sys.modules["worktree_facts"]
+SHARED_DEDUP = sys.modules["shared_dedup"]
+PR_FACTS = sys.modules["pr_facts"]
+REPO_SYNC = sys.modules["repo_sync"]
 SKILL_RETRO = _load_mod("test_repo_kit_skill_retro_mod", SKILL_RETRO_PATH)
 
 
@@ -591,6 +594,55 @@ class RepoKitGateAuditorTests(unittest.TestCase):
             self.assertEqual(bad.returncode, 2)
             self.assertLessEqual(len(bad.stderr.splitlines()), 3)
             self.assertIn("skills/repo-kit/references/repo-bound-skills-and-gates.md", bad.stderr)
+
+    def test_shared_dedup_positive_compaction_and_full_counter_case(self) -> None:
+        diverged = [
+            {"path": f"Sources/file-{index}.swift", "canonical_sha256": "a" * 64, "duplicate_sha256": "b" * 64}
+            for index in range(300)
+        ]
+        payload = {
+            "ok": True,
+            "schema": "repo-kit-shared-dedup/v1",
+            "skill": "repo-kit",
+            "subcommand": "shared-dedup",
+            "dev_root": "~/Development",
+            "canonical_shared_kits": {"LokiKit": "shared-telemetry"},
+            "canonical_sources": {},
+            "duplicate_packages": [{
+                "kit": "LokiKit", "canonical_repo": "shared-telemetry", "canonical_path": "Sources/LokiKit",
+                "repo": "consumer", "path": "Packages/LokiKit", "file_count": 300,
+                "diverged_files_count": len(diverged), "diverged_files": diverged,
+            }],
+            "local_bridge_copies": [], "dedup_plan": [], "remediation_plan": [],
+            "repos_scanned": 1, "duplicate_packages_count": 1, "local_bridge_copies_count": 0,
+            "reference": SHARED_DEDUP.REFERENCE_DOC,
+        }
+        compact = SHARED_DEDUP._compact_shared_dedup_report(payload)
+        self.assertTrue(compact["summary_compacted"])
+        self.assertLessEqual(len(json.dumps(compact, ensure_ascii=False, indent=2).encode()), 15_000)
+        self.assertEqual(compact["duplicate_packages"][0]["diverged_files_count"], 300)
+        self.assertGreater(compact["duplicate_packages"][0]["diverged_files_truncated"], 0)
+        full = SHARED_DEDUP._compact_shared_dedup_report(payload, full=True)
+        self.assertEqual(len(full["duplicate_packages"][0]["diverged_files"]), 300)
+        self.assertNotIn("summary_compacted", full)
+
+    def test_standalone_cli_positive_aliases_and_unknown_flag_counter_case(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            shared = subprocess.run(
+                [sys.executable, str(ROOT / "skills/repo-kit/scripts/shared_dedup.py"), "--dev-root", str(root), "--summary", "--json"],
+                cwd=ROOT, capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(shared.returncode, 0, shared.stderr)
+            self.assertTrue(json.loads(shared.stdout).get("summary_compacted"))
+            for script in ("shared_dedup.py", "worktree_facts.py", "pr_facts.py", "repo_sync.py"):
+                proc = subprocess.run(
+                    [sys.executable, str(ROOT / "skills/repo-kit/scripts" / script), "--unexpected-flag"],
+                    cwd=ROOT, capture_output=True, text=True, check=False,
+                )
+                self.assertEqual(proc.returncode, 2, (script, proc.stderr))
+                self.assertLessEqual(len(proc.stderr.splitlines()), 3, (script, proc.stderr))
+                self.assertIn("skills/repo-kit/references/repo-bound-skills-and-gates.md", proc.stderr)
 
     def test_pr_facts_positive_and_invalid_counter_case(self) -> None:
         gh_payload = {
