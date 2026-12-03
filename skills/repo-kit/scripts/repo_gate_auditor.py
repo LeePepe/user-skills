@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
 """Cross-Repo Gate, Slow Script & Hook Drift Detector (`repo-kit`).
-
 Detects 6 classes of cross-repo verification/gate drift and speed bottlenecks:
   - RG-001 (missing_verify_entrypoint): Repo has CI workflows or git hooks (.githooks / scripts/hooks)
             or product packages/sources but lacks an executable `scripts/verify`.
@@ -19,9 +18,7 @@ Detects 6 classes of cross-repo verification/gate drift and speed bottlenecks:
   - RG-006 (shared_ci_pin_drift): Repo pins an outdated `shared-ci` SHA compared to local `shared-ci` HEAD
             or uses legacy inline `AGENTS.md` pin without `.github/repo-contract.json`.
 """
-
 from __future__ import annotations
-
 import argparse
 import contextlib
 import hashlib
@@ -34,7 +31,6 @@ import sys
 import tempfile
 import time
 from typing import Any, Mapping, Sequence
-
 _SCRIPT_DIR = Path(__file__).resolve().parent
 if str(_SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPT_DIR))
@@ -44,13 +40,14 @@ from gate_scope import local_git_config as _local_git_config
 from gate_scope import repo_scope as _repo_scope
 from worktree_facts import collect_worktree_facts
 from repo_sync import discover_target_repos as _discover_target_repos, run_sync_cli
+from shared_dedup import CANONICAL_SHARED_KITS, build_shared_dedup_report, render_shared_dedup_cli
 DEFAULT_DEV_ROOT = Path.home() / "Development"
 REFERENCE_DOC = "skills/repo-kit/references/repo-bound-skills-and-gates.md"
 CACHE_DIR = Path(tempfile.gettempdir()) / "repo-kit-gate-audit-cache"
 CACHE_TTL_SECONDS = 60.0
 MAX_JSON_BYTES = 15_000
 COMPACT_JSON_BYTES = 15_000
-
+UF_DATALESS = 0x40000000
 RULE_METADATA: dict[str, dict[str, str]] = {
     "RG-001": {
         "category": "missing_verify_entrypoint",
@@ -89,7 +86,6 @@ RULE_METADATA: dict[str, dict[str, str]] = {
         "title": "Outdated `shared-ci` SHA pin or missing `.github/repo-contract.json`",
     },
 }
-
 RULE_PENALTIES: dict[str, int] = {
     "RG-001": 30,
     "RG-002": 20,
@@ -136,7 +132,7 @@ class _SelfDisclosingRepoKitParser(argparse.ArgumentParser):
     def error(self, message: str) -> None:
         sys.stderr.write(
             f"[repo-kit] CLI error: {message}\n"
-            "  Fix: run `python3 skills/repo-kit/scripts/repo_gate_auditor.py {scan,check,audit,bottlenecks,loop-check,sync-all,worktree-facts,pr-facts} [--repo <dir> | --dev-root <dir>] --json`\n"
+            "  Fix: run `python3 skills/repo-kit/scripts/repo_gate_auditor.py {scan,check,audit,bottlenecks,loop-check,shared-dedup,sync-all,worktree-facts,pr-facts} [--repo <dir> | --dev-root <dir>] --json`\n"
             f"  Reference: {REFERENCE_DOC} | skills/repo-kit/references/eval-cases.json\n"
         )
         raise SystemExit(2)
@@ -938,6 +934,7 @@ def scan_repositories(
         "schema": "repo-gate-audit/v1",
         "skill": "repo-kit",
         "dev_root": _redact_path(eff_dev_root, dev_root=eff_dev_root),
+        "canonical_shared_kits": dict(CANONICAL_SHARED_KITS),
         "shared_ci_head": shared_ci_head[:12] if shared_ci_head else None,
         "repos_scanned": len(reports),
         "healthy_repos_count": sum(1 for r in reports if r["findings_count"] == 0 and r.get("status") != "scan_error"),
@@ -1027,7 +1024,7 @@ def _add_common_args(parser: argparse.ArgumentParser) -> None:
 
 def main(argv: Sequence[str] | None = None) -> int:
     args_list = list(sys.argv[1:] if argv is None else argv)
-    valid_subcommands = {"scan", "check", "audit", "bottlenecks", "loop-check", "sync-all", "worktree-facts", "worktrees", "pr-facts", "pr-status"}
+    valid_subcommands = {"scan", "check", "audit", "bottlenecks", "loop-check", "shared-dedup", "sync-all", "worktree-facts", "worktrees", "pr-facts", "pr-status"}
 
     if not args_list or args_list[0] in {"-h", "--help"}:
         top = _SelfDisclosingRepoKitParser(
@@ -1038,7 +1035,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             "command",
             nargs="?",
             choices=sorted(valid_subcommands),
-            help="Subcommand: scan | check | audit | bottlenecks | loop-check | sync-all | worktree-facts (alias worktrees) | pr-facts (alias pr-status).",
+            help="Subcommand: scan | check | audit | bottlenecks | loop-check | shared-dedup | sync-all | worktree-facts (alias worktrees) | pr-facts (alias pr-status).",
         )
         _add_common_args(top)
         top.parse_args(args_list)
@@ -1055,8 +1052,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         rest = args_list[1:]
     else:
         sys.stderr.write(
-            f"[repo-kit] Unknown subcommand: {first!r} (choose from: scan, check, audit, bottlenecks, loop-check, sync-all, worktree-facts, pr-facts)\n"
-            "  Fix: run `python3 skills/repo-kit/scripts/repo_gate_auditor.py {scan,check,audit,bottlenecks,loop-check,sync-all,worktree-facts,pr-facts} [--repo <dir> | --dev-root <dir>] --json`\n"
+            f"[repo-kit] Unknown subcommand: {first!r} (choose from: scan, check, audit, bottlenecks, loop-check, shared-dedup, sync-all, worktree-facts, pr-facts)\n"
+            "  Fix: run `python3 skills/repo-kit/scripts/repo_gate_auditor.py {scan,check,audit,bottlenecks,loop-check,shared-dedup,sync-all,worktree-facts,pr-facts} [--repo <dir> | --dev-root <dir>] --json`\n"
             f"  Reference: {REFERENCE_DOC}\n"
         )
         raise SystemExit(2)
@@ -1092,6 +1089,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         if stderr_message:
             sys.stderr.write(f"[repo-kit] {stderr_message}\n  Reference: {PR_FACTS_REFERENCE}\n")
         return exit_code
+
+    if subcmd == "shared-dedup":
+        print(render_shared_dedup_cli(rest))
+        return 0
 
     sub_parser = _SelfDisclosingRepoKitParser(prog=f"repo_gate_auditor.py {subcmd}")
     _add_common_args(sub_parser)

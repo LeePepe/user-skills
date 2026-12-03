@@ -4,7 +4,15 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from .spec_preservation import compression_issue, debug_ui_issue, material_separation_issue
+from .spec_preservation import (
+    collect_saber_t1_advisories,
+    compression_issue,
+    debug_ui_issue,
+    icon_family_mix_issue,
+    material_separation_issue,
+    scene_composition_issue,
+    static_path_slide_issue,
+)
 
 SABER_NINE_ROW_RECIPE: dict[str, Any] = {
     "rows": ["WHAT", "STYLE", "LAYOUT", "TYPE", "COLOR", "SURFACE", "MOTION", "INTERACTION", "CONSTRAINTS"],
@@ -26,8 +34,8 @@ SABER_NINE_ROW_RECIPE: dict[str, Any] = {
         "LAYOUT": "Grid rhythm, platform-diverged navigation, and spatial breathing budget",
         "TYPE": "Headline / Body / Label hierarchy with zero truncation or AABB overlap (advisory: 1.25 scale, 50-75ch measure, 1.4-1.6 line-height)",
         "COLOR": "True 60-30-10 Material Separation Rule: neutral Canvas (0% accent tint) / independent non-accent Structure / P0-only Single Accent; no monochrome tint soup or dead cement gray + WCAG AA >=4.5:1 body / >=3:1 large text (advisory: 60:30:10 ratio)",
-        "SURFACE": "Solid task content vs functional-only Liquid Glass chrome and tactile elevation",
-        "MOTION": "Pose/state change through movement + prefers-reduced-motion fallback; forbid full-screen mechanical linear easing (advisory: 150-200ms micro, 500-700ms reveal, 60-80ms stagger, <=2 signature motions)",
+        "SURFACE": "Solid task content vs functional-only Liquid Glass chrome and tactile elevation; lock 1 global icon family (SF Symbols OR Lucide 1.5px OR Hugeicons) with useful domain silhouette exceptions and dual-scale inspection (16-28pt + enlarged)",
+        "MOTION": "Pose/state change through movement (4-stage locomotion: Prepare -> Face travel direction -> Leave surface -> Landing response; forbid static image sliding along a path) + prefers-reduced-motion fallback; forbid full-screen mechanical linear easing (advisory: 150-200ms micro, 500-700ms reveal, 60-80ms stagger, <=2 signature motions)",
         "INTERACTION": "Direct Manipulation First on the object (keep unselected state quiet, avoid redundant bottom control bars) + Default/Active/Disabled discoverability + In-App Tunable Tokens (Expose -> Tune -> Save -> Lock in)",
         "CONSTRAINTS": "Preserve boundary list ('Protect what already works' — untouched geometry, size, padding, position, and behavior) + Negative DOM/View Assertions + Obsolete Test Manifest",
     },
@@ -415,6 +423,12 @@ def audit_saber_dual_track(
          "Remove debug/simulation navigation pills, headers, toggles, and user-facing copy (DC-014).", "breathing-and-clarity"),
         (compression_issue, "layout", "SABER_HARD_NO_HERO_OR_CHART_COMPRESSION",
          "Preserve declared Hero dimensions, data-ink charts/bullet bars, and full-width cards; accept L2 Card Peek or full-height scrollable snapshots instead of cramming a ScrollView into 844pt.", "navigation-evidence-contract"),
+        (static_path_slide_issue, "motion", "SABER_POSE_CHANGE_THROUGH_MOVEMENT",
+         "Motion hard gate: forbid static image sliding along a path; declare 4-stage pose change through movement (Prepare -> Face travel direction -> Leave surface -> Landing response) + prefers-reduced-motion fallback.", "interaction-layering"),
+        (icon_family_mix_issue, "style_and_ref", "SABER_ICON_FAMILY_AND_SCALE",
+         "Icon hard gate: lock 1 global icon family per app (SF Symbols OR Lucide 1.5px OR Hugeicons; never mix line and filled icon families randomly for ordinary controls; keep useful domain silhouette exceptions and inspect at 16-28pt + enlarged).", "appearance-ledger"),
+        (scene_composition_issue, "layout", "SABER_ROOMY_SCENE_COMPOSITION",
+         "Scene composition hard gate: avoid robotic uniform scene spacing, mismatched object proportions/perspectives, and studio-only placeholders beside user photos; test Empty / Sparse / Full states and side-by-side next to real user photos.", "breathing-and-clarity"),
     ):
         match = detector(content)
         if match:
@@ -621,6 +635,8 @@ def audit_saber_dual_track(
             "file": source,
             "message": "In-App Tune advisory: initial default token values deviate from Speak Design recommended ranges (soft_advisory_exit_0).",
         })
+
+    soft_advisories.extend(collect_saber_t1_advisories(content, source))
 
     return {
         "saber_mode_active": opt_in,

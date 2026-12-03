@@ -1,11 +1,11 @@
 ---
 name: apple-qa-explorer
-description: "Drive macOS apps and iOS simulators non-intrusively via AXUIElement, ScreenCaptureKit, simctl, and runtime introspection; detect cross-surface, performance, behavior-state, interaction-loop, and UI defects (QA-001..QA-008). Not for SwiftData schema modeling or App Store privacy manifests."
+description: "Drive macOS apps and iOS simulators non-intrusively via AXUIElement, ScreenCaptureKit, simctl, and runtime introspection; detect cross-surface, performance, behavior-state, interaction-loop, No-Walkthrough 3s discoverability, and UI defects (QA-001..QA-009). Not for SwiftData modeling or App Store privacy manifests."
 ---
 
 # apple-qa-explorer
 
-Non-intrusive macOS/iOS runtime exploration and deterministic QA auditing for eight replayable rules.
+Non-intrusive macOS/iOS runtime exploration and deterministic QA auditing for nine replayable rules.
 
 ## Global 5-tuple
 
@@ -29,6 +29,7 @@ Non-intrusive macOS/iOS runtime exploration and deterministic QA auditing for ei
 | QA-006 `UI_PERF_HITCH_AND_REDRAW_STORM` | `[PERF_BUG]` | Hitch/frame budgets, action latency, main-thread stalls, and redraw storms. |
 | QA-007 `BEHAVIOR_STATE_MACHINE_DESYNC` | `[BEHAVIOR_BUG]` | Loading, empty/error, navigation, and selection state-machine consistency. |
 | QA-008 `INTERACTION_CLOSED_LOOP_FAILURE` | `[INTERACTION_BUG]` | Toggle round trips, scroll anchors, dead scroll, AX targets, focus, and the 8-action Compressed Accessibility Tree agentic protocol (`1 Verify = 1 Assertion`, fatal zeroing). |
+| QA-009 `FIRST_TIME_DISCOVERABILITY_OR_UNDERSTATED_CONTROL` | `[DISCOVERABILITY_BUG]` | "No Walkthrough, No Hints" cold-start observation: understated controls disguised as static labels/captions and >3s (`3000ms`) first-time signifier hesitation or walkthrough crutches. |
 
 ## CLI
 
@@ -41,11 +42,12 @@ python3 skills/apple-qa-explorer/scripts/apple_qa_explorer.py explore --app Cycl
 python3 skills/apple-qa-explorer/scripts/apple_qa_explorer.py act --app AIDash --action select_section:goalWorkStream --dry-run --json
 ```
 
-`--dimension` accepts `all`, `func`, `perf`, `behavior`, `interaction`, and `ui`. Live `explore --measure-perf` (or `inspect-app --trigger-actions --measure-perf`) separates `dispatchLatencyMs` from end-to-end runtime snapshot acknowledgement (`latencySource: state_ack`, polling at most 300ms after dispatch). A snapshot update is not proof of paint completion or action causality. Without acknowledgement, successful dispatches expose `notification_roundtrip` transport timing, excluded from QA-006's UI latency gate; failed dispatches have no `latencyMs` and are not injected into audit logs. `changed` is recorded only for compared snapshots; unobserved changes use `allowNoOp: true`. JSON exposes `measured_perf`, `measured_action_latencies`, and `audited_state`; replay the last object via `--spec-json` for identical QA-006 results. Offline inputs and dry runs never dispatch or manufacture samples.
+`--dimension` accepts `all`, `func`, `perf`, `behavior`, `interaction`, `discoverability`, and `ui`. Live `explore --measure-perf` (or `inspect-app --trigger-actions --measure-perf`) separates `dispatchLatencyMs` from end-to-end runtime snapshot acknowledgement (`latencySource: state_ack`, polling at most 300ms after dispatch). A snapshot update is not proof of paint completion or action causality. Without acknowledgement, successful dispatches expose `notification_roundtrip` transport timing, excluded from QA-006's UI latency gate; failed dispatches have no `latencyMs` and are not injected into audit logs. `changed` is recorded only for compared snapshots; unobserved changes use `allowNoOp: true`. JSON exposes `measured_perf`, `measured_action_latencies`, and `audited_state`; replay the last object via `--spec-json` for identical QA-006 results. Offline inputs and dry runs never dispatch or manufacture samples.
 
 ## Evidence and safety
 
 - Prefer app introspection notifications and AX actions over synthetic mouse or keyboard events; never steal cursor focus.
+- **"No Walkthrough, No Hints" First-Time Discoverability Audit (`QA-009` / Saber Lesson 9.03 & Prompt #11)**: Audit every primary and secondary flow from a cold-start, zero-prior-assumption perspective—never mask weak affordance behind onboarding coach marks, tooltip walkthroughs, or `"Tap here to..."` hint overlays. Flag (1) `understated_control_as_static_label`: interactive actions/toggles/pickers/switchers rendered like plain static text/captions without visual signifiers (e.g., *Daypond*'s hidden sound switcher with `looksLikeStaticText` / `affordanceStyle: "plain_text"` / tap-bound `AXStaticText` lacking pill/icon/chevron/elevated chrome), and (2) `three_second_discoverability_breach`: any primary/secondary flow entry where a first-time user lacks a clear non-text visual signifier within `3000ms` (`hesitationMs > 3000` / `timeToFirstSignifierMs > 3000` / `hasClearSignifierWithin3s: false`) or gates discovery behind mandatory walkthrough/coach-mark overlays.
 - **Compressed Accessibility Tree 8-action agentic protocol (`TK08`)**: Drive persistent-state simulator/app flows via `capture_screen` (`@eN [role] 'label'`), `tap_element`, `fill_field`, `swipe`, `assert_visible`, `assert_not_visible`, `record_soft_assertion` (requiring non-empty `evidence` + `why_soft`), and `complete_step`. Enforce `1 Verify = 1 Assertion` and fatal-step zeroing (`fatal_failed => overall_score = 0`; missing `complete_step` zeroes the step).
 - **Runtime console log × screenshot cross-veto & `worst_of_platforms` (`TK09` / QA-005)**: Visually clean screenshots still fail `QA-005` (`log_screenshot_veto`) when `runtimeLogs`/`consoleLogs`/`consoleErrors` contain `UIViewAlertForUnsatisfiableConstraints` / `Unable to simultaneously satisfy constraints` / `Layout Constraint Violation`, uncaught exceptions/`fatalError`, or `CUICatalog: Invalid asset name` / `No image named` / `No symbol named` missing-asset warnings. Multi-platform scores aggregate strictly as `min(platform_scores)` (`worst_of_platforms`), never averaging iPhone + iPad + Mac scores.
 - Keep the inspected state JSON and every PNG/geometry path in the report so findings are replayable.
@@ -58,7 +60,7 @@ python3 skills/apple-qa-explorer/scripts/apple_qa_explorer.py act --app AIDash -
 
 `repo 只做能力，skill 做利用方式和 debug 怎么用`: product/shared-kit repos own only lightweight `OSSignposter` intervals (`com.leepepe.<App>.qa.signpost`), `qa-runtime-state.json`, and command listeners. They never own xctrace wrappers, XML parsers, or QA grading. This skill owns headless record/export, deterministic XML/JSON replay, and QA-006 correlation.
 
-Use `--flow-steps ... --with-instruments --instruments-template "Animation Hitches" --instruments-duration 5 --with-designer` to correlate **action ➜ screenshot occlusion (QA-005) ➜ state invariants (QA-001..004, 007, 008) ➜ hitch/View-body trace (QA-006)**. For CI, replace live capture with `--xctrace-input scripts/fixtures/xctrace_clean.xml` or an existing `.trace` bundle. `--xctrace-input` is offline and never records.
+Use `--flow-steps ... --with-instruments --instruments-template "Animation Hitches" --instruments-duration 5 --with-designer` to correlate **action ➜ screenshot occlusion (QA-005) ➜ state & discoverability invariants (QA-001..004, 007..009) ➜ hitch/View-body trace (QA-006)**. For CI, replace live capture with `--xctrace-input scripts/fixtures/xctrace_clean.xml` or an existing `.trace` bundle. `--xctrace-input` is offline and never records.
 
 ## Routing boundaries
 

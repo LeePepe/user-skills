@@ -71,19 +71,21 @@
     },
     {
       "id": "EV-003",
-      "title": "Workflow hub sharing contract",
+      "title": "Native-to-X lookup, reuse, scaffold and freeze-before-port contract",
       "tags": [
-        "contract"
+        "native-porting",
+        "counter-case",
+        "cli"
       ],
-      "cmd": "python3 -c \"from pathlib import Path; p=Path('skills/workflow-hub/references/how-to-nodes.md').read_text(); assert all(x in p for x in ['S1','S2','S3','sync-jev-stars','description-eval'])\"",
+      "cmd": "python3 -m unittest scripts.test_howto_system_theme.NativePortingTests",
       "expect_exit": 0,
-      "file": "skills/workflow-hub/references/how-to-nodes.md",
-      "must_contain": [
-        "S1",
-        "S2",
-        "S3",
-        "sync-jev-stars",
-        "description-eval"
+      "negative_cmd": "python3 skills/howto/scripts/howto_guard.py validate-recipe --text 'Inbound: Native-to-X port to Android | Internal: native master; freeze visual_tokens + state_machine before porting | Calls: E7, E6, E4, E9 | PointsTo: G1 | Trigger & Notify: Manual P1'",
+      "expect_fail_exit": 1,
+      "negative_stdout_contains": [
+        "native_porting_bundle_missing"
+      ],
+      "negative_stderr_contains": [
+        "native-first-agent-porting.md"
       ]
     },
     {

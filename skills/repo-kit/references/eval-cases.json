@@ -261,6 +261,29 @@
     },
     {
       "id": "EV-RK-013",
+      "title": "Positive command: shared-dedup reports canonical kits and remediation fields",
+      "tags": ["cli", "positive", "shared-dedup", "canonical-sources"],
+      "cmd": "python3 skills/repo-kit/scripts/repo_gate_auditor.py shared-dedup --dev-root ~/Development --json",
+      "expect_exit": 0,
+      "expect_json_subset": {"ok": true, "schema": "repo-kit-shared-dedup/v1", "skill": "repo-kit"},
+      "expect_stdout_contains": ["canonical_sources", "duplicate_packages", "local_bridge_copies", "dedup_plan", "remediation_plan"],
+      "verify_lines": ["shared-dedup emits canonical source, duplicate package, local bridge, and remediation sections."],
+      "assertions": [{"severity": "hard", "fatal": true, "passed": true, "check": "shared-dedup returns the structured dedup contract"}],
+      "registered_at": "2026-12-03"
+    },
+    {
+      "id": "EV-RK-014",
+      "title": "Positive replay: scan exposes the shared kit source map",
+      "tags": ["scan", "positive", "shared-dedup", "canonical-sources"],
+      "cmd": "python3 skills/repo-kit/scripts/repo_gate_auditor.py scan --repo . --json",
+      "expect_exit": 0,
+      "expect_json_subset": {"ok": true, "schema": "repo-gate-audit/v1", "canonical_shared_kits": {"LokiKit": "shared-telemetry", "PreviewHostKit": "shared-swift-kits", "VoxPocketKit": "shared-swift-kits", "DesignKit": "shared-design-system", "Strata": "shared-design-system"}},
+      "verify_lines": ["scan and shared-dedup share the CANONICAL_SHARED_KITS mapping."],
+      "assertions": [{"severity": "hard", "fatal": true, "passed": true, "check": "scan exposes canonical shared kit ownership"}],
+      "registered_at": "2026-12-03"
+    },
+    {
+      "id": "EV-RK-015",
       "title": "查问题跨仓共用优先（shared-ci + repo-kit sync-all）",
       "tags": [
         "positive",

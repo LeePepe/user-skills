@@ -1,17 +1,6 @@
 #!/usr/bin/env python3
-"""Deterministic default CLI entry for /howto (`howto_flow.py`).
-
-Supports:
-1. `--list-nodes [--group A|B|C] [--json]`: Parses `workflow-hub/references/how-to-nodes.md`
-   and outputs the canonical How-To nodes (`E1..E12`, `Q1..Q3`, `I1..I7`, `G1..G2`,
-   `P1..P9`, `O1..O6`) plus `TK-01..TK-16` broken-edge registry.
-2. `--lookup <query> [--json]`: Deterministic keyword/node/skill matcher returning
-   matching How-To nodes, target skills, guidance, and exact CLI entry commands.
-3. `--scaffold-tuple <task> [--json]`: Generates a validated 5-tuple (`Inbound`,
-   `Internal`, `Calls`, `PointsTo`, `Trigger & Notify`) scaffold verified by `howto_guard.py`.
-4. `--graph` / `--pyramid` `[--json]`: Renders the L4–L1 4-Layer Cybernetic Pyramid (Harness Engineering)
-   above the 5-Stage Macro Lifecycle Pipeline and extracted adjacency summary.
-5. `--neighbors <NODE_ID> [--json]`: Renders a 1-page Local Neighborhood Card (including `cybernetic_layer`) for `<NODE_ID>`.
+"""Deterministic /howto CLI: canonical node lookup, validated five-tuples,
+L4–L1 pyramid, neighbors, reuse manifests, maps, and anomaly sink triage.
 """
 
 from __future__ import annotations
@@ -28,6 +17,7 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
+from howto_porting import ROUTE as PORTING_ROUTE, enrich_lookup, enrich_manifest, enrich_scaffold  # noqa: E402
 from howto_map_sink import (  # noqa: E402
     CRYSTALLIZATION_TIER_OPTIONS,
     DEFAULT_MAP_OUTPUT,
@@ -104,6 +94,7 @@ _MACRO_PIPELINE_STAGES: tuple[dict[str, Any], ...] = (
 )
 
 _SKILL_CLI_ROUTES: tuple[dict[str, Any], ...] = (
+    PORTING_ROUTE,
     {
         "id": "flow-map-sink-triage",
         "keywords": (
@@ -648,6 +639,7 @@ def lookup_howto(
         result["reference_drawers"] = [JEV_GUIDE_POINTER]
     if guidance_notes:
         result["guidance"] = guidance_notes[0] if len(guidance_notes) == 1 else " | ".join(guidance_notes)
+    enrich_lookup(result, matched_routes)
     return result
 
 
@@ -684,6 +676,7 @@ def scaffold_tuple(
         "PointsTo": "G1 Task / Linear TIA 状态读回与 I5 Notify Owner 验收结果（禁止跨素材库自动同步，save-tool 保持零执行）。",
         "Trigger & Notify": "Manual / Scheduled Pulse 触发；范围或口径未决走 P0 拍板，PR 合入与读回走 P1 回执。",
     }
+    enrich_scaffold(tuple_dict, lookup)
     markdown = (
         f"### `/howto` 五元组拆解：{sanitized_task}\n\n"
         f"- **Inbound**：{tuple_dict['Inbound']}\n"
@@ -710,7 +703,7 @@ def generate_reuse_manifest(task_query: str, *, nodes_doc: Path = DEFAULT_NODES_
     if not clean_query:
         raise ValueError("task_query for --reuse-manifest must be non-empty")
     lookup = lookup_howto(clean_query, nodes_doc=nodes_doc, summary=True)
-    return build_reuse_manifest(clean_query, lookup_payload=lookup)
+    return enrich_manifest(build_reuse_manifest(clean_query, lookup_payload=lookup), lookup)
 
 
 def _build_parser() -> argparse.ArgumentParser:

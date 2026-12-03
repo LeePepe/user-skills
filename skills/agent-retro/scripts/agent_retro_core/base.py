@@ -375,11 +375,14 @@ def _read_events(root: Path, days: int, *, fast: bool = False) -> tuple[list[dic
     truncated = False
     bounded_sessions = 0
     oversized_lines = 0
+    sampled_session_ids = [path.parent.name for path in files]
+    sampled_session_epochs: list[float] = []
     for path in files:
         if len(events) >= MAX_EVENTS:
             truncated = True
             break
         session_events = 0
+        session_epochs: list[float] = []
         try:
             with path.open(encoding="utf-8", errors="replace") as handle:
                 for line in handle:
@@ -405,15 +408,29 @@ def _read_events(root: Path, days: int, *, fast: bool = False) -> tuple[list[dic
                     timestamp = _parse_time(event.get("timestamp") or _field(event, "timestamp", "createdAt"))
                     if timestamp and timestamp < cutoff:
                         continue
+                    if timestamp:
+                        session_epochs.append(timestamp.timestamp())
                     event["_retro_session"] = path.parent.name
                     events.append(event)
                     session_events += 1
         except OSError:
             continue
+        if session_epochs:
+            sampled_session_epochs.append(min(session_epochs))
+        else:
+            try:
+                sampled_session_epochs.append(path.stat().st_mtime)
+            except OSError:
+                pass
     events = _merge_tool_events(events)
     events.sort(key=lambda e: _parse_time(e.get("timestamp")) or datetime.min.replace(tzinfo=timezone.utc))
+    min_session_ts = min(sampled_session_epochs) if sampled_session_epochs else None
     return events, {"files_seen": len(candidates), "sessions_scanned": len(files), "events_read": len(events),
                     "bounded_sessions": bounded_sessions, "oversized_lines": oversized_lines,
+                    "sampling_bounded": len(source_files) > max_sessions,
+                    "sampled_session_ids": sampled_session_ids,
+                    "min_session_ts": min_session_ts,
+                    "min_sampled_session_epoch": min_session_ts,
                     "truncated": truncated, "available": bool(candidates)}
 
 

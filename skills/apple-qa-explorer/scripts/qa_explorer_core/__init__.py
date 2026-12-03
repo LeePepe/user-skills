@@ -17,6 +17,7 @@ from .driver_and_bridge import (
 )
 from .perf_behavior_interaction import (
     audit_behavior_state_machine,
+    audit_first_time_discoverability,
     audit_interaction_closed_loop,
     audit_perf_metrics,
 )
@@ -34,6 +35,7 @@ __all__ = [
     "RULES",
     "audit_agentic_step_protocol",
     "audit_behavior_state_machine",
+    "audit_first_time_discoverability",
     "audit_interaction_closed_loop",
     "audit_perf_metrics",
     "audit_runtime_state",

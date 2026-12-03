@@ -14,6 +14,7 @@
 - `runtimeLogs`/`consoleLogs`/`consoleErrors`: simulator/app console lines cross-checked against screenshots (`log_screenshot_veto`).
 - `platformScores`/`reportedOverallScore`/`minPlatformScore`: per-platform QA scores aggregated via `worst_of_platforms` (`min(platform_scores)`).
 - `agenticSteps`/`iosAgenticSteps`: multi-step Compressed Accessibility Tree records (`compressedTree`, `actions`, `verifyLines`, `assertions`, `completed`).
+- `discoverabilityAudit`/`firstTimeObservation`/`controls`: cold-start zero-hint observation records, interactive control affordance metadata, first-action hesitation latencies, and coach-mark/walkthrough flags.
 - Flat `qa-runtime-state/v1` payloads are valid inputs. `selectedTab`/`activeDetailDestination` map to navigation/detail evidence and simulator keys infer `platform: ios` only for this schema family; source payloads remain unchanged.
 
 ## QA-001..QA-005
@@ -54,6 +55,18 @@ When driving persistent-state simulator/app flows or auditing `agenticSteps`, on
 8. `complete_step` — explicitly closes the step before timeout; omitting `complete_step` (`completed=false`) zeroes the step score.
 
 **Assertion discipline**: Every `Verify:` line in a step plan maps 1:1 to a single assertion (`1 Verify = 1 Assertion`, `len(assertions) == len(verifyLines)`). Any assertion not marked `(non-fatal)` is fatal by default (`fatal_failed => overall_score = 0`).
+
+## QA-009 "No Walkthrough, No Hints" First-Time Discoverability Protocol
+
+Audit every primary and secondary flow from a **silent cold-start observation** perspective with zero prior assumptions and zero onboarding walkthrough crutches (Saber Lesson 9.03 & Prompt #11). Never excuse weak perceived affordance with coach marks, tooltip tours, or `"Tap here to..."` hint overlays.
+
+1. **Understated Controls Disguised as Static Labels (`understated_control_as_static_label`)**:
+   - Any interactive action, toggle, picker, or switcher (`interactive: true`, `action`/`onTap`/`isSwitch`, interactive role, or tap-bound `StaticText`/`AXStaticText`) must carry a clear non-text visual signifier (`pill`, `icon_button`, `segmented_control`, `chevron_row`, `elevated_surface`, `recessed_track`, etc.).
+   - Flag controls styled like plain static text or captions (for example *Daypond*'s hidden sound switcher with `looksLikeStaticLabel`/`looksLikeStaticText: true`, `hasVisualSignifier: false`, `affordanceSignifier`/`affordanceStyle` in `"none"`/`"plain_text"`/`"static_caption"`, tap-bound `AXStaticText` with zero chrome/icon/chevron distinction from adjacent captions, or `requiresWalkthroughHint: true`).
+2. **3-Second First-Time Hesitation & Walkthrough Crutch (`three_second_discoverability_breach`)**:
+   - Every primary and secondary flow entry must expose a self-evident visual signifier within **3 seconds (`3000ms`)**.
+   - Flag any flow/entry where `firstActionHesitationMs`/`hesitationMs`/`timeToFirstSignifierMs`/`firstSignifierLatencyMs > 3000`, `hasClearSignifierWithin3s: false`, primary/secondary flow controls lack non-text signifiers (`button surface`, `chevron/icon badge`, `recessed track`, `segmented pill`, or `contrast elevation`), or core discovery relies on mandatory walkthrough/coach-mark overlays (`requiresWalkthroughHint: true` / `walkthroughOverlayRequired: true` / `"Tap here to..."` hint overlays).
+   - Clean controls with clear signifiers (`hesitationMs <= 3000`, `requiresWalkthroughHint: false`) and genuinely non-interactive static labels (`interactive: false` with no action binding) produce 0 findings.
 
 ## Safety and evidence
 

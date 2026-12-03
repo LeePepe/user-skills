@@ -180,7 +180,70 @@
         "store_metadata_capability_mismatch"
       ],
       "registered_at": "2026-12-02"
+    },
+    {
+      "id": "EV-008",
+      "title": "Three-step QA accepts independent candidate recheck, rejects self-review and skipped repair",
+      "tags": [
+        "app-store-gate",
+        "DP-012"
+      ],
+      "cmd": "python3 skills/ios-debugging-performance/scripts/audit_debug_perf_release.py verify-bundle-spec --strict --spec-json '{\"mode\":\"app_store\",\"build_configuration\":\"Release\",\"privacy_manifest_present\":true,\"privacy_policy_url\":\"https://myapp.io/privacy\",\"pre_submission_qa\":{\"implementer\":\"writer\",\"self_verify\":true,\"fresh_eyes\":{\"passed\":true,\"reviewer\":\"fresh-eyes\"},\"fix_and_recheck\":{\"passed\":true,\"findings_found\":2,\"open_findings\":0,\"rechecked_on_candidate_build\":true}}}'",
+      "negative_cmd": "python3 skills/ios-debugging-performance/scripts/audit_debug_perf_release.py verify-bundle-spec --strict --spec-json '{\"mode\":\"app_store\",\"build_configuration\":\"Release\",\"privacy_manifest_present\":true,\"privacy_policy_url\":\"https://myapp.io/privacy\",\"pre_submission_qa\":{\"implementer\":\"writer\",\"self_verify\":true,\"fresh_eyes\":{\"passed\":true,\"reviewer\":\"writer\"},\"fix_and_recheck\":{\"passed\":true,\"findings_found\":2,\"open_findings\":1,\"rechecked\":false}}}'",
+      "expect_exit": 0,
+      "expect_fail_exit": 2,
+      "expect_json_subset": {
+        "ok": true,
+        "violation_count": 0
+      },
+      "negative_stderr_contains": [
+        "DP-012",
+        "pre_submission_three_step_qa_incomplete"
+      ],
+      "registered_at": "2026-12-03"
+    },
+    {
+      "id": "EV-009",
+      "title": "Computer Use ASC checklist requires build, metadata, screenshots, privacy and export compliance",
+      "tags": [
+        "app-store-gate",
+        "DP-013"
+      ],
+      "cmd": "python3 skills/ios-debugging-performance/scripts/audit_debug_perf_release.py verify-bundle-spec --strict --spec-json '{\"mode\":\"app_store\",\"build_configuration\":\"Release\",\"privacy_manifest_present\":true,\"privacy_policy_url\":\"https://myapp.io/privacy\",\"asc_automation_checklist\":{\"build_attached\":true,\"metadata_complete\":true,\"privacy_manifest_verified\":true,\"export_compliance_declared\":true,\"screenshots_attached\":true}}'",
+      "negative_cmd": "python3 skills/ios-debugging-performance/scripts/audit_debug_perf_release.py verify-bundle-spec --strict --spec-json '{\"mode\":\"app_store\",\"build_configuration\":\"Release\",\"privacy_manifest_present\":true,\"privacy_policy_url\":\"https://myapp.io/privacy\",\"computer_use_asc\":{\"build_attached\":false,\"metadata_complete\":true,\"privacy_manifest_verified\":false,\"export_compliance_declared\":true,\"screenshots_attached\":true}}'",
+      "expect_exit": 0,
+      "expect_fail_exit": 2,
+      "expect_json_subset": {
+        "ok": true,
+        "violation_count": 0
+      },
+      "negative_stderr_contains": [
+        "DP-013",
+        "asc_automation_checklist_incomplete"
+      ],
+      "registered_at": "2026-12-03"
+    },
+    {
+      "id": "EV-010",
+      "title": "Mainland App ICP requires approved filing and entity/domain consistency, rejects pending placeholders",
+      "tags": [
+        "app-store-gate",
+        "DP-013"
+      ],
+      "cmd": "python3 skills/ios-debugging-performance/scripts/audit_debug_perf_release.py verify-bundle-spec --strict --spec-json '{\"mode\":\"app_store\",\"build_configuration\":\"Release\",\"privacy_manifest_present\":true,\"privacy_policy_url\":\"https://myapp.io/privacy\",\"storefronts\":[\"CN\"],\"icp_filing_number\":\"沪ICP备2026012345号-1A\",\"icp_filing_status\":\"approved\",\"icp_entity_matches\":true,\"icp_domain_matches\":true}'",
+      "negative_cmd": "python3 skills/ios-debugging-performance/scripts/audit_debug_perf_release.py verify-bundle-spec --strict --spec-json '{\"mode\":\"app_store\",\"build_configuration\":\"Release\",\"privacy_manifest_present\":true,\"privacy_policy_url\":\"https://myapp.io/privacy\",\"storefronts\":[\"CN\"],\"icp_filing_number\":\"办理中\",\"icp_filing_status\":\"pending\",\"icp_entity_matches\":true,\"icp_domain_matches\":true}'",
+      "expect_exit": 0,
+      "expect_fail_exit": 2,
+      "expect_json_subset": {
+        "ok": true,
+        "violation_count": 0
+      },
+      "negative_stderr_contains": [
+        "DP-013",
+        "icp_filing_incomplete"
+      ],
+      "registered_at": "2026-12-03"
     }
   ],
-  "updated": "2026-12-02"
+  "updated": "2026-12-03"
 }

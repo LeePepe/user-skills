@@ -16,6 +16,7 @@ description: 用 shared-ci 模板与检查器治理 repo 合同；当任务涉�
 | 架构与 UI 门禁检查 | `shared-ci/scripts/context/audit`、`shared-ci/scripts/context/resolve <path>`、`shared-ci/scripts/context/design_contract.py` |
 | 发布与线上读回（Ring 6） | `shared-ci/scripts/quality/release_sync.py` + `docs/automated-release.md` + `templates/release-{testflight,sdk}.yml` |
 | 跨仓门禁与慢脚本检测 | `python3 skills/repo-kit/scripts/repo_gate_auditor.py scan --dev-root ~/Development --json` |
+| Swift 公共底座防私抄 | `python3 skills/repo-kit/scripts/repo_gate_auditor.py shared-dedup --dev-root ~/Development --json` |
 | 随仓业务技能（Repo-Bound Skills） | `python3 skills/skill-contract/scripts/skill_contract.py audit --repo . --strict`（细则见 [repo-bound-skills-and-gates.md](references/repo-bound-skills-and-gates.md)） |
 
 先取当前 `shared-ci` 发布 SHA（其 release notes / README 顶部），整个任务只用这一个 SHA。
@@ -55,6 +56,7 @@ description: 用 shared-ci 模板与检查器治理 repo 合同；当任务涉�
 
 - **`tech-context.md` vs. Repo-Bound Skills**：`tech-context.md` 声明代码层 `owns`、`depends_on`、`red_lines` 与 `gate`；仓内 `skills/<app>-*/SKILL.md`（或 `.agents/skills/<app>-*/SKILL.md`）沉淀业务领域规则、数据手册与专用脚手架，并在仓根 `AGENTS.md` 注册，接入 `skill_contract.py audit --repo . --strict`。
 - **`repo_gate_auditor.py` 六类漂移与四维提速**：自动检测 `RG-001`（缺 `scripts/verify`）、`RG-002`（缺增量路径选择）、`RG-003`（串行 `for layer in $layers; do context run "$layer"` 未批量并发）、`RG-004`（`pre-push` 强制 `--all` 或绕过 `scripts/verify`）、`RG-005`（`core.hooksPath` 或 CI 漂移）、`RG-006`（`shared-ci` SHA 落后或未用 `.github/repo-contract.json`），输出 `gate_health_score`、四维提速建议（`angle_a..d`）与 `actionable_proposals` 供 `skill-retro` 直接消费。
+- **`shared-dedup` 唯一真源审计**：`CANONICAL_SHARED_KITS` 固定 `LokiKit → shared-telemetry`、`PreviewHostKit/VoxPocketKit → shared-swift-kits`、`DesignKit/Strata → shared-design-system`。命令输出 `canonical_sources`、带逐文件 SHA 的 `duplicate_packages`、`local_bridge_copies`、`dedup_plan` 与 `remediation_plan`；`scan` 同时暴露该映射，避免把业务仓私抄目录误当成公共底座。
 
 **Shared-First & Auto-Sync Diagnosis**：查问题发现 `>=2` 仓同类门禁／脚本／Hook／组件缺失或漂移，必须判为 `tier_3_qa_or_shared`，先收归 `shared-ci` / `shared-*` 唯一共用源，再用 `repo_gate_auditor.py sync-all` 同步；禁止逐仓手改或复制粘贴。`sync-all` 默认只出计划，审核后限定 `--repos <csv> --apply`；保留现有自定义入口。根目录扫描默认排除归档容器与无 `origin` 仓库，`--include-local-only` 可纳入后者；显式 `--repo` / `--repos` 为人工定向审计入口。
 
