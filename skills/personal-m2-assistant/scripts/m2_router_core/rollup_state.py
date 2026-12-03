@@ -16,7 +16,7 @@ def _slot_is_remote(slot: dict[str, Any], local_hostname: str | None = None) -> 
 
 
 def _slot_is_ghost(slot: dict[str, Any]) -> bool:
-    return not _text(slot.get("pane_id")) and _text(slot.get("transport")).casefold() not in {"stdout", "dsh"}
+    return not _text(slot.get("pane_id")) and _text(slot.get("transport")).casefold() not in {"stdout", "dsh", "cindy"}
 
 
 def _has_active_visible_tail(visible_text: str, *, max_lines: int = 8) -> bool:
@@ -430,7 +430,7 @@ def _discover_and_enrich_global_m2_slots(
                 and (
                     any(_text(slot.get(key)) in protected for key in ("slot_id", "pane_id", "target"))
                     or slot.get("retained")
-                    or _text(slot.get("transport")).lower() in {"stdout", "dsh"}
+                    or _text(slot.get("transport")).lower() in {"stdout", "dsh", "cindy"}
                     or any(_text(slot.get(key)) in live_refs for key in ("pane_id", "target", "run_label"))
                 )
             )
@@ -467,7 +467,7 @@ def _compute_board_rollup(
         for slot in slots:
             transport = _text(slot.get("transport")).lower()
             identity = {_text(slot.get(key)) for key in ("slot_id", "run_label", "pane_id") if _text(slot.get(key))}
-            if identity & settled_set or transport in {"stdout", "dsh"} or slot.get("retained"):
+            if identity & settled_set or transport in {"stdout", "dsh", "cindy"} or slot.get("retained"):
                 filtered_slots.append(slot)
                 continue
             workspace_id = _text(slot.get("workspace_id"))

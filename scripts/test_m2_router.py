@@ -4013,6 +4013,7 @@ class M2RouterTests(unittest.TestCase):
                 "sub_prompt": "负责 Swift / SwiftUI 学习文章与现有 Skills 的覆盖核对及去重，完成后回传 M3。",
                 "wave_order": 1,
             }],
+            transport="herdr",
             source_cindy_session_id=source_sid,
             source_cindy_device_id="local",
             source_cindy_workspace_kind="dialogue",
@@ -4030,8 +4031,8 @@ class M2RouterTests(unittest.TestCase):
         self.assertEqual(plan["cindy_callback"]["source_device_name"], "lee的Mac Mini")
         self.assertEqual(plan["cindy_callback"]["workspace_kind"], "dialogue")
         self.assertIn("Cindy Callback**: `configured`", plan["preview_markdown"])
-        # Note: plan target has transport="auto" (which triggered the m2p-00f95b6c8e bug in watchdog.py before our fix)
-        self.assertEqual(plan["targets"][0]["transport"], "auto")
+        # Explicit --transport herdr overrides auto_cindy_when_from_cindy for Herdr M2 + Cindy callback testing
+        self.assertEqual(plan["targets"][0]["transport"], "herdr")
         plan_file.write_text(json.dumps(plan, ensure_ascii=False), encoding="utf-8")
 
         dispatched_prompts: list[str] = []
@@ -4521,6 +4522,500 @@ class M2RouterTests(unittest.TestCase):
         self.assertTrue(plan_sc_payload["linear_sync"]["ok"])
         self.assertIn("Unified M2 Rollup", plan_sc_payload["unified_rollup_markdown"])
         self.assertNotIn("approval", plan_sc_payload)
+
+    def test_auto_cindy_when_from_cindy_vs_non_cindy_default_and_explicit_overrides(self):
+        source_sid = "1216bc8b-0dcb-448d-b394-289347b9455e"
+
+        # 1) Caller from Cindy via --source-cindy-session-id -> transport auto-resolves to "cindy"
+        plan_from_cindy = self.router.build_plan(
+            "先讨论一下 AIDash 新增指标架构方案，不改代码",
+            [],
+            mock_jev={},
+            source_cindy_session_id=source_sid,
+            mock_cindy_mcp={"list_sessions": {"ok": True, "sessions": []}},
+            no_sync_linear=True,
+        )
+        self.assertEqual(plan_from_cindy["targets"][0]["transport"], "cindy")
+        self.assertEqual(plan_from_cindy["targets"][0]["transport_resolution"], "auto_cindy_when_from_cindy")
+        self.assertEqual(plan_from_cindy["targets"][0]["m2_status"], "NEW_M2")
+
+        # 2) Caller from Cindy via env vars (CODEX_THREAD_ID + LIZI_MCP_TOKEN or CINDY_PI_SESSION_ID) -> "cindy"
+        with patch.dict("os.environ", {"CODEX_THREAD_ID": "01a23431-2d74-7240-8e72-e42f812edd62", "LIZI_MCP_TOKEN": "tok-1"}):
+            plan_env_codex = self.router.build_plan(
+                "先讨论一下 user-skills 规则门禁，不改代码",
+                [],
+                mock_jev={},
+                mock_cindy_mcp={"list_sessions": {"ok": True, "sessions": []}},
+                no_sync_linear=True,
+            )
+        self.assertEqual(plan_env_codex["targets"][0]["transport"], "cindy")
+        self.assertEqual(plan_env_codex["targets"][0]["transport_resolution"], "auto_cindy_when_from_cindy")
+
+        with patch.dict("os.environ", {"CINDY_PI_SESSION_ID": "8899aa00-1122-3344-5566-778899aabbcc"}):
+            plan_env_pi = self.router.build_plan(
+                "先讨论一下 user-skills 规则门禁，不改代码",
+                [],
+                mock_jev={},
+                mock_cindy_mcp={"list_sessions": {"ok": True, "sessions": []}},
+                no_sync_linear=True,
+            )
+        self.assertEqual(plan_env_pi["targets"][0]["transport"], "cindy")
+
+        # 3) Non-Cindy terminal caller -> keeps Herdr default resolution (never forced to cindy)
+        herdr_sessions = [{
+            "session_id": "m2-aidash-r1",
+            "herdr_target": "m2-aidash-r1",
+            "pane_id": "w7:p1",
+            "workspace_id": "w7",
+            "workspace_label": "AIDash",
+            "topic_id": "aidash-aidata",
+            "target_repo": "AIDash",
+            "status": "idle",
+            "cwd": "~/Development/AIDash",
+            "source": "herdr",
+        }]
+        with patch.dict("os.environ", {
+            "M2_SOURCE_CINDY_SESSION_ID": "",
+            "CINDY_PI_MCP_BRIDGE": "",
+            "CINDY_PI_SESSION_ID": "",
+            "CODEX_THREAD_ID": "",
+            "LIZI_MCP_TOKEN": "",
+            "HERDR_BIN": "herdr",
+        }):
+            plan_non_cindy = self.router.build_plan(
+                "继续检查 AIDash 指标",
+                herdr_sessions,
+                mock_jev={},
+                no_sync_linear=True,
+            )
+            self.assertEqual(plan_non_cindy["targets"][0]["transport"], "herdr")
+            self.assertEqual(plan_non_cindy["targets"][0]["m2_status"], "EXISTING_M2")
+            new_non_cindy_resolved = self.router._resolve_target_transport(
+                {"target_repo": "AIDash", "m2_status": "NEW_M2", "transport": "auto"},
+                {"discovery": {"sessions": []}},
+                "auto",
+            )
+            self.assertEqual(new_non_cindy_resolved, "herdr")
+
+        # 4) Only Herdr session exists while caller is from Cindy -> does NOT reuse Herdr pane ID as Cindy session; creates clean NEW_M2 in Cindy
+        plan_cindy_ignores_herdr = self.router.build_plan(
+            "继续检查 AIDash 指标",
+            herdr_sessions,
+            mock_jev={},
+            source_cindy_session_id=source_sid,
+            mock_cindy_mcp={"list_sessions": {"ok": True, "sessions": []}},
+            no_sync_linear=True,
+        )
+        t_cindy = plan_cindy_ignores_herdr["targets"][0]
+        self.assertEqual(t_cindy["transport"], "cindy")
+        self.assertEqual(t_cindy["m2_status"], "NEW_M2")
+        self.assertEqual(t_cindy["session_id"], "")
+        self.assertEqual(t_cindy.get("pane_id", ""), "")
+
+        # 5) Explicit --transport cindy CLI works even without source_cindy_session_id
+        cli_res = subprocess.run(
+            [
+                "python3",
+                str(CANONICAL_ROUTER_PATH),
+                "--plan",
+                "--message",
+                "先讨论 AIDash 指标，不改代码",
+                "--transport",
+                "cindy",
+                "--mock-cindy-mcp-json",
+                json.dumps({"list_sessions": {"ok": True, "sessions": []}}),
+                "--no-herdr",
+                "--no-dsh",
+                "--no-sync-linear",
+                "--mock-jev-json",
+                "{}",
+                "--json",
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(cli_res.returncode, 0, cli_res.stderr)
+        cli_plan = json.loads(cli_res.stdout)
+        self.assertEqual(cli_plan["targets"][0]["transport"], "cindy")
+        self.assertEqual(cli_plan["targets"][0]["transport_resolution"], "explicit_cli")
+
+    def test_cindy_discovery_excludes_m3_and_supports_jev_context_eviction_with_archive_sessions(self):
+        source_sid = "1216bc8b-0dcb-448d-b394-289347b9455e"
+        stale_cindy_sid = "66aa77bb-88cc-4999-a000-112233445566"
+        new_cindy_sid = "ff001122-3344-4555-8666-778899aabbcc"
+        handoff_dir = self.test_root / "handoff" / "ad-old-goal"
+        handoff_dir.mkdir(parents=True, exist_ok=True)
+        (handoff_dir / "ledger.md").write_text(
+            "# Goal Ledger: ad-old-goal\n- Status: done\n\n## Tasks\n| ID | Title | Paths | Owner | Status |\n|---|---|---|---|---|\n| T1 | Old | a.py | w | done |\n\n## Events\n- 2026-12-01T10:00:00+08:00 EVT=GOAL_DONE\n",
+            encoding="utf-8",
+        )
+
+        mock_cindy = {
+            "list_sessions": {
+                "ok": True,
+                "sessions": [
+                    # Originating M3 session (with local:: prefix) -> MUST be excluded even if working_dir matches!
+                    {
+                        "session_id": f"local::{source_sid}",
+                        "title": "Workspace Chat",
+                        "phase": "running",
+                        "working_dir": "~/Development/AIDash",
+                    },
+                    # Another M3 title session -> MUST be excluded
+                    {
+                        "session_id": "22222222-3333-4444-8555-666666666666",
+                        "title": "[M3] 大总管",
+                        "phase": "finished",
+                        "working_dir": "~/Development/AIDash",
+                    },
+                    # Archived Cindy M2 -> MUST be excluded
+                    {
+                        "session_id": "33333333-4444-4555-8666-777777777777",
+                        "title": "[M2] AIDash",
+                        "phase": "archived",
+                        "archived": True,
+                        "working_dir": "~/Development/AIDash",
+                    },
+                    # Valid idle Cindy M2 session on completed old goal
+                    {
+                        "session_id": stale_cindy_sid,
+                        "title": "[M2] AIDash",
+                        "phase": "finished",
+                        "working_dir": "~/Development/AIDash",
+                        "goal_id": "ad-old-goal",
+                        "summary": "Completed ad-old-goal",
+                        "sessionUrl": f"cindy://session/{stale_cindy_sid}",
+                    },
+                ],
+            },
+            "archive_sessions": {"ok": True, "archived": [stale_cindy_sid]},
+            "send_to_session": {
+                "ok": True,
+                "wake_kind": "created",
+                "target_session_id": new_cindy_sid,
+                "sessionUrl": f"cindy://session/{new_cindy_sid}?device=local",
+            },
+        }
+
+        # Jev says old goal is done and new request is unrelated -> REPLACE_STALE_M2
+        plan = self.router.build_plan(
+            "给 AIDash 新增一个完全独立的成本预算预警页面",
+            [],
+            source_cindy_session_id=source_sid,
+            mock_cindy_mcp=mock_cindy,
+            handoff_root=self.test_root / "handoff",
+            mock_jev={
+                "answers": {
+                    "is_same_goal_continuation": {"noul": 0.08},
+                    "prior_context_value": {"choice": "noise_or_irrelevant"},
+                    "prior_context_value_match": {"noul": 0.12},
+                }
+            },
+            no_sync_linear=True,
+        )
+        discovered_ids = [s["session_id"] for s in plan["discovery"]["sessions"]]
+        self.assertEqual(discovered_ids, [stale_cindy_sid])
+        self.assertNotIn(source_sid, discovered_ids)
+
+        target = plan["targets"][0]
+        self.assertEqual(target["transport"], "cindy")
+        self.assertEqual(target["m2_action"], "REPLACE_STALE_M2")
+        self.assertEqual(target["m2_status"], "NEW_M2")
+        self.assertEqual(target["cleanup_candidates"][0]["session_id"], stale_cindy_sid)
+        self.assertEqual(target["cleanup_candidates"][0]["source"], "cindy")
+
+        herdr_calls: list[list[str]] = []
+
+        def strict_no_herdr_close_runner(args, **kwargs):
+            herdr_calls.append(list(args))
+            if "close" in args:
+                raise AssertionError(f"herdr pane close MUST NEVER be called for Cindy sessions: {args}")
+            return SimpleNamespace(returncode=0, stdout="[]", stderr="")
+
+        state_path = self.test_root / "cindy-evict-state.json"
+        applied = self.router.apply_plan(
+            plan,
+            approve=True,
+            state_file=state_path,
+            handoff_root=self.test_root / "handoff",
+            no_sync_linear=True,
+            mock_cindy_mcp=mock_cindy,
+            runner=strict_no_herdr_close_runner,
+        )
+        self.assertTrue(applied["ok"])
+        # Stale Cindy M2 archived via archive_sessions, never herdr pane close
+        self.assertEqual(len(applied["cleanup_receipts"]), 1)
+        self.assertEqual(applied["cleanup_receipts"][0]["method"], "cindy.archive_sessions")
+        self.assertEqual(applied["cleanup_receipts"][0]["session_id"], stale_cindy_sid)
+        archive_calls = [c for c in mock_cindy["_calls"] if c["operation"] == "call_tool" and c["name"] == "archive_sessions"]
+        self.assertEqual(len(archive_calls), 1)
+        self.assertEqual(archive_calls[0]["args"], {"session_ids": [stale_cindy_sid]})
+
+        # Replacement spawned in create mode WITHOUT target_session_id
+        rec = applied["receipts"][0]
+        self.assertEqual(rec["method"], "cindy.send_to_session.create")
+        self.assertTrue(rec["created"])
+        self.assertEqual(rec["session_id"], new_cindy_sid)
+        self.assertEqual(rec["wake_kind"], "created")
+        self.assertEqual(rec["session_url"], f"cindy://session/{new_cindy_sid}?device=local")
+        send_calls = [c for c in mock_cindy["_calls"] if c["operation"] == "call_tool" and c["name"] == "send_to_session"]
+        self.assertEqual(len(send_calls), 1)
+        self.assertNotIn("target_session_id", send_calls[0]["args"])
+        self.assertEqual(send_calls[0]["args"]["title"], "[M2] AIDash")
+        self.assertEqual(send_calls[0]["args"]["device"], "local")
+        self.assertTrue(send_calls[0]["args"]["working_dir"].endswith("/Development/AIDash"))
+        self.assertTrue(send_calls[0]["args"]["message"].startswith("/m2-dispatcher\n\n"))
+
+    def test_apply_cindy_jump_mode_reconciliation_and_m3_self_dispatch_guard(self):
+        source_sid = "1216bc8b-0dcb-448d-b394-289347b9455e"
+        existing_m2_sid = "9a77e120-4411-4b22-8f00-112233445566"
+
+        # 1) EXISTING_M2 jump mode with DELIVERY_UNKNOWN reconciled via get_chat_history (no blind resend)
+        mock_jump = {
+            "list_sessions": {
+                "ok": True,
+                "sessions": [{
+                    "session_id": existing_m2_sid,
+                    "title": "[M2] skills-workflow",
+                    "phase": "finished",
+                    "working_dir": "~/Development/user-skills",
+                    "sessionUrl": f"cindy://session/{existing_m2_sid}",
+                }],
+            },
+            "send_to_session": [
+                {"ok": False, "errorCode": "DELIVERY_UNKNOWN", "message": "ack timeout", "sessionUrl": f"cindy://session/{existing_m2_sid}"},
+                {"ok": True, "wake_kind": "resumed"},
+            ],
+            "list_session_queue": {"ok": True, "queued_count": 0, "queue": []},
+            "get_chat_history": {
+                "ok": True,
+                "messages": [{"role": "user", "content": "继续推进 skills-workflow 的 spec 讨论 <!-- herdr-origin:v1 kind=human_routed sender=m3 topic=skills-workflow -->"}],
+            },
+        }
+        plan = self.router.build_plan(
+            "继续推进 skills-workflow 的 spec 讨论",
+            [],
+            targets_json=[{
+                "topic_id": "skills-workflow",
+                "target_repo": "user-skills",
+                "sub_prompt": "继续推进 skills-workflow 的 spec 讨论",
+                "wave_order": 1,
+            }],
+            source_cindy_session_id=source_sid,
+            mock_cindy_mcp=mock_jump,
+            no_sync_linear=True,
+        )
+        self.assertEqual(plan["targets"][0]["m2_status"], "EXISTING_M2")
+        self.assertEqual(plan["targets"][0]["session_id"], existing_m2_sid)
+        self.assertEqual(plan["targets"][0]["transport"], "cindy")
+
+        applied = self.router.apply_plan(
+            plan,
+            approve=True,
+            state_file=self.test_root / "jump-state.json",
+            no_sync_linear=True,
+            mock_cindy_mcp=mock_jump,
+        )
+        rec = applied["receipts"][0]
+        self.assertEqual(rec["method"], "cindy.send_to_session.jump")
+        self.assertFalse(rec["created"])
+        self.assertTrue(rec["reconciled"])
+        self.assertEqual(rec["reconciled_via"], "get_chat_history")
+        self.assertEqual(rec["session_id"], existing_m2_sid)
+        self.assertEqual(rec["session_url"], f"cindy://session/{existing_m2_sid}")
+        jump_calls = [c for c in mock_jump["_calls"] if c["operation"] == "call_tool" and c["name"] == "send_to_session"]
+        self.assertEqual(len(jump_calls), 1)
+        self.assertEqual(jump_calls[0]["args"]["target_session_id"], existing_m2_sid)
+        self.assertFalse(jump_calls[0]["args"]["message"].startswith("/m2-dispatcher"))
+
+        # 2) Guardrail: tampering target session_id to equal M3 source_cindy_session_id or Herdr ID is hard-rejected
+        tampered_m3 = json.loads(json.dumps(plan))
+        tampered_m3["targets"][0]["session_id"] = source_sid
+        with self.assertRaisesRegex(self.router.RouterError, "originating Cindy M3"):
+            self.router.apply_plan(
+                tampered_m3,
+                approve=True,
+                state_file=self.test_root / "tampered-m3-state.json",
+                no_sync_linear=True,
+                mock_cindy_mcp={"send_to_session": {"ok": True}},
+            )
+
+        tampered_herdr = json.loads(json.dumps(plan))
+        tampered_herdr["targets"][0]["session_id"] = "m2-skills-workflow-r1"
+        with self.assertRaisesRegex(self.router.RouterError, "herdr_agent_id_rejected"):
+            self.router.apply_plan(
+                tampered_herdr,
+                approve=True,
+                state_file=self.test_root / "tampered-herdr-state.json",
+                no_sync_linear=True,
+                mock_cindy_mcp={"send_to_session": {"ok": True}},
+            )
+
+    def test_cindy_m2_watchdog_rollup_ghost_exemption_and_session_url_callback(self):
+        source_sid = "1216bc8b-0dcb-448d-b394-289347b9455e"
+        cindy_m2_sid = "778899aa-bbcc-4dde-8eff-001122334455"
+        cindy_m2_url = f"cindy://session/{cindy_m2_sid}?device=local"
+        state_file = self.test_root / "cindy-watch-state.json"
+        plan_file = self.test_root / "cindy-watch-plan.json"
+        receipt_file = self.test_root / "cindy-watch-apply.json"
+        handoff_root = self.test_root / "handoff"
+        goal_dir = handoff_root / "us-demo-goal"
+        goal_dir.mkdir(parents=True, exist_ok=True)
+        ledger_path = goal_dir / "ledger.md"
+        ledger_path.write_text(
+            "# Goal Ledger: us-demo-goal\n"
+            "- TL: us-demo-goal-tl-r1\n"
+            "- Status: in_progress\n\n"
+            "## Tasks\n"
+            "| ID | Title | Paths | Owner | Status |\n"
+            "|---|---|---|---|---|\n"
+            "| T1 | Impl | a.py | writer | in_progress |\n\n"
+            "## Events\n"
+            "- 2026-12-03T08:00:00+08:00 EVT=IN_PROGRESS\n",
+            encoding="utf-8",
+        )
+
+        mock_apply = {
+            "send_to_session": {
+                "ok": True,
+                "wake_kind": "provisioning",
+                "target_session_id": cindy_m2_sid,
+                "sessionUrl": cindy_m2_url,
+            }
+        }
+        plan = self.router.build_plan(
+            "新的任务：推进 us-demo-goal 的架构对齐与落地",
+            [],
+            targets_json=[{
+                "slot_id": "A",
+                "topic_id": "skills-workflow",
+                "target_repo": "user-skills",
+                "goal_id": "us-demo-goal",
+                "sub_prompt": "推进 us-demo-goal 的架构对齐与落地",
+                "wave_order": 1,
+            }],
+            source_cindy_session_id=source_sid,
+            mock_cindy_mcp=mock_apply,
+            state_file=state_file,
+            handoff_root=handoff_root,
+            no_sync_linear=True,
+        )
+        plan_file.write_text(json.dumps(plan, ensure_ascii=False), encoding="utf-8")
+        applied = self.router.apply_plan(
+            plan,
+            approve=True,
+            plan_file=plan_file,
+            apply_receipt_file=receipt_file,
+            state_file=state_file,
+            handoff_root=handoff_root,
+            no_sync_linear=True,
+            mock_cindy_mcp=mock_apply,
+        )
+        # Verify rollup does NOT drop Cindy M2 slot without pane_id (ghost exemption)
+        self.assertEqual(applied["board_rollup"]["running_labels"], ["A"])
+        self.assertEqual(applied["board_rollup"]["slots"][0]["session_url"], cindy_m2_url)
+        self.assertEqual(applied["board_rollup"]["slots"][0]["wake_kind"], "provisioning")
+
+        # Poll 0: Cindy M2 finished its turn, queue=0, BUT Herdr M1 TL (us-demo-goal-tl-r1) is still working -> stays "working"
+        # Poll 1: Herdr M1 TL finishes and ledger records EVT=GOAL_DONE -> Cindy M2 settles as "idle" and callbacks M3 with sessionUrl!
+        poll_state = {"n": 0}
+
+        def herdr_m1_runner(args, **kwargs):
+            cmd = args[1:3]
+            if poll_state["n"] == 0:
+                tl_status = "working"
+            else:
+                tl_status = "done"
+                ledger_path.write_text(
+                    "# Goal Ledger: us-demo-goal\n"
+                    "- TL: us-demo-goal-tl-r1\n"
+                    "- Status: done\n\n"
+                    "## Tasks\n"
+                    "| ID | Title | Paths | Owner | Status |\n"
+                    "|---|---|---|---|---|\n"
+                    "| T1 | Impl | a.py | writer | done |\n\n"
+                    "## Events\n"
+                    "- 2026-12-03T08:30:00+08:00 EVT=GOAL_DONE\n",
+                    encoding="utf-8",
+                )
+            if cmd == ["pane", "list"]:
+                return SimpleNamespace(returncode=0, stdout=json.dumps({"panes": [{"pane_id": "wM1:p1", "name": "us-demo-goal-tl-r1"}]}), stderr="")
+            if cmd == ["agent", "list"]:
+                return SimpleNamespace(returncode=0, stdout=json.dumps({"agents": [{"pane_id": "wM1:p1", "name": "us-demo-goal-tl-r1", "agent_status": tl_status}]}), stderr="")
+            return SimpleNamespace(returncode=0, stdout="{}", stderr="")
+
+        mock_watch = {
+            "get_task_digest": {
+                "ok": True,
+                "session_id": cindy_m2_sid,
+                "title": "[M2] skills-workflow",
+                "phase": "finished",
+                "sessionUrl": cindy_m2_url,
+            },
+            "list_session_queue": {"ok": True, "session_id": cindy_m2_sid, "queued_count": 0, "queue": []},
+            "get_chat_history": {
+                "ok": True,
+                "messages": [
+                    {"role": "assistant", "content": "已完成 us-demo-goal 验收，全部单测绿灯，请查收。"},
+                    {"role": "user", "content": "/m2-dispatcher 推进 us-demo-goal"},
+                ],
+            },
+            "send_to_session": {
+                "ok": True,
+                "wake_kind": "resumed",
+                "delivery_state": "accepted",
+                "target_session_id": source_sid,
+            },
+        }
+        watch_res = self.router.watch_dispatched_m2(
+            plan,
+            apply_receipt=applied,
+            state_file=state_file,
+            handoff_root=handoff_root,
+            no_sync_linear=True,
+            mock_cindy_mcp=mock_watch,
+            runner=herdr_m1_runner,
+            interval=0.01,
+            max_wait=10.0,
+            max_polls=4,
+            sleep_fn=lambda _: poll_state.__setitem__("n", poll_state["n"] + 1),
+        )
+        self.assertTrue(watch_res["ok"])
+        self.assertTrue(watch_res["all_settled"])
+        self.assertEqual(watch_res["polls"], 2)
+        self.assertEqual(watch_res["completed_rollup_code"], "A")
+        self.assertEqual(len(watch_res["cindy_callbacks"]), 1)
+        cb_calls = [c for c in mock_watch["_calls"] if c["operation"] == "call_tool" and c["name"] == "send_to_session"]
+        self.assertEqual(len(cb_calls), 1)
+        self.assertEqual(cb_calls[0]["args"]["target_session_id"], source_sid)
+        self.assertIn(f"- **Cindy M2 会话链接 (`Session URL`)**: {cindy_m2_url}", cb_calls[0]["args"]["message"])
+        self.assertIn("已完成 us-demo-goal 验收", cb_calls[0]["args"]["message"])
+
+        # Blocked NEED_OWNER_DECISION detection in Cindy M2 chat history
+        blocked_state_file = self.test_root / "cindy-blocked-state.json"
+        mock_blocked = {
+            "get_task_digest": {"ok": True, "session_id": cindy_m2_sid, "title": "[M2] skills-workflow", "phase": "finished", "sessionUrl": cindy_m2_url},
+            "list_session_queue": {"ok": True, "session_id": cindy_m2_sid, "queued_count": 0, "queue": []},
+            "get_chat_history": {"ok": True, "messages": [{"role": "assistant", "content": "EVT=NEED_OWNER_DECISION 请确认方案 A 或方案 B"}]},
+            "send_to_session": {"ok": True, "wake_kind": "resumed", "delivery_state": "accepted", "target_session_id": source_sid},
+        }
+        blocked_watch = self.router.watch_dispatched_m2(
+            plan,
+            apply_receipt=applied,
+            state_file=blocked_state_file,
+            no_sync_linear=True,
+            mock_cindy_mcp=mock_blocked,
+            runner=lambda *a, **kw: SimpleNamespace(returncode=0, stdout="{}", stderr=""),
+            max_polls=2,
+        )
+        self.assertTrue(blocked_watch["all_settled"])
+        self.assertTrue(blocked_watch["needs_owner_attention"])
+        self.assertEqual(blocked_watch["targets"][0]["status"], "blocked")
+        self.assertEqual(blocked_watch["targets"][0]["blocked_reason"], "NEED_OWNER_DECISION")
+        blocked_cb_calls = [c for c in mock_blocked["_calls"] if c["operation"] == "call_tool" and c["name"] == "send_to_session"]
+        self.assertEqual(len(blocked_cb_calls), 1)
+        self.assertIn(cindy_m2_url, blocked_cb_calls[0]["args"]["message"])
 
 
 if __name__ == "__main__":

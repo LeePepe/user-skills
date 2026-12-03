@@ -304,7 +304,7 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--dsh-state-url", default=os.environ.get("DSH_M2_STATE_URL", ""))
     parser.add_argument("--herdr-bin")
     parser.add_argument("--dsh-token", default=os.environ.get("DSH_M2_TOKEN", ""))
-    parser.add_argument("--transport", choices=("auto", "herdr", "dsh", "stdout"), default="auto")
+    parser.add_argument("--transport", choices=("auto", "herdr", "cindy", "dsh", "stdout"), default="auto")
     parser.add_argument("--magpie-url", default=os.environ.get("MAGPIE_BASE_URL", MAGPIE_BASE_URL))
     parser.add_argument("--magpie-model", default=os.environ.get("MAGPIE_MODEL", MAGPIE_DEFAULT_MODEL))
     parser.add_argument("--domain-map-file", default=str(DEFAULT_DOMAIN_MAP_PATH))
@@ -453,11 +453,14 @@ def main(argv: list[str] | None = None) -> int:
                     herdr_agent_payload=herdr_agent_payload,
                     workspace_payload=herdr_workspace_payload,
                     dsh_payload=dsh_payload,
+                    cindy_payload=payload,
                     herdr_bin=args.herdr_bin,
                     dsh_state_url=args.dsh_state_url,
                     dsh_token=args.dsh_token,
                     include_herdr=not args.no_herdr,
                     include_dsh=not args.no_dsh,
+                    source_cindy_session_id=args.source_cindy_session_id,
+                    mock_cindy_mcp=mock_cindy_mcp,
                     prefer_issue_cache=use_issue_cache,
                     state_file=args.state_file,
                     hub_issue=args.hub_issue,

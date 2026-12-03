@@ -37,11 +37,12 @@ description: 个人跨 M2 唯一入口：将自然语言拆解到业务话题 M2
 - 真静默要求最后 8 行无 `background /tasks`、`Working`、`Thinking`、`Running`、`Waiting for` 等活动标记；Goal TL 仍 `in_progress` 时继续监督。`--status`、`--watch`、`--plan` 输出 `table_plus_bullets` 风格 `unified_rollup_markdown`：进行中表格、空闲待命项目符号、仅在多波次有依赖时显示 Wave 依赖；人类 Markdown 隐藏 pane ID，JSON 的 `in_flight_details` 与 `remote_devices` 保留机器字段。
 - `--cleanup-duplicates` 仅清理安全重复 idle M2；保护 `HERDR_PANE_ID`、`w1:p1`、`w2J:p1`、Cindy/大总管及 working/blocked 窗格。Context Eviction 仅在旧 Goal 完成、无 review/Owner decision 且 Jev 同时确认同 Goal 概率低于 0.35 与旧上下文为噪声时成立。
 - `m2-board-hook.sh` 的 `agentStop` / `sessionEnd` hook 以锁、指纹和 60s 节流避免空转；Linear 同步按设备分片保留 Work / Non-Work、Backlog 与最近完成。
-- **Cindy Buddy 回传桥接与幂等状态机（`cindy_bridge.py`）**：
-  - 支持 `--source-cindy-session-id`（及 `--source-cindy-device-id local`、`--source-cindy-workspace-kind dialogue`、`--verify-cindy-source`、`--deliver-cindy-report`）；未提供来源会话时标注 `cindy_callback_status="unconfigured"`，绝不猜测或把 Herdr Agent/Pane ID（`m2-*-r1`、`wK7:p1`）当作 Cindy Session ID，且本机 Buddy 始终锁定 `local`（不因远程客户端查看而切走）。
-  - 严禁读写 `cindy-*.db` SQLite；一律经宿主支持的 `cindy_helper` MCP HTTP 桥接执行 `list_tools(name="send_to_session")` → `call_tool(name="send_to_session")`。
-  - 严格区分 `accepted`/`resumed`/`already-active`、`queued`（`delivery_state="pending"`，仅已入队未处理）、`unknown`（`DELIVERY_UNKNOWN` 先经 `list_session_queue` / `get_chat_history` / `delivery_id` 对账再决定重发）与 `failed`（保留 `retryable`）；按 `event_key = "{plan_id}:{slot_id}:r{run_seq}:{terminal_status}"` 幂等去重。
-  - `--watch` 对瞬时列表缺失启用 `herdr agent get <target>` 兜底与 `missing_polls` 容忍；探测超时显式置 `all_settled=false` / `watch_timed_out=true`；进入 `idle`/`done`/`blocked`/`missing` 时自动向来源 Cindy 会话投递回传或告警。
+- **Cindy 原生 M2 会话与 Buddy 回传桥接（`auto_cindy_when_from_cindy` / `cindy_bridge.py`）**：
+  - **`--transport` 与自动选路（`auto_cindy_when_from_cindy`）**：`--transport` 支持 `("auto", "herdr", "cindy", "dsh", "stdout")`。当 `transport="auto"` 且调用方来自 Cindy（传了 `--source-cindy-session-id`、`--auto-detect-cindy-source` 或处于 Cindy MCP 环境）时，自动将目标 M2 `transport` 解析为 `"cindy"`；非 Cindy 终端调用仍默认 `"herdr"`。
+  - **🚨 Owner 硬性红线（`Cindy M3 -> Cindy M2 -> Herdr M1`）**：**仅 M3 -> M2 这一层在从 Cindy 发起时开为/复用本机 Cindy 原生 M2 会话**（便于 Owner 在 Cindy 会话内与 M2 深入讨论 `spec.md` / `design.md`）；**一旦在 Cindy M2 中拍板进入代码实现，M1 必须始终在 Herdr 中运行（Cindy M2 必须调用 `herdr-dispatch.sh` 在独立 git worktree 启动 M1 Team Lead），严禁把 M1 开在 Cindy 会话里！**
+  - **Cindy 原生 M2 发现、替换与派发**：通过 `cindy_helper.call_tool(name="list_sessions", args={"limit": 50})` 发现本机已有 Cindy M2（`[M2] <space>` / `topic_id` / `working_dir`），**无条件排除发起方 M3 自身的 `source_cindy_session_id` 及 `M3`/`大总管`/`总管` 会话**；复用 Jev Context Eviction（`REPLACE_STALE_M2` 新建干净 Cindy M2 并可经 `archive_sessions` 归档旧会话，严禁对 Cindy 会话调 `herdr pane close`）。`NEW_M2` 走 `create` 模式（严禁传 `target_session_id`，传 `title="[M2] <space>"`, `working_dir`, `device="local"`, `message="/m2-dispatcher\n\n..."` → `cindy.send_to_session.create`）；`EXISTING_M2` 走 `jump` 模式（传 `target_session_id` → `cindy.send_to_session.jump`）。
+  - **严禁读写 `cindy-*.db` SQLite**；未提供来源会话时置 `cindy_callback_status="unconfigured"`，绝不把 Herdr Agent/Pane ID（`m2-*-r1`、`wK7:p1`）当作 Cindy Session ID，且本机始终锁定 `local`。严格区分 `accepted`/`resumed`/`already-active`、`queued`（`delivery_state="pending"`）、`unknown`（`DELIVERY_UNKNOWN` 先经 `delivery_id` / `list_session_queue` / `get_chat_history` 对账再决定重发）与 `failed`，按 `event_key = "{plan_id}:{slot_id}:r{run_seq}:{terminal_status}"` 幂等去重。
+  - `--watch` 同时支持 Herdr（`herdr agent get <target>` 兜底）与 Cindy M2（轮询 `get_task_digest` + `list_session_queue` + `get_chat_history` + `handoff/<goal>/ledger.md` M1 状态，免 `pane_id` 白名单防误删）；进入 `idle`/`done`/`blocked`/`missing` 时自动向来源 Cindy M3 回传报告并附带 Cindy M2 的 `Session URL`（`sessionUrl`）。
 
 ## CLI
 
@@ -60,7 +61,7 @@ python3 skills/personal-m2-assistant/scripts/m2-router.py --watch \
   --plan-file /tmp/m2-plan.json --watch-target sapphire-notification --interval 15 --max-wait 2400 --json
 ```
 
-常用离线参数：`--targets-json`、`--mock-jev-json`、`--mock-magpie-json`、`--domain-map-file`、`--handoff-root`、`--rag-top-k`、`--preview-md-file`、`--transport stdout`、`--no-herdr`、`--no-dsh`。完整参数以 `--help` 为准。
+常用离线参数：`--targets-json`、`--mock-jev-json`、`--mock-magpie-json`、`--mock-cindy-mcp-json`、`--domain-map-file`、`--handoff-root`、`--rag-top-k`、`--preview-md-file`、`--transport cindy|herdr|dsh|stdout`、`--no-herdr`、`--no-dsh`。完整参数以 `--help` 为准。
 
 ## 相关节点与验证
 

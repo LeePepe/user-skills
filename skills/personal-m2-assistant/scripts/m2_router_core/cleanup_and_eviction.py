@@ -184,6 +184,9 @@ def _evaluate_m2_context_continuity(
     }
 
 def _gc_protected(rec: dict[str, Any]) -> bool:
+    if _text(rec.get("source")).lower() == "cindy":
+        status = _text(rec.get("agent_status") or rec.get("status")).lower()
+        return is_cindy_m3_session(rec) or status in {"working", "running", "blocked", "needs_input"} or _has_active_visible_tail(_text(rec.get("visible") or rec.get("visible_text")))
     pane = _text(rec.get("pane_id") or rec.get("paneId"))
     status = _text(rec.get("agent_status") or rec.get("status")).lower()
     hay = " ".join(_text(rec.get(k)) for k in ("workspace_label", "workspaceLabel", "space", "label", "title", "name"))
@@ -242,9 +245,20 @@ def _prune_closed_slots(state_path: Path | None, receipts: list[dict[str, Any]])
     def prune(state: dict[str, Any]) -> dict[str, Any]:
         kept = []
         for slot in state.get("slots", []):
-            match = next((r for r in closed if _text(r.get("pane_id")) == _text(slot.get("pane_id"))), None)
+            slot_pane = _text(slot.get("pane_id"))
+            slot_sid = _text(slot.get("session_id") or slot.get("target"))
+            match = next(
+                (
+                    r for r in closed
+                    if (
+                        (slot_pane and _text(r.get("pane_id")) == slot_pane)
+                        or (not slot_pane and not _text(r.get("pane_id")) and slot_sid and _text(r.get("session_id")) == slot_sid)
+                    )
+                ),
+                None,
+            )
             if match and (not _text(match.get("session_id")) or not _text(slot.get("session_id")) or _text(match.get("session_id")) == _text(slot.get("session_id"))):
-                pruned.append(_text(slot.get("slot_id") or slot.get("pane_id")))
+                pruned.append(_text(slot.get("slot_id") or slot.get("pane_id") or slot.get("session_id")))
             else:
                 kept.append(slot)
         state["slots"] = kept

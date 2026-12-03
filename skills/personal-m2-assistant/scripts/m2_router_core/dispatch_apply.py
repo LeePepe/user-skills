@@ -30,7 +30,18 @@ def apply_plan(plan: dict[str, Any], *, approve: bool = False, register_new_doma
         runner=runner,
     )
     targets = plan.get("targets", [])
-    resolved_initial_transports = [_resolve_target_transport(dict(item), plan, transport) for item in targets]
+    eff_source_cindy_sid = _text(plan_cindy_cb.get("source_session_id") or source_cindy_session_id)
+    resolved_initial_transports = [
+        _resolve_target_transport(
+            dict(item),
+            plan,
+            transport,
+            cindy_callback=plan_cindy_cb,
+            source_cindy_session_id=eff_source_cindy_sid,
+            auto_detect_cindy_source=auto_detect_cindy_source,
+        )
+        for item in targets
+    ]
     is_stdout_only = transport == "stdout" or (bool(resolved_initial_transports) and all(item == "stdout" for item in resolved_initial_transports))
     stdout_candidate_sessions: set[str] = set()
     stdout_new_topics: set[str] = set()
@@ -51,7 +62,16 @@ def apply_plan(plan: dict[str, Any], *, approve: bool = False, register_new_doma
     registered = _register_new_domains(reg_plan, domain_map_file, dry_run=is_stdout_only) if register_new_domains else []
     auto_replace = any(t.get("m2_action") == "REPLACE_STALE_M2" for t in targets)
     cleanup_mode = "replace" if replace_stale_m2 else "replace_context" if auto_replace else "duplicates" if cleanup_duplicates else "none"
-    cleanup_receipts = _cleanup_stale(plan, cleanup_mode, runner=runner, dry_run=is_stdout_only, dry_run_sessions=stdout_candidate_sessions)
+    cleanup_receipts = _cleanup_stale(
+        plan,
+        cleanup_mode,
+        runner=runner,
+        dry_run=is_stdout_only,
+        dry_run_sessions=stdout_candidate_sessions,
+        source_cindy_session_id=eff_source_cindy_sid,
+        cindy_mcp_caller=cindy_mcp_caller,
+        mock_cindy_mcp=mock_cindy_mcp,
+    )
     cleanup_state_path = _resolve_supervision_state_path(state_file, plan_file=plan_file, apply_receipt_file=apply_receipt_file, persist_by_default=True)
     pruned_cleanup_slots = _prune_closed_slots(cleanup_state_path, cleanup_receipts) if not is_stdout_only else []
     closed_sessions = {item.get("session_id") for item in cleanup_receipts if item.get("ok") and not item.get("skipped") and not item.get("simulated")}
@@ -64,7 +84,14 @@ def apply_plan(plan: dict[str, Any], *, approve: bool = False, register_new_doma
         for target in [item for item in targets if int(item.get("wave_order", 1)) == wave]:
             target_seq += 1
             dispatch_target = dict(target)
-            initial_transport = _resolve_target_transport(dispatch_target, plan, transport)
+            initial_transport = _resolve_target_transport(
+                dispatch_target,
+                plan,
+                transport,
+                cindy_callback=plan_cindy_cb,
+                source_cindy_session_id=eff_source_cindy_sid,
+                auto_detect_cindy_source=auto_detect_cindy_source,
+            )
             target_is_stdout = is_stdout_only or initial_transport == "stdout"
             if (replace_stale_m2 or target.get("m2_action") == "REPLACE_STALE_M2") and target.get("cleanup_candidates"):
                 candidate_ids = {_text(c.get("session_id")) for c in target.get("cleanup_candidates", []) if isinstance(c, dict)}
@@ -72,12 +99,22 @@ def apply_plan(plan: dict[str, Any], *, approve: bool = False, register_new_doma
                     failures = [item for item in cleanup_receipts if _text(item.get("session_id")) in candidate_ids and (item.get("skipped") or not item.get("ok"))]
                     raise RouterError(f"stale pane close failed; refusing replacement spawn: {failures}")
                 if not candidate_ids or candidate_ids.issubset(closed_sessions) or target_is_stdout:
+                    replacement_transport = "stdout" if target_is_stdout else ("cindy" if initial_transport == "cindy" else "herdr")
                     dispatch_target.update({
                         "m2_status": "NEW_M2",
                         "session_id": "",
-                        "source": "herdr",
-                        "transport": "stdout" if target_is_stdout else "herdr",
+                        "source": "cindy" if replacement_transport == "cindy" else "herdr",
+                        "transport": replacement_transport,
                     })
+            if initial_transport == "cindy" and _text(dispatch_target.get("source")) not in {"", "cindy"}:
+                dispatch_target.update({
+                    "m2_status": "NEW_M2",
+                    "session_id": "",
+                    "source": "cindy",
+                    "pane_id": "",
+                    "herdr_target": "",
+                    "workspace_id": "",
+                })
             raw_sub_prompt = strip_herdr_origin_comments(merge_target_prompt(dispatch_target, _text(plan.get("message"))))
             hint = _text(dispatch_target.get("rag_context_hint"))
             if hint:
@@ -96,9 +133,27 @@ def apply_plan(plan: dict[str, Any], *, approve: bool = False, register_new_doma
                 prompt_body = f"{prompt_body.rstrip()}\n\n{cb_section}"
             topic_tag = _text(dispatch_target.get("topic_id") or dispatch_target.get("target_repo"), "general")
             prompt = append_herdr_origin_tag(prompt_body, kind="human_routed", sender="m3", topic=topic_tag)
-            selected = "stdout" if target_is_stdout else _resolve_target_transport(dispatch_target, plan, transport)
+            selected = "stdout" if target_is_stdout else _resolve_target_transport(
+                dispatch_target,
+                plan,
+                transport,
+                cindy_callback=plan_cindy_cb,
+                source_cindy_session_id=eff_source_cindy_sid,
+                auto_detect_cindy_source=auto_detect_cindy_source,
+            )
             if selected == "stdout":
                 receipt = {"ok": True, "method": "stdout", "target": dispatch_target.get("target_repo", "unspecified"), "created": False, "would_create": dispatch_target.get("m2_status") == "NEW_M2", "prompt": prompt}
+            elif selected == "cindy":
+                receipt = _apply_cindy(
+                    dispatch_target,
+                    plan,
+                    prompt,
+                    domain_map_file=domain_map_file,
+                    source_cindy_session_id=eff_source_cindy_sid,
+                    cindy_mcp_caller=cindy_mcp_caller,
+                    mock_cindy_mcp=mock_cindy_mcp,
+                    runner=runner,
+                )
             elif selected == "herdr":
                 receipt = _apply_herdr(dispatch_target, plan, prompt, runner=runner, index=target_seq, used_names=used_herdr_names, created_workspaces=created_workspaces, domain_map_file=domain_map_file)
             elif selected == "dsh":
@@ -110,7 +165,15 @@ def apply_plan(plan: dict[str, Any], *, approve: bool = False, register_new_doma
                 if isinstance(receipt.get("receipt"), dict)
                 else dispatch_target.get("pane_id")
             )
-            session_id_val = _text(receipt.get("target")) if selected == "dsh" else _text(dispatch_target.get("session_id") or receipt.get("target"))
+            session_id_val = _text(receipt.get("session_id") or receipt.get("target")) if selected in {"dsh", "cindy"} else _text(dispatch_target.get("session_id") or receipt.get("target"))
+            if selected == "cindy":
+                dispatch_target["transport"] = "cindy"
+                dispatch_target["source"] = "cindy"
+                dispatch_target["session_id"] = session_id_val
+                if _text(receipt.get("session_url")):
+                    dispatch_target["session_url"] = _text(receipt.get("session_url"))
+                if _text(receipt.get("wake_kind")):
+                    dispatch_target["wake_kind"] = _text(receipt.get("wake_kind"))
             rec_entry: dict[str, Any] = {
                 "wave_order": wave,
                 "topic_id": _text(target.get("topic_id")),
