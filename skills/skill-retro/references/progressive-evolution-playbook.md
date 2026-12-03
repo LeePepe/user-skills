@@ -51,7 +51,7 @@ Before single-session feedback modifies a skill or script, answer:
 
 `python3 skills/skill-retro/scripts/skill_retro.py handoff-distill --handoff-root ~/Development/handoff --domain us --batch-size 20 --write-ledger ./handoff-watermarks.json --json`
 
-- **100% Layer-0 coverage, no sampling**: `total_dirs` counts all immediate goal directories except dot/underscore-prefixed non-goals (e.g. `_watch`). Classify every goal; unreadable evidence fails closed. Friction uses the ledger or first receipt witness, not raw-log replay. `scanned_total == total_dirs` even with `--domain`.
+- **100% Layer-0 coverage, no sampling**: `total_dirs` counts all immediate goal directories except dot/underscore-prefixed non-goals (e.g. `_watch`). Classify every goal; unreadable evidence fails closed. Friction needs one witness; quadrants union all spec/design/ledger/brief/receipt Markdown. `scanned_total == total_dirs` even with `--domain`.
 - **A > B > C**: A = `design.md`, >=3 Markdown briefs, or ADR/architecture headings in spec/briefs. B = ledger/receipt event tokens (`REVIEW_FAIL`, `HOT_APPEND`, `RULING`, `BLOCKED`, `FAIL`, `FIX`, etc.); explicit zero counters do not count. A retains friction signals. C = smooth/empty. `tier_counts` exposes `tier_a/b/c` and descriptive aliases.
 - A/B -> `tier_ab_queued`; C -> `tier_c_ready_to_archive` (`tier_c_archived` summary alias means eligible, **not moved/deleted**). Reusing `--write-ledger` reloads existing `distilled` entries; mark completed goal entries there after deep reading. Rescans still classify every goal.
 - Domain = prefix before first hyphen. `--domain` filters only `next_batch` (A first, stable name order; default batch=20). Without it, batch across domains.

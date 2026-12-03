@@ -4162,7 +4162,9 @@ class RetroWatermarkTests(unittest.TestCase):
 
     def test_howto_reuse_manifest_injects_real_assets(self):
         cli = SKILLS_DIR / "howto/scripts/howto_flow.py"
+        private_home = str(Path("/") / "Users" / "lee")
         query = "重构 VitalStride 运动页面 SwiftUI 120Hz 预览与 Jev 打分；复用 skill_runtime"
+        query += f" {private_home}/Development/PrivateApp/Screen.swift"
         result = subprocess.run([sys.executable, str(cli), "--reuse-manifest", query, "--json"],
                                 cwd=REPO_ROOT, capture_output=True, text=True, check=True, timeout=10)
         payload = json.loads(result.stdout)
@@ -4182,6 +4184,37 @@ class RetroWatermarkTests(unittest.TestCase):
         plain = subprocess.run([sys.executable, str(cli), "--reuse-manifest", query],
                                cwd=REPO_ROOT, capture_output=True, text=True, check=True, timeout=10)
         self.assertIn(markdown.strip(), plain.stdout)
+        self.assertNotIn(private_home, result.stdout)
+        self.assertNotIn(private_home, plain.stdout)
+
+    def test_handoff_quadrants_include_receipts_after_friction_is_known(self):
+        with tempfile.TemporaryDirectory(dir=REPO_ROOT, prefix=".retro-test-") as directory:
+            root = Path(directory)
+            fixtures = {
+                "us-ledger/ledger.md": "EVT=RULING",
+                "us-ledger/receipts/T1-r10.md": "Reuse shared-swift-kits and scripts/verify.",
+                "us-earlier-receipt/receipts/T1-r10.md": "EVT=REVIEW_FAIL",
+                "us-earlier-receipt/receipts/T2-r10.md": "Reuse shared-swift-kits and scripts/verify.",
+                "us-design/design.md": "# Product UI",
+                "us-design/ledger.md": "EVT=RULING",
+                "us-design/receipts/nested/T1-r10.md": "Reuse shared-swift-kits and scripts/verify.",
+            }
+            for goal in ("us-ledger", "us-earlier-receipt", "us-design"):
+                fixtures[f"{goal}/briefs/T1.md"] = "Implement the first task."
+                fixtures[f"{goal}/briefs/T2.md"] = "Update skills/skill-retro/references/ cases."
+            for name, text in fixtures.items():
+                path = root / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(text, encoding="utf-8")
+            payload = self._retro("handoff-distill", "--handoff-root", root, "--json")
+            self.assertEqual(payload["scanned_total"], 3)
+            self.assertEqual(payload["tier_counts"]["tier_a"], 1)
+            self.assertEqual(payload["tier_counts"]["tier_b"], 2)
+            for quadrant in ("tool_shared", "harness", "skill"):
+                candidates = payload["quadrant_candidates"][quadrant]
+                self.assertEqual(candidates["count"], 3, quadrant)
+                self.assertEqual({item["goal"] for item in candidates["candidates"]},
+                                 {"us-ledger", "us-earlier-receipt", "us-design"})
 
     def test_handoff_full_scan_tiers_projection_and_persistent_watermarks(self):
         with tempfile.TemporaryDirectory(dir=REPO_ROOT, prefix=".retro-test-") as directory:

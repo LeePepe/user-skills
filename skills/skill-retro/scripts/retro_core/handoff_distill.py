@@ -67,16 +67,23 @@ def _classify(goal: Path) -> dict:
         architecture.append("architecture_or_ADR_section")
     friction = friction_signals(texts.get("ledger.md", ""))
     receipts = files.get("receipts")
-    # Layer 0 needs an existential friction witness, not a deep replay of raw artifacts.
-    # A ledger witness already proves the predicate; otherwise inspect receipts until proved.
-    if not friction and receipts and receipts.is_dir():
-        for path in sorted(receipts.rglob("*")):
-            if path.suffix.lower() in _RECEIPT_SUFFIXES and path.is_file():
+    # Friction needs one witness; quadrant projection needs every Markdown receipt,
+    # even after a ledger/earlier receipt has already established the friction tier.
+    if receipts and receipts.is_dir():
+        for path in sorted(receipts.rglob("*.[mM][dD]")):
+            if path.is_file():
                 content = _text(path)
-                friction = friction_signals(content)
-                if friction:
-                    texts[path.relative_to(goal).as_posix()] = content
-                    break
+                texts[path.relative_to(goal).as_posix()] = content
+                if not friction:
+                    friction = friction_signals(content)
+        if not friction:
+            for path in sorted(receipts.rglob("*")):
+                if path.suffix.lower() in _RECEIPT_SUFFIXES - {".md"} and path.is_file():
+                    content = _text(path)
+                    friction = friction_signals(content)
+                    if friction:
+                        texts[path.relative_to(goal).as_posix()] = content
+                        break
     tier = "tier_a" if architecture else "tier_b" if friction else "tier_c"
     quadrants = []
     if tier != "tier_c":
