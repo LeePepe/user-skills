@@ -6,7 +6,7 @@ Daily Brief runs at 06:00 CST; its secretary section uses yesterday's full-day w
 
 `daily-brief.py` is offline-first and uses the canonical `team-lead` Linear client. `--dry-run` never refreshes credentials or mutates files, Linear, Herdr, or the router. `--verify-markdown PATH| -` is a deterministic sink and must run before credentials, network, collection, or Jev.
 
-L2 compatibility lane: `daily-brief.py`, `backlog_groomer.py`, `email-action-pipeline.py`, `linear-bot-bridge.py`, and `root_tracker.py` all accept `--summary` (fast offline bounded payload), `--max-bytes`, `--full`, `--limit/--head`, and compatibility aliases `--dir`/`--handoff-dir`/`--handoff-root`. Invalid CLI usage must remain self-disclosing in `<=3` stderr lines with `Fix:` and `Reference:`.
+L2 compatibility lane: these CLIs accept `--summary`, `--max-bytes`, `--full`, `--limit/--head`, `--dir`/`--handoff-dir`/`--handoff-root`; invalid usage stays self-disclosing in `<=3` stderr lines with `Fix:` and `Reference:`.
 
 The first line is `<!-- GTT-LINEAR-DEDUP:daily-brief-YYYY-MM-DD -->`. The first section is `## 🎯 今日 Todo（直接勾 `[x]` 或评论 `@bot 1, 2`）`. The heading is retained for compatibility; on Daily Learn/Daily Brief, an Owner top-level comment such as `1, 2`, `执行 1`, or `都做` also works without `@bot`. Work projects (`Work Business`, `Bing`, `Workplace`, `WebIQ`, `Sapphire`, `FlightBook`, `china-backport`, `devsync`) and container issues (`[Epic]`, `[Root]`, `[M2-Sync]`) are excluded from personal Todos unless exempted by a verified `GTT-EMAIL-ACTION:v1` marker; `[Goal] <slug>:` prefixes and unclosed parentheses are stripped cleanly before truncation. Nonempty buckets appear in this order and share global numbering; empty buckets are omitted:
 

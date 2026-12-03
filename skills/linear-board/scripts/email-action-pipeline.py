@@ -805,13 +805,7 @@ class _SelfDisclosingEmailPipelineParser(argparse.ArgumentParser):
         raise SystemExit(2)
 
 def _add_common_args(p: argparse.ArgumentParser) -> None:
-    p.add_argument("--summary", action="store_true", help="Emit bounded offline summary and exit")
-    p.add_argument("--max-bytes", type=int, default=15_500, help="Maximum JSON bytes when not using --full")
-    p.add_argument("--full", action="store_true", help="Disable bounded JSON truncation")
-    p.add_argument("--limit", "--head", type=int, default=3, dest="limit", help="Limit summary rows")
-    p.add_argument("--dir", default=None, help="Compatibility alias; treated as plans dir when set")
-    p.add_argument("--handoff-dir", default=None, help="Compatibility alias; treated as plans dir when set")
-    p.add_argument("--handoff-root", default=None, help="Compatibility alias; accepted for replay safety")
+    p.add_argument("--summary", action="store_true", help="Emit bounded offline summary and exit"); p.add_argument("--max-bytes", type=int, default=15_500, help="Maximum JSON bytes when not using --full"); p.add_argument("--full", action="store_true", help="Disable bounded JSON truncation"); p.add_argument("--limit", "--head", type=int, default=3, dest="limit", help="Limit summary rows"); p.add_argument("--dir", default=None, help="Compatibility alias; treated as plans dir when set"); p.add_argument("--handoff-dir", default=None, help="Compatibility alias; treated as plans dir when set"); p.add_argument("--handoff-root", default=None, help="Compatibility alias; accepted for replay safety")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -821,7 +815,7 @@ def main(argv: list[str] | None = None) -> int:
 
     ingest = sub.add_parser("ingest-workiq", help="Ingest a WorkIQ JSON response file or stdin")
     _add_common_args(ingest)
-    ingest.add_argument("--input-json", required=True, help="Path to WorkIQ JSON output or '-' for stdin")
+    ingest.add_argument("--input-json", required=False, help="Path to WorkIQ JSON output or '-' for stdin")
     ingest.add_argument("--plans-dir", type=Path, default=DEFAULT_PLANS_DIR)
     ingest.add_argument("--propose-linear", action="store_true")
     ingest.add_argument("--dry-run", action="store_true")
@@ -829,21 +823,15 @@ def main(argv: list[str] | None = None) -> int:
 
     args = parser.parse_args(argv)
     max_bytes = max(1_024, int(args.max_bytes))
-    plans_override = next((v for v in (args.handoff_dir, args.dir) if v), None)
-    plans_dir = Path(plans_override).expanduser() if plans_override else Path(args.plans_dir).expanduser() if hasattr(args, "plans_dir") else DEFAULT_PLANS_DIR
+    plans_override = next((v for v in (args.handoff_dir, args.dir) if v), None); plans_dir = Path(plans_override).expanduser() if plans_override else Path(args.plans_dir).expanduser() if hasattr(args, "plans_dir") else DEFAULT_PLANS_DIR
     if args.summary:
-        payload = {
-            "ok": True,
-            "mode": "summary",
-            "command": args.command or "ingest-workiq",
-            "plans_dir": str(plans_dir),
-            "limit": max(1, int(args.limit)),
-            "reference": "skills/linear-board/references/daily-brief-and-bot.md",
-        }
+        payload = {"ok": True, "mode": "summary", "command": args.command or "ingest-workiq", "plans_dir": str(plans_dir), "limit": max(1, int(args.limit)), "reference": "skills/linear-board/references/daily-brief-and-bot.md"}
         print(bounded_json(payload, max_bytes=max_bytes, full=bool(args.full), keep=("mode", "command", "reference"))); return 0
     if args.command != "ingest-workiq":
         parser.print_help()
         return 0
+    if not args.input_json:
+        parser.error("the following arguments are required: --input-json")
 
     raw = sys.stdin.read() if args.input_json == "-" else Path(args.input_json).expanduser().read_text(encoding="utf-8")
     payload = json.loads(raw)

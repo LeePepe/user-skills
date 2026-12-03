@@ -21,6 +21,7 @@ from .shared import *
 from skill_runtime import SelfDisclosingArgumentParser
 
 CLI_DESCRIPTION = "Project Root Tracker: offline-first collection, one-way Linear sync, and HTML war-room."
+SUMMARY_FLAG = "__summary_mode__"
 
 def render_html(snapshot: Mapping[str, Any], output: Path = DEFAULT_DASHBOARD) -> Path:
     data = json.dumps(snapshot, ensure_ascii=False, sort_keys=True).replace("</", "<\\/")
@@ -91,25 +92,26 @@ def _bounded_json(payload: Mapping[str, Any], *, max_bytes: int, full: bool) -> 
 
 def _cli(argv: Sequence[str] | None = None) -> int:
     parser = _SelfDisclosingRootTrackerParser(description=CLI_DESCRIPTION)
-    parser.add_argument("--summary", action="store_true", dest="summary_mode", help="Emit bounded offline summary and exit")
-    parser.add_argument("--max-bytes", type=int, default=15_500, help="Maximum JSON bytes when not using --full")
-    parser.add_argument("--full", action="store_true", help="Disable bounded JSON truncation")
-    parser.add_argument("--limit", "--head", type=int, default=3, dest="limit")
-    parser.add_argument("--dir", default=None)
-    parser.add_argument("--handoff-dir", default=None)
-    parser.add_argument("--handoff-root", default=None)
+    def add_compat(cli_parser: argparse.ArgumentParser) -> None:
+        cli_parser.add_argument("--summary", nargs="?", const=SUMMARY_FLAG, default=None, help="Emit bounded summary mode; collect/refresh also accept --summary <path>")
+        cli_parser.add_argument("--max-bytes", type=int, default=15_500, help="Maximum JSON bytes when not using --full")
+        cli_parser.add_argument("--full", action="store_true", help="Disable bounded JSON truncation")
+        cli_parser.add_argument("--limit", "--head", type=int, default=3, dest="limit")
+        cli_parser.add_argument("--dir", default=None)
+        cli_parser.add_argument("--handoff-dir", default=None)
+        cli_parser.add_argument("--handoff-root", default=None)
+
+    add_compat(parser)
     subs = parser.add_subparsers(dest="command", required=False)
 
     def add_timeline_args(command_parser: argparse.ArgumentParser) -> None:
         command_parser.add_argument("--teams-timeline", type=Path, default=DEFAULT_TEAMS_TIMELINE)
         command_parser.add_argument("--confirm-teams-timeline", action="store_true")
-        command_parser.add_argument("--dir", default=None)
-        command_parser.add_argument("--handoff-dir", default=None)
-        command_parser.add_argument("--handoff-root", default=None)
+        add_compat(command_parser)
 
     collect_parser = subs.add_parser("collect")
     collect_parser.add_argument("--roots", type=Path, default=DEFAULT_SEED)
-    collect_parser.add_argument("--summary", type=Path, default=DEFAULT_SUMMARY)
+    collect_parser.add_argument("--summary-path", type=Path, default=DEFAULT_SUMMARY)
     collect_parser.add_argument("--devsync", type=Path, default=DEFAULT_DEVSYNC)
     collect_parser.add_argument("--worktrees", type=Path, default=DEFAULT_WORKTREES)
     collect_parser.add_argument("--supervisor", type=Path, default=DEFAULT_SUPERVISOR)
@@ -128,14 +130,16 @@ def _cli(argv: Sequence[str] | None = None) -> int:
         sync.add_argument("--include-children", action="store_true")
         sync.add_argument("--token")
     classify = subs.add_parser("classify-jev")
-    classify.add_argument("--item-json", required=True)
+    add_compat(classify)
+    classify.add_argument("--item-json", required=False)
     classify.add_argument("--roots", type=Path, default=DEFAULT_SEED)
     render = subs.add_parser("render-html")
+    add_compat(render)
     render.add_argument("--snapshot", type=Path, default=DEFAULT_SNAPSHOT)
     render.add_argument("--output", type=Path, default=DEFAULT_DASHBOARD)
     refresh = subs.add_parser("refresh")
     refresh.add_argument("--roots", type=Path, default=DEFAULT_SEED)
-    refresh.add_argument("--summary", type=Path, default=DEFAULT_SUMMARY)
+    refresh.add_argument("--summary-path", type=Path, default=DEFAULT_SUMMARY)
     refresh.add_argument("--devsync", type=Path, default=DEFAULT_DEVSYNC)
     refresh.add_argument("--worktrees", type=Path, default=DEFAULT_WORKTREES)
     refresh.add_argument("--supervisor", type=Path, default=DEFAULT_SUPERVISOR)
@@ -149,6 +153,7 @@ def _cli(argv: Sequence[str] | None = None) -> int:
     refresh.add_argument("--token")
     add_timeline_args(refresh)
     timeline_sync = subs.add_parser("sync-teams-timeline")
+    add_compat(timeline_sync)
     timeline_sync.add_argument("--teams-timeline", type=Path, default=DEFAULT_TEAMS_TIMELINE)
     timeline_sync.add_argument("--preview", action="store_true")
     timeline_sync.add_argument("--confirm", action="store_true")
@@ -160,13 +165,19 @@ def _cli(argv: Sequence[str] | None = None) -> int:
     timeline_sync.add_argument("--snapshot", type=Path, default=DEFAULT_SNAPSHOT)
     timeline_sync.add_argument("--cache", type=Path, default=DEFAULT_CACHE)
     args = parser.parse_args(argv)
+    summary_mode = str(args.summary or "") == SUMMARY_FLAG
+    for sub_name in ("collect", "refresh"):
+        if args.command == sub_name and args.summary not in (None, SUMMARY_FLAG):
+            setattr(args, "summary_path", Path(args.summary).expanduser())
+    handoff_dir = next((v for v in (args.handoff_root, args.handoff_dir, args.dir) if v), None)
     max_bytes = max(1_024, int(args.max_bytes))
-    if args.summary_mode:
+    if summary_mode:
         payload = {
             "ok": True,
             "mode": "summary",
             "command": args.command or "refresh",
             "limit": max(1, int(args.limit)),
+            "handoff_dir": str(handoff_dir or ""),
             "reference": "skills/linear-board/references/daily-brief-and-bot.md",
         }
         print(_bounded_json(payload, max_bytes=max_bytes, full=bool(args.full))); return 0
@@ -178,7 +189,7 @@ def _cli(argv: Sequence[str] | None = None) -> int:
             if sup_script.is_file():
                 subprocess.run([sys.executable, str(sup_script), "sync-linear-decisions", "--json"], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
                 subprocess.run([sys.executable, str(sup_script), "discover", "--json"], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        snapshot = collect(roots_path=args.roots, summary_path=args.summary, devsync_path=args.devsync, worktrees_path=args.worktrees, supervisor_path=args.supervisor, eval_path=args.eval_actions, teams_timeline_path=args.teams_timeline, confirm_teams_timeline=args.confirm_teams_timeline)
+        snapshot = collect(roots_path=args.roots, summary_path=args.summary_path, devsync_path=args.devsync, worktrees_path=args.worktrees, supervisor_path=args.supervisor, eval_path=args.eval_actions, teams_timeline_path=args.teams_timeline, confirm_teams_timeline=args.confirm_teams_timeline)
         _write_json(args.snapshot, snapshot)
         render_html(snapshot, args.dashboard)
         roots = load_roots(args.roots)
@@ -189,7 +200,7 @@ def _cli(argv: Sequence[str] | None = None) -> int:
         print(_bounded_json({"ok": True, "refreshed": True, "snapshot": str(args.snapshot), "dashboard": str(args.dashboard), "linear_mode": result.get("mode"), "roots_synced": len(result.get("roots", []))}, max_bytes=max_bytes, full=bool(args.full)))
         return 0
     if args.command == "collect":
-        snapshot = collect(roots_path=args.roots, summary_path=args.summary, devsync_path=args.devsync, worktrees_path=args.worktrees, supervisor_path=args.supervisor, eval_path=args.eval_actions, teams_timeline_path=args.teams_timeline, confirm_teams_timeline=args.confirm_teams_timeline)
+        snapshot = collect(roots_path=args.roots, summary_path=args.summary_path, devsync_path=args.devsync, worktrees_path=args.worktrees, supervisor_path=args.supervisor, eval_path=args.eval_actions, teams_timeline_path=args.teams_timeline, confirm_teams_timeline=args.confirm_teams_timeline)
         _write_json(args.output, snapshot)
         render_html(snapshot, args.dashboard)
         return 0
@@ -237,6 +248,8 @@ def _cli(argv: Sequence[str] | None = None) -> int:
         print(_bounded_json({"ok": True, "synced": True, "timeline": timeline, "linear_mode": result.get("mode"), "writes": result.get("writes", 0)}, max_bytes=max_bytes, full=bool(args.full)))
         return 0
     if args.command == "classify-jev":
+        if not summary_mode and not args.item_json:
+            parser.error("the following arguments are required: --item-json")
         item = _read_json(Path(args.item_json), {}) if Path(args.item_json).is_file() else json.loads(args.item_json)
         print(_bounded_json(classify_jev(item, load_roots(args.roots)), max_bytes=max_bytes, full=bool(args.full)))
         return 0

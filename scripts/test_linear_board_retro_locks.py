@@ -223,6 +223,47 @@ class LinearBoardRetroLocksTests(unittest.TestCase):
                 payload = json.loads(proc.stdout)
                 self.assertTrue(payload.get("ok"), msg=f"{script.name} summary payload not ok")
 
+    def test_positive_replay_root_tracker_and_backlog_subcommands_support_summary_and_dir(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            temp_root = Path(tmp)
+            commands = (
+                (ROOT_TRACKER, ["collect", "--summary"]),
+                (ROOT_TRACKER, ["refresh", "--summary"]),
+                (ROOT_TRACKER, ["classify-jev", "--summary"]),
+                (ROOT_TRACKER, ["render-html", "--dir", str(temp_root), "--summary"]),
+                (ROOT_TRACKER, ["sync-teams-timeline", "--dir", str(temp_root), "--summary"]),
+                (BACKLOG_GROOMER, ["scan", "--dir", str(temp_root), "--summary"]),
+                (BACKLOG_GROOMER, ["groom", "--summary"]),
+                (BACKLOG_GROOMER, ["top3", "--summary"]),
+                (BACKLOG_GROOMER, ["loop-check", "--summary"]),
+            )
+            for script, args in commands:
+                proc = self._run_cli(script, args)
+                self.assertEqual(proc.returncode, 0, msg=f"{script.name} {args}: {proc.stderr}")
+                self.assertLessEqual(len(proc.stdout.encode("utf-8")), 15_500)
+
+    def test_positive_and_counter_email_pipeline_subcommand_summary_and_required_input(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            temp_root = Path(tmp)
+            for args in (["ingest-workiq", "--summary"], ["ingest-workiq", "--dir", str(temp_root), "--summary"]):
+                proc = self._run_cli(EMAIL_PIPELINE, args)
+                self.assertEqual(proc.returncode, 0, msg=proc.stderr)
+                self.assertLessEqual(len(proc.stdout.encode("utf-8")), 15_500)
+            missing = self._run_cli(EMAIL_PIPELINE, ["ingest-workiq"])
+            self.assertEqual(missing.returncode, 2)
+            lines = [line for line in missing.stderr.splitlines() if line.strip()]
+            self.assertLessEqual(len(lines), 3)
+            self.assertTrue(any("Fix:" in line for line in lines))
+            self.assertTrue(any("Reference:" in line for line in lines))
+
+    def test_counter_root_tracker_classify_jev_requires_item_json_without_summary(self) -> None:
+        proc = self._run_cli(ROOT_TRACKER, ["classify-jev"])
+        self.assertEqual(proc.returncode, 2)
+        lines = [line for line in proc.stderr.splitlines() if line.strip()]
+        self.assertLessEqual(len(lines), 3)
+        self.assertTrue(any("Fix:" in line for line in lines))
+        self.assertTrue(any("Reference:" in line for line in lines))
+
     def test_positive_replay_daily_brief_core_window_bytes_are_bounded(self) -> None:
         core_dir = ROOT / "skills" / "linear-board" / "scripts" / "daily_brief_core"
         files = sorted(core_dir.glob("*.py"))
