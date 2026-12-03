@@ -2,7 +2,11 @@ from __future__ import annotations
 
 from ._imports import *
 
-from .constants_and_paths import _run_command, strip_herdr_origin_comments
+from .constants_and_paths import (
+    EMPTY_TURN_MAX_AUTO_RESUMES,
+    _run_command,
+    strip_herdr_origin_comments,
+)
 
 from .herdr_discovery import _fetch_json
 
@@ -135,6 +139,8 @@ def watch_dispatched_m2(
     no_cindy_callback: bool = False,
     cindy_mcp_caller: Callable[..., dict[str, Any]] | None = None,
     mock_cindy_mcp: dict[str, Any] | None = None,
+    session_state_dir: str | Path | None = None,
+    max_empty_turn_resumes: int = EMPTY_TURN_MAX_AUTO_RESUMES,
     agent_records: Iterable[dict[str, Any]] | None = None,
     runner: CommandRunner = _run_command,
     fetcher: Callable[..., Any] = _fetch_json,
@@ -254,6 +260,9 @@ def watch_dispatched_m2(
                 "needs_owner_attention": False,
                 "blocked_reason": "",
                 "auto_unblocked": [],
+                "auto_resumed": [],
+                "empty_turn_resume_counts": {},
+                "resumed_empty_message_ids": set(),
                 "visible_summary": re.sub(r"\n*\s*\[Cindy callback contract\][\s\S]*$", "", strip_herdr_origin_comments(_text(rec.get("prompt"))))[:240] if transport == "stdout" else "",
                 "seen_working": False,
                 "missing_polls": 0,
@@ -304,6 +313,9 @@ def watch_dispatched_m2(
                 "needs_owner_attention": False,
                 "blocked_reason": "",
                 "auto_unblocked": [],
+                "auto_resumed": [],
+                "empty_turn_resume_counts": {},
+                "resumed_empty_message_ids": set(),
                 "visible_summary": "",
                 "seen_working": False,
                 "missing_polls": 0,
@@ -473,7 +485,15 @@ def watch_dispatched_m2(
             if visible:
                 item["visible_summary"] = strip_herdr_origin_comments(_summarize_visible_lines(visible))
             item["terminal_title"] = strip_herdr_origin_comments(_text(live.get("terminal_title") or live.get("terminal_title_stripped") or live.get("title") or item.get("terminal_title")))
-            _enrich_slot_metadata(item, handoff_root=handoff_root, scan_default=runner is _run_command)
+            live_agent_sid = _agent_session_id(live)
+            if live_agent_sid:
+                item["agent_session_id"] = live_agent_sid
+            _enrich_slot_metadata(
+                item,
+                handoff_root=handoff_root,
+                scan_default=runner is _run_command,
+                session_state_dir=session_state_dir,
+            )
             tl_running = any(_text(rec.get("name")) == item.get("goal_tl") and _text(rec.get("agent_status") or rec.get("status")) in {"working", "running"} for rec in herdr_merged)
             if status not in {"blocked", "needs_input"} and (_has_active_visible_tail(visible) or (item.get("handoff_in_progress") and tl_running)):
                 status = "working"
@@ -521,6 +541,34 @@ def watch_dispatched_m2(
             item["needs_owner_attention"] = False
             item["blocked_reason"] = ""
             if status in {"idle", "done"}:
+                resume_decision = _attempt_empty_turn_auto_resume(
+                    item,
+                    live,
+                    herdr_bin=binary,
+                    runner=runner,
+                    session_state_dir=session_state_dir,
+                    max_resumes=max_empty_turn_resumes,
+                )
+                if isinstance(resume_decision, dict):
+                    r_action = resume_decision.get("action")
+                    if r_action == "auto_resumed":
+                        item["seen_working"] = True
+                        item["initial_idle_unverified"] = False
+                        item["status"] = "working"
+                        item["needs_owner_attention"] = False
+                        item["blocked_reason"] = ""
+                        all_settled = False
+                        continue
+                    if r_action in {"exhausted", "resume_failed"}:
+                        item["initial_idle_unverified"] = False
+                        item["status"] = "blocked"
+                        item["needs_owner_attention"] = True
+                        item["blocked_reason"] = _text(resume_decision.get("blocked_reason"), "empty_turn_auto_resume_exhausted")
+                        continue
+                    if r_action == "already_resumed_message":
+                        item["initial_idle_unverified"] = True
+                        all_settled = False
+                        continue
                 if status == "idle" and not item["seen_working"] and not seq_advanced and polls == 0 and (max_polls is None or max_polls > 1 or has_apply_receipt or not _text(item.get("visible_summary"))) and (time.monotonic() - started < max_wait):
                     item["initial_idle_unverified"] = True
                     all_settled = False
@@ -566,6 +614,7 @@ def watch_dispatched_m2(
             "needs_owner_attention": bool(item["needs_owner_attention"]),
             "blocked_reason": item["blocked_reason"],
             "auto_unblocked": list(item["auto_unblocked"]),
+            "auto_resumed": list(item.get("auto_resumed", [])),
             "visible_summary": item["visible_summary"],
             "completion_seq": item["completion_seq"],
             "state_change_seq": item["state_change_seq"],
@@ -595,6 +644,7 @@ def watch_dispatched_m2(
                     "needs_owner_attention": False,
                     "blocked_reason": "",
                     "auto_unblocked": [],
+                    "auto_resumed": [],
                     "visible_summary": "",
                     "history": [],
                 })
@@ -629,6 +679,7 @@ def watch_dispatched_m2(
                     "needs_owner_attention": bool(rep["needs_owner_attention"]),
                     "blocked_reason": rep["blocked_reason"],
                     "auto_unblocked": list(rep["auto_unblocked"]),
+                    "auto_resumed": list(rep.get("auto_resumed", [])),
                     "visible_summary": rep["visible_summary"],
                     "completion_seq": rep["completion_seq"],
                     "state_change_seq": rep["state_change_seq"],
@@ -657,6 +708,7 @@ def watch_dispatched_m2(
                     "needs_owner_attention": bool(rep["needs_owner_attention"]),
                     "blocked_reason": rep["blocked_reason"],
                     "auto_unblocked": list(rep["auto_unblocked"]),
+                    "auto_resumed": list(rep.get("auto_resumed", [])),
                     "visible_summary": rep["visible_summary"],
                     "completion_seq": rep["completion_seq"],
                     "state_change_seq": rep["state_change_seq"],
@@ -804,10 +856,12 @@ def watch_dispatched_m2(
             )
     for t in target_reports:
         unblocked_kinds = ",".join(u["kind"] for u in t["auto_unblocked"]) or "none"
+        resumed_count = len(t.get("auto_resumed") or [])
+        resumed_suffix = f" · auto_resumed=`{resumed_count}`" if resumed_count else ""
         attn = f" · **NEEDS OWNER ({t['blocked_reason']})**" if t["needs_owner_attention"] else ""
         summary_lines.append(
             f"- Wave {t['wave_order']} `{t['topic_id']}` (`{t['target_repo']}` → `{t['target']}`): "
-            f"status=`{t['status']}` · label=`{t['run_label']}` · auto_unblocked=`{unblocked_kinds}`{attn}"
+            f"status=`{t['status']}` · label=`{t['run_label']}` · auto_unblocked=`{unblocked_kinds}`{resumed_suffix}{attn}"
         )
         if t["visible_summary"]:
             first_line = t["visible_summary"].splitlines()[-1].strip()

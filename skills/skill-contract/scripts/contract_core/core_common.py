@@ -411,6 +411,7 @@ def _discover_packages(skill: str | None = None, repo: str | Path | None = None)
     if skill:
         return [_resolve_skill_dir(skill, repo=repo, create=False)]
     seen: set[Path] = set()
+    seen_names: set[str] = set()
     packages: list[Path] = []
     for root in package_roots(repo=repo):
         if not root.is_dir():
@@ -418,8 +419,9 @@ def _discover_packages(skill: str | None = None, repo: str | Path | None = None)
         for p in sorted(root.iterdir()):
             if p.is_dir() and (p / "SKILL.md").exists():
                 resolved = p.resolve()
-                if resolved not in seen:
+                if resolved not in seen and p.name not in seen_names:
                     seen.add(resolved)
+                    seen_names.add(p.name)
                     packages.append(p)
     return packages
 

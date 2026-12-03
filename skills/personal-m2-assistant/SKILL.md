@@ -14,8 +14,9 @@ description: 个人跨 M2 唯一入口：将自然语言拆解到业务话题 M2
 - **M3 负责补全 Context 与改写 `sub_prompt`**：
   - `sub_prompt`（`[Dispatched instruction]`）：将 Owner 简短/多目标口语拆解并改写为针对该 M2 的清晰、自包含中文指令（无论执行还是 Phase 0 讨论，均保留目标专属 `sub_prompt`，不将未拆分的总 `message` 混发给多个 Agent）。
   - `rag_context_hint`（`[RAG/context hint]`）：只补充已核实的短事实指针（2~5 行：关联单据/PR/Build 号、真实存在的路径、跨窗前置结论），禁写未经核实的猜测路径或长篇英文禁令说教。
-- 当消息含“新的任务：”“新的讨论：”“单开一个 M2/Agent”等显式新开意图且未指定复用 `session_id` 时，强制走 `NEW_M2`，不误绑同业务域的旧长会话。
-- 业务话题与仓库映射唯一事实源是 [`m2-domain-map.json`](references/m2-domain-map.json)；`space`/`space_aliases` 是 Herdr Space 路由事实源。
+- 当消息含“新的任务：”“新的讨论：”“单开一个 M2/Agent”等显式新开意图（包括“开两个新的 agent”等量词表达）且未指定复用 `session_id` 时，强制走 `NEW_M2`，不误绑同业务域的旧长会话。
+- Jev 统一输出四档 `m2_disposition`：`NEW_M2_EXPLICIT`、`NEW_M2_TOPIC_SHIFT`、`REUSE_EXISTING_M2`、`REPLACE_STALE_M2`；新域不因同仓名相同而盲绑旧 Session，跨话题时保留旧窗并新建独立 Space。
+- 业务话题与仓库映射唯一事实源是 [`m2-domain-map.json`](references/m2-domain-map.json)；`space`/`space_aliases` 是 Herdr Space 路由事实源，issue-cache 缺字段时按专属 Space、session slug 与唯一关键词回填。
 - `--plan` 默认从 Linear `TIA-463` 快照读取 `spaces`/`agents`（`discovery.source="issue_cache"`），只有 `--live-herdr` 才实时扫描 Herdr；`agent_status=done` 可复用，`exited/stopped` 等终止状态不可复用。
 
 ## Owner Gate 与 Phase 0
@@ -34,7 +35,7 @@ description: 个人跨 M2 唯一入口：将自然语言拆解到业务话题 M2
 
 - 目标默认 `Gemini 4 Argon · 983K context`（`gemini-4-argon` / `long_context`）；NEW_M2 必须经安全 wrapper 使用 `--new-workspace --workspace-label <space> -- --model gemini-4-argon --context long_context`，不创建 Copilot Tab。人类路由提示以尾部 `<!-- herdr-origin:v1 kind=human_routed ... -->` 标记，并在 Herdr 标题、摘要和 Phase-0 检测前剥离。
 - `wave_order` 只表示软顺序；非 Phase 0 探索请求时，`--plan` 通过 `skill_runtime.hybrid_rag`（`M2_HANDOFF_ROOT` / `--handoff-root`）自动检索 Top-3 历史 handoff（`rag_hits`）并注入 `rag_context_hint` / `context_pass`，新旧 M2 立即可见历史 `spec.md` 决策、`Owned Paths` 与踩坑回执（空目录优雅降级）。`stdout` transport 只输出 receipt，不产生副作用。
-- 真静默要求最后 8 行无 `background /tasks`、`Working`、`Thinking`、`Running`、`Waiting for` 等活动标记；Goal TL 仍 `in_progress` 时继续监督。`--status`、`--watch`、`--plan` 输出 `table_plus_bullets` 风格 `unified_rollup_markdown`：进行中表格、空闲待命项目符号、仅在多波次有依赖时显示 Wave 依赖；人类 Markdown 隐藏 pane ID，JSON 的 `in_flight_details` 与 `remote_devices` 保留机器字段。
+- 真静默要求最后 8 行无 `background /tasks`、`Working`、`Thinking`、`Running`、`Waiting for` 等活动标记；Goal TL 仍 `in_progress` 时继续监督。当监控的 Herdr Copilot M2 会话（具备合法 `apply_receipt` 且 `auto_unblock_enabled=True`）进入 `idle` 准备判定静默收口前，自动检查 `~/.copilot/session-state/<sid>/events.jsonl` 尾部：若在 `user.message` / `tool.execution_complete` 之后的最后一条 `assistant.message` 满足 `content.strip() == ""` 且 `toolRequests == []`，则在有界重试上限内调用 `herdr agent prompt <target> "刚才模型流在工具执行后返回了空响应中断，请基于已读取的上下文直接继续完成本轮回复。"` 自动唤醒续跑并记录 `auto_resumed` 回执。`--status`、`--watch`、`--plan` 输出 `table_plus_bullets` 风格 `unified_rollup_markdown`：进行中表格、空闲待命项目符号、仅在多波次有依赖时显示 Wave 依赖；人类 Markdown 隐藏 pane ID，JSON 的 `in_flight_details` 与 `remote_devices` 保留机器字段。
 - `--cleanup-duplicates` 仅清理安全重复 idle M2；保护 `HERDR_PANE_ID`、`w1:p1`、`w2J:p1`、Cindy/大总管及 working/blocked 窗格。Context Eviction 仅在旧 Goal 完成、无 review/Owner decision 且 Jev 同时确认同 Goal 概率低于 0.35 与旧上下文为噪声时成立。
 - `m2-board-hook.sh` 的 `agentStop` / `sessionEnd` hook 以锁、指纹和 60s 节流避免空转；Linear 同步按设备分片保留 Work / Non-Work、Backlog 与最近完成。
 - **Cindy 原生 M2 会话与 Buddy 回传桥接（`auto_cindy_when_from_cindy` / `cindy_bridge.py`）**：

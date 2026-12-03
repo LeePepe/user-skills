@@ -76,6 +76,17 @@ def apply_plan(plan: dict[str, Any], *, approve: bool = False, register_new_doma
     pruned_cleanup_slots = _prune_closed_slots(cleanup_state_path, cleanup_receipts) if not is_stdout_only else []
     closed_sessions = {item.get("session_id") for item in cleanup_receipts if item.get("ok") and not item.get("skipped") and not item.get("simulated")}
     used_herdr_names: set[str] = set()
+    for record in [
+        *((plan.get("discovery") or {}).get("sessions") or []),
+        *(agent_records or []),
+    ]:
+        if isinstance(record, dict):
+            for key in ("session_id", "sessionId", "herdr_target", "herdrTarget", "name", "agent", "agent_name", "agentName"):
+                value = record.get(key)
+                if isinstance(value, dict):
+                    value = value.get("name") or value.get("id")
+                if _text(value):
+                    used_herdr_names.add(_text(value))
     created_workspaces: dict[str, str] = {}
     receipts: list[dict[str, Any]] = []
     dispatched_targets: list[dict[str, Any]] = []

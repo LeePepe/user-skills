@@ -73,10 +73,18 @@ def _new_herdr_agent_name(target: dict[str, Any], *, index: int = 1, used_names:
         else:
             slug = full_slug
         base_name = f"m2-{slug[:25]}-r1"[:32].rstrip("-")
-    if used_names is not None and base_name in used_names:
-        stem = re.sub(r"-r\d+$", "", base_name)[:24].rstrip("-")
-        base_name = f"{stem}-{index}-r1"[:32].rstrip("-")
     if used_names is not None:
+        normalized_names = {name.casefold() for name in used_names}
+        if base_name.casefold() in normalized_names:
+            stem = re.sub(r"-r\d+$", "", base_name).rstrip("-")
+            revision = 2
+            while True:
+                suffix = f"-r{revision}"
+                candidate = f"{stem[:32 - len(suffix)]}{suffix}".rstrip("-")
+                if candidate.casefold() not in normalized_names:
+                    base_name = candidate
+                    break
+                revision += 1
         used_names.add(base_name)
     return base_name
 
@@ -155,6 +163,7 @@ def _apply_herdr(target: dict[str, Any], plan: dict[str, Any], prompt: str, *, r
         "--prompt",
         prompt,
         "--new-workspace",
+        "--no-reuse-existing",
         "--workspace-label",
         mapped_space,
         "--",

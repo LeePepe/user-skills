@@ -630,11 +630,32 @@ def build_plan(
         )
         target["cleanup_candidates"] = _stale_candidates(target, match_pool, loaded_domain_map)
         if matched and _text(matched.get("status"), "idle").casefold() in {"idle", "done"}:
-            continuity = _evaluate_m2_context_continuity(target, matched, message, domain_map=loaded_domain_map, mock_jev=mock_jev, handoff_root=effective_handoff_root, visible_text=_text(matched.get("visible") or matched.get("visible_text")))
-            target.update({"m2_action": continuity["m2_action"], "context_eviction": continuity})
-            if continuity["m2_action"] == "REPLACE_STALE_M2":
-                target["m2_status"] = continuity.get("m2_status", "NEW_M2")
-                target["cleanup_candidates"] = [{"session_id": matched.get("session_id", ""), "pane_id": matched.get("pane_id", ""), "source": matched.get("source", "herdr"), "transport": matched.get("transport") or matched.get("source", "herdr"), "title": matched.get("title", ""), "status": matched.get("status", "idle"), "target_repo": matched.get("target_repo", ""), "topic_id": target.get("topic_id", ""), "reason": "context_eviction", "eviction_reason": continuity["eviction_reason"], "old_goal_done": True, "is_same_goal_continuation": continuity["is_same_goal_continuation"], "prior_context_value": continuity["prior_context_value"]}]
+            continuity = _evaluate_m2_context_continuity(
+                target, matched, message, domain_map=loaded_domain_map, mock_jev=mock_jev,
+                handoff_root=effective_handoff_root,
+                visible_text=_text(matched.get("visible") or matched.get("visible_text")),
+            )
+            target.update({
+                "m2_action": continuity["m2_action"],
+                "m2_disposition": continuity.get("m2_disposition") or continuity["m2_action"],
+            })
+            target["context_eviction"] = continuity
+            eff_source = "cindy" if _text(target.get("transport")) == "cindy" or _text(matched.get("source")) == "cindy" else "herdr"
+            eff_transport = "cindy" if eff_source == "cindy" else (_text(target.get("transport")) or "auto")
+            if continuity["m2_action"] in {"NEW_M2_EXPLICIT", "NEW_M2_TOPIC_SHIFT"}:
+                target.update({
+                    "m2_status": "NEW_M2",
+                    "session_id": "",
+                    "pane_id": "",
+                    "workspace_id": "",
+                    "herdr_target": "",
+                    "source": eff_source,
+                    "transport": eff_transport,
+                    "cleanup_candidates": [],
+                })
+            elif continuity["m2_action"] == "REPLACE_STALE_M2":
+                candidate = {"session_id": matched.get("session_id", ""), "pane_id": matched.get("pane_id", ""), "source": matched.get("source", "herdr"), "transport": matched.get("transport") or matched.get("source", "herdr"), "title": matched.get("title", ""), "status": matched.get("status", "idle"), "target_repo": matched.get("target_repo", ""), "topic_id": target.get("topic_id", ""), "reason": "context_eviction", "eviction_reason": continuity["eviction_reason"], "old_goal_done": True, "is_same_goal_continuation": continuity["is_same_goal_continuation"], "prior_context_value": continuity["prior_context_value"]}
+                target.update({"m2_status": "NEW_M2", "session_id": "", "pane_id": "", "workspace_id": "", "herdr_target": "", "source": eff_source, "transport": eff_transport, "cleanup_candidates": [candidate]})
         stale_candidates.extend(target["cleanup_candidates"])
     unique_stale = {item["session_id"]: item for item in stale_candidates}
     prompt_warnings: list[dict[str, Any]] = []
