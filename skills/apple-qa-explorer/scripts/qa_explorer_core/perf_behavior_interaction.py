@@ -13,6 +13,7 @@ def _perf_record(rule: str, surface: str, title: str, detail: str, remediation: 
         "QA-006": ("UI_PERF_HITCH_AND_REDRAW_STORM", "[PERF_BUG]"),
         "QA-007": ("BEHAVIOR_STATE_MACHINE_DESYNC", "[BEHAVIOR_BUG]"),
         "QA-008": ("INTERACTION_CLOSED_LOOP_FAILURE", "[INTERACTION_BUG]"),
+        "QA-009": ("FIRST_TIME_DISCOVERABILITY_OR_UNDERSTATED_CONTROL", "[DISCOVERABILITY_BUG]"),
     }
     code, kind = metadata[rule]
     return finding(rule, code, kind, surface, title, detail, remediation, evidence=evidence)
@@ -303,4 +304,222 @@ def audit_interaction_closed_loop(state: Mapping[str, Any]) -> list[dict[str, An
     focused = focus.get("focusedElement", state.get("focusedElement"))
     if focus_expected and (focused is None or focused == ""):
         findings.append(_perf_record("QA-008", "focusState", "Expected focus was not reachable", "focusExpected=true but focusedElement is null.", "Restore focus to the intended control after the interaction and expose a stable AX focus target.", {"focusExpected": True, "focusedElement": focused}))
+    return findings
+
+
+_INTERACTIVE_DISCOVERABILITY_ROLES = frozenset({
+    "button", "axbutton", "switch", "axcheckbox", "toggle", "picker", "axpopupbutton",
+    "segmentedcontrol", "segmented_control", "switcher", "disclosure", "axdisclosuretriangle",
+    "menuitem", "tab", "link",
+})
+_STATIC_TEXT_ROLES = frozenset({"statictext", "axstatictext", "label", "caption", "text"})
+_PLAIN_AFFORDANCE_STYLES = frozenset({
+    "none", "plain_text", "plaintext", "static_text", "statictext",
+    "static_label", "staticlabel", "static_caption", "caption", "label_only", "text_only",
+})
+_CLEAR_SIGNIFIER_STYLES = frozenset({
+    "pill", "icon_button", "segmented_control", "segmented_pill", "chevron_row",
+    "elevated_surface", "button_surface", "recessed_track", "icon_badge",
+    "contrast_elevation", "toggle_switch", "capsule", "bordered_button",
+})
+_HESITATION_KEYS = (
+    "firstActionHesitationMs", "hesitationMs", "timeToFirstSignifierMs", "firstSignifierLatencyMs",
+)
+_HINT_CRUTCH_PATTERNS = ("tap here", "click here", "swipe here", "long press to", "double tap to")
+
+
+def _has_non_text_signifier(node: Mapping[str, Any]) -> bool:
+    for style_key in ("affordanceSignifier", "affordanceStyle", "signifier", "signifierKind", "visualStyle"):
+        raw = str(node.get(style_key) or "").strip().lower().replace("-", "_").replace(" ", "_")
+        if raw in _CLEAR_SIGNIFIER_STYLES:
+            return True
+    if node.get("hasVisualSignifier") is True or node.get("hasNonTextSignifier") is True:
+        return True
+    return any(
+        bool(node.get(flag))
+        for flag in (
+            "hasChrome", "hasIcon", "hasPill", "hasChevron", "hasButtonSurface",
+            "hasRecessedTrack", "hasContrastElevation", "distinctFromStaticCaption",
+        )
+    )
+
+
+def _node_is_interactive(node: Mapping[str, Any]) -> bool:
+    if node.get("interactive") is False or node.get("isInteractive") is False:
+        return False
+    if node.get("interactive") is True or node.get("isInteractive") is True:
+        return True
+    role = str(node.get("role") or node.get("AXRole") or "").strip().lower()
+    if role in _INTERACTIVE_DISCOVERABILITY_ROLES:
+        return True
+    actions = node.get("AXActions") or node.get("actions")
+    has_press = isinstance(actions, Sequence) and not isinstance(actions, (str, bytes, bytearray)) and any(
+        str(a).strip() in {"AXPress", "press", "tap", "toggle", "select"} for a in actions
+    )
+    return bool(
+        has_press
+        or node.get("isSwitch") is True
+        or node.get("isToggle") is True
+        or node.get("isPicker") is True
+        or node.get("hasTapHandler") is True
+        or any(node.get(k) not in (None, "", False) for k in ("action", "onTap", "tapAction", "actionBinding"))
+    )
+
+
+def _control_id(node: Mapping[str, Any], fallback: str) -> str:
+    for key in ("id", "controlId", "identifier", "AXIdentifier", "name", "title", "AXTitle", "label"):
+        val = node.get(key)
+        if isinstance(val, str) and val.strip():
+            return val.strip()
+    return fallback
+
+
+def _understated_reason(node: Mapping[str, Any]) -> str | None:
+    if not _node_is_interactive(node):
+        return None
+    role = str(node.get("role") or node.get("AXRole") or "").strip()
+    role_lower = role.lower()
+    style_vals = [
+        str(node.get(k) or "").strip().lower().replace("-", "_").replace(" ", "_")
+        for k in ("affordanceSignifier", "affordanceStyle", "signifier", "signifierKind", "visualStyle")
+        if node.get(k) is not None
+    ]
+    if node.get("looksLikeStaticLabel") is True or node.get("looksLikeStaticText") is True:
+        return "marked looksLikeStaticLabel/looksLikeStaticText=true despite interactive binding"
+    if node.get("hasVisualSignifier") is False or node.get("hasNonTextSignifier") is False:
+        return "interactive control reports hasVisualSignifier=false"
+    if any(val in _PLAIN_AFFORDANCE_STYLES for val in style_vals):
+        matched = next(val for val in style_vals if val in _PLAIN_AFFORDANCE_STYLES)
+        return f"interactive control uses understated affordance style {matched!r}"
+    if node.get("distinctFromStaticCaption") is False:
+        return "interactive control has zero visual distinction from adjacent static captions"
+    explicit_zero_chrome = (
+        any(k in node for k in ("hasChrome", "hasIcon", "hasPill", "hasChevron", "hasButtonSurface", "hasContrastElevation"))
+        and not _has_non_text_signifier(node)
+    )
+    if role_lower in _STATIC_TEXT_ROLES and not _has_non_text_signifier(node):
+        return f"tap-bound {role or 'StaticText'} lacks pill/icon/chevron/surface signifiers"
+    if explicit_zero_chrome:
+        return "interactive control explicitly lacks chrome, icon, pill, chevron, and surface signifiers"
+    return None
+
+
+def _walkthrough_crutch_reason(item: Mapping[str, Any]) -> str | None:
+    if item.get("requiresWalkthroughHint") is True:
+        return "requiresWalkthroughHint=true"
+    if item.get("walkthroughOverlayRequired") is True or item.get("coachMarkRequired") is True or item.get("onboardingHintRequired") is True:
+        return "mandatory walkthrough/coach-mark overlay used instead of self-evident affordance"
+    for text_key in ("coachMarkText", "walkthroughHint", "hintOverlayText", "onboardingTooltip"):
+        raw = str(item.get(text_key) or "").strip()
+        if raw and (any(pat in raw.lower() for pat in _HINT_CRUTCH_PATTERNS) or item.get("isBlockingHintOverlay") is True or text_key in {"coachMarkText", "walkthroughHint", "hintOverlayText"}):
+            return f"{text_key}={raw[:80]!r} masks missing visual signifier"
+    return None
+
+
+def audit_first_time_discoverability(state: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """Audit QA-009 'No Walkthrough, No Hints' silent cold-start discoverability and 3s budget."""
+    findings: list[dict[str, Any]] = []
+    seen_understated: set[str] = set()
+    seen_breach: set[str] = set()
+
+    disc = state.get("discoverabilityAudit") if isinstance(state.get("discoverabilityAudit"), Mapping) else {}
+    obs = state.get("firstTimeObservation") if isinstance(state.get("firstTimeObservation"), Mapping) else {}
+
+    control_lists: list[tuple[str, Sequence[Any]]] = []
+    for surface, container in (("controls", state.get("controls")), ("discoverabilityAudit.controls", disc.get("controls")), ("firstTimeObservation.controls", obs.get("controls"))):
+        if isinstance(container, Sequence) and not isinstance(container, (str, bytes, bytearray)):
+            control_lists.append((surface, container))
+
+    def walk_ax_nodes(value: Any, prefix: str = "axSnapshot") -> list[tuple[str, Mapping[str, Any]]]:
+        acc: list[tuple[str, Mapping[str, Any]]] = []
+        if isinstance(value, Mapping):
+            if any(k in value for k in ("role", "AXRole", "interactive", "isInteractive", "action", "onTap", "looksLikeStaticLabel", "looksLikeStaticText", "affordanceSignifier", "affordanceStyle")):
+                acc.append((prefix, value))
+            for k, child in value.items():
+                if k in {"children", "AXChildren", "windows", "nodes", "controls"}:
+                    acc.extend(walk_ax_nodes(child, f"{prefix}.{k}"))
+        elif isinstance(value, list):
+            for idx, child in enumerate(value):
+                acc.extend(walk_ax_nodes(child, f"{prefix}[{idx}]"))
+        return acc
+
+    candidate_controls: list[tuple[str, Mapping[str, Any]]] = []
+    for surface, items in control_lists:
+        for idx, item in enumerate(items):
+            if isinstance(item, Mapping):
+                candidate_controls.append((f"{surface}[{idx}]", item))
+    candidate_controls.extend(walk_ax_nodes(state.get("axSnapshot")))
+
+    for surface, ctrl in candidate_controls:
+        cid = _control_id(ctrl, surface)
+        reason = _understated_reason(ctrl)
+        if reason and cid not in seen_understated:
+            seen_understated.add(cid)
+            findings.append(_perf_record(
+                "QA-009", surface,
+                f"Understated interactive control {cid!r} disguised as static label/caption",
+                f"understated_control_as_static_label: {cid!r} on {surface} ({reason}).",
+                "Give every interactive switcher/toggle/button a self-evident visual signifier (pill, icon badge, chevron, recessed track, or elevated surface) so it never reads as plain static text.",
+                {"category": "understated_control_as_static_label", "control": cid, "reason": reason, "role": ctrl.get("role") or ctrl.get("AXRole")},
+            ))
+        flow_tier = str(ctrl.get("flowTier") or ctrl.get("tier") or ("primary" if ctrl.get("isPrimaryFlow") else "secondary" if ctrl.get("isSecondaryFlow") else "")).strip().lower()
+        crutch = _walkthrough_crutch_reason(ctrl)
+        hesitation = next((as_float(ctrl.get(k)) for k in _HESITATION_KEYS if as_float(ctrl.get(k)) is not None), None)
+        clear_3s = ctrl.get("hasClearSignifierWithin3s")
+        missing_flow_signifier = flow_tier in {"primary", "secondary"} and _node_is_interactive(ctrl) and (
+            ctrl.get("missingVisualSignifier") is True
+            or (not _has_non_text_signifier(ctrl) and any(k in ctrl for k in ("hasVisualSignifier", "hasNonTextSignifier", "affordanceSignifier", "affordanceStyle", "signifier", "hasButtonSurface", "hasIcon", "hasPill", "hasChevron")))
+        )
+        if (hesitation is not None and hesitation > 3000.0) or clear_3s is False or crutch is not None or missing_flow_signifier:
+            if cid not in seen_breach:
+                seen_breach.add(cid)
+                why = (
+                    f"hesitation={hesitation:g}ms > 3000ms" if hesitation is not None and hesitation > 3000.0
+                    else crutch if crutch is not None
+                    else "hasClearSignifierWithin3s=false" if clear_3s is False
+                    else f"{flow_tier} flow control lacks non-text visual signifier"
+                )
+                findings.append(_perf_record(
+                    "QA-009", surface,
+                    f"First-time 3-second discoverability breach on {cid!r}",
+                    f"three_second_discoverability_breach: {cid!r} failed No-Walkthrough cold-start audit ({why}).",
+                    "Expose a clear visual signifier within 3000ms on cold start without onboarding coach-mark or walkthrough overlays.",
+                    {"category": "three_second_discoverability_breach", "control": cid, "hesitationMs": hesitation, "budgetMs": 3000, "reason": why},
+                ))
+
+    flow_entries: list[tuple[str, Mapping[str, Any]]] = []
+    for surface, root_map in (("discoverabilityAudit", disc), ("firstTimeObservation", obs)):
+        if root_map:
+            flow_entries.append((surface, root_map))
+            for list_key in ("flows", "primaryFlows", "secondaryFlows", "entries", "screens"):
+                seq = root_map.get(list_key)
+                if isinstance(seq, Sequence) and not isinstance(seq, (str, bytes, bytearray)):
+                    for idx, elem in enumerate(seq):
+                        if isinstance(elem, Mapping):
+                            flow_entries.append((f"{surface}.{list_key}[{idx}]", elem))
+
+    for surface, entry in flow_entries:
+        fid = _control_id(entry, surface)
+        hesitation = next((as_float(entry.get(k)) for k in _HESITATION_KEYS if as_float(entry.get(k)) is not None), None)
+        clear_3s = entry.get("hasClearSignifierWithin3s")
+        crutch = _walkthrough_crutch_reason(entry)
+        flow_tier = str(entry.get("flowTier") or entry.get("tier") or ("primary" if "primary" in surface.lower() or entry.get("isPrimary") else "secondary" if "secondary" in surface.lower() or entry.get("isSecondary") else "primary")).strip().lower()
+        missing_sig = entry.get("missingVisualSignifier") is True or entry.get("hasVisualSignifier") is False or entry.get("hasNonTextSignifier") is False
+        if (hesitation is not None and hesitation > 3000.0) or clear_3s is False or crutch is not None or (flow_tier in {"primary", "secondary"} and missing_sig):
+            dedup_key = f"{surface}:{fid}"
+            if dedup_key not in seen_breach and fid not in seen_breach:
+                seen_breach.add(dedup_key)
+                why = (
+                    f"hesitation={hesitation:g}ms > 3000ms" if hesitation is not None and hesitation > 3000.0
+                    else crutch if crutch is not None
+                    else "hasClearSignifierWithin3s=false" if clear_3s is False
+                    else f"{flow_tier} flow lacks non-text visual signifiers within 3000ms"
+                )
+                findings.append(_perf_record(
+                    "QA-009", surface,
+                    f"No-Walkthrough 3-second discoverability breach on {fid!r}",
+                    f"three_second_discoverability_breach: {fid!r} on {surface} ({why}).",
+                    "Ensure primary/secondary flows present self-evident button surfaces, icons, chevrons, segmented pills, or contrast elevation within 3000ms with zero walkthrough hints.",
+                    {"category": "three_second_discoverability_breach", "flow": fid, "flowTier": flow_tier, "hesitationMs": hesitation, "budgetMs": 3000, "reason": why},
+                ))
     return findings

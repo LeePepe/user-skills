@@ -11,6 +11,11 @@ import sys
 from typing import Any, Sequence
 
 
+SCRIPT_DIR = Path(__file__).resolve().parent
+if str(SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPT_DIR))
+from howto_porting import REFERENCE as PORTING_REFERENCE, check_porting_redlines  # noqa: E402
+
 SKILL_DIR = Path(__file__).resolve().parent.parent
 SKILLS_ROOT = SKILL_DIR.parent
 DEFAULT_NODES_DOC = SKILLS_ROOT / "workflow-hub" / "references" / "how-to-nodes.md"
@@ -264,6 +269,12 @@ def _build_self_disclosing_pointer(violations: Sequence[dict[str, Any]]) -> str:
             "Fix: follow Apple OS-native dynamic system appearance (NSAppearance / UITraitCollection / @Environment(\\.colorScheme)) via E7 -> P7 -> E4 -> E9.\n"
             f"Reference: {SYSTEM_APPEARANCE_POINTER} ({APPEARANCE_LEDGER_POINTER})"
         )
+    if any(code.startswith("native_") for code in codes):
+        return (
+            f"howto_guard: {', '.join(sorted(c for c in codes if c.startswith('native_')))} — porting contract rejected.\n"
+            "Fix: native master first; freeze visual_tokens + state_machine + screenshot_baseline before E4; verify E9 parity.\n"
+            f"Reference: {PORTING_REFERENCE}"
+        )
     first_code = str(violations[0].get("code") or "recipe_violation") if violations else "recipe_violation"
     first_detail = str(violations[0].get("detail") or "Recipe validation failed.") if violations else "Recipe validation failed."
     return (
@@ -307,6 +318,7 @@ def validate_recipe(text: str, *, nodes_doc: Path = DEFAULT_NODES_DOC) -> dict[s
     violations.extend(redline_violations)
     violations.extend(jev_violations)
     violations.extend(appearance_violations)
+    violations.extend(check_porting_redlines(text, is_negated=_clause_is_negated))
 
     report: dict[str, Any] = {
         "ok": len(violations) == 0,
@@ -349,7 +361,10 @@ def _build_parser() -> argparse.ArgumentParser:
 def main(argv: Sequence[str] | None = None) -> int:
     args = _build_parser().parse_args(argv)
     try:
-        content = _read_input_text(args.file, args.text)
+        content = _read_input_text(
+            args.nodes_doc if args.command == "check-nodes" and args.file is None and args.text is None else args.file,
+            args.text,
+        )
     except (FileNotFoundError, ValueError) as exc:
         print(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False, indent=2))
         return 1
