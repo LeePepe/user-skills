@@ -134,6 +134,41 @@ def tracked_and_candidate_files() -> tuple[Path, ...]:
 
 
 class VerifySkillsTests(unittest.TestCase):
+    def test_repo_kit_shared_dedup_reports_canonical_sources_and_sha_divergence(self) -> None:
+        auditor_path = SKILLS_DIR / "repo-kit" / "scripts" / "repo_gate_auditor.py"
+        spec = importlib.util.spec_from_file_location("repo_gate_auditor_shared_dedup", auditor_path)
+        self.assertIsNotNone(spec)
+        self.assertIsNotNone(spec.loader)
+        auditor = importlib.util.module_from_spec(spec)
+        assert spec.loader is not None
+        spec.loader.exec_module(auditor)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "shared-telemetry/sdks/swift/Sources/LokiKit").mkdir(parents=True)
+            (root / "shared-swift-kits/Sources/PreviewHostKit").mkdir(parents=True)
+            (root / "shared-swift-kits/Sources/VoxPocketKit").mkdir(parents=True)
+            (root / "shared-design-system/Sources/Strata").mkdir(parents=True)
+            (root / "Consumer/Packages/LokiKit").mkdir(parents=True)
+            (root / "Consumer/Packages/VoxPocketKit").mkdir(parents=True)
+            (root / "Consumer/Packages/DesignKit").mkdir(parents=True)
+            (root / "Consumer/Scenes/ConsumerPreviewHostKitBridge.swift").parent.mkdir(parents=True)
+            (root / "shared-telemetry/sdks/swift/Sources/LokiKit/Logger.swift").write_text("canonical", encoding="utf-8")
+            (root / "Consumer/Packages/LokiKit/Logger.swift").write_text("diverged", encoding="utf-8")
+            (root / "shared-swift-kits/Sources/VoxPocketKit/Watch.swift").write_text("canonical", encoding="utf-8")
+            (root / "Consumer/Packages/VoxPocketKit/Watch.swift").write_text("canonical", encoding="utf-8")
+            (root / "shared-design-system/Sources/Strata/Theme.swift").write_text("canonical", encoding="utf-8")
+            (root / "Consumer/Packages/DesignKit/Theme.swift").write_text("diverged", encoding="utf-8")
+            (root / "Consumer/Scenes/ConsumerPreviewHostKitBridge.swift").write_text("bridge", encoding="utf-8")
+            report = auditor.build_shared_dedup_report(dev_root=root)
+        self.assertEqual(report["canonical_sources"]["LokiKit"]["repo"], "shared-telemetry")
+        self.assertEqual(report["canonical_sources"]["DesignKit"]["path"], "Sources/Strata")
+        loki = next(item for item in report["duplicate_packages"] if item["kit"] == "LokiKit")
+        self.assertEqual(loki["repo"], "Consumer")
+        self.assertEqual(loki["diverged_files"][0]["path"], "Logger.swift")
+        self.assertEqual(report["local_bridge_copies"][0]["path"], "Scenes/ConsumerPreviewHostKitBridge.swift")
+        self.assertTrue(any(step["action"] == "converge_canonical_base" for step in report["remediation_plan"]))
+        self.assertTrue(any(step["action"] == "migrate_to_spm_dependency" for step in report["dedup_plan"]))
+
     def test_web_liquid_glass_capability_isolated_from_mobile(self) -> None:
         catalog = SKILLS_DIR / "design-studio" / "scripts" / "design_catalog.py"
         taxonomy = SKILLS_DIR / "design-studio" / "scripts" / "data" / "taxonomy-v2.json"

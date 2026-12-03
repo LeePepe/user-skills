@@ -8,6 +8,7 @@
 
 ```bash
 python3 skills/repo-kit/scripts/repo_gate_auditor.py scan --dev-root ~/Development --json
+python3 skills/repo-kit/scripts/repo_gate_auditor.py shared-dedup --dev-root ~/Development --json
 python3 skills/repo-kit/scripts/repo_gate_auditor.py check --root ~/Development --summary --json
 python3 skills/repo-kit/scripts/repo_gate_auditor.py bottlenecks --dir ~/Development --json
 python3 skills/repo-kit/scripts/repo_gate_auditor.py loop-check --dev-root ~/Development --json --no-cache
@@ -24,6 +25,17 @@ python3 skills/repo-kit/scripts/repo_gate_auditor.py loop-check --dev-root ~/Dev
 | `RG-006` | `shared_ci_pin_drift` | 仓库固定 `shared-ci` SHA 落后于本机 `shared-ci` HEAD，或仍用旧版 `AGENTS.md` 行内 pin 而缺 `.github/repo-contract.json` | 升级 `.github/repo-contract.json` 与 workflow caller 至最新 `shared-ci` SHA（`angle_b_watermark_cache`） |
 
 `scan`/`check`/`audit`/`bottlenecks`/`loop-check` 会在缩进 JSON 超过 15,000 字节（`COMPACT_JSON_BYTES`）时自动保留契约顶层统计键与完整 `actionable_proposals` 归属字段（`skill`、`layer`、`ref`、`metric_id`、有界 `title`/`plain_reason`/`action`），按需裁剪 `repos`、`scan_errors`、`healthy_repo_names`、`bottleneck_repos` 并附 `*_truncated` 省略计数；`--summary` 或 `--compact` 强制摘要，`--full` 保留完整输出。默认审计使用临时目录中的 60 秒文件 stat/SHA watermark，`--no-cache` 可绕过。
+
+### Swift 公共底座唯一真源（`shared-dedup`）
+
+`CANONICAL_SHARED_KITS` 是唯一真源映射：`LokiKit → shared-telemetry`、`PreviewHostKit/VoxPocketKit → shared-swift-kits`、`DesignKit/Strata → shared-design-system`。运行 `shared-dedup --dev-root ~/Development --json` 会扫描直接子仓库（跳过 `.git`、`.build` 等生成目录），输出：
+
+- `canonical_sources`：每个 kit 的 canonical 仓库、相对路径、存在性与内容摘要。
+- `duplicate_packages`：本地同名包及 `diverged_files`，逐文件列出 canonical 与 duplicate SHA-256（缺失文件也会列出）。
+- `local_bridge_copies`：`*PreviewHost*Bridge.swift`、`*PreviewHost*Board.swift`、`*PreviewHost*Main.swift` 的本地副本与 SHA-256。
+- `dedup_plan` / `remediation_plan`：先收敛共享底座并发布，再按业务仓库顺序切换到 SPM 依赖；报告只提供计划，不修改其它仓库。
+
+`scan` 的 JSON 也暴露 `canonical_shared_kits`，因此门禁和去重审计使用同一份映射表。
 
 `pr-facts`（别名 `pr-status`）只读汇总 PR 与检查事实；默认软提示，`--strict` 才因失败检查返回非零。默认审计使用临时目录中的 60 秒文件 stat/SHA watermark，`--no-cache` 可绕过。
 
