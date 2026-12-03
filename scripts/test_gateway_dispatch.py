@@ -264,6 +264,17 @@ elif args[:2] == ["agent", "prompt"]:
         self.assertEqual(explicit.returncode, 0, explicit.stderr)
         self.assertEqual(json.loads(explicit.stdout)["resolved_model"], "grok-4.7")
         self.assertIn('"--context", "long_context"', explicit.mock_log)
+        for kind, extra in (("codex", ()), ("copilot", ("--exclude-vendor", "xai"))):
+            rejected = self.run_dispatch("fresh_eyes", kind=kind, extra=extra, agent_args=("--model", "grok-4.7"))
+            self.assertEqual(rejected.returncode, 2)
+            self.assertEqual(rejected.mock_log, "")
+        for model, vendor in (("gpt-6.1-sol", "openai"), ("gemini-4-carbon", "google")):
+            accepted = self.run_dispatch("fresh_eyes", kind="copilot", agent_args=("--model", model))
+            self.assertEqual(accepted.returncode, 0, accepted.stderr)
+            self.assertEqual(json.loads(accepted.stdout)["resolved_model"], model)
+            rejected = self.run_dispatch("fresh_eyes", kind="copilot", extra=("--exclude-vendor", vendor), agent_args=("--model", model))
+            self.assertEqual(rejected.returncode, 2)
+            self.assertEqual(rejected.mock_log, "")
         for kind, args in (("claude", ()), ("copilot", ("--model", "gemini-4-argon")),
                            ("codex", ("--model", "magpie/group/designer"))):
             result = self.run_dispatch("fresh_eyes", kind=kind, agent_args=args)

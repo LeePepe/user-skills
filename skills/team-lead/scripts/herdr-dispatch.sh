@@ -320,9 +320,9 @@ case "$ROLE" in
   designer) LOGICAL_GROUP="group/designer" ;;
   fresh_eyes)
     LOGICAL_GROUP="group/design-reviewing"; GATEWAY_MODE="direct"
-    case "$KIND" in codex) REVIEW_VENDOR="openai"; REVIEW_MODEL="gpt-6-astra" ;; copilot) REVIEW_VENDOR="google"; REVIEW_MODEL="gemini-4-carbon"; if [[ "$EXCLUDE_VENDOR" == "google" ]]; then REVIEW_VENDOR="openai"; REVIEW_MODEL="gpt-6.1-sol"; fi ;; *) die_usage "fresh_eyes requires codex (Astra) or copilot (raven-local fallback)" ;; esac
+    case "$KIND" in codex) REVIEW_VENDOR="openai"; REVIEW_MODEL="gpt-6-astra" ;; copilot) REVIEW_VENDOR="google"; REVIEW_MODEL="gemini-4-carbon"; if [[ "$EXCLUDE_VENDOR" == "google" ]]; then REVIEW_VENDOR="openai"; REVIEW_MODEL="gpt-6.1-sol"; fi ;; *) die_usage "fresh_eyes requires codex (Astra) or copilot (raven-local fallback)" ;; esac; if [[ "$REQUESTED_MODEL" == "grok-4.7" ]]; then [[ "$KIND" == "copilot" ]] || die_usage "fresh_eyes grok-4.7 requires --kind copilot"; REVIEW_VENDOR="xai"; REVIEW_MODEL="grok-4.7"; elif [[ "$KIND" == "copilot" && "$REQUESTED_MODEL" == "gpt-6.1-sol" ]]; then REVIEW_VENDOR="openai"; REVIEW_MODEL="gpt-6.1-sol"; elif [[ "$KIND" == "copilot" && "$REQUESTED_MODEL" == "gemini-4-carbon" ]]; then REVIEW_VENDOR="google"; REVIEW_MODEL="gemini-4-carbon"; fi
     [[ "$EXCLUDE_VENDOR" != "$REVIEW_VENDOR" ]] || die_usage "fresh_eyes vendor $REVIEW_VENDOR is excluded; choose an independent reviewer"
-    [[ -z "$REQUESTED_MODEL" || "$REQUESTED_MODEL" == "$REVIEW_MODEL" || "$REQUESTED_MODEL" == "grok-4.7" || "$REQUESTED_MODEL" == "group/design-reviewing" || "$REQUESTED_MODEL" == "magpie/group/design-reviewing" ]] || die_usage "fresh_eyes requires $REVIEW_MODEL for $KIND"
+    [[ -z "$REQUESTED_MODEL" || "$REQUESTED_MODEL" == "$REVIEW_MODEL" || "$REQUESTED_MODEL" == "group/design-reviewing" || "$REQUESTED_MODEL" == "magpie/group/design-reviewing" ]] || die_usage "fresh_eyes requires $REVIEW_MODEL for $KIND"
     [[ "$KIND" != "codex" ]] || AGENT_ARGS+=(-c 'model_reasoning_effort="high"' -c model_context_window=1000000 -s read-only)
     ;;
   *) die_usage "unsupported --role '$ROLE'" ;;
