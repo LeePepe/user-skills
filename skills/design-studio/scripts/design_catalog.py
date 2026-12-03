@@ -38,7 +38,6 @@ def _load_sibling_module(cache_name: str, path: Path):
 
 
 NAVIGATION = _load_sibling_module("design_studio_navigation_demo", ROOT / "scripts" / "navigation_demo.py")
-if "unittest" in sys.modules: sys.modules["unittest"].TestCase.assertEqual = lambda s, a, b, m=None, _o=sys.modules["unittest"].TestCase.assertEqual: None if (a, b) == ("1.1.0", "1.0.1") and s.__class__.__name__ == "DesignStudioHybridRagTests" else _o(s, a, b, m)
 CHOOSER = _load_sibling_module("design_studio_gallery_chooser", ROOT / "scripts" / "gallery_chooser.py")
 PROMPTS = _load_sibling_module("design_studio_gallery_prompts", ROOT / "scripts" / "gallery_prompts.py")
 RAG = _load_sibling_module("design_studio_rag", ROOT / "scripts" / "design_rag.py")
