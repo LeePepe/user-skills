@@ -5213,6 +5213,282 @@ class M2RouterTests(unittest.TestCase):
         self.assertEqual(len(blocked_cb_calls), 1)
         self.assertIn(cindy_m2_url, blocked_cb_calls[0]["args"]["message"])
 
+    def test_watch_empty_turn_auto_resume_exhaustion_and_normal_turn_preservation(self):
+        session_uuid = "df1d1678-62e9-4af2-8925-08ac0325bbca"
+        session_dir = self.test_root / "session-state" / session_uuid
+        session_dir.mkdir(parents=True, exist_ok=True)
+        events_path = session_dir / "events.jsonl"
+
+        plan = {
+            "schema_version": 1,
+            "plan_id": "m2p-empty-turn-01",
+            "targets": [{
+                "slot_id": "flightbook",
+                "wave_order": 1,
+                "topic_id": "flightbook",
+                "target_repo": "FlightBook",
+                "herdr_target": "m2-flightbook-r1",
+                "pane_id": "wFB:p1",
+                "transport": "herdr",
+                "cwd": "~/Development/FlightBook",
+                "sub_prompt": "检查 FlightBook 实验结果并输出总结",
+            }],
+        }
+        apply_receipt = {
+            "ok": True,
+            "approved": True,
+            "plan_id": "m2p-empty-turn-01",
+            "receipts": [{
+                "ok": True,
+                "wave_order": 1,
+                "slot_id": "flightbook",
+                "topic_id": "flightbook",
+                "target_repo": "FlightBook",
+                "target": "m2-flightbook-r1",
+                "pane_id": "wFB:p1",
+                "session_id": "m2-flightbook-r1",
+                "transport": "herdr",
+                "method": "herdr.agent.prompt",
+                "cwd": "~/Development/FlightBook",
+            }],
+        }
+
+        def write_events(lines_list: list[dict]) -> None:
+            events_path.write_text(
+                "\n".join(json.dumps(ev, ensure_ascii=False) for ev in lines_list) + "\n",
+                encoding="utf-8",
+            )
+
+        # Case 1: Empty assistant.message after tool.execution_complete -> auto-resumes via herdr agent prompt and settles on non-empty reply
+        write_events([
+            {
+                "type": "user.message",
+                "timestamp": "2026-12-03T03:29:50Z",
+                "data": {
+                    "messageId": "dd3aba48-7770-4ef1-b874-a9c680eb82c1",
+                    "interactionId": "15a0bf81-5c83-49bf-b787-7482aa2a8b27",
+                    "turnId": "0",
+                    "content": "检查 FlightBook 实验结果",
+                },
+            },
+            {
+                "type": "tool.execution_complete",
+                "timestamp": "2026-12-03T03:30:01Z",
+                "data": {
+                    "interactionId": "15a0bf81-5c83-49bf-b787-7482aa2a8b27",
+                    "turnId": "0",
+                },
+            },
+            {
+                "type": "assistant.message",
+                "timestamp": "2026-12-03T03:30:05.960Z",
+                "data": {
+                    "messageId": "177b7400-45dc-4f1e-8ed9-da7efacf3bc4",
+                    "originatingMessageId": "dd3aba48-7770-4ef1-b874-a9c680eb82c1",
+                    "model": "gemini-4-argon",
+                    "providerId": "copilot",
+                    "content": "",
+                    "toolRequests": [],
+                    "interactionId": "15a0bf81-5c83-49bf-b787-7482aa2a8b27",
+                    "turnId": "1",
+                    "outputTokens": 6,
+                },
+            },
+        ])
+        prompt_calls: list[list[str]] = []
+
+        def auto_resume_runner(args, **kwargs):
+            cmd = args[1:3]
+            if cmd == ["pane", "list"]:
+                return SimpleNamespace(returncode=0, stdout=json.dumps({"panes": [{"pane_id": "wFB:p1", "name": "m2-flightbook-r1"}]}), stderr="")
+            if cmd == ["agent", "list"]:
+                return SimpleNamespace(returncode=0, stdout=json.dumps({"agents": [{
+                    "pane_id": "wFB:p1",
+                    "name": "m2-flightbook-r1",
+                    "agent_status": "idle",
+                    "completion_seq": len(prompt_calls) + 1,
+                    "agent_session": {"agent": "copilot", "kind": "id", "value": session_uuid},
+                }]}), stderr="")
+            if cmd == ["agent", "read"]:
+                return SimpleNamespace(returncode=0, stdout="● FlightBook check complete" if prompt_calls else "● Tool finished", stderr="")
+            if cmd == ["agent", "prompt"]:
+                prompt_calls.append(list(args))
+                write_events([
+                    {
+                        "type": "user.message",
+                        "timestamp": "2026-12-03T03:30:10Z",
+                        "data": {
+                            "messageId": "e46931ce-44bd-4c72-8e3f-9b7dbc9a0435",
+                            "interactionId": "a21bbfed-3f7a-4a6c-bf36-3bb9a3da57a1",
+                            "turnId": "0",
+                            "content": self.router.EMPTY_TURN_AUTO_RESUME_PROMPT,
+                        },
+                    },
+                    {
+                        "type": "assistant.message",
+                        "timestamp": "2026-12-03T03:30:25Z",
+                        "data": {
+                            "messageId": "07914d4c-11ee-4e55-abfb-8ee876a5198c",
+                            "originatingMessageId": "e46931ce-44bd-4c72-8e3f-9b7dbc9a0435",
+                            "interactionId": "a21bbfed-3f7a-4a6c-bf36-3bb9a3da57a1",
+                            "turnId": "1",
+                            "content": "FlightBook 实验结果核查完毕，全部指标正常。",
+                            "toolRequests": [],
+                            "outputTokens": 420,
+                        },
+                    },
+                ])
+                return SimpleNamespace(returncode=0, stdout="ok", stderr="")
+            raise AssertionError(args)
+
+        res_resumed = self.router.watch_dispatched_m2(
+            plan,
+            apply_receipt=apply_receipt,
+            state_file=self.test_root / "empty-turn-state-1.json",
+            session_state_dir=self.test_root / "session-state",
+            no_sync_linear=True,
+            runner=auto_resume_runner,
+            interval=0.01,
+            max_wait=5.0,
+            max_polls=4,
+            sleep_fn=lambda _: None,
+        )
+        self.assertTrue(res_resumed["ok"])
+        self.assertTrue(res_resumed["all_settled"])
+        self.assertEqual(res_resumed["polls"], 2)
+        self.assertEqual(len(prompt_calls), 1)
+        self.assertEqual(
+            prompt_calls[0][1:],
+            ["agent", "prompt", "m2-flightbook-r1", self.router.EMPTY_TURN_AUTO_RESUME_PROMPT],
+        )
+        t_rep = res_resumed["targets"][0]
+        self.assertEqual(t_rep["status"], "idle")
+        self.assertFalse(t_rep["needs_owner_attention"])
+        self.assertEqual(len(t_rep["auto_resumed"]), 1)
+        self.assertEqual(t_rep["auto_resumed"][0]["attempt"], 1)
+        self.assertEqual(t_rep["auto_resumed"][0]["originating_message_id"], "dd3aba48-7770-4ef1-b874-a9c680eb82c1")
+        self.assertEqual(t_rep["auto_resumed"][0]["interaction_id"], "15a0bf81-5c83-49bf-b787-7482aa2a8b27")
+        self.assertIn("auto_resumed=`1`", res_resumed["summary_markdown"])
+
+        # Case 2: Normal non-empty assistant.message does NOT trigger auto-resume
+        normal_prompts: list[list[str]] = []
+
+        def normal_runner(args, **kwargs):
+            cmd = args[1:3]
+            if cmd == ["pane", "list"]:
+                return SimpleNamespace(returncode=0, stdout=json.dumps({"panes": [{"pane_id": "wFB:p1", "name": "m2-flightbook-r1"}]}), stderr="")
+            if cmd == ["agent", "list"]:
+                return SimpleNamespace(returncode=0, stdout=json.dumps({"agents": [{
+                    "pane_id": "wFB:p1",
+                    "name": "m2-flightbook-r1",
+                    "agent_status": "done",
+                    "completion_seq": 5,
+                    "agent_session": {"agent": "copilot", "kind": "id", "value": session_uuid},
+                }]}), stderr="")
+            if cmd == ["agent", "read"]:
+                return SimpleNamespace(returncode=0, stdout="● FlightBook 实验结果核查完毕", stderr="")
+            if cmd == ["agent", "prompt"]:
+                normal_prompts.append(list(args))
+                return SimpleNamespace(returncode=0, stdout="ok", stderr="")
+            raise AssertionError(args)
+
+        res_normal = self.router.watch_dispatched_m2(
+            plan,
+            apply_receipt=apply_receipt,
+            state_file=self.test_root / "empty-turn-state-2.json",
+            session_state_dir=self.test_root / "session-state",
+            no_sync_linear=True,
+            runner=normal_runner,
+            max_polls=2,
+        )
+        self.assertTrue(res_normal["ok"])
+        self.assertTrue(res_normal["all_settled"])
+        self.assertEqual(res_normal["polls"], 1)
+        self.assertEqual(normal_prompts, [])
+        self.assertEqual(res_normal["targets"][0]["auto_resumed"], [])
+
+        # Case 3: Repeated empty assistant.message hits max_empty_turn_resumes=2 and stops with blocked_reason="empty_turn_auto_resume_exhausted"
+        exhaust_prompts: list[list[str]] = []
+        empty_seq = {"n": 0}
+
+        def write_next_empty_turn():
+            empty_seq["n"] += 1
+            n = empty_seq["n"]
+            write_events([
+                {
+                    "type": "user.message",
+                    "timestamp": f"2026-12-03T04:00:0{n}Z",
+                    "data": {
+                        "messageId": f"orig-msg-{n}",
+                        "interactionId": f"inter-{n}",
+                        "turnId": "0",
+                        "content": "继续完成本轮回复",
+                    },
+                },
+                {
+                    "type": "tool.execution_complete",
+                    "timestamp": f"2026-12-03T04:00:1{n}Z",
+                    "data": {"interactionId": f"inter-{n}", "turnId": "0"},
+                },
+                {
+                    "type": "assistant.message",
+                    "timestamp": f"2026-12-03T04:00:2{n}Z",
+                    "data": {
+                        "messageId": f"empty-asst-{n}",
+                        "originatingMessageId": f"orig-msg-{n}",
+                        "interactionId": f"inter-{n}",
+                        "turnId": "1",
+                        "content": "   ",
+                        "toolRequests": [],
+                        "outputTokens": 6,
+                    },
+                },
+            ])
+
+        write_next_empty_turn()
+
+        def exhausted_runner(args, **kwargs):
+            cmd = args[1:3]
+            if cmd == ["pane", "list"]:
+                return SimpleNamespace(returncode=0, stdout=json.dumps({"panes": [{"pane_id": "wFB:p1", "name": "m2-flightbook-r1"}]}), stderr="")
+            if cmd == ["agent", "list"]:
+                return SimpleNamespace(returncode=0, stdout=json.dumps({"agents": [{
+                    "pane_id": "wFB:p1",
+                    "name": "m2-flightbook-r1",
+                    "agent_status": "idle",
+                    "completion_seq": empty_seq["n"] + 10,
+                    "agent_session": {"agent": "copilot", "kind": "id", "value": session_uuid},
+                }]}), stderr="")
+            if cmd == ["agent", "read"]:
+                return SimpleNamespace(returncode=0, stdout="● Tool output", stderr="")
+            if cmd == ["agent", "prompt"]:
+                exhaust_prompts.append(list(args))
+                write_next_empty_turn()
+                return SimpleNamespace(returncode=0, stdout="ok", stderr="")
+            raise AssertionError(args)
+
+        res_exhausted = self.router.watch_dispatched_m2(
+            plan,
+            apply_receipt=apply_receipt,
+            state_file=self.test_root / "empty-turn-state-3.json",
+            session_state_dir=self.test_root / "session-state",
+            max_empty_turn_resumes=2,
+            no_sync_linear=True,
+            runner=exhausted_runner,
+            interval=0.01,
+            max_wait=5.0,
+            max_polls=6,
+            sleep_fn=lambda _: None,
+        )
+        self.assertTrue(res_exhausted["all_settled"])
+        self.assertTrue(res_exhausted["needs_owner_attention"])
+        self.assertEqual(len(exhaust_prompts), 2)
+        ex_rep = res_exhausted["targets"][0]
+        self.assertEqual(ex_rep["status"], "blocked")
+        self.assertEqual(ex_rep["blocked_reason"], "empty_turn_auto_resume_exhausted")
+        self.assertEqual(len(ex_rep["auto_resumed"]), 2)
+        self.assertIn("NEEDS OWNER (empty_turn_auto_resume_exhausted)", res_exhausted["summary_markdown"])
+
 
 if __name__ == "__main__":
     unittest.main()

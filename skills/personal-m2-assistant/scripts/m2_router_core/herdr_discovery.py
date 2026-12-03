@@ -731,7 +731,6 @@ def discover_sessions(
         sessions.extend(found)
         if warning:
             warnings.append(warning)
-<<<<<<< HEAD
     should_include_cindy = include_cindy if include_cindy is not None else bool(
         cindy_payload is not None
         or cindy_mcp_caller is not None
@@ -757,10 +756,8 @@ def discover_sessions(
             s for s in sessions
             if not (s.get("source") == "cindy" and is_cindy_m3_session(s, source_cindy_session_id=source_cindy_session_id))
         ]
-=======
     if domain_map:
         sessions = [infer_session_topic_and_space(session, domain_map) for session in sessions]
->>>>>>> 1c67d0f (feat(personal-m2-assistant): harden Jev M2 Space disposition and session identity locks)
     deduped: dict[tuple[str, str], dict[str, Any]] = {}
     for session in sessions:
         deduped[(session["source"], session["session_id"])] = session

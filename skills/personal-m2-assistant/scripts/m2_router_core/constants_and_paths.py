@@ -397,6 +397,10 @@ def _clean_single_line(text: Any, *, max_len: int = 320) -> str:
 def _run_command(args: list[str], *, timeout: float = 3.0) -> subprocess.CompletedProcess[str]:
     return subprocess.run(args, capture_output=True, text=True, timeout=timeout, check=False)
 
+EMPTY_TURN_AUTO_RESUME_PROMPT = "刚才模型流在工具执行后返回了空响应中断，请基于已读取的上下文直接继续完成本轮回复。"
+
+EMPTY_TURN_MAX_AUTO_RESUMES = 2
+
 ROLLUP_METADATA_KEYS = (
     "linear_issue", "parent_linear_issue", "handoff_dir", "goal_id", "depends_on",
     "upstream_waves", "rag_context_hint", "rag_hits", "sub_prompt", "terminal_title", "cwd",
@@ -405,6 +409,7 @@ ROLLUP_METADATA_KEYS = (
     "last_session_activity_at", "ledger_updated_at", "active_summary_source",
     "workspace_id", "workspace_label", "space", "transport", "source",
     "session_url", "wake_kind", "transport_resolution", "cindy_callback",
+    "auto_resumed",
     "host", "hostname", "local_hostname", "device", "device_name", "machine",
 )
 

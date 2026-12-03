@@ -2,22 +2,28 @@ from __future__ import annotations
 
 from ._imports import *
 
-from .constants_and_paths import _run_command
-
-from .constants_and_paths import EVENTS_TAIL_MAX_BYTES
-
-from .constants_and_paths import RECENT_SESSION_MAX_TURNS
+from .constants_and_paths import (
+    EMPTY_TURN_AUTO_RESUME_PROMPT,
+    EMPTY_TURN_MAX_AUTO_RESUMES,
+    EVENTS_TAIL_MAX_BYTES,
+    RECENT_SESSION_MAX_TURNS,
+    _run_command,
+)
 
 def _extract_events_from_jsonl_lines(
     raw_lines: list[str],
-) -> tuple[list[dict[str, Any]], str, float | None, str, float | None]:
+) -> tuple[list[dict[str, Any]], str, float | None, str, float | None, dict[str, Any]]:
     turns: list[dict[str, Any]] = []
     last_conv_ts = ""
     last_conv_epoch: float | None = None
     last_any_ts = ""
     last_any_epoch: float | None = None
+    last_user_or_tool_idx = -1
+    last_assistant_idx = -1
+    last_assistant_empty = False
+    last_assistant_info: dict[str, Any] = {}
 
-    for line in raw_lines:
+    for idx, line in enumerate(raw_lines):
         stripped = line.strip()
         if not stripped:
             continue
@@ -41,6 +47,8 @@ def _extract_events_from_jsonl_lines(
                 last_conv_ts = ts
                 last_conv_epoch = ts_epoch
 
+        if etype in {"user.message", "tool.execution_complete"}:
+            last_user_or_tool_idx = idx
         if etype == "user.message":
             u_text = _clean_single_line(
                 data.get("content") or data.get("transformedContent") or data.get("text") or obj.get("content"),
@@ -55,10 +63,23 @@ def _extract_events_from_jsonl_lines(
                     "timestamp": ts,
                 })
         elif etype == "assistant.message":
-            a_text = _clean_single_line(
-                data.get("content") or data.get("text") or obj.get("content"),
-                max_len=320,
-            )
+            raw_content = data.get("content") if "content" in data else (data.get("text") if "text" in data else obj.get("content"))
+            content_stripped = _text(raw_content)
+            raw_tool_reqs = data.get("toolRequests") if "toolRequests" in data else obj.get("toolRequests")
+            has_tool_reqs = isinstance(raw_tool_reqs, list) and len(raw_tool_reqs) > 0
+            explicit_empty_tool_reqs = isinstance(raw_tool_reqs, list) and len(raw_tool_reqs) == 0
+            last_assistant_idx = idx
+            last_assistant_empty = (content_stripped == "" and explicit_empty_tool_reqs and not has_tool_reqs)
+            last_assistant_info = {
+                "message_id": _text(data.get("messageId") or obj.get("id")),
+                "originating_message_id": _text(data.get("originatingMessageId")),
+                "interaction_id": _text(data.get("interactionId")),
+                "turn_id": _text(data.get("turnId")),
+                "model": _text(data.get("model")),
+                "output_tokens": data.get("outputTokens"),
+                "timestamp": ts,
+            }
+            a_text = _clean_single_line(raw_content, max_len=320)
             if a_text:
                 if turns:
                     turns[-1]["assistant_message"] = a_text
@@ -73,7 +94,16 @@ def _extract_events_from_jsonl_lines(
                         "assistant_timestamp": ts,
                         "timestamp": ts,
                     })
-    return turns, last_conv_ts, last_conv_epoch, last_any_ts, last_any_epoch
+    empty_turn_truncated = bool(
+        last_user_or_tool_idx >= 0
+        and last_assistant_idx > last_user_or_tool_idx
+        and last_assistant_empty
+    )
+    tail_state = {
+        "empty_turn_truncated": empty_turn_truncated,
+        **last_assistant_info,
+    }
+    return turns, last_conv_ts, last_conv_epoch, last_any_ts, last_any_epoch, tail_state
 
 def _read_copilot_events_tail(
     session_uuid: str,
@@ -113,9 +143,9 @@ def _read_copilot_events_tail(
         except ValueError:
             raw_lines = raw_lines[1:]
 
-    turns, last_conv_ts, _, last_any_ts, _ = _extract_events_from_jsonl_lines(raw_lines)
+    turns, last_conv_ts, _, last_any_ts, _, tail_state = _extract_events_from_jsonl_lines(raw_lines)
     # If the tail 64KB was filled with tool/hook events during an active turn, widen window up to 512KB to recover recent user/assistant messages.
-    if not any(t.get("user_message") or t.get("assistant_message") for t in turns) and offset > 0:
+    if (not any(t.get("user_message") or t.get("assistant_message") for t in turns) or (tail_state.get("message_id") and not tail_state.get("empty_turn_truncated") and not turns)) and offset > 0:
         wider_offset = max(0, file_size - min(file_size, window * 8))
         try:
             with events_path.open("rb") as handle:
@@ -127,13 +157,15 @@ def _read_copilot_events_tail(
                     json.loads(wider_lines[0])
                 except ValueError:
                     wider_lines = wider_lines[1:]
-            w_turns, w_conv_ts, _, w_any_ts, _ = _extract_events_from_jsonl_lines(wider_lines)
+            w_turns, w_conv_ts, _, w_any_ts, _, w_tail_state = _extract_events_from_jsonl_lines(wider_lines)
             if w_turns:
                 turns = w_turns
             if not last_conv_ts and w_conv_ts:
                 last_conv_ts = w_conv_ts
             if not last_any_ts and w_any_ts:
                 last_any_ts = w_any_ts
+            if w_tail_state.get("empty_turn_truncated") or not tail_state.get("message_id"):
+                tail_state = w_tail_state
         except OSError:
             pass
 
@@ -170,7 +202,126 @@ def _read_copilot_events_tail(
         "latest_user_message": user_messages[-1] if user_messages else "",
         "latest_assistant_message": assistant_messages[-1] if assistant_messages else "",
         "summary": " | ".join(turn_summaries),
+        "empty_turn_truncated": bool(tail_state.get("empty_turn_truncated")),
+        "latest_assistant_event": tail_state,
     }
+
+
+def inspect_copilot_empty_turn_tail(
+    session_uuid: str,
+    *,
+    session_state_dir: str | Path | None = None,
+    max_bytes: int = EVENTS_TAIL_MAX_BYTES,
+) -> dict[str, Any] | None:
+    """Inspect a Copilot CLI session's events.jsonl tail for an empty final assistant.message turn."""
+    ctx = _read_copilot_events_tail(
+        session_uuid,
+        session_state_dir=session_state_dir,
+        max_bytes=max_bytes,
+    )
+    if not isinstance(ctx, dict):
+        return None
+    tail = ctx.get("latest_assistant_event") if isinstance(ctx.get("latest_assistant_event"), dict) else {}
+    return {
+        "agent_session_id": _text(ctx.get("agent_session_id")),
+        "events_path": _text(ctx.get("events_path")),
+        "empty_turn_truncated": bool(ctx.get("empty_turn_truncated")),
+        "message_id": _text(tail.get("message_id")),
+        "originating_message_id": _text(tail.get("originating_message_id")),
+        "interaction_id": _text(tail.get("interaction_id")),
+        "turn_id": _text(tail.get("turn_id")),
+        "model": _text(tail.get("model")),
+        "output_tokens": tail.get("output_tokens"),
+        "timestamp": _text(tail.get("timestamp")),
+    }
+
+
+def _attempt_empty_turn_auto_resume(
+    item: dict[str, Any],
+    live: dict[str, Any],
+    *,
+    herdr_bin: str,
+    runner: CommandRunner,
+    session_state_dir: str | Path | None = None,
+    max_resumes: int = EMPTY_TURN_MAX_AUTO_RESUMES,
+) -> dict[str, Any] | None:
+    """Detect empty final assistant.message in events.jsonl and wake the Herdr Copilot session within bounded retries."""
+    if not bool(item.get("auto_unblock_enabled")):
+        return None
+    agent_sid = _agent_session_id(live) or _agent_session_id(item)
+    if not agent_sid:
+        return None
+    item["agent_session_id"] = agent_sid
+    tail_info = inspect_copilot_empty_turn_tail(agent_sid, session_state_dir=session_state_dir)
+    if not isinstance(tail_info, dict) or not bool(tail_info.get("empty_turn_truncated")):
+        return None
+    target_ref = _text(item.get("target") or item.get("pane_id"))
+    if not target_ref:
+        return None
+    msg_id = _text(tail_info.get("message_id"))
+    orig_id = _text(tail_info.get("originating_message_id"))
+    inter_id = _text(tail_info.get("interaction_id"))
+    counts: dict[str, int] = item.setdefault("empty_turn_resume_counts", {})
+    resumed_msgs: set[str] = item.setdefault("resumed_empty_message_ids", set())
+    if msg_id and msg_id in resumed_msgs:
+        return {"action": "already_resumed_message", **tail_info}
+    total_attempts = int(counts.get("__total__", 0))
+    orig_key = f"orig:{target_ref}:{orig_id}" if orig_id else ""
+    inter_key = f"int:{target_ref}:{inter_id}" if inter_id else ""
+    prior_attempts = max(
+        total_attempts,
+        int(counts.get(orig_key, 0)) if orig_key else 0,
+        int(counts.get(inter_key, 0)) if inter_key else 0,
+    )
+    if prior_attempts >= max(1, int(max_resumes)):
+        return {
+            "action": "exhausted",
+            "attempt": prior_attempts,
+            "max_resumes": max(1, int(max_resumes)),
+            "target": target_ref,
+            "blocked_reason": "empty_turn_auto_resume_exhausted",
+            **tail_info,
+        }
+    cmd = [herdr_bin, "agent", "prompt", target_ref, EMPTY_TURN_AUTO_RESUME_PROMPT]
+    try:
+        res = runner(cmd, timeout=10.0)
+        ok = getattr(res, "returncode", 1) == 0
+    except Exception:
+        ok = False
+    if not ok:
+        return {
+            "action": "resume_failed",
+            "attempt": prior_attempts + 1,
+            "max_resumes": max(1, int(max_resumes)),
+            "target": target_ref,
+            "command": cmd,
+            "blocked_reason": "empty_turn_auto_resume_failed",
+            **tail_info,
+        }
+    attempt = prior_attempts + 1
+    counts["__total__"] = attempt
+    if orig_key:
+        counts[orig_key] = attempt
+    if inter_key:
+        counts[inter_key] = attempt
+    if msg_id:
+        resumed_msgs.add(msg_id)
+    receipt = {
+        "kind": "empty_turn_auto_resume",
+        "target": target_ref,
+        "agent_session_id": agent_sid,
+        "attempt": attempt,
+        "max_resumes": max(1, int(max_resumes)),
+        "message_id": msg_id,
+        "originating_message_id": orig_id,
+        "interaction_id": inter_id,
+        "turn_id": _text(tail_info.get("turn_id")),
+        "output_tokens": tail_info.get("output_tokens"),
+        "prompt": EMPTY_TURN_AUTO_RESUME_PROMPT,
+        "command": cmd,
+    }
+    item.setdefault("auto_resumed", []).append(receipt)
+    return {"action": "auto_resumed", "receipt": receipt}
 
 def _parse_pane_recent_unwrapped_turns(raw_text: str, *, max_turns: int = RECENT_SESSION_MAX_TURNS) -> list[dict[str, Any]]:
     cleaned = _strip_tui_box_chrome(re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", _text(raw_text)))

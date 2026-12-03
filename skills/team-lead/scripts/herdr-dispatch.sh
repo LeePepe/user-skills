@@ -80,8 +80,7 @@ while [[ $# -gt 0 ]]; do
       shift
       ;;
     --new-workspace|--no-reuse-existing)
-      if [[ "$1" == "--no-reuse-existing" ]]; then NO_REUSE_EXISTING=1; fi
-      NEW_WORKSPACE=1
+      if [[ "$1" == "--no-reuse-existing" ]]; then NO_REUSE_EXISTING=1; fi; NEW_WORKSPACE=1
       shift
       ;;
     --workspace)
