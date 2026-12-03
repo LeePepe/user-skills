@@ -1,0 +1,116 @@
+from __future__ import annotations
+
+from .buddies_secretary_jobs import *
+
+WORKFLOW_HUB_RADAR_DOMAINS: tuple[dict[str, Any], ...] = (
+    {"id": "vitalstride", "label": "VitalStride（运动健康 App）", "repos": ("VitalStride",),
+     "keywords": ("vitalstride", "vs-", "训练分化", "动作选择", "workout", "训练页"),
+     "fallback": "推进动作分化推荐与真机/TestFlight 训练流验收"},
+    {"id": "cyclingapp", "label": "CyclingApp（骑行 & Watch 伴侣）", "repos": ("CyclingApp",),
+     "keywords": ("cyclingapp", "cycling-", "骑行", "watch-nav", "海拔曲线"),
+     "fallback": "推进骑行暖色盘调优、海拔曲线与模拟器全视口回归"},
+    {"id": "aidash", "label": "AIDash（效能与遥测驾驶舱 · SW5）", "repos": ("AIDash",),
+     "keywords": ("aidash", "aidata", "双工作台", "驾驶舱", "遥测看板"),
+     "fallback": "推进 SW5 日报/配额态势卡片与 aidata L1–L5 指标闭环"},
+    {"id": "voxpocket", "label": "VoxPocket（随身语音 & WatchKit）", "repos": ("VoxPocket",),
+     "keywords": ("voxpocket", "vp-", "eventkit", "ekreminder", "提醒事项", "watchkit", "voxkit"),
+     "fallback": "随时可重启 R4 全端重设计或系统提醒事项双向同步"},
+    {"id": "financial", "label": "Financial（个人资产与账单顾问）", "repos": ("Financial",),
+     "keywords": ("financial", "bill-advisor", "portfolio-advisor", "asset-screener", "账单诊断", "全天候杠铃"),
+     "fallback": "可继续推进月度账单诊断与全天候杠铃持仓再平衡"},
+    {"id": "shared-foundations", "label": "Shared Foundations（SDS / 网关 · SW0/SW4）", "repos": ("shared-design-system", "shared-ci", "raven"),
+     "keywords": ("shared-design-system", "strata", "shared-ci", "raven", "falcon", "magpie", "saber-design-guardrails", "跨仓组件下沉"),
+     "fallback": "推进 Strata 跨端设计令牌对齐与 Falcon/Raven 网关巡检"},
+    {"id": "workflows-and-blog", "label": "Engineering Workflows & Blog（SW1–SW3）", "repos": ("user-skills", "leepepe.github.io"),
+     "keywords": ("user-skills", "workflow-hub", "自演化回路", "自进化", "leepepe.github.io", "个人技术博客", "skill-retro", "agent-retro", "personal-m2-assistant", "howto"),
+     "fallback": "推进 M3/M2/M1 自演化飞轮与个人技术博客知识库发布"},
+)
+def _git_head_timestamp(repo_dir: Path) -> datetime | None:
+    if not (repo_dir / ".git").exists(): return None
+    try:
+        out = subprocess.check_output(["git", "-C", str(repo_dir), "log", "-1", "--format=%cI"], text=True, stderr=subprocess.DEVNULL, timeout=5).strip()
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return _timestamp(out)
+def _is_radar_backlog_candidate(issue: dict[str, Any]) -> bool:
+    if _is_brief_self_issue(issue) or _is_m3_hub_issue(issue): return False
+    state = issue.get("state") or {}
+    st_type = str(state.get("type") or "").casefold()
+    st_name = str(state.get("name") or "").casefold()
+    if st_type in {"completed", "canceled", "cancelled"} or st_name in {"done", "canceled", "cancelled"}: return False
+    title = _plain(issue.get("title") or "")
+    proj = _plain((issue.get("project") or {}).get("name") or "")
+    if not title or title.casefold() == "test" or WORK_RE.search(f"{title} {proj}"): return False
+    if re.match(r"^\s*\[(?:Teams|Email(?:\s+Action)?|Agent Retro|Skill Retro|Daily Learn|Root)\b", title, re.I): return False
+    is_epic_or_roadmap = bool(re.match(r"^\s*\[(?:Epic|Roadmap|Backlog)\]", title, re.I))
+    is_backlog_or_todo = st_type in {"backlog", "unstarted"} or st_name in {"backlog", "todo"}
+    return is_epic_or_roadmap or is_backlog_or_todo
+def _workflow_hub_radar(target: date, linear_rows: list[dict[str, Any]], commits: list[dict[str, Any]], prs: list[dict[str, Any]], dev_root: Path | None, issue_urls: dict[str, str], use_host_sources: bool) -> list[dict[str, Any]]:
+    has_git_repos = bool(dev_root and any((dev_root / repo / ".git").exists() for domain in WORKFLOW_HUB_RADAR_DOMAINS for repo in domain["repos"]))
+    backlog_pool = [item for item in linear_rows if _is_radar_backlog_candidate(item)]
+    has_domain_backlog = any(
+        any(kw.casefold() in f"{iss.get('title') or ''} {(iss.get('project') or {}).get('name') or ''} {iss.get('description') or ''}".casefold() for domain in WORKFLOW_HUB_RADAR_DOMAINS for kw in domain["keywords"])
+        for iss in backlog_pool
+    )
+    if not (use_host_sources or has_git_repos or has_domain_backlog):
+        return []
+    rows: list[dict[str, Any]] = []
+    for domain in WORKFLOW_HUB_RADAR_DOMAINS:
+        latest_dt: datetime | None = None
+        domain_has_git = False
+        repo_set = {r.casefold() for r in domain["repos"]}
+        if dev_root:
+            for repo_name in domain["repos"]:
+                if (dev_root / repo_name / ".git").exists():
+                    domain_has_git = True
+                ts = _git_head_timestamp(dev_root / repo_name)
+                if ts and (latest_dt is None or ts > latest_dt): latest_dt = ts
+        for c in commits:
+            if _repo(c.get("repo")).casefold() in repo_set and (ts := _timestamp(c.get("timestamp"))) and (latest_dt is None or ts > latest_dt):
+                latest_dt = ts
+        for p in prs:
+            if _repo(p.get("repo")).casefold() in repo_set and (ts := _timestamp(p.get("merged_at"))) and (latest_dt is None or ts > latest_dt):
+                latest_dt = ts
+        matched_issues: list[tuple[int, dict[str, Any]]] = []
+        for iss in backlog_pool:
+            title_proj = f"{iss.get('title') or ''} {(iss.get('project') or {}).get('name') or ''}".casefold()
+            desc_text = str(iss.get("description") or "").casefold()
+            title_hit = any(kw.casefold() in title_proj for kw in domain["keywords"])
+            desc_hit = False if re.match(r"^\s*\[Roadmap\]", str(iss.get("title") or ""), re.I) else any(kw.casefold() in desc_text for kw in domain["keywords"] if len(kw) >= 5)
+            if title_hit or desc_hit:
+                title_str = str(iss.get("title") or "")
+                rank = 0 if (title_hit and re.match(r"^\s*\[(?:Backlog|Epic)\]", title_str, re.I)) else (1 if title_hit else 2)
+                matched_issues.append((rank, iss))
+        for iss in linear_rows:
+            if _is_brief_self_issue(iss) or _is_m3_hub_issue(iss): continue
+            haystack = f"{iss.get('title') or ''} {(iss.get('project') or {}).get('name') or ''}".casefold()
+            if any(kw.casefold() in haystack for kw in domain["keywords"]):
+                for key in ("completedAt", "updatedAt"):
+                    ts = _timestamp(iss.get(key))
+                    if ts and ts.date() <= target and (latest_dt is None or ts > latest_dt):
+                        latest_dt = ts
+        if latest_dt is None:
+            days = None
+            status_text = "⏸️ 待盘点"
+        else:
+            days = max(0, (target - latest_dt.date()).days)
+            status_text = "🔥 推进中（昨日/今日有交付）" if days <= 1 else (f"⏳ 距上次推进 {days} 天" if days <= 5 else f"❄️ 已停滞 {days} 天")
+        matched_issues.sort(key=lambda pair: (pair[0], int(pair[1].get("priority") or 4), str(pair[1].get("identifier") or "")))
+        backlog_snippets: list[str] = []
+        seen_ids: set[str] = set()
+        for _, iss in matched_issues:
+            ident = str(iss.get("identifier") or "").strip()
+            if not ident or ident in seen_ids: continue
+            seen_ids.add(ident)
+            url = issue_urls.get(ident) or _issue_url(iss, ident) or f"https://linear.app/tianpeili/issue/{ident}"
+            issue_urls.setdefault(ident, url)
+            clean_t = re.sub(r"^\s*(?:\[(?:Backlog|Epic|Roadmap|Goal|VoxPocket|VitalStride|AIDash|CyclingApp)\]\s*)+", "", _plain(iss.get("title") or ""), flags=re.I)
+            clean_t = re.sub(r"^[A-Za-z0-9_.-]+:\s*", "", clean_t).strip()
+            clean_t = REFERENCE_RE.sub("", clean_t).strip(" -·:：")
+            backlog_snippets.append(f"{_link(ident, url)} {_truncate_boundary(clean_t or ident, 30)}")
+            if len(backlog_snippets) >= 2: break
+        next_step = "；".join(backlog_snippets) if backlog_snippets else f"👉 {domain['fallback']}"
+        rows.append({"id": domain["id"], "domain": domain["label"], "days_since": days, "status": status_text, "next_step": next_step})
+    return rows
+
+__all__ = [name for name in globals() if not name.startswith("__")]

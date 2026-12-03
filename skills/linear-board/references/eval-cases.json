@@ -1,7 +1,7 @@
 {
   "schema": "skill-eval-cases/v1",
   "version": 1,
-  "updated": "2026-11-25",
+  "updated": "2026-12-04",
   "active_cases": [
     {
       "id": "EV-001",
@@ -391,6 +391,40 @@
       ],
       "routes": [
         "linear-bot-bridge"
+      ],
+      "layers": [
+        "spec",
+        "standards",
+        "cross-layer"
+      ]
+    },
+    {
+      "id": "EV-013",
+      "title": "Shared-token adversarial twin: --summary with oversized fixtures stays <=15.5KB and exits 0",
+      "cmd": "python3 -m unittest scripts.test_linear_board_retro_locks.LinearBoardRetroLocksTests.test_positive_replay_summary_and_handoff_aliases_exit_zero_and_bound_output",
+      "expect_exit": 0,
+      "registered_at": "2026-12-04",
+      "platforms": [
+        "cli"
+      ],
+      "dimensions": [
+        "routing",
+        "standards"
+      ],
+      "containers": [
+        "linear-board"
+      ],
+      "tags": [
+        "linear-board",
+        "adversarial-twin",
+        "summary-boundary"
+      ],
+      "routes": [
+        "daily-brief",
+        "backlog-groomer",
+        "email-action-pipeline",
+        "linear-bot-bridge",
+        "root-tracker"
       ],
       "layers": [
         "spec",

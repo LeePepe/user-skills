@@ -28,6 +28,8 @@ import sys
 import tempfile
 from typing import Any, Callable
 from urllib.parse import parse_qs, unquote, urlencode, urlsplit, urlunsplit
+SCRIPT_DIR = Path(__file__).resolve().parent; sys.path.insert(0, str(SCRIPT_DIR)) if str(SCRIPT_DIR) not in sys.path else None
+from cli_output import bounded_json
 
 OWNER_USER_ID = "0680d5e4-720a-4724-a1d4-b9660c0d1495"
 DEFAULT_PROJECT = "user-skills"
@@ -802,12 +804,23 @@ class _SelfDisclosingEmailPipelineParser(argparse.ArgumentParser):
         )
         raise SystemExit(2)
 
+def _add_common_args(p: argparse.ArgumentParser) -> None:
+    p.add_argument("--summary", action="store_true", help="Emit bounded offline summary and exit")
+    p.add_argument("--max-bytes", type=int, default=15_500, help="Maximum JSON bytes when not using --full")
+    p.add_argument("--full", action="store_true", help="Disable bounded JSON truncation")
+    p.add_argument("--limit", "--head", type=int, default=3, dest="limit", help="Limit summary rows")
+    p.add_argument("--dir", default=None, help="Compatibility alias; treated as plans dir when set")
+    p.add_argument("--handoff-dir", default=None, help="Compatibility alias; treated as plans dir when set")
+    p.add_argument("--handoff-root", default=None, help="Compatibility alias; accepted for replay safety")
+
 
 def main(argv: list[str] | None = None) -> int:
     parser = _SelfDisclosingEmailPipelineParser(description="Extract actionable emails, pre-stage M2 plans, and create Linear issues.")
+    _add_common_args(parser)
     sub = parser.add_subparsers(dest="command")
 
     ingest = sub.add_parser("ingest-workiq", help="Ingest a WorkIQ JSON response file or stdin")
+    _add_common_args(ingest)
     ingest.add_argument("--input-json", required=True, help="Path to WorkIQ JSON output or '-' for stdin")
     ingest.add_argument("--plans-dir", type=Path, default=DEFAULT_PLANS_DIR)
     ingest.add_argument("--propose-linear", action="store_true")
@@ -815,6 +828,19 @@ def main(argv: list[str] | None = None) -> int:
     ingest.add_argument("--json", action="store_true")
 
     args = parser.parse_args(argv)
+    max_bytes = max(1_024, int(args.max_bytes))
+    plans_override = next((v for v in (args.handoff_dir, args.dir) if v), None)
+    plans_dir = Path(plans_override).expanduser() if plans_override else Path(args.plans_dir).expanduser() if hasattr(args, "plans_dir") else DEFAULT_PLANS_DIR
+    if args.summary:
+        payload = {
+            "ok": True,
+            "mode": "summary",
+            "command": args.command or "ingest-workiq",
+            "plans_dir": str(plans_dir),
+            "limit": max(1, int(args.limit)),
+            "reference": "skills/linear-board/references/daily-brief-and-bot.md",
+        }
+        print(bounded_json(payload, max_bytes=max_bytes, full=bool(args.full), keep=("mode", "command", "reference"))); return 0
     if args.command != "ingest-workiq":
         parser.print_help()
         return 0
@@ -826,12 +852,12 @@ def main(argv: list[str] | None = None) -> int:
         client = _load_linear_client(dry_run=args.dry_run)
     result = ingest_workiq_payload(
         payload,
-        plans_dir=args.plans_dir,
+        plans_dir=plans_dir,
         client=client,
         propose_linear=args.propose_linear,
         dry_run=args.dry_run,
     )
-    print(json.dumps(result, ensure_ascii=False, indent=2 if not args.json else None))
+    print(bounded_json(result, max_bytes=max_bytes, full=bool(args.full), keep=("extracted_count", "actionable_count", "skipped_count")))
     return 0 if result.get("ok") else 1
 
 

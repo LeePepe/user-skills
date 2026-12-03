@@ -138,7 +138,8 @@ HIGH_ROI_RE = re.compile(
     r"|自动|去重|巡检|门禁|防呆|提效|闭环|顺推|复用"
 )
 
-Runner = Callable[..., subprocess.CompletedProcess[str]]
+Runner = Callable[..., subprocess.CompletedProcess[str]]; SCRIPT_DIR = Path(__file__).resolve().parent; sys.path.insert(0, str(SCRIPT_DIR)) if str(SCRIPT_DIR) not in sys.path else None
+from cli_output import bounded_json
 
 
 def _default_state_path() -> Path:
@@ -1384,15 +1385,7 @@ def load_groomed_top3_state(path: Path | None = None, *, target_date: date | Non
 # ---------------------------------------------------------------------------
 
 def _add_common_args(p: argparse.ArgumentParser) -> None:
-    p.add_argument("--date", default="today", help="Target date (YYYY-MM-DD or today)")
-    p.add_argument("--issues-json", type=Path, default=None, help="Hermetic JSON file of issues for offline/test runs")
-    p.add_argument("--no-multica", action="store_true", help="Skip live Multica CLI scan")
-    p.add_argument("--multica-server-url", default=MULTICA_DEFAULT_SERVER_URL)
-    p.add_argument("--multica-workspace-id", default=MULTICA_DEFAULT_WORKSPACE_ID)
-    p.add_argument("--mock-jev-json", default=None, help="Inline JSON or file path for hermetic Jev responses")
-    p.add_argument("--output", type=Path, default=None, help="Output file path for groomed state JSON")
-    p.add_argument("--dry-run", action="store_true")
-    p.add_argument("--json", action="store_true", default=True)
+    p.add_argument("--date", default="today", help="Target date (YYYY-MM-DD or today)"); p.add_argument("--summary", action="store_true", help="Emit bounded offline summary and exit"); p.add_argument("--max-bytes", type=int, default=15_500, help="Maximum JSON bytes when not using --full"); p.add_argument("--full", action="store_true", help="Disable bounded JSON truncation"); p.add_argument("--limit", "--head", type=int, default=3, dest="limit", help="Limit summary rows"); p.add_argument("--dir", default=None, help="Compatibility alias; accepted for replay safety"); p.add_argument("--handoff-dir", default=None, help="Compatibility alias; accepted for replay safety"); p.add_argument("--handoff-root", default=None, help="Compatibility alias; accepted for replay safety"); p.add_argument("--issues-json", type=Path, default=None, help="Hermetic JSON file of issues for offline/test runs"); p.add_argument("--no-multica", action="store_true", help="Skip live Multica CLI scan"); p.add_argument("--multica-server-url", default=MULTICA_DEFAULT_SERVER_URL); p.add_argument("--multica-workspace-id", default=MULTICA_DEFAULT_WORKSPACE_ID); p.add_argument("--mock-jev-json", default=None, help="Inline JSON or file path for hermetic Jev responses"); p.add_argument("--output", type=Path, default=None, help="Output file path for groomed state JSON"); p.add_argument("--dry-run", action="store_true"); p.add_argument("--json", action="store_true", default=True)
 
 
 class _SelfDisclosingBacklogGroomerParser(argparse.ArgumentParser):
@@ -1410,6 +1403,7 @@ def _build_parser() -> argparse.ArgumentParser:
         prog="backlog_groomer.py",
         description="Loop 3B: Backlog Grooming, Fingerprint Deduplication & Daily Top-3 Push Loop",
     )
+    _add_common_args(parser)
     sub = parser.add_subparsers(dest="subcommand", required=False)
 
     p_scan = sub.add_parser("scan", help="Stage 1: Deterministic Backlog scan & fingerprint deduplication")
@@ -1431,11 +1425,16 @@ def _build_parser() -> argparse.ArgumentParser:
 
 def main(argv: Sequence[str] | None = None) -> int:
     args_list = list(sys.argv[1:] if argv is None else argv)
-    if not args_list or args_list[0].startswith("-"):
+    known_subcommands = {"scan", "groom", "top3", "loop-check"}
+    if not any(token in known_subcommands for token in args_list):
         if "-h" not in args_list and "--help" not in args_list:
             args_list = ["groom", *args_list]
     parser = _build_parser()
     ns = parser.parse_args(args_list)
+    max_bytes = max(1_024, int(ns.max_bytes))
+    if ns.summary:
+        payload = {"ok": True, "mode": "summary", "subcommand": ns.subcommand or "groom", "date": parse_date(ns.date).isoformat(), "limit": max(1, int(ns.limit)), "issues_json": str(ns.issues_json) if ns.issues_json else None, "reference": "skills/linear-board/references/daily-brief-and-bot.md"}
+        print(bounded_json(payload, max_bytes=max_bytes, full=bool(ns.full), keep=("mode", "date", "reference"))); return 0
 
     target = parse_date(ns.date)
     include_multica = not bool(ns.no_multica)
@@ -1452,7 +1451,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         report["ok"] = True
         report["date"] = target.isoformat()
         report["warnings"] = warnings
-        print(json.dumps(report, ensure_ascii=False, indent=2))
+        print(bounded_json(report, max_bytes=max_bytes, full=bool(ns.full), keep=("date", "warnings", "summary")))
         return 0
 
     if ns.subcommand in {"groom", "top3"}:
@@ -1483,9 +1482,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             }
             if "state_output_path" in report:
                 top3_payload["state_output_path"] = report["state_output_path"]
-            print(json.dumps(top3_payload, ensure_ascii=False, indent=2))
+            print(bounded_json(top3_payload, max_bytes=max_bytes, full=bool(ns.full), keep=("date", "warnings")))
             return 0
-        print(json.dumps(report, ensure_ascii=False, indent=2))
+        print(bounded_json(report, max_bytes=max_bytes, full=bool(ns.full), keep=("date", "warnings", "summary")))
         return 0
 
     if ns.subcommand == "loop-check":
@@ -1499,7 +1498,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             state_output_path=ns.output,
             dry_run=ns.dry_run,
         )
-        print(json.dumps(report, ensure_ascii=False, indent=2))
+        print(bounded_json(report, max_bytes=max_bytes, full=bool(ns.full), keep=("date", "warnings", "summary")))
         return 0 if report["ok"] else 1
 
     return 2

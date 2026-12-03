@@ -10,6 +10,7 @@ from typing import Any, Callable
 SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
+from cli_output import bounded_json
 from daily_brief_core.buddies_secretary import _extract_m3_board_in_flight, _goal_objectives, _humanize_summary, _is_superseded_or_noise, _objective_for, _truncate_boundary, build_secretary_markdown, collect_and_render_buddies_secretary, publish_buddy_brief
 CST = timezone(timedelta(hours=8))
 OWNER_ID = "0680d5e4-720a-4724-a1d4-b9660c0d1495"
@@ -1368,25 +1369,15 @@ class _SelfDisclosingDailyBriefParser(argparse.ArgumentParser):
 
 def main(argv: list[str] | None = None) -> int:
     parser = _SelfDisclosingDailyBriefParser()
-    parser.add_argument("--date", default="today")
-    parser.add_argument("--propose-linear", action="store_true")
-    parser.add_argument("--publish-multica", action="store_true", help="Publish Dual-Zone Daily Brief to NAS Multica")
-    parser.add_argument("--publish-buddy", action="store_true", help="Deliver Daily Brief to the dedicated buddies-daily Buddy")
-    parser.add_argument("--target", choices=("linear", "multica", "buddy", "both", "all"), default=None, help="Target board(s) to publish")
-    parser.add_argument("--buddy-space", default="buddies-daily"); parser.add_argument("--buddy-agent", default="m2-buddies-daily-r1")
-    parser.add_argument("--force-buddy", action="store_true", help="Redeliver today's brief to the Buddy")
-    parser.add_argument("--multica-server-url", default=MULTICA_DEFAULT_SERVER_URL)
-    parser.add_argument("--multica-workspace-id", default=MULTICA_DEFAULT_WORKSPACE_ID)
-    parser.add_argument("--multica-assignee-id", default=MULTICA_OWNER_ID)
-    parser.add_argument("--multica-status", default="todo")
-    parser.add_argument("--parent-issue", default=DEFAULT_PARENT)
-    parser.add_argument("--dry-run", action="store_true")
-    parser.add_argument("--dual-zone", action="store_true", help="Render Daily Brief using Dual-Zone issue-brief contract")
-    parser.add_argument("--groomed-top3-json", type=Path, default=None, help="Inject groomed Top-3 push candidates JSON from backlog_groomer.py")
-    parser.add_argument("--groom-backlog", action="store_true", help="Auto-load or compute Loop 3B groomed Top-3 push items")
-    parser.add_argument("--json", action="store_true")
-    parser.add_argument("--verify-markdown", metavar="PATH")
+    parser.add_argument("--date", default="today"); parser.add_argument("--summary", action="store_true", help="Emit bounded offline summary and exit"); parser.add_argument("--max-bytes", type=int, default=15_500, help="Maximum JSON bytes when not using --full"); parser.add_argument("--full", action="store_true", help="Disable bounded JSON truncation"); parser.add_argument("--limit", "--head", type=int, default=3, dest="limit", help="Limit summary rows"); parser.add_argument("--dir", default=None, help="Compatibility alias for handoff root"); parser.add_argument("--handoff-dir", default=None, help="Compatibility alias for handoff root"); parser.add_argument("--handoff-root", default=None, help="Override handoff root directory")
+    parser.add_argument("--propose-linear", action="store_true"); parser.add_argument("--publish-multica", action="store_true", help="Publish Dual-Zone Daily Brief to NAS Multica"); parser.add_argument("--publish-buddy", action="store_true", help="Deliver Daily Brief to the dedicated buddies-daily Buddy"); parser.add_argument("--target", choices=("linear", "multica", "buddy", "both", "all"), default=None, help="Target board(s) to publish")
+    parser.add_argument("--buddy-space", default="buddies-daily"); parser.add_argument("--buddy-agent", default="m2-buddies-daily-r1"); parser.add_argument("--force-buddy", action="store_true", help="Redeliver today's brief to the Buddy"); parser.add_argument("--multica-server-url", default=MULTICA_DEFAULT_SERVER_URL); parser.add_argument("--multica-workspace-id", default=MULTICA_DEFAULT_WORKSPACE_ID); parser.add_argument("--multica-assignee-id", default=MULTICA_OWNER_ID); parser.add_argument("--multica-status", default="todo"); parser.add_argument("--parent-issue", default=DEFAULT_PARENT); parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("--dual-zone", action="store_true", help="Render Daily Brief using Dual-Zone issue-brief contract"); parser.add_argument("--groomed-top3-json", type=Path, default=None, help="Inject groomed Top-3 push candidates JSON from backlog_groomer.py"); parser.add_argument("--groom-backlog", action="store_true", help="Auto-load or compute Loop 3B groomed Top-3 push items"); parser.add_argument("--json", action="store_true"); parser.add_argument("--verify-markdown", metavar="PATH")
     args = parser.parse_args(argv)
+    handoff_override = next((v for v in (args.handoff_root, args.handoff_dir, args.dir) if v), None); handoff_root = Path(handoff_override).expanduser() if handoff_override else Path(os.environ.get("LINEAR_DAILY_BRIEF_HANDOFF_ROOT", "~/Development/handoff")).expanduser()
+    if args.summary:
+        payload = {"ok": True, "mode": "summary", "date": parse_date(args.date).isoformat(), "dry_run": bool(args.dry_run), "target": args.target or "default", "dual_zone": bool(args.dual_zone), "handoff_root": str(handoff_root), "limit": max(1, args.limit), "reference": "skills/linear-board/references/daily-brief-and-bot.md"}
+        print(bounded_json(payload, max_bytes=max(1_024, int(args.max_bytes)), full=bool(args.full), keep=("mode", "date", "reference"))); return 0
     if args.verify_markdown is not None:
         try:
             raw_md = _read_verification_input(args.verify_markdown)
@@ -1411,7 +1402,7 @@ def main(argv: list[str] | None = None) -> int:
     result = generate(
         parse_date(args.date),
         dev_root=Path(os.environ.get("LINEAR_DAILY_BRIEF_DEV_ROOT", "~/Development")).expanduser(),
-        handoff_root=Path(os.environ.get("LINEAR_DAILY_BRIEF_HANDOFF_ROOT", "~/Development/handoff")).expanduser(),
+        handoff_root=handoff_root,
         client=client,
         propose_linear=propose_linear,
         publish_multica=publish_multica,
@@ -1426,5 +1417,7 @@ def main(argv: list[str] | None = None) -> int:
         groomed_top3=groomed_top3,
         groom_backlog_on_generate=bool(args.groom_backlog),
     )
-    print(json.dumps(result, ensure_ascii=False) if args.json else result["markdown"], end="" if args.json else ""); return 0 if result["ok"] else 1
+    if args.json: print(bounded_json(result, max_bytes=max(1_024, int(args.max_bytes)), full=bool(args.full), keep=("mode", "date", "summary", "warnings")), end="")
+    else: print(result["markdown"], end="")
+    return 0 if result["ok"] else 1
 if __name__ == "__main__": raise SystemExit(main())

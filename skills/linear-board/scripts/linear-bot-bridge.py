@@ -6,7 +6,6 @@ untrusted, fallible transports; durable state is committed before dispatch and
 completion is never inferred from a timeout.
 """
 from __future__ import annotations
-
 import argparse
 from contextlib import contextmanager
 import copy
@@ -29,6 +28,8 @@ import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import socket
 from typing import Any
+SCRIPT_DIR = Path(__file__).resolve().parent; sys.path.insert(0, str(SCRIPT_DIR)) if str(SCRIPT_DIR) not in sys.path else None
+from cli_output import bounded_json
 
 BOT_ACTOR_ID = "6105e16e-700a-4ea5-8283-67aec10daf20"
 OWNER_USER_ID = "0680d5e4-720a-4724-a1d4-b9660c0d1495"
@@ -1080,34 +1081,32 @@ def webhook_server(port: int, client: Any, state: State) -> ThreadingHTTPServer:
     worker.start()
     return server
 
-
-def serve_webhook(port: int, client: Any, state: State) -> None:
-    server = webhook_server(port, client, state)
-    try: server.serve_forever()
-    finally: server.server_close()
-
-
 class _SelfDisclosingBridgeParser(argparse.ArgumentParser):
     def error(self, message: str) -> None:
-        sys.stderr.write(
-            f"[linear-bot-bridge] CLI error: {message}\n"
-            "  Fix: run `python3 skills/linear-board/scripts/linear-bot-bridge.py --once --dry-run --json`\n"
-            "  Reference: skills/linear-board/references/daily-brief-and-bot.md\n"
-        )
+        sys.stderr.write(f"[linear-bot-bridge] CLI error: {message}\n  Fix: run `python3 skills/linear-board/scripts/linear-bot-bridge.py --once --dry-run --json`\n  Reference: skills/linear-board/references/daily-brief-and-bot.md\n")
         raise SystemExit(2)
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = _SelfDisclosingBridgeParser(); parser.add_argument("--once", action="store_true"); parser.add_argument("--daemon", action="store_true"); parser.add_argument("--interval", type=float, default=20); parser.add_argument("--json", action="store_true"); parser.add_argument("--dry-run", action="store_true"); parser.add_argument("--state-file", type=Path, default=DEFAULT_STATE); parser.add_argument("--webhook-port", type=int)
-    args = parser.parse_args(argv); sync = _sync_module(); token = sync.load_api_key()
+    parser = _SelfDisclosingBridgeParser(); parser.add_argument("--once", action="store_true"); parser.add_argument("--daemon", action="store_true"); parser.add_argument("--interval", type=float, default=20); parser.add_argument("--json", action="store_true"); parser.add_argument("--dry-run", action="store_true"); parser.add_argument("--summary", action="store_true", help="Emit bounded offline summary and exit"); parser.add_argument("--max-bytes", type=int, default=15_500); parser.add_argument("--full", action="store_true"); parser.add_argument("--limit", "--head", type=int, default=3, dest="limit"); parser.add_argument("--dir", default=None); parser.add_argument("--handoff-dir", default=None); parser.add_argument("--handoff-root", default=None); parser.add_argument("--state-file", type=Path, default=DEFAULT_STATE); parser.add_argument("--webhook-port", type=int)
+    args = parser.parse_args(argv)
+    max_bytes = max(1_024, int(args.max_bytes))
+    if args.summary:
+        payload = {"ok": True, "mode": "summary", "daemon": bool(args.daemon), "dry_run": bool(args.dry_run), "state_file": str(Path(args.state_file).expanduser()), "limit": max(1, int(args.limit)), "reference": "skills/linear-board/references/daily-brief-and-bot.md"}
+        print(bounded_json(payload, max_bytes=max_bytes, full=bool(args.full), keep=("mode", "state_file", "reference"))); return 0
+    sync = _sync_module(); token = sync.load_api_key()
     if not token: print(json.dumps({"ok": False, "error": "Linear credentials unavailable"})); return 2
     client = sync.GraphQLClient(token, allow_refresh=not args.dry_run); state = State(args.state_file, args.dry_run)
-    if args.webhook_port is not None: serve_webhook(args.webhook_port, client, state); return 0
+    if args.webhook_port is not None:
+        server = webhook_server(args.webhook_port, client, state)
+        try: server.serve_forever()
+        finally: server.server_close()
+        return 0
     failures = 0
     while True:
         try: report = process_once(client, state, dry_run=args.dry_run)
         except Exception as exc: report = {"ok": False, "error": str(exc)}
-        print(json.dumps(report, ensure_ascii=False), flush=True)
+        print(bounded_json(report, max_bytes=max_bytes, full=bool(args.full), keep=("error", "summary")), flush=True)
         if not args.daemon: return 0 if report.get("ok") else 1
         failures = 0 if report.get("ok") else min(9, failures + 1)
         time.sleep(max(1, args.interval, min(300, 2 ** failures) if failures else 0))

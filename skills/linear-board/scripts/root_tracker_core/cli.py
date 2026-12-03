@@ -79,14 +79,33 @@ class _SelfDisclosingRootTrackerParser(SelfDisclosingArgumentParser):
         )
         raise SystemExit(2)
 
+def _bounded_json(payload: Mapping[str, Any], *, max_bytes: int, full: bool) -> str:
+    if full:
+        return json.dumps(payload, ensure_ascii=False, indent=2)
+    compact = compact_json_dumps(payload, max_bytes=max_bytes)
+    if compact:
+        return compact
+    fallback = {"ok": bool(payload.get("ok", False)), "_truncated": True, "keys": sorted(payload.keys())[:16]}
+    return compact_json_dumps(fallback, max_bytes=max_bytes) or json.dumps(fallback, ensure_ascii=False)
+
 
 def _cli(argv: Sequence[str] | None = None) -> int:
     parser = _SelfDisclosingRootTrackerParser(description=CLI_DESCRIPTION)
-    subs = parser.add_subparsers(dest="command", required=True)
+    parser.add_argument("--summary", action="store_true", dest="summary_mode", help="Emit bounded offline summary and exit")
+    parser.add_argument("--max-bytes", type=int, default=15_500, help="Maximum JSON bytes when not using --full")
+    parser.add_argument("--full", action="store_true", help="Disable bounded JSON truncation")
+    parser.add_argument("--limit", "--head", type=int, default=3, dest="limit")
+    parser.add_argument("--dir", default=None)
+    parser.add_argument("--handoff-dir", default=None)
+    parser.add_argument("--handoff-root", default=None)
+    subs = parser.add_subparsers(dest="command", required=False)
 
     def add_timeline_args(command_parser: argparse.ArgumentParser) -> None:
         command_parser.add_argument("--teams-timeline", type=Path, default=DEFAULT_TEAMS_TIMELINE)
         command_parser.add_argument("--confirm-teams-timeline", action="store_true")
+        command_parser.add_argument("--dir", default=None)
+        command_parser.add_argument("--handoff-dir", default=None)
+        command_parser.add_argument("--handoff-root", default=None)
 
     collect_parser = subs.add_parser("collect")
     collect_parser.add_argument("--roots", type=Path, default=DEFAULT_SEED)
@@ -141,6 +160,18 @@ def _cli(argv: Sequence[str] | None = None) -> int:
     timeline_sync.add_argument("--snapshot", type=Path, default=DEFAULT_SNAPSHOT)
     timeline_sync.add_argument("--cache", type=Path, default=DEFAULT_CACHE)
     args = parser.parse_args(argv)
+    max_bytes = max(1_024, int(args.max_bytes))
+    if args.summary_mode:
+        payload = {
+            "ok": True,
+            "mode": "summary",
+            "command": args.command or "refresh",
+            "limit": max(1, int(args.limit)),
+            "reference": "skills/linear-board/references/daily-brief-and-bot.md",
+        }
+        print(_bounded_json(payload, max_bytes=max_bytes, full=bool(args.full))); return 0
+    if not args.command:
+        parser.print_help(); return 0
     if args.command == "refresh":
         if args.pull_remote and not args.offline and not args.dry_run:
             sup_script = Path.home() / "Development/job skills/my-pr-supervisor/scripts/my_pr_supervisor.py"
@@ -155,7 +186,7 @@ def _cli(argv: Sequence[str] | None = None) -> int:
         token = args.token or _load_linear_token()
         client = LinearClient(token) if token and not args.offline and not args.dry_run else None
         result = sync_linear(roots, cache_path=args.cache, dry_run=args.dry_run, offline=args.offline or not token, client=client, snapshot_roots=snapshot_roots, teams_timeline_path=args.teams_timeline, confirm_teams_timeline=args.confirm_teams_timeline)
-        print(json.dumps({"refreshed": True, "snapshot": str(args.snapshot), "dashboard": str(args.dashboard), "linear_mode": result.get("mode"), "roots_synced": len(result.get("roots", []))}, ensure_ascii=False, indent=2))
+        print(_bounded_json({"ok": True, "refreshed": True, "snapshot": str(args.snapshot), "dashboard": str(args.dashboard), "linear_mode": result.get("mode"), "roots_synced": len(result.get("roots", []))}, max_bytes=max_bytes, full=bool(args.full)))
         return 0
     if args.command == "collect":
         snapshot = collect(roots_path=args.roots, summary_path=args.summary, devsync_path=args.devsync, worktrees_path=args.worktrees, supervisor_path=args.supervisor, eval_path=args.eval_actions, teams_timeline_path=args.teams_timeline, confirm_teams_timeline=args.confirm_teams_timeline)
@@ -186,7 +217,7 @@ def _cli(argv: Sequence[str] | None = None) -> int:
         token = args.token or _load_linear_token()
         client = LinearClient(token) if token and not args.offline and not args.dry_run else None
         result = sync_linear(roots, cache_path=args.cache, dry_run=args.dry_run, offline=args.offline or not token, client=client, child_items=child_items, snapshot_roots=snapshot_roots, teams_timeline_path=args.teams_timeline, confirm_teams_timeline=args.confirm_teams_timeline)
-        print(json.dumps(result, ensure_ascii=False, indent=2))
+        print(_bounded_json(result, max_bytes=max_bytes, full=bool(args.full)))
         return 0
     if args.command == "sync-teams-timeline":
         timeline = load_teams_timeline(args.teams_timeline, confirm=args.confirm, target_date=args.target_date, persist=not args.dry_run)
@@ -195,7 +226,7 @@ def _cli(argv: Sequence[str] | None = None) -> int:
         snapshot = _read_json(args.snapshot, {})
         snapshot_root = next((item for item in snapshot.get("roots", []) if isinstance(item, Mapping) and item.get("root_id") == timeline.get("root_id")), None) if isinstance(snapshot, Mapping) else None
         if args.preview or not timeline.get("confirmed") or args.dry_run or args.offline:
-            print(json.dumps(_timeline_preview(timeline, root, snapshot_root), ensure_ascii=False, indent=2))
+            print(_bounded_json(_timeline_preview(timeline, root, snapshot_root), max_bytes=max_bytes, full=bool(args.full)))
             if args.preview or not timeline.get("confirmed") or args.dry_run or args.offline:
                 return 0
         token = args.token or _load_linear_token()
@@ -203,11 +234,11 @@ def _cli(argv: Sequence[str] | None = None) -> int:
         snapshot_roots = {str(item.get("root_id")): item for item in snapshot.get("roots", []) if isinstance(item, Mapping)} if isinstance(snapshot, Mapping) else {}
         snapshot_roots[str(timeline.get("root_id"))] = {**(snapshot_roots.get(str(timeline.get("root_id"))) or {}), "teams_timeline": timeline}
         result = sync_linear(roots, cache_path=args.cache, client=client, offline=not token, snapshot_roots=snapshot_roots, teams_timeline_path=args.teams_timeline)
-        print(json.dumps({"synced": True, "timeline": timeline, "linear_mode": result.get("mode"), "writes": result.get("writes", 0)}, ensure_ascii=False, indent=2))
+        print(_bounded_json({"ok": True, "synced": True, "timeline": timeline, "linear_mode": result.get("mode"), "writes": result.get("writes", 0)}, max_bytes=max_bytes, full=bool(args.full)))
         return 0
     if args.command == "classify-jev":
         item = _read_json(Path(args.item_json), {}) if Path(args.item_json).is_file() else json.loads(args.item_json)
-        print(json.dumps(classify_jev(item, load_roots(args.roots)), ensure_ascii=False, indent=2))
+        print(_bounded_json(classify_jev(item, load_roots(args.roots)), max_bytes=max_bytes, full=bool(args.full)))
         return 0
     if args.command == "render-html":
         snapshot = _read_json(args.snapshot, {})
