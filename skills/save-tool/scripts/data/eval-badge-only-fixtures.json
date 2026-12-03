@@ -1,0 +1,18 @@
+{
+  "candidates": [
+    {
+      "full_name": "example-noise/badges-only-one",
+      "stargazers_count": 90,
+      "language": "Swift",
+      "bucket_id": "apple_native_motion",
+      "readme": "![Badge](https://img.shields.io/badge/license-MIT-blue)\n![Stars](https://api.star-history.com/svg?repos=a/b)"
+    },
+    {
+      "full_name": "example-noise/text-only-two",
+      "stargazers_count": 35,
+      "language": "TypeScript",
+      "bucket_id": "web_3d_micro_interactions",
+      "readme": "# Pure Text Repo\nNo visual demo assets here."
+    }
+  ]
+}

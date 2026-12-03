@@ -66,7 +66,7 @@ class KnowledgeAndToolsRagTests(unittest.TestCase):
         kd_plugin = json.loads((ROOT / "skills/knowledge-digest/.claude-plugin/plugin.json").read_text(encoding="utf-8"))
         st_plugin = json.loads((ROOT / "skills/save-tool/.claude-plugin/plugin.json").read_text(encoding="utf-8"))
         self.assertEqual(kd_plugin["version"], "1.0.3")
-        self.assertEqual(st_plugin["version"], "1.0.1")
+        self.assertEqual(st_plugin["version"], "1.1.0")
 
     def test_knowledge_digest_search_retrieves_top_k_and_caps_aci_bytes(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
