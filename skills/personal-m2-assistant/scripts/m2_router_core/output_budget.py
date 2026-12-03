@@ -23,7 +23,7 @@ def _json_size(payload: Any) -> int:
     return len(json.dumps(payload, ensure_ascii=False, sort_keys=True).encode("utf-8"))
 
 
-def _cap_utf8_bytes(text: str, max_bytes: int) -> str:
+def _clip_budget_utf8(text: str, max_bytes: int) -> str:
     if max_bytes <= 0:
         return ""
     raw = text.encode("utf-8")
@@ -90,7 +90,7 @@ def _compact_board_rollup(board: dict[str, Any], *, compact_mode: bool) -> None:
         )
         out = {k: slot.get(k) for k in keys if k in slot}
         if "m1_progress" in out and isinstance(out["m1_progress"], str):
-            out["m1_progress"] = _cap_utf8_bytes(out["m1_progress"], 120 if compact_mode else 240)
+            out["m1_progress"] = _clip_budget_utf8(out["m1_progress"], 120 if compact_mode else 240)
         return out
 
     slots = [s for s in (board.get("slots") or []) if isinstance(s, dict)]
@@ -125,7 +125,7 @@ def _cap_strings(payload: Any, *, limit: int, skip_keys: set[str] | None = None)
         out: dict[str, Any] = {}
         for key, value in payload.items():
             if isinstance(value, str) and key not in skip:
-                out[key] = _cap_utf8_bytes(value, limit)
+                out[key] = _clip_budget_utf8(value, limit)
             else:
                 out[key] = _cap_strings(value, limit=limit, skip_keys=skip)
         return out
@@ -177,7 +177,7 @@ def bounded_json_payload(
             prompt = receipt.get("prompt")
             if isinstance(prompt, str):
                 receipt["prompt_bytes"] = len(prompt.encode("utf-8"))
-                receipt["prompt"] = _cap_utf8_bytes(prompt, 320 if compact_mode else 720)
+                receipt["prompt"] = _clip_budget_utf8(prompt, 320 if compact_mode else 720)
 
     if isinstance(work.get("board_rollup"), dict):
         _compact_board_rollup(work["board_rollup"], compact_mode=compact_mode)
@@ -188,9 +188,9 @@ def bounded_json_payload(
         ("unified_rollup_markdown", 1024 if compact_mode else 2048),
     ):
         if isinstance(work.get(key), str):
-            work[key] = _cap_utf8_bytes(work[key], cap)
+            work[key] = _clip_budget_utf8(work[key], cap)
     if isinstance(work.get("board_rollup"), dict) and isinstance(work["board_rollup"].get("unified_rollup_markdown"), str):
-        work["board_rollup"]["unified_rollup_markdown"] = _cap_utf8_bytes(
+        work["board_rollup"]["unified_rollup_markdown"] = _clip_budget_utf8(
             work["board_rollup"]["unified_rollup_markdown"],
             1024 if compact_mode else 2048,
         )
@@ -201,7 +201,7 @@ def bounded_json_payload(
 
     for key in ("preview_markdown", "summary_markdown", "unified_rollup_markdown"):
         if isinstance(work.get(key), str):
-            work[key] = _cap_utf8_bytes(work[key], 256)
+            work[key] = _clip_budget_utf8(work[key], 256)
     if isinstance(work.get("board_rollup"), dict):
         work["board_rollup"]["slots"] = []
         work["board_rollup"]["in_flight_details"] = []
