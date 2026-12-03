@@ -48,7 +48,7 @@
 | **`friction` (`L-Friction`)** | `F1_permission_stall_count` | `permission.requested` stalls on safe paths or unanswered shutdowns | `team-lead` / `m2-dispatcher` | `operator-policy.json` / `runtime-profiles.yaml` allowlist |
 | **`friction` (`L-Friction`)** | `F2_owner_abort_rate` | Sessions ending in `abort` or `session.error` | Active role skill (`m2-dispatcher` / `team-lead`) | Watchdog timeout & fail-fast recovery |
 | **`friction` (`L-Friction`)** | `F3_mid_flight_owner_correction` | Mid-flight Owner user messages correcting an active autonomous execution | `personal-m2-assistant` / `m2-dispatcher` / `team-lead` | Phase 0 spec alignment checklist |
-| **`horizon` (`L-Horizon`)** | `HZN1_context_carry_tax` | Unreferenced `>=8192`-byte output with `carry_byte_turns >=250000` | `agent-retro` | Explorer offload / `--summary` |
+| **`horizon` (`L-Horizon`)** | `HZN1_context_carry_tax` | Unreferenced `>=8192`-byte output with `carry_byte_turns >=250000` | `upstream` | Explorer offload / `--summary` |
 | **`horizon` (`L-Horizon`)** | `HZN2_wakeup_lag_and_missed_parallelism` | `>180s` wakeup lag or `>=2` disjoint no-dependency queue tasks run sequentially | `m2-dispatcher` | Queue parallelism and wakeup watcher |
 | **`horizon` (`L-Horizon`)** | `HZN3_rework_detour_and_premature_full_verify` | `>=4` same-file edits or `>=3` heavy mid-flight full verifies | `agent-retro` | Targeted test loop |
 | **`horizon` (`L-Horizon`)** | `HZN4_context_fatigue_inflection` | Late failure/empty-turn rate is `>=2x` early rate | `team-lead` | Handoff checkpoint split |

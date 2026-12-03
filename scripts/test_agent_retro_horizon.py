@@ -187,6 +187,92 @@ class AgentRetroV2Tests(unittest.TestCase):
                     for i in range(1, 41))
         return base + extra
 
+    def _raw_turn_session(self, inserts=None, turns=45):
+        inserts = inserts or {}
+        events = [{"type": "session.start", "timestamp": "2026-11-25T00:00:00+00:00",
+                   "data": {"sessionId": "raw", "selectedModel": "magpie/group/steering"}}]
+        for turn in range(1, turns + 1):
+            stamp = f"2026-11-25T00:{turn // 60:02d}:{turn % 60:02d}+00:00"
+            events.extend([
+                {"type": "hook.start", "timestamp": stamp, "data": {"sessionId": "raw"}},
+                {"type": "assistant.turn_start", "timestamp": stamp, "data": {"sessionId": "raw"}},
+                {"type": "assistant.message", "timestamp": stamp,
+                 "data": {"sessionId": "raw", "content": "ok", "outputTokens": 100}},
+            ])
+            events.extend(inserts.get(turn, []))
+            events.append({"type": "hook.end", "timestamp": stamp, "data": {"sessionId": "raw"}})
+        return events
+
+    def test_hzn1_real_turns_attribute_to_tool_skill(self):
+        event = {"type": "tool.execution_complete", "data": {
+            "sessionId": "raw", "toolName": "bash",
+            "arguments": {"command": "python3 skills/code-review/scripts/discover_review_context.py"},
+            "result": {"content": "x" * 15000},
+        }}
+        rows = AR._horizon_profile(self._raw_turn_session({15: [event]}), [], min_turns=40)
+        hzn1 = next(row for row in rows if row["metric"] == "HZN1_context_carry_tax")
+        self.assertEqual(hzn1["upstream_skill"], "code-review")
+        self.assertNotEqual(hzn1["upstream_skill"], "agent-retro")
+
+    def test_hzn1_parent_child_duplicate_reads_keep_child_session_and_owner(self):
+        events = [{"type": "skill.invoked", "data": {"sessionId": "parent", "skillName": "team-lead"}}]
+        for session, parent in (("parent", None), ("child", "parent")):
+            for path in ("src/a.py", "src/b.py", "src/c.py"):
+                events.append({"type": "tool.execution_complete", "data": {
+                    "sessionId": session, "parentSessionId": parent, "toolName": "view",
+                    "arguments": {"path": path}, "result": {"content": "source"},
+                }})
+        hzn1 = next(row for row in AR._metric_scan(events, [], {})
+                    if row["metric"] == "HZN1_context_carry_tax")
+        self.assertEqual(hzn1["upstream_skill"], "team-lead")
+        self.assertEqual(hzn1["session_ids"], ["child"])
+
+    def test_hzn1_short_raw_session_is_not_inflated_by_hook_noise(self):
+        event = {"type": "tool.execution_complete", "data": {
+            "sessionId": "raw", "toolName": "view", "result": {"content": "x" * 15000},
+        }}
+        inserts = {2: [event]}
+        for turn in range(1, 6):
+            inserts.setdefault(turn, []).extend(
+                {"type": "hook.start" if index % 2 else "hook.end",
+                 "data": {"sessionId": "raw"}}
+                for index in range(11)
+            )
+        rows = AR._horizon_profile(self._raw_turn_session(inserts, turns=5), [], min_turns=40)
+        self.assertNotIn("HZN1_context_carry_tax", {row["metric"] for row in rows})
+
+    def test_hzn1_l0_skill_mount_is_exempt(self):
+        event = {"type": "tool.execution_complete", "data": {
+            "sessionId": "raw", "toolName": "skill",
+            "arguments": {"path": "~/.copilot/skills/team-lead/SKILL.md"},
+            "result": {"content": "x" * 14800},
+        }}
+        rows = AR._horizon_profile(self._raw_turn_session({15: [event]}), [], min_turns=40)
+        self.assertNotIn("HZN1_context_carry_tax", {row["metric"] for row in rows})
+
+    def test_hzn1_search_and_shell_outputs_referenced_downstream(self):
+        glob_event = {"type": "tool.execution_complete", "data": {
+            "sessionId": "raw", "toolName": "glob", "arguments": {"pattern": "**/*.swift"},
+            "result": {"content": "PreviewHostShell.swift\n" + "x" * 12000},
+        }}
+        bash_event = {"type": "tool.execution_complete", "data": {
+            "sessionId": "raw", "toolName": "bash",
+            "arguments": {"command": "git diff -- app/Foo.swift"},
+            "result": {"content": "x" * 10000},
+        }}
+        view_event = {"type": "tool.execution_complete", "data": {
+            "sessionId": "raw", "toolName": "view",
+            "arguments": {"path": "PreviewHostShell.swift"}, "result": {"content": "source"},
+        }}
+        edit_event = {"type": "tool.execution_complete", "data": {
+            "sessionId": "raw", "toolName": "edit",
+            "arguments": {"path": "app/Foo.swift"}, "result": {"content": "updated"},
+        }}
+        rows = AR._horizon_profile(self._raw_turn_session({
+            10: [glob_event], 11: [view_event], 20: [bash_event], 21: [edit_event],
+        }), [], min_turns=40)
+        self.assertNotIn("HZN1_context_carry_tax", {row["metric"] for row in rows})
+
     def test_hzn1_positive_and_counter(self):
         event = {"type": "tool.execution_complete", "data": {"sessionId": "long", "turn": 1,
             "toolName": "view", "result": {"content": "x" * 12000}}}

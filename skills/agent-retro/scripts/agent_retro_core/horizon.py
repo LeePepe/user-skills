@@ -11,6 +11,37 @@ def _turn_number(event: dict[str, Any], fallback: int) -> int:
         return fallback
 
 
+def _explicit_turn_number(event: dict[str, Any]) -> int | None:
+    value = _field(event, "turn", "turnIndex", "turn_index", "turnNumber")
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+def _session_turn_positions(seq: list[dict[str, Any]]) -> tuple[list[int], int]:
+    """Map raw events to conversational turns without counting transport noise."""
+    has_turn_start = any(_event_type(event) == "assistant.turn_start" for event in seq)
+    has_assistant_boundary = any(
+        _event_type(event) in {"assistant.turn_start", "assistant.message", "assistant.turn", "assistant.response"}
+        for event in seq
+    )
+    positions: list[int] = []
+    current_turn = 0
+    for event in seq:
+        explicit_turn = _explicit_turn_number(event)
+        if explicit_turn is not None:
+            current_turn = max(current_turn, explicit_turn)
+            positions.append(explicit_turn)
+            continue
+        event_type = _event_type(event)
+        if event_type == "assistant.turn_start" or (
+            not has_turn_start and event_type in {"assistant.message", "assistant.turn", "assistant.response"}
+        ):
+            current_turn += 1
+        positions.append(max(1, current_turn))
+    if not has_assistant_boundary and not any(_explicit_turn_number(event) is not None for event in seq):
+        positions = list(range(1, len(seq) + 1))
+    return positions, max(positions, default=0)
+
+
 def _duration_seconds(seq: list[dict[str, Any]]) -> float:
     times = [_parse_time(e.get("timestamp") or _field(e, "timestamp", "createdAt")) for e in seq]
     valid = [x for x in times if x]
@@ -238,6 +269,123 @@ def _hzn3_upstream_skill(seq: list[dict[str, Any]], top_path: str) -> str:
     return "team-lead"
 
 
+_HZN1_FILE_RE = re.compile(r"[A-Za-z0-9_.-]+\.(?:py|sh|swift|ts|tsx|js|json|ya?ml|md|sql|toml)\b", re.I)
+_HZN1_SKILL_MOUNT_RE = re.compile(r"(?:^|/)skills/[a-z0-9][a-z0-9_-]*/skill\.md$", re.I)
+
+
+def _hzn1_raw_path(event: dict[str, Any]) -> str:
+    args = _arguments(event)
+    return str(args.get("path") or args.get("file") or _field(event, "path", "file") or "")
+
+
+def _hzn1_shell_id(event: dict[str, Any]) -> str:
+    args = _arguments(event)
+    value = str(args.get("shellId") or _field(event, "shellId") or "").strip()
+    if value:
+        return value
+    match = re.search(r"<shellId:\s*([A-Za-z0-9_-]+)", _result_content(event), re.I)
+    return match.group(1) if match else ""
+
+
+def _hzn1_is_l0_skill_mount(event: dict[str, Any], size: int) -> bool:
+    event_type = _event_type(event)
+    tool_name = _tool_name(event)
+    if event_type in {"skill.invoked", "skill.context_delivered_ref"} or tool_name == "skill":
+        return True
+    if is_valid_skill_slug(tool_name, require_repo_dir=True):
+        return True
+    normalized = _hzn1_raw_path(event).replace("\\", "/").lower()
+    if not _HZN1_SKILL_MOUNT_RE.search(normalized):
+        return False
+    prefix = normalized.rsplit("/skills/", 1)[0]
+    if re.search(r"/(?:\.copilot|\.agents|\.github)$", prefix):
+        return True
+    return size <= 16_384
+
+
+def _hzn1_add_anchor(anchors: set[str], value: str, *, allow_short: bool = False) -> None:
+    token = str(value or "").strip().lower()
+    if token and (allow_short or len(token) >= 4 or "." in token):
+        anchors.add(token)
+
+
+def _hzn1_anchor_tokens(event: dict[str, Any]) -> tuple[set[str], set[str]]:
+    anchors: set[str] = set()
+    shell_ids: set[str] = set()
+    _hzn1_add_anchor(anchors, _tool_call_id(event))
+    raw_path = _hzn1_raw_path(event)
+    if raw_path:
+        _hzn1_add_anchor(anchors, Path(raw_path).name)
+    command = _command(event)
+    for match in _HZN1_FILE_RE.findall(command):
+        _hzn1_add_anchor(anchors, match)
+    shell_id = _hzn1_shell_id(event)
+    if shell_id:
+        shell_ids.add(shell_id.lower())
+    if _tool_name(event) in {"grep", "rg", "glob"}:
+        pattern = str(_arguments(event).get("pattern") or "")
+        for token in re.findall(r"[A-Za-z_][A-Za-z0-9_.-]{4,}", pattern):
+            _hzn1_add_anchor(anchors, token)
+        for match in _HZN1_FILE_RE.findall(_result_content(event))[:15]:
+            _hzn1_add_anchor(anchors, match)
+    return anchors, shell_ids
+
+
+def _hzn1_reference_text(event: dict[str, Any]) -> str:
+    return " ".join((
+        _event_blob(event),
+        _command(event),
+        _hzn1_raw_path(event),
+        _text(_arguments(event)),
+        _result_content(event),
+    )).lower()
+
+
+def _hzn1_referenced_later(seq: list[dict[str, Any]], event_index: int, event: dict[str, Any]) -> bool:
+    anchors, shell_ids = _hzn1_anchor_tokens(event)
+    if _tool_name(event) == "read_bash" and shell_ids:
+        for prior in reversed(seq[:event_index]):
+            if _tool_name(prior) in {"bash", "shell", "terminal"} and _hzn1_shell_id(prior).lower() in shell_ids:
+                prior_anchors, _ = _hzn1_anchor_tokens(prior)
+                anchors.update(prior_anchors)
+                break
+    for later in seq[event_index + 1:]:
+        later_shell_ids = {shell_id.lower() for shell_id in _hzn1_shell_id(later).split() if shell_id}
+        if shell_ids & later_shell_ids and _tool_name(later) in {"read_bash", "stop_bash"}:
+            return True
+        later_text = _hzn1_reference_text(later)
+        if any(anchor in later_text for anchor in anchors):
+            return True
+    return False
+
+
+def _hzn1_originating_command(seq: list[dict[str, Any]], event_index: int, event: dict[str, Any]) -> str:
+    shell_id = _hzn1_shell_id(event)
+    if not shell_id or _tool_name(event) != "read_bash":
+        return ""
+    for prior in reversed(seq[:event_index]):
+        if _tool_name(prior) in {"bash", "shell", "terminal"} and _hzn1_shell_id(prior).lower() == shell_id.lower():
+            return _command(prior)
+    return ""
+
+
+def _hzn1_upstream_skill(seq: list[dict[str, Any]], event: dict[str, Any], originating_cmd: str = "") -> str:
+    candidates = " ".join((
+        _command(event),
+        originating_cmd,
+        _hzn1_raw_path(event),
+        _text(_arguments(event)),
+    ))
+    for match in re.finditer(r"(?:^|[/\s])skills/([a-z0-9][a-z0-9_-]*)/", candidates, re.I):
+        candidate = match.group(1).lower()
+        if is_valid_skill_slug(candidate, require_repo_dir=True):
+            return candidate
+    for candidate in (_event_skill(item) for item in seq):
+        if candidate and is_valid_skill_slug(candidate, require_repo_dir=True):
+            return candidate
+    return "team-lead"
+
+
 def _horizon_profile(events: list[dict[str, Any]], handoffs: list[dict[str, Any]], *, min_turns: int = 40,
                      min_duration_min: float = 15.0,
                      eligible_sessions: set[str] | None = None) -> list[dict[str, Any]]:
@@ -247,40 +395,31 @@ def _horizon_profile(events: list[dict[str, Any]], handoffs: list[dict[str, Any]
     for sid, seq in _session_groups(events).items():
         if eligible_sessions is not None and sid not in eligible_sessions:
             continue
-        turns = max([_turn_number(e, i + 1) for i, e in enumerate(seq)] or [0])
+        turn_positions, turns = _session_turn_positions(seq)
         duration = _duration_seconds(seq)
         if turns < min_turns and duration < min_duration_min * 60:
             continue
         tools = _tool_events(seq)
         assistant = [(i, e) for i, e in enumerate(seq) if _event_type(e) in {"assistant.message", "assistant.turn", "assistant.response"}]
-        event_texts: list[str] | None = None
         # HZN1 counts heavy unreferenced outputs, while retaining byte-turns as evidence.
-        heavy_hits = 0
-        carry_byte_turns = 0
+        hits_by_skill: dict[str, tuple[int, int]] = {}
         for event_index, event in enumerate(seq):
-            if event not in tools:
+            if not (_tool_name(event) or _event_type(event).startswith("tool.")):
                 continue
             size = len(_result_content(event).encode("utf-8"))
-            event_turn = _turn_number(event, event_index + 1)
+            event_turn = turn_positions[event_index]
             remaining = max(0, turns - event_turn)
             if size < 8192 or remaining < 10 or size * remaining < 250_000:
                 continue
-            if event_texts is None:
-                event_texts = [_text(item).lower() for item in seq]
-            call_id = _tool_call_id(event).lower()
-            raw_path = str(_arguments(event).get("path") or _field(event, "path") or "")
-            basename = Path(raw_path).name.lower() if raw_path else ""
-            referenced_later = any(
-                (call_id and call_id in later) or (basename and basename in later)
-                for later in event_texts[event_index + 1:]
-            )
-            if referenced_later:
+            if _hzn1_is_l0_skill_mount(event, size) or _hzn1_referenced_later(seq, event_index, event):
                 continue
-            heavy_hits += 1
-            carry_byte_turns += size * remaining
-        if heavy_hits:
+            upstream_skill = _hzn1_upstream_skill(seq, event, _hzn1_originating_command(seq, event_index, event))
+            heavy_hits, carry_byte_turns = hits_by_skill.get(upstream_skill, (0, 0))
+            hits_by_skill[upstream_skill] = (heavy_hits + 1, carry_byte_turns + size * remaining)
+        for upstream_skill, (heavy_hits, carry_byte_turns) in hits_by_skill.items():
             rows.append(_observation("HZN1_context_carry_tax", "horizon", heavy_hits,
-                                     [f"{sid}: carry_byte_turns={carry_byte_turns}; heavy_outputs={heavy_hits}; offload to Explorer or --summary"], skill="agent-retro", session_ids=[sid]))
+                                     [f"{sid}: carry_byte_turns={carry_byte_turns}; heavy_outputs={heavy_hits}; offload to Explorer or --summary"],
+                                     skill=upstream_skill, session_ids=[sid]))
         # HZN2 wakeup lag and explicit queue/ledger parallelism evidence.
         lags = []
         for index, event in enumerate(seq):
@@ -370,8 +509,9 @@ def _horizon_profile(events: list[dict[str, Any]], handoffs: list[dict[str, Any]
                                      [f"{sid}: edit_churn={churn}, targeted_verifies={targeted_verifies}, premature_full_verify={premature_full_verify}, heavy_full_verify={heavy_full_count}"],
                                      skill=upstream_skill, session_ids=[sid]))
         # HZN4 compares late failures and empty turns with no tool calls to early turns.
-        early = [e for e in seq if _turn_number(e, 0) <= 25]
-        late = [e for e in seq if _turn_number(e, 0) > 40]
+        late_indices = [index for index, event in enumerate(seq) if turn_positions[index] > 40]
+        early = [event for index, event in enumerate(seq) if turn_positions[index] <= 25]
+        late = [seq[index] for index in late_indices]
         def failure_rate(items: list[dict[str, Any]]) -> float:
             calls = [e for e in items if _event_type(e).startswith("tool.") or _tool_name(e)]
             return sum(_exit_code(e) not in (None, 0) for e in calls) / max(1, len(calls))
@@ -386,7 +526,7 @@ def _horizon_profile(events: list[dict[str, Any]], handoffs: list[dict[str, Any]
         early_rate = failure_rate(early) + empty_rate(early)
         late_rate = failure_rate(late) + empty_rate(late)
         if late and late_rate >= max(0.01, early_rate * 2):
-            inflection = min((_turn_number(e, 0) for e in late), default=41)
+            inflection = min((turn_positions[index] for index in late_indices), default=41)
             rows.append(_observation("HZN4_context_fatigue_inflection", "horizon", 1,
                                      [f"{sid}: early_rate={early_rate:.2f}, late_rate={late_rate:.2f}, inflection_turn={inflection}"], skill="team-lead", session_ids=[sid]))
         # HZN5 only counts shallow steering turns doing repetitive mechanical work.
@@ -401,7 +541,7 @@ def _horizon_profile(events: list[dict[str, Any]], handoffs: list[dict[str, Any]
             if "group/steering" in model and read_only and mechanical:
                 span += 1
                 best = max(best, span)
-                shallow_evidence.append(f"turn={_turn_number(event, event_index)} reasoning_chars={reasoning_chars} output_tokens={output_tokens}")
+                shallow_evidence.append(f"turn={turn_positions[event_index]} reasoning_chars={reasoning_chars} output_tokens={output_tokens}")
             else:
                 span = 0
         if best >= 5:

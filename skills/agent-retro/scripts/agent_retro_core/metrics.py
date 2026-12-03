@@ -256,10 +256,13 @@ def _metric_scan(events: list[dict[str, Any]], handoffs: list[dict[str, Any]], s
     if inherited:
         observations.append(_observation("R3_m1_inline_overwork", "role", len(inherited), inherited, skill="team-lead", sessions=len(inherited)))
     for parent_sid, child_sid, shared in _parent_child_duplicate_reads(groups):
+        upstream_skill = _first_invoked_skill(groups[parent_sid]) or _first_invoked_skill(groups[child_sid]) or "team-lead"
+        if not is_valid_skill_slug(upstream_skill, require_repo_dir=True):
+            upstream_skill = "team-lead"
         observations.append(_observation(
             "HZN1_context_carry_tax", "horizon", len(shared),
             [f"{child_sid}: duplicate full reads from parent {parent_sid}: {path}" for path in sorted(shared)[:5]],
-            skill="agent-retro", sessions=1,
+            skill=upstream_skill, sessions=1, session_ids=[child_sid],
         ))
     indexed_events = [(event, _event_blob(event), _goal_key(event)) for event in events]
     event_blobs = {id(event): blob for event, blob, _ in indexed_events}
