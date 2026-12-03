@@ -501,6 +501,34 @@ class AgentRetroTests(unittest.TestCase):
         self.assertEqual(rows[0]["status"], "actionable")
         self.assertEqual(rows[0]["upstream_skill"], "my-designer")
 
+    def test_bounded_sampling_does_not_promote_unmatched_historical_handoffs(self):
+        now = datetime.now(timezone.utc)
+        old_epoch = (now - timedelta(days=30)).timestamp()
+        source = {
+            "sampling_bounded": True,
+            "sessions_scanned": 50,
+            "sampled_session_ids": ["recent-session"],
+            "min_session_ts": now.timestamp(),
+        }
+        handoffs = [
+            {"name": "old-goal", "ledger_mtime": old_epoch},
+            {"name": "current-goal", "ledger_mtime": now.timestamp() + 1},
+        ]
+        observations = [
+            AR._observation("H1_zombie_drifted_goals", "handoff", 2, ["old-goal: stale ledger"], skill="team-lead"),
+            AR._observation("H1_zombie_drifted_goals", "handoff", 1, ["current-goal: active ledger"], skill="team-lead"),
+        ]
+        events = [{"type": "session.start", "timestamp": now.isoformat(),
+                   "data": {"sessionId": "recent-session"}}]
+        watermark = AR._version_watermark(events, observations, source=source, handoffs=handoffs)
+        self.assertEqual(watermark["historical_outside_window"], 2)
+        self.assertEqual(watermark["post_fix"]["anomalies"], 1)
+        AR._classify_observations(observations, events, watermark, source=source, handoffs=handoffs)
+        self.assertEqual(observations[0]["fix_bucket"], "pre_fix")
+        self.assertEqual(observations[0]["classification_reason"], "historical_outside_window")
+        self.assertEqual(observations[0]["post_fix_count"], 0)
+        self.assertEqual(observations[1]["fix_bucket"], "post_fix")
+
     def test_classify_and_aggregate_observations_preserves_mixed_post_fix_counts(self):
         now = datetime.now(timezone.utc)
         rows = [

@@ -42,7 +42,38 @@ def _soft_session_quality_advisories(events: list[dict[str, Any]], handoffs: lis
     }
 
 
-def _version_watermark(events: list[dict[str, Any]] | None = None, observations: list[dict[str, Any]] | None = None, *, include_targets: bool = True) -> dict[str, Any]:
+def _historical_handoff_scope(item: dict[str, Any], source: dict[str, Any] | None,
+                              handoffs: list[dict[str, Any]] | None,
+                              target_watermarks: dict[str, Any] | None) -> bool:
+    """Keep unmatched old handoffs out of the sampled cohort's post-fix bucket."""
+    if not source or not handoffs:
+        return False
+    sampled_ids = {str(value) for value in source.get("sampled_session_ids", []) if value}
+    item_ids = {str(value) for value in item.get("session_ids", []) if value}
+    if sampled_ids and item_ids.intersection(sampled_ids):
+        return False
+    scope = str(item.get("evidence", [""])[0]).split(":", 1)[0].strip().lower()
+    record = next((row for row in handoffs if str(row.get("name", "")).lower() == scope), None)
+    if record is None:
+        return False
+    def _epoch(value: Any) -> float:
+        try:
+            return float(value or 0)
+        except (TypeError, ValueError):
+            parsed = _parse_time(value)
+            return parsed.timestamp() if parsed else 0.0
+
+    record_epoch = _epoch(record.get("ledger_mtime", record.get("directory_mtime", record.get("mtime", record.get("timestamp")))))
+    sample_epoch = _epoch(source.get("min_session_ts") or source.get("min_sampled_session_epoch"))
+    skill = str(item.get("upstream_skill") or item.get("skill") or "")
+    skill_epoch = int((target_watermarks or {}).get(skill, {}).get("last_modified_epoch", 0) or 0)
+    sampling_bounded = bool(source.get("sampling_bounded") or source.get("bounded_sessions") or source.get("sessions_scanned"))
+    return bool(record_epoch and ((sampling_bounded and sample_epoch and record_epoch < sample_epoch) or
+                                  (skill_epoch and record_epoch < skill_epoch)))
+
+
+def _version_watermark(events: list[dict[str, Any]] | None = None, observations: list[dict[str, Any]] | None = None, *, include_targets: bool = True,
+                       source: dict[str, Any] | None = None, handoffs: list[dict[str, Any]] | None = None) -> dict[str, Any]:
     try:
         count = int(subprocess.check_output(["git", "rev-list", "--count", "HEAD"], cwd=ROOT, text=True, stderr=subprocess.DEVNULL).strip())
         sha = subprocess.check_output(["git", "rev-parse", "--short", "HEAD:skills/agent-retro"], cwd=ROOT, text=True, stderr=subprocess.DEVNULL).strip()
@@ -50,6 +81,7 @@ def _version_watermark(events: list[dict[str, Any]] | None = None, observations:
     except (OSError, subprocess.CalledProcessError, ValueError):
         count, sha, modified = 0, "unknown", 0
     current = f"v{count}@{sha}"
+    target_watermarks = resolve_target_skill_watermarks() if include_targets else {}
     sessions: dict[str, tuple[datetime | None, str]] = {}
     scenario_sessions: dict[str, dict[str, set[str]]] = defaultdict(lambda: {"pre_fix": set(), "post_fix": set()})
     for event in events or []:
@@ -68,19 +100,29 @@ def _version_watermark(events: list[dict[str, Any]] | None = None, observations:
         for bucket, ids in buckets.items():
             totals[bucket]["scenario_sessions"] += len(ids)
             totals[bucket]["by_skill"].setdefault(skill, {"anomalies": 0, "scenario_sessions": len(ids)})["scenario_sessions"] = len(ids)
+    historical_count = 0
     for item in observations or []:
         skill = item.get("upstream_skill") or item.get("skill") or "unknown"
         scope = str(item.get("evidence", [""])[0]).split(":", 1)[0]
-        bucket = "pre_fix" if scope in {sid for sid, (ts, version) in sessions.items() if (version and version != current) or (ts and modified and ts.timestamp() < modified)} else "post_fix"
+        if _historical_handoff_scope(item, source, handoffs, target_watermarks):
+            bucket = "pre_fix"
+            historical_count += int(item.get("count", 0) or 0)
+        else:
+            bucket = "pre_fix" if scope in {sid for sid, (ts, version) in sessions.items() if (version and version != current) or (ts and modified and ts.timestamp() < modified)} else "post_fix"
         totals[bucket]["anomalies"] += int(item.get("count", 0) or 0)
         row = totals[bucket]["by_skill"].setdefault(skill, {"anomalies": 0, "scenario_sessions": 0})
         row["anomalies"] += int(item.get("count", 0) or 0)
     return {"current": current, "last_modified_epoch": modified, "pre_fix": totals["pre_fix"], "post_fix": totals["post_fix"],
-            "target_skill_watermarks": resolve_target_skill_watermarks() if include_targets else {},
+            "target_skill_watermarks": target_watermarks,
+            "sampling_window": {"bounded": bool((source or {}).get("sampling_bounded")),
+                                "sessions_scanned": int((source or {}).get("sessions_scanned", 0) or 0),
+                                "min_session_ts": (source or {}).get("min_session_ts")},
+            "historical_outside_window": historical_count,
             "transition": f"v{max(0, count - 1)}@previous -> {current}"}
 
 
-def _classify_observations(observations: list[dict[str, Any]], events: list[dict[str, Any]], watermark: dict[str, Any]) -> dict[str, Any]:
+def _classify_observations(observations: list[dict[str, Any]], events: list[dict[str, Any]], watermark: dict[str, Any],
+                           *, source: dict[str, Any] | None = None, handoffs: list[dict[str, Any]] | None = None) -> dict[str, Any]:
     groups = _session_groups(events)
     target = watermark.get("target_skill_watermarks", {})
     for item in observations:
@@ -94,7 +136,11 @@ def _classify_observations(observations: list[dict[str, Any]], events: list[dict
             timestamps = [timestamp for timestamp in timestamps if timestamp]
             buckets[sid] = "pre_fix" if cutoff and timestamps and min(timestamps).timestamp() < cutoff else "post_fix"
         count = int(item.get("count", 0) or 0)
-        if buckets:
+        historical = _historical_handoff_scope(item, source, handoffs, target)
+        if historical:
+            post_count, pre_count = 0, count
+            item["classification_reason"] = "historical_outside_window"
+        elif buckets:
             post_sessions = sum(value == "post_fix" for value in buckets.values())
             pre_sessions = sum(value == "pre_fix" for value in buckets.values())
             total_sessions = len(buckets)
@@ -258,8 +304,15 @@ def _scan(args: argparse.Namespace) -> dict[str, Any]:
         missing_coverage = (not event_source["available"] and not handoff_source["available"]) or event_source["truncated"]
         metrics.append({"metric": metric, "layer": layer, "count": counts.get(metric, 0), "status": "healthy_progressive_disclosure" if healthy and not counts.get(metric) else ("unknown" if missing_coverage and not counts.get(metric) else "observed")})
     actionable = [x for x in observations if x["status"] != "healthy_progressive_disclosure"]
-    watermark = _version_watermark(events, observations, include_targets=not getattr(args, "_horizon_only", False))
-    watermark = _classify_observations(observations, events, watermark)
+    watermark = _version_watermark(
+        events, observations,
+        include_targets=not getattr(args, "_horizon_only", False),
+        source=event_source, handoffs=handoffs,
+    )
+    watermark = _classify_observations(
+        observations, events, watermark,
+        source=event_source, handoffs=handoffs,
+    )
     warehouse_signals = _warehouse_signals(warehouse)
     compact_actionable = _aggregate_observations(actionable)
     compact_healthy = _aggregate_observations(
