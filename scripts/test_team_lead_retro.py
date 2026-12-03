@@ -968,7 +968,7 @@ print(json.dumps({'number': 7, 'state': 'OPEN', 'mergeStateStatus': 'CLEAN', 'st
         skill_text = (REPO_ROOT / "skills/team-lead/SKILL.md").read_text(encoding="utf-8")
         self.assertTrue(all(anchor in skill_text for anchor in ("spec.md", "design.md", "briefs/")))
         plugin = json.loads((REPO_ROOT / "skills/team-lead/.claude-plugin/plugin.json").read_text(encoding="utf-8"))
-        self.assertEqual(plugin["version"], "1.1.9")
+        self.assertEqual(plugin["version"], "1.1.10")
         cases = json.loads((REPO_ROOT / "skills/team-lead/references/eval-cases.json").read_text(encoding="utf-8"))["active_cases"]
         ev003 = next(case for case in cases if case["id"] == "EV-003")
         self.assertIn("cmd", ev003)

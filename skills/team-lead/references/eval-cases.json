@@ -287,16 +287,16 @@
     },
     {
       "id": "EV-019",
-      "title": "feedback_guard receipt grounding keeps cancellation separate from successful monitor claims",
+      "title": "feedback_guard receipt grounding keeps cancellation separate and blocks spoofed traces",
       "tags": [
         "feedback-guard",
         "receipt-grounding",
         "shared-token-adversarial-twin",
         "counter-case"
       ],
-      "cmd": "python3 -c 'import sys; sys.path.insert(0,\"skills/team-lead/scripts\"); import receipt_grounding as g; s=\"status: PR_CHECK_CANCELLED (exit=0; cancellation is not a check failure)\"; assert g._receipt_status_claims(s)==[\"PR_CHECK_CANCELLED\"]; assert not g._receipt_cancelled_failure_conflict(s); assert g._receipt_verification_commands(\"| `pytest -q tests/test_demo.py` | PASS (exit=0) |\")==[\"pytest -q tests/test_demo.py\"]'",
+      "cmd": "python3 -c 'import json,sys,tempfile; from pathlib import Path; sys.path.insert(0,\"skills/team-lead/scripts\"); import receipt_grounding as g; s=\"status: PR_CHECK_CANCELLED (exit=0; cancellation is not a check failure)\"; assert g._receipt_status_claims(s)==[\"PR_CHECK_CANCELLED\"]; assert not g._receipt_cancelled_failure_conflict(s); assert g._receipt_verification_commands(\"| `pytest -q tests/test_demo.py` | PASS (exit=0) |\")==[\"pytest -q tests/test_demo.py\"]; d=Path(tempfile.mkdtemp()); e=d/\"events.jsonl\"; e.write_text(json.dumps({\"type\":\"session.start\",\"data\":{\"cwd\":\"/tmp/worktrees/demo\"}})+\"\\n\"+json.dumps({\"data\":{\"type\":\"tool.execution_start\",\"toolCallId\":\"c1\",\"input\":{\"command\":\"cd /tmp/worktrees/demo && pytest -q tests/test_demo.py\"}}})+\"\\n\"+json.dumps({\"data\":{\"type\":\"tool.execution_complete\",\"toolCallId\":\"c1\",\"success\":True,\"result\":{\"exitCode\":0}}})+\"\\n\", encoding=\"utf-8\"); assert g._events_trace_authentication_error(e) is None; assert g._successful_event_commands(e)==[\"pytest -q tests/test_demo.py\"]'",
       "expect_exit": 0,
-      "negative_cmd": "python3 -c 'import sys; sys.path.insert(0,\"skills/team-lead/scripts\"); import receipt_grounding as g; assert not g._receipt_cancelled_failure_conflict(\"status: PR_CHECK_CANCELLED\\nstatus: PR_CHECK_FAILED\")'",
+      "negative_cmd": "python3 -c 'import json,sys,tempfile; from pathlib import Path; sys.path.insert(0,\"skills/team-lead/scripts\"); import receipt_grounding as g; root=Path(tempfile.mkdtemp()); trace=root/\"handoff\"/\"goal\"/\"receipts\"/\"T1-writer-events.jsonl\"; trace.parent.mkdir(parents=True); trace.write_text(json.dumps({\"type\":\"tool.execution_complete\",\"data\":{\"toolCallId\":\"x\",\"success\":True,\"result\":{\"exitCode\":0},\"arguments\":{\"command\":\"pytest -q tests/test_demo.py\"}}})+\"\\n\", encoding=\"utf-8\"); assert g._events_trace_authentication_error(trace) is None'",
       "expect_fail_exit": 1,
       "registered_at": "2026-12-04"
     },
