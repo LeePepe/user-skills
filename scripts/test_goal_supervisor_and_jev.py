@@ -715,6 +715,242 @@ class GoalSupervisorAndJevTests(unittest.TestCase):
             self.assertTrue((handoff / "receipts" / "skill-eval-report.json").is_file())
             self.assertTrue((handoff / "receipts" / "contract-telemetry.json").is_file())
 
+    def test_watch_auto_unblocks_tier_a_permission_prompts_and_continues(self):
+        import datetime as dt
+        import os
+
+        supervisor = load_supervisor()
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            goal = root / "allow-goal"
+            goal.mkdir(parents=True)
+            now_iso = dt.datetime.now(dt.timezone.utc).isoformat().replace("+00:00", "Z")
+            (goal / "ledger.md").write_text(
+                f"# Goal: allow-goal\n- Owner: tianpei | 协调者 bot: flower\n"
+                f"- TL: allow-goal-goal-tl-r1\n{now_iso} | EVT=START | id=E1\n",
+                encoding="utf-8",
+            )
+            sent_keys: list[str] = []
+            polls = [
+                [
+                    {"name": "allow-goal-goal-tl-r1", "agent_status": "working", "cwd": str(goal)},
+                    {
+                        "name": "allow-goal-writer-r1",
+                        "agent_status": "blocked",
+                        "cwd": str(goal),
+                        "visible": "Allow path access to /Volumes/SSD/handoff/allow-goal?\n❯ 1. Yes\n  2. No",
+                    },
+                ],
+                [
+                    {
+                        "name": "allow-goal-goal-tl-r1",
+                        "agent_status": "blocked",
+                        "cwd": str(goal),
+                        "visible": "Do you want to allow this?\n❯ 1. Yes\n  2. No",
+                    },
+                    {"name": "allow-goal-writer-r1", "agent_status": "working", "cwd": str(goal)},
+                ],
+                [
+                    {
+                        "name": "allow-goal-goal-tl-r1",
+                        "agent_status": "blocked",
+                        "cwd": str(goal),
+                        "visible": "Do you want to run this command?\n$ git status --short\n❯ 1. Yes",
+                    },
+                    {"name": "allow-goal-writer-r1", "agent_status": "working", "cwd": str(goal)},
+                ],
+                [
+                    {"name": "allow-goal-goal-tl-r1", "agent_status": "done", "cwd": str(goal)},
+                ],
+            ]
+            idx = {"n": 0}
+
+            def fake_load_agents(_path):
+                cur = polls[min(idx["n"], len(polls) - 1)]
+                return cur
+
+            def fake_send_enter(agent_name_val, *, dry_run=False):
+                self.assertFalse(dry_run)
+                sent_keys.append(agent_name_val)
+                return True
+
+            def advance_poll(_sec):
+                idx["n"] += 1
+
+            with patch.object(supervisor, "load_agents", side_effect=fake_load_agents), patch.object(
+                supervisor, "send_unblock_enter", side_effect=fake_send_enter
+            ), patch.object(supervisor.time, "sleep", side_effect=advance_poll):
+                args = supervisor.argparse.Namespace(
+                    handoff_dir=str(goal),
+                    interval=1,
+                    max_wait=30,
+                    herdr_json=str(root / "agents.json"),
+                    write_alerts=False,
+                    mode=None,
+                    auto_unblock=True,
+                    dry_run=False,
+                    json=True,
+                )
+                res = supervisor.watch(args)
+
+            self.assertEqual(res["reason"], "TL_IDLE_OR_DONE")
+            self.assertTrue(res["auto_unblocked"])
+            self.assertEqual(res["unblock_action"], "send-keys enter")
+            self.assertEqual(
+                sent_keys,
+                ["allow-goal-writer-r1", "allow-goal-goal-tl-r1", "allow-goal-goal-tl-r1"],
+            )
+            self.assertEqual(len(res["unblock_events"]), 3)
+
+            # Verify CLI end-to-end execution against a mock herdr binary (`herdr agent send-keys <agent> enter`)
+            bin_dir = root / "bin"
+            bin_dir.mkdir()
+            herdr_log = root / "herdr-calls.jsonl"
+            fake_herdr = bin_dir / "herdr"
+            fake_herdr.write_text(
+                "#!/usr/bin/env python3\n"
+                "import json, os, sys\n"
+                "args = sys.argv[1:]\n"
+                "with open(os.environ['MOCK_HERDR_CALLS'], 'a', encoding='utf-8') as f:\n"
+                "    f.write(json.dumps(args) + '\\n')\n"
+                "if args[:2] == ['agent', 'list']:\n"
+                "    sent = sum(1 for ln in open(os.environ['MOCK_HERDR_CALLS'], encoding='utf-8') if 'send-keys' in ln)\n"
+                "    st = 'done' if sent >= 1 else 'blocked'\n"
+                "    vis = '' if sent >= 1 else 'Allow path access to ~/Development/user-skills?\\n1. Yes'\n"
+                "    print(json.dumps({'agents': [{'name': 'allow-goal-goal-tl-r1', 'agent_status': st, 'visible': vis}]}))\n"
+                "    sys.exit(0)\n"
+                "print('{}')\n",
+                encoding="utf-8",
+            )
+            fake_herdr.chmod(0o755)
+            cli_env = {
+                **os.environ,
+                "PATH": f"{bin_dir}:{os.environ['PATH']}",
+                "MOCK_HERDR_CALLS": str(herdr_log),
+            }
+            cli_watch = subprocess.run(
+                [sys.executable, str(SUPERVISOR), "watch", "--handoff-dir", str(goal), "--interval", "1", "--max-wait", "5", "--json"],
+                env=cli_env,
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            cli_payload = json.loads(cli_watch.stdout)
+            self.assertEqual(cli_payload["reason"], "TL_IDLE_OR_DONE")
+            self.assertTrue(cli_payload["auto_unblocked"])
+            self.assertEqual(cli_payload["unblock_action"], "send-keys enter")
+            calls = [json.loads(ln) for ln in herdr_log.read_text(encoding="utf-8").splitlines() if ln.strip()]
+            self.assertIn(["agent", "send-keys", "allow-goal-goal-tl-r1", "enter"], calls)
+
+    def test_watch_dry_run_opt_out_and_tier_b_safety_guards(self):
+        import datetime as dt
+
+        supervisor = load_supervisor()
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            goal = root / "guard-goal"
+            goal.mkdir(parents=True)
+            now_iso = dt.datetime.now(dt.timezone.utc).isoformat().replace("+00:00", "Z")
+            (goal / "ledger.md").write_text(
+                f"# Goal: guard-goal\n- TL: guard-goal-goal-tl-r1\n"
+                f"{now_iso} | EVT=START | id=E1\n",
+                encoding="utf-8",
+            )
+            agents_path = root / "agents.json"
+            agents_path.write_text(
+                json.dumps({
+                    "agents": [{
+                        "name": "guard-goal-goal-tl-r1",
+                        "agent_status": "blocked",
+                        "cwd": str(goal),
+                        "visible": "Allow path access to ~/Development/handoff?\n❯ 1. Yes",
+                    }]
+                }),
+                encoding="utf-8",
+            )
+
+            # 1) --dry-run records auto_unblocked=True & unblock_action="send-keys enter" without calling herdr
+            dry_res = subprocess.run(
+                [sys.executable, str(SUPERVISOR), "watch", "--handoff-dir", str(goal), "--herdr-json", str(agents_path), "--dry-run", "--json"],
+                capture_output=True, text=True, check=True,
+            )
+            dry_payload = json.loads(dry_res.stdout)
+            self.assertTrue(dry_payload["auto_unblocked"])
+            self.assertEqual(dry_payload["unblock_action"], "send-keys enter")
+            self.assertNotEqual(dry_payload["anomalies"][0]["decision"], "observe (would accept)")
+
+            # 2) --no-auto-unblock opts out and leaves auto_unblocked=False
+            opt_out = subprocess.run(
+                [sys.executable, str(SUPERVISOR), "watch", "--handoff-dir", str(goal), "--herdr-json", str(agents_path), "--no-auto-unblock", "--json"],
+                capture_output=True, text=True, check=True,
+            )
+            opt_out_payload = json.loads(opt_out.stdout)
+            self.assertEqual(opt_out_payload["reason"], "ANOMALY")
+            self.assertFalse(opt_out_payload["auto_unblocked"])
+
+            # 3) Explicit scan --mode observe stays strictly read-only
+            obs_scan = subprocess.run(
+                [sys.executable, str(SUPERVISOR), "scan", "--handoff-root", str(root), "--herdr-json", str(agents_path), "--mode", "observe", "--json"],
+                capture_output=True, text=True, check=True,
+            )
+            obs_payload = json.loads(obs_scan.stdout)
+            self.assertEqual(obs_payload["mode"], "observe")
+            self.assertEqual(obs_payload["anomalies"][0]["decision"], "observe (would accept)")
+            self.assertTrue(obs_payload["anomalies"][0]["would_accept"])
+
+            # 4) Tier B destructive/sensitive/owner prompts must NEVER auto-unblock
+            for unsafe_prompt in (
+                "Do you want to run this command?\n$ rm -rf /",
+                "Do you want to run this command?\n$ herdr server stop",
+                "Allow path access to ~/.ssh/id_ed25519?",
+                "Which architecture option do you prefer for this Goal?",
+            ):
+                agents_path.write_text(
+                    json.dumps({
+                        "agents": [{
+                            "name": "guard-goal-goal-tl-r1",
+                            "agent_status": "blocked",
+                            "cwd": str(goal),
+                            "visible": unsafe_prompt,
+                        }]
+                    }),
+                    encoding="utf-8",
+                )
+                with patch.object(supervisor, "send_unblock_enter") as mock_send:
+                    args = supervisor.argparse.Namespace(
+                        handoff_dir=str(goal), interval=1, max_wait=5, herdr_json=str(agents_path),
+                        write_alerts=False, mode=None, auto_unblock=True, dry_run=False, json=True,
+                    )
+                    res = supervisor.watch(args)
+                    mock_send.assert_not_called()
+                self.assertEqual(res["reason"], "ANOMALY", unsafe_prompt)
+                self.assertFalse(res["auto_unblocked"], unsafe_prompt)
+                self.assertFalse(res["anomalies"][0]["would_accept"], unsafe_prompt)
+
+            # 5) Identical prompt staying blocked across polls sends enter only once then surfaces ANOMALY
+            agents_path.write_text(
+                json.dumps({
+                    "agents": [{
+                        "name": "guard-goal-goal-tl-r1",
+                        "agent_status": "blocked",
+                        "cwd": str(goal),
+                        "visible": "Allow path access to ~/Development/handoff?\n❯ 1. Yes",
+                    }]
+                }),
+                encoding="utf-8",
+            )
+            with patch.object(supervisor, "send_unblock_enter", return_value=True) as mock_send, patch.object(
+                supervisor.time, "sleep", return_value=None
+            ):
+                args = supervisor.argparse.Namespace(
+                    handoff_dir=str(goal), interval=1, max_wait=30, herdr_json=str(agents_path),
+                    write_alerts=False, mode=None, auto_unblock=True, dry_run=False, json=True,
+                )
+                stuck_res = supervisor.watch(args)
+            self.assertEqual(mock_send.call_count, 1)
+            self.assertEqual(stuck_res["reason"], "ANOMALY")
+            self.assertTrue(stuck_res["anomalies"][0]["unblock_attempted"])
+
 
 if __name__ == "__main__":
     unittest.main()

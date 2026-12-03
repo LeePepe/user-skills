@@ -45,7 +45,7 @@ description: "Goal/Task work must load this skill: coordinate Steering -> Writer
 | **Phase 0：交互共创期** | **Co-Design 顾问态** | 有产品／交互／架构未决项 | 只读探查（R11）＋每次对齐 1–2 决策点＋UI 设计 → 落盘 `spec.md`；**未获 GO 不改代码** |
 | **Phase 1：自治执行期** | **Steering 执行态** | Owner 拍板（GO）或直接指令 | 锁 `spec.md`（`Mandate`）→ 判定冲突并以 `background` 异步派 `Writer`，收口 1 次异构审查＋`ci-monitor.py` |
 
-- **`M2-Dispatcher` 边界**：M2 **只改文档**（`spec.md`、`design.md`、`ledger.md`、`plan.md`、`handoff/**`、`briefs/*.md`），拒绝其他修改；M2 **只启动或唤醒 M1**（`herdr-dispatch.sh --new-workspace --role team_lead --name <goal>-goal-tl-r1`），后续怎么改、是否有冲突由 M1 负责。见 [`m2-dispatcher`](../m2-dispatcher/SKILL.md)。
+- **`M2-Dispatcher` 边界**：M2 **只改文档**（`spec.md`、`design.md`、`ledger.md`、`handoff/**`、`briefs/*.md`），**只启动或唤醒 M1**（`herdr-dispatch.sh --new-workspace --role team_lead --name <goal>-goal-tl-r1`），实现与冲突由 M1 负责；见 [`m2-dispatcher`](../m2-dispatcher/SKILL.md)。
 - **唯一 `Steering` 铁律**：进入 `<goal>-goal-tl-r1` 后当前 `Steering`（TL）为唯一主控，**never spawns a second `Steering`** 或独立 `Planner`；以 `background` 派叶子 `Writer`／`Reviewer` 并跑 Layer 0 `ci-monitor.py`。
 - **Phase 0 动作与分屏**：① 探查（R11，`>8` 文件派 `Explorer` 附 `file:line`；UI 核对 `shared-design-system` upstream primitives）；② 收敛（`codebase-design`）；③ UI 设计（加载 `my-designer` 写 `design.md`／`spec.md`，`writes: handoff-only`，Plan A+C）；④ 冻结 `spec.md` 与 `briefs/<task>.md`；分屏见末节。
 
@@ -66,19 +66,19 @@ description: "Goal/Task work must load this skill: coordinate Steering -> Writer
 | Primary Designer（`designer` / `group/designer`） | Gemini 4 `gemini-4-argon` / `gemini-4-neon`；10 个 UI Demo Prompt（`v01..v10`／`app01..app04`），不改 Spec 或生产代码 |
 | Fresh Eyes Design Cross-Reviewer（`fresh_eyes`） | Astra（Codex `gpt-6-astra`）；独立异厂商 Phase 0 Spec / Phase 1 Visual Traceback，不自审、不改实现；Discoverability／运动姿态／8-Symptom 检查与 xAI 回退见 `bots-and-agents.md` |
 | 探查者（Explorer，可选） | `>8` 文件高噪声搜索时只读核实事实（附 `file:line`）并写 R10 回执（R11） |
-| Task 写者（Writer / `writer_escalated`） | 多文件/耗时实现、验证与 commit（同分支或子 Worktree `keep` 合回退出）；守 **5s Foreground-to-Background Rule**（`>5s` 走后台/异步，禁 `gh run watch` 或 `sleep >= 30`）；超界 `set-status --status handback`；首轮 `group/coding`，V3 第 2 轮 `writer_escalated` |
+| Task 写者（Writer / `writer_escalated`） | 实现、验证与 commit（同分支或子 Worktree `keep` 合回退出）；守 **5s Foreground-to-Background Rule**（`>5s` 走异步，禁 `gh run watch`／`sleep >= 30`）；超界 `set-status --status handback`；首轮 `group/coding`，V3 第 2 轮 `writer_escalated` |
 | 独立验收（Reviewer） | Goal 收口执行 **1 次** V1–V5 双轴跨厂商审查（若 PR CI 已跑 `codex-review-target` 则复用） |
 | CI / 发布监控（`ci-monitor.py` / `pr_monitor`） | 默认后台跑 `skills/team-lead/scripts/ci-monitor.py`（Layer 0、0 Token），不为纯状态轮询启动 LLM；仅失败诊断回退 `pr_monitor` |
 
-参考索引：[`bots-and-agents.md`](references/bots-and-agents.md)、[`ledger.md`](references/ledger.md)、[`playbook.md`](references/playbook.md)、[`playbook-herdr-sop.md`](references/playbook-herdr-sop.md)、[`playbook-narrative-extract.md`](references/playbook-narrative-extract.md)、[`playbook-retro-loop.md`](references/playbook-retro-loop.md)、[`workflow-refine-roadmap.md`](references/workflow-refine-roadmap.md)、[`runtime-profiles.yaml`](references/runtime-profiles.yaml)（Script-Only Data Drawer — query via L2 CLI, never full-file view）、[`operator-policy.json`](references/operator-policy.json)、[`dispatch-recipes.json`](references/dispatch-recipes.json)、[`eval-cases.json`](references/eval-cases.json)。
+参考索引：[`bots-and-agents.md`](references/bots-and-agents.md)、[`ledger.md`](references/ledger.md)、[`playbook.md`](references/playbook.md)、[`playbook-herdr-sop.md`](references/playbook-herdr-sop.md)、[`playbook-narrative-extract.md`](references/playbook-narrative-extract.md)、[`playbook-retro-loop.md`](references/playbook-retro-loop.md)、[`workflow-refine-roadmap.md`](references/workflow-refine-roadmap.md)、[`runtime-profiles.yaml`](references/runtime-profiles.yaml)（Script-Only Data Drawer）、[`operator-policy.json`](references/operator-policy.json)、[`dispatch-recipes.json`](references/dispatch-recipes.json)、[`eval-cases.json`](references/eval-cases.json)。
 
 ## 定义、冻结与缺口
 
 - **R1–R5 `Mandate (spec_sha)` 与两态裁决**：不触 4 红线（① 改核心目标、② 安全／隐私／数据丢失、③ 改 CI 门禁、④ 破坏性操作）的顺带增补记 `EVT=RULING` 放行；触线暂停并发 `EVT=NEED_GO`／`NEED_OWNER_DECISION`。
 - **R6 1-Hop 扁平调度**：`Steering` 统一派发，下属禁递归派发；简报写 `briefs/<task>.md`，prompt 仅传路径，下属写 R10 回 `<15` 行结论。
-- **R7 一致性 & R8 状态租约**：确认 `Owned Paths`、接口与验证可跑；Task `planned → ready → in_progress → done`（或 `in_review → changes_requested`、`blocked`／`cancelled`），Goal `planning → in_progress → accepting → done`，超时按 git＋R10 对账接手。
+- **R7 一致性 & R8 状态租约**：核对 `Owned Paths` 与接口；Task `planned → ready → in_progress → done`（或 `in_review → changes_requested`、`blocked`／`cancelled`），Goal `planning → in_progress → accepting → done`，超时按 git＋R10 接手。
 - **R9 本地 `keep / drop` 单出口**：串行同分支 commit；并发子 Worktree 验证后 `keep` 合回清理（败则 `drop`），全 Goal 提 1 个 PR。
-- **R10 回执、Pre-Review 门禁 & R11 探查**：R10 记 SHA、验证与模型；验证命令逐项标 `exit=0` 并以 `--events-jsonl` 提供同命令成功轨迹，`PR_MERGED`／`PR_CHECKS_GREEN` 只接受明确 `exit=0`，取消态独立记账；派审前跑 `skills/team-lead/scripts/feedback_guard.py pre-review-check --worktree <wt> --brief <brief.md> [--receipt <r10.md>]`（评测集 [`eval-cases.json`](references/eval-cases.json)，经 `skill_contract.py eval` 跑，禁直接查看）；`>8` 文件派只读 `Explorer`。每次只沟通一层 Agent；Bot 管唤醒解卡与 `GOAL_DONE` 关窗。
+- **R10 回执、Pre-Review 门禁 & R11 探查**：R10 记 SHA、验证与模型；命令逐项标 `exit=0` 并配 `--events-jsonl` 成功轨迹，`PR_MERGED`／`PR_CHECKS_GREEN` 只接受明确 `exit=0`，取消态独立记账；派审前跑 `skills/team-lead/scripts/feedback_guard.py pre-review-check --worktree <wt> --brief <brief.md> [--receipt <r10.md>]`（[`eval-cases.json`](references/eval-cases.json) 经 `skill_contract.py eval` 跑，禁直读）；`>8` 文件派只读 `Explorer`。每次只沟通一层 Agent；Bot 管唤醒解卡与 `GOAL_DONE` 关窗。
 
 ## 限定审查
 
@@ -88,10 +88,10 @@ description: "Goal/Task work must load this skill: coordinate Steering -> Writer
 
 ## Herdr origin contract
 
-`herdr-dispatch.sh` appends the trailing `<!-- herdr-origin:v1 ... -->` watermark to agent-dispatch prompts and exports `HERDR_SPAWN_ORIGIN`, `HERDR_AGENT_ROLE`, and `HERDR_PARENT_PANE` to child sessions. Existing routed-human watermarks are preserved; titles and summaries strip the comment before display.
+`herdr-dispatch.sh` appends `<!-- herdr-origin:v1 ... -->` to agent-dispatch prompts, exports `HERDR_SPAWN_ORIGIN`, `HERDR_AGENT_ROLE`, and `HERDR_PARENT_PANE`, preserves routed-human watermarks, and strips comments in titles/summaries.
 
 ## CLI 用法与 UI Inner Loop
 
-- **并发监督与网关路由**：用 `skills/team-lead/scripts/goal-supervisor.py`（`scan`、`status --check`、`check-pins`、`telemetry`）以 `30–60s` slices 监控 `ZOMBIE_LEASE`、`BLOCKED_AGENT` 与 R10（关联 `good-des-*`，基线 `/Volumes/SSD`；回收 `herdr pane close "$HERDR_PANE_ID"`）。`skills/team-lead/scripts/herdr-dispatch.sh` 协同 `Magpie`，分屏必传 `--direction right|down`（`herdr pane split --pane "$HERDR_PANE_ID" --direction down --cwd "$TASK_WORKTREE" --no-focus`）。
+- **并发监督与网关路由**：用 `skills/team-lead/scripts/goal-supervisor.py`（`scan`、`status --check`、`check-pins`、`telemetry`；`watch` 对 Tier A `would_accept=True` 弹窗默认 `herdr agent send-keys <agent> enter` 放行，`--no-auto-unblock` 可关，`scan --mode observe` 只读）以 `30–60s` slices 监控 `ZOMBIE_LEASE`、`BLOCKED_AGENT` 与 R10（关联 `good-des-*`，基线 `/Volumes/SSD`；回收 `herdr pane close "$HERDR_PANE_ID"`）。`skills/team-lead/scripts/herdr-dispatch.sh` 协同 `Magpie`，Copilot 默认 `--allow-all`（保留 `rm -rf /`、`herdr server stop` `--deny-tool`），分屏必传 `--direction right|down`（`herdr pane split --pane "$HERDR_PANE_ID" --direction down --cwd "$TASK_WORKTREE" --no-focus`）。
 - **Layer 0 监控与清理**：异步跑 `ci-monitor.py workflow|pr`（0 Token，失败回退 `pr_monitor`）。`PR_MERGED` 后 `git worktree remove`；`GOAL_DONE` 关窗，未合并／暂停（HOLD）现场保留并报 `Owner`。
 - **UI inner loop**：跑 `design_contract.py --audit-code`、`--audit-l10n`、`--check-edge-clipping`、`--audit-geometry`，导出截图（`ImageRenderer` / `simctl` PNG 或 Playwright）写 R10，由 `Reviewer` 做 **Visual Traceback**（`[IMPL_BUG]` vs `[SPEC_GAP]`）。

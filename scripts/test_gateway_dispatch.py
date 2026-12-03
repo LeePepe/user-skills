@@ -104,6 +104,10 @@ elif args[:2] == ["agent", "prompt"]:
         self.assertEqual(offline_payload["gateway_mode"], "direct_fallback")
         self.assertIn('"--reasoning-effort", "high"', offline.mock_log)
         self.assertIn('"--context", "long_context"', offline.mock_log)
+        for run in (online, offline):
+            self.assertIn('"--allow-all"', run.mock_log)
+            self.assertIn('"shell(rm -rf /:*)"', run.mock_log)
+            self.assertIn('"shell(herdr server stop:*)"', run.mock_log)
 
         explicit_group = self.run_dispatch(
             "team_lead", kind="copilot", online="1", name="goal-tl-r1",
@@ -190,12 +194,11 @@ elif args[:2] == ["agent", "prompt"]:
         self.assertNotIn("group/coding", result.stdout)
 
     def assert_reviewer_receipt_permissions(self, args):
-        allowed = {args[i + 1] for i, arg in enumerate(args[:-1]) if arg == "--allow-tool"}
         denied = {args[i + 1] for i, arg in enumerate(args[:-1]) if arg == "--deny-tool"}
-        self.assertEqual(allowed, {"write", "url", "shell(git:*)", "shell(gh:*)", "shell(python3:*)", "shell(shasum:*)"})
+        self.assertIn("--allow-all", args)
         self.assertTrue({f"shell(git {verb}:*)" for verb in ("commit", "push", "merge", "rebase", "reset", "checkout")} <= denied)
+        self.assertIn("shell(rm -rf /:*)", denied)
         self.assertIn("shell(herdr server stop:*)", denied)
-        self.assertNotIn("shell", allowed)
 
     def test_primary_designer_profiles_and_fresh_eyes_routing(self):
         import re
@@ -265,11 +268,15 @@ elif args[:2] == ["agent", "prompt"]:
         online = self.run_dispatch("writer", online="1")
         self.assertEqual(online.returncode, 0, online.stderr)
         self.assertEqual(json.loads(online.stdout)["resolved_model"], "magpie/group/coding")
+        self.assertIn('"--allow-all"', online.mock_log)
         offline = self.run_dispatch("writer", online="0")
         self.assertEqual(offline.returncode, 0, offline.stderr)
         self.assertEqual(json.loads(offline.stdout)["resolved_model"], "gpt-5.6-luna")
         self.assertIn('"--reasoning-effort", "high"', offline.mock_log)
         self.assertIn('"--context", "long_context"', offline.mock_log)
+        self.assertIn('"--allow-all"', offline.mock_log)
+        self.assertIn('"shell(rm -rf /:*)"', offline.mock_log)
+        self.assertIn('"shell(herdr server stop:*)"', offline.mock_log)
 
     def test_pr_monitor_fallback(self):
         result = self.run_dispatch("pr_monitor")
