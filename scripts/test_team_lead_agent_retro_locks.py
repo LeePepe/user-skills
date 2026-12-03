@@ -69,12 +69,12 @@ class TeamLeadAgentRetroLockTests(unittest.TestCase):
         )
         return root, brief, receipt, sha
 
-    def run_guard(self, root: Path, brief: Path, receipt: Path, *extra: str) -> tuple[dict, subprocess.CompletedProcess[str]]:
+    def run_guard(self, root: Path, brief: Path, receipt: Path, *extra: str, env: dict[str, str] | None = None) -> tuple[dict, subprocess.CompletedProcess[str]]:
         result = subprocess.run(
             [sys.executable, "-I", "-B", str(FEEDBACK_GUARD), "pre-review-check",
              "--worktree", str(root), "--brief", str(brief), "--receipt", str(receipt),
              "--base-ref", "HEAD~1", *extra],
-            cwd=REPO_ROOT, capture_output=True, text=True, check=False,
+            cwd=REPO_ROOT, capture_output=True, text=True, check=False, env=env,
         )
         return json.loads(result.stdout), result
 
@@ -125,6 +125,100 @@ class TeamLeadAgentRetroLockTests(unittest.TestCase):
         report, result = self.run_guard(root, brief, receipt, "--events-jsonl", str(events))
         self.assertEqual(result.returncode, 0, result.stdout)
         self.assertNotIn("ungrounded_receipt_verification", {item["code"] for item in report["violations"]})
+
+        receipt.write_text(
+            (
+                f"Commit SHA: {self.git(root, 'rev-parse', 'HEAD')}\n"
+                "Role / Model: writer / replay-model\n"
+                "Verification: replay PASS\n"
+                '- `python3 -m unittest discover -s scripts -p \"test_team_lead*.py\"` — PASS (exit=0)\n'
+                "- status: PR_MERGED (exit=0)\n"
+            ),
+            encoding="utf-8",
+        )
+        session_root = self.scratch / "session-state"
+        session_dir = session_root / "session-a"
+        session_dir.mkdir(parents=True)
+        discovered_events = session_dir / "events.jsonl"
+        discovered_events.write_text(
+            json.dumps({"type": "session.start", "data": {"cwd": str(root)}})
+            + "\n"
+            + json.dumps({"data": {"type": "tool.execution_start", "toolCallId": "auto-1", "input": {"command": f"cd {root} && python3 -m unittest discover -s scripts -p 'test_team_lead*.py'"}}})
+            + "\n"
+            + json.dumps({"data": {"type": "tool.execution_complete", "toolCallId": "auto-1", "success": True, "result": {"exitCode": 0, "content": "status: PR_MERGED (exit=0)"}}})
+            + "\n",
+            encoding="utf-8",
+        )
+        env = {**os.environ, "COPILOT_SESSION_ROOT": str(session_root)}
+        report, result = self.run_guard(root, brief, receipt, "--no-cache", env=env)
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertTrue(report["ok"])
+        self.assertEqual(report["violations"], [])
+
+    def test_trace_authentication_lock_and_unrelated_session_counter_cases(self) -> None:
+        root, brief, receipt, _ = self.fixture_repo(1, role="writer")
+        receipt.write_text(
+            receipt.read_text(encoding="utf-8")
+            + "- `python3 -m unittest discover -s scripts -p \"test_team_lead*.py\"` — PASS (exit=0)\n"
+            + "- status: PR_CHECK_CANCELLED (exit=0; cancellation is not a check failure)\n"
+            + "- status: PR_CHECK_FAILED (exit=1)\n",
+            encoding="utf-8",
+        )
+
+        handoff_events = self.scratch / "handoff" / "goal-a" / "receipts" / "T1-writer-events.jsonl"
+        handoff_events.parent.mkdir(parents=True)
+        handoff_events.write_text(
+            json.dumps({"type": "tool.execution_complete", "data": {"toolCallId": "x", "success": True, "result": {"exitCode": 0}, "arguments": {"command": "python3 -m unittest discover -s scripts -p 'test_team_lead*.py'"}}})
+            + "\n",
+            encoding="utf-8",
+        )
+        report, result = self.run_guard(root, brief, receipt, "--events-jsonl", str(handoff_events))
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("unauthenticated_events_trace", {item["code"] for item in report["violations"]})
+
+        bare = self.scratch / "session-state" / "session-b" / "events.jsonl"
+        bare.parent.mkdir(parents=True)
+        bare.write_text(
+            json.dumps({"command": f"cd {root} && python3 -m unittest discover -s scripts -p 'test_team_lead*.py'", "exit_code": 0, "success": True})
+            + "\n",
+            encoding="utf-8",
+        )
+        report, result = self.run_guard(
+            root,
+            brief,
+            receipt,
+            "--events-jsonl",
+            str(bare),
+            env={**os.environ, "COPILOT_SESSION_ROOT": str(self.scratch / "session-state")},
+        )
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("unauthenticated_events_trace", {item["code"] for item in report["violations"]})
+        bare.unlink()
+
+        other_root = self.scratch / "other-worktree"
+        other_root.mkdir()
+        unrelated_events = self.scratch / "session-state" / "session-c" / "events.jsonl"
+        unrelated_events.parent.mkdir(parents=True, exist_ok=True)
+        unrelated_events.write_text(
+            json.dumps({"type": "session.start", "data": {"cwd": str(other_root)}})
+            + "\n"
+            + json.dumps({"data": {"type": "tool.execution_start", "toolCallId": "other", "input": {"command": f"cd {other_root} && python3 -m unittest discover -s scripts -p 'test_team_lead*.py'"}}})
+            + "\n"
+            + json.dumps({"data": {"type": "tool.execution_complete", "toolCallId": "other", "success": True, "result": {"exitCode": 0, "content": "status: PR_MERGED (exit=0)"}}})
+            + "\n",
+            encoding="utf-8",
+        )
+        report, result = self.run_guard(
+            root,
+            brief,
+            receipt,
+            "--no-cache",
+            env={**os.environ, "COPILOT_SESSION_ROOT": str(self.scratch / "session-state")},
+        )
+        codes = {item["code"] for item in report["violations"]}
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("ungrounded_receipt_verification", codes)
+        self.assertIn("cancelled_check_marked_failed", codes)
 
     def test_receipt_success_claims_require_exit_zero_and_exact_trace(self) -> None:
         module = load_module(FEEDBACK_GUARD, "feedback_exact_exit_replay")
@@ -379,7 +473,10 @@ class TeamLeadAgentRetroLockTests(unittest.TestCase):
         events = self.scratch / "executions.jsonl"
         for code, expected in ((None, []), (1, []), (0, ["pytest"])):
             result = {} if code is None else {"exitCode": code}
-            events.write_text(json.dumps({"command": "pytest", "success": True, "result": result}) + "\n", encoding="utf-8")
+            events.write_text(
+                json.dumps({"type": "tool.execution_complete", "data": {"toolCallId": "demo", "arguments": {"command": "pytest"}, "success": True, "result": result}}) + "\n",
+                encoding="utf-8",
+            )
             self.assertEqual(module._successful_event_commands(events), expected)
 
     def test_receipt_identity_and_round_cannot_be_replaced_by_role_substrings(self) -> None:

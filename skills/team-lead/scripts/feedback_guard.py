@@ -22,6 +22,7 @@ from fact_collectors import add_cli_parsers, run_cli_command  # noqa: E402
 from feedback_guard_cache import run_cached  # noqa: E402
 from receipt_grounding import (  # noqa: E402
     _discover_events_jsonl,
+    _events_trace_authentication_error,
     _receipt_cancelled_failure_conflict,
     _receipt_status_claims,
     _receipt_success_statuses_missing_exit_zero,
@@ -1113,15 +1114,22 @@ def run_pre_review_check(
                     "detail": "R10 receipt verification claims require an events.jsonl trace with matching exit=0 executions",
                 })
         else:
-            if receipt_claims:
-                executed = _successful_event_commands(events_file)
-                missing = [claim for claim, _ in receipt_claims if not _command_was_successful(claim, executed)]
-                if missing:
-                    violations.append({"code": "ungrounded_receipt_verification", "missing_commands": missing, "detail": "R10 receipt claims verification commands with zero matching exit=0 executions in events.jsonl"})
-            successful_statuses = set(_successful_event_statuses(events_file))
-            missing_statuses = [status for status in receipt_statuses if status in {"PR_MERGED", "PR_CHECKS_GREEN", "WORKFLOW_SUCCESS"} and status not in successful_statuses]
-            if missing_statuses:
-                violations.append({"code": "ungrounded_receipt_status", "missing_statuses": missing_statuses, "detail": "R10 monitor status claims do not match a successful status event in events.jsonl"})
+            trace_auth_error = _events_trace_authentication_error(events_file)
+            if trace_auth_error:
+                violations.append({
+                    "code": "unauthenticated_events_trace",
+                    "detail": f"{events_file}: {trace_auth_error}",
+                })
+            else:
+                if receipt_claims:
+                    executed = _successful_event_commands(events_file)
+                    missing = [claim for claim, _ in receipt_claims if not _command_was_successful(claim, executed)]
+                    if missing:
+                        violations.append({"code": "ungrounded_receipt_verification", "missing_commands": missing, "detail": "R10 receipt claims verification commands with zero matching exit=0 executions in events.jsonl"})
+                successful_statuses = set(_successful_event_statuses(events_file))
+                missing_statuses = [status for status in receipt_statuses if status in {"PR_MERGED", "PR_CHECKS_GREEN", "WORKFLOW_SUCCESS"} and status not in successful_statuses]
+                if missing_statuses:
+                    violations.append({"code": "ungrounded_receipt_status", "missing_statuses": missing_statuses, "detail": "R10 monitor status claims do not match a successful status event in events.jsonl"})
 
     ui_enforced, ui_violations = evaluate_pre_review_ui_gate(
         brief_path=brief, brief_text=brief_text, owned_paths=owned_paths, changed_files=changed_files,
