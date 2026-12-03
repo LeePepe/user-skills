@@ -11,8 +11,9 @@ import time
 from typing import Any, Mapping
 
 from qa_explorer_core import (AGENTIC_8_ACTIONS, RULES, audit_agentic_step_protocol,
-    audit_behavior_state_machine, audit_interaction_closed_loop, audit_perf_metrics,
-    audit_runtime_state, capture_simulator_screenshot, compute_worst_of_platforms,
+    audit_behavior_state_machine, audit_first_time_discoverability,
+    audit_interaction_closed_loop, audit_perf_metrics, audit_runtime_state,
+    capture_simulator_screenshot, compute_worst_of_platforms,
     default_screenshots_path, default_state_path, discover_simulator_state_path,
     dispatch_timed_action, load_json_source, merge_xctrace_perf, post_app_qa_command,
     post_simulator_qa_command, query_macos_ax_snapshot, run_designer_bridge,
@@ -20,14 +21,14 @@ from qa_explorer_core import (AGENTIC_8_ACTIONS, RULES, audit_agentic_step_proto
 from qa_explorer_core.driver_and_bridge import _discover_pngs, _synthetic_dead_space_png, merge_measured_perf
 
 RULES_REFERENCE_DRAWER = "skills/apple-qa-explorer/references/qa-bug-rules.md"
-DIMENSIONS = {"all": None, "func": "[FUNC_BUG]", "perf": "[PERF_BUG]", "behavior": "[BEHAVIOR_BUG]", "interaction": "[INTERACTION_BUG]", "ui": "[UI_DEFECT]"}
+DIMENSIONS = {"all": None, "func": "[FUNC_BUG]", "perf": "[PERF_BUG]", "behavior": "[BEHAVIOR_BUG]", "interaction": "[INTERACTION_BUG]", "discoverability": "[DISCOVERABILITY_BUG]", "ui": "[UI_DEFECT]"}
 # Backward-compatible names retained for callers that imported the former facade helpers.
 default_state_file_for_app = default_state_path
 default_screenshots_dir_for_app = default_screenshots_path
 
 
 def _audit(state: dict[str, Any]) -> list[dict[str, Any]]:
-    return audit_runtime_state(state) + audit_perf_metrics(state) + audit_behavior_state_machine(state) + audit_interaction_closed_loop(state)
+    return audit_runtime_state(state) + audit_perf_metrics(state) + audit_behavior_state_machine(state) + audit_interaction_closed_loop(state) + audit_first_time_discoverability(state)
 
 
 def _filtered(findings: list[dict[str, Any]], dimension: str) -> list[dict[str, Any]]:
@@ -41,7 +42,7 @@ def _report(findings: list[dict[str, Any]], ui: list[dict[str, Any]], dimension:
     for item in visible:
         counts[str(item.get("rule_id", "UNKNOWN"))] += 1
     by_kind = {kind: sum(item.get("kind") == kind for item in visible) for kind in DIMENSIONS.values() if kind}
-    return {"functional_bug_count": by_kind.get("[FUNC_BUG]", 0), "ui_defect_count": by_kind.get("[UI_DEFECT]", 0), "perf_bug_count": by_kind.get("[PERF_BUG]", 0), "behavior_bug_count": by_kind.get("[BEHAVIOR_BUG]", 0), "interaction_bug_count": by_kind.get("[INTERACTION_BUG]", 0), "total_findings": len(visible), "counts_by_rule": counts, "findings": visible}
+    return {"functional_bug_count": by_kind.get("[FUNC_BUG]", 0), "ui_defect_count": by_kind.get("[UI_DEFECT]", 0), "perf_bug_count": by_kind.get("[PERF_BUG]", 0), "behavior_bug_count": by_kind.get("[BEHAVIOR_BUG]", 0), "interaction_bug_count": by_kind.get("[INTERACTION_BUG]", 0), "discoverability_bug_count": by_kind.get("[DISCOVERABILITY_BUG]", 0), "total_findings": len(visible), "counts_by_rule": counts, "findings": visible}
 
 
 def command_list_rules(_args: argparse.Namespace) -> int:
@@ -88,6 +89,7 @@ def _runtime_state_is_populated(state: Mapping[str, Any]) -> bool:
             "selectedTab", "readinessTotalScore", "isInActiveWorkoutSession", "activeWaypoints",
             "activeDetailDestination", "runtimeLogs", "consoleLogs", "consoleErrors",
             "platformScores", "platform_scores", "agenticSteps", "iosAgenticSteps",
+            "discoverabilityAudit", "firstTimeObservation", "controls",
         )
     ))
 
@@ -264,11 +266,11 @@ def command_explore(args: argparse.Namespace) -> int:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="apple_qa_explorer.py", description="Drive macOS/iOS apps via AX + introspection hooks and audit QA-001..QA-008.")
-    sub = parser.add_subparsers(dest="subcommand", required=True); rules = sub.add_parser("list-rules", help="List deterministic QA-001..QA-008 rules"); rules.add_argument("--json", action="store_true"); rules.set_defaults(func=command_list_rules)
+    parser = argparse.ArgumentParser(prog="apple_qa_explorer.py", description="Drive macOS/iOS apps via AX + introspection hooks and audit QA-001..QA-009.")
+    sub = parser.add_subparsers(dest="subcommand", required=True); rules = sub.add_parser("list-rules", help="List deterministic QA-001..QA-009 rules"); rules.add_argument("--json", action="store_true"); rules.set_defaults(func=command_list_rules)
     def inspect_flags(target: argparse.ArgumentParser) -> None:
         target.add_argument("--app", default="AIDash"); target.add_argument("--bundle-id"); target.add_argument("--state-file"); target.add_argument("--spec-json"); target.add_argument("--trigger-actions", action="store_true"); target.add_argument("--no-ax", action="store_true"); target.add_argument("--with-designer", action="store_true"); target.add_argument("--persona", default="compact", choices=["compact", "default", "breathing"]); target.add_argument("--screenshots-dir"); target.add_argument("--screenshot", dest="screenshots", action="append"); target.add_argument("--geometry-json"); target.add_argument("--vision-mock-response"); target.add_argument("--synthetic-dead-space-png", action="store_true"); target.add_argument("--sim-udid"); target.add_argument("--attach"); target.add_argument("--launch-cmd", nargs="+"); target.add_argument("--with-instruments", action="store_true"); target.add_argument("--instruments-template", default="Animation Hitches"); target.add_argument("--instruments-duration", type=float, default=5.0); target.add_argument("--xctrace-input"); target.add_argument("--flow-steps"); target.add_argument("--dimension", choices=tuple(DIMENSIONS), default="all"); target.add_argument("--measure-perf", action="store_true"); target.add_argument("--json", action="store_true"); target.add_argument("--strict", action="store_true")
-    inspect = sub.add_parser("inspect-app", aliases=["audit-bugs"], help="Inspect runtime state for QA-001..QA-008"); inspect_flags(inspect); inspect.set_defaults(func=command_inspect_app)
+    inspect = sub.add_parser("inspect-app", aliases=["audit-bugs"], help="Inspect runtime state for QA-001..QA-009"); inspect_flags(inspect); inspect.set_defaults(func=command_inspect_app)
     snap = sub.add_parser("snapshot"); snap.add_argument("--app", default="AIDash"); snap.add_argument("--bundle-id"); snap.add_argument("--sim-udid"); snap.add_argument("--state-file"); snap.add_argument("--render-surfaces", action="store_true"); snap.add_argument("--offline", action="store_true"); snap.add_argument("--out"); snap.add_argument("--json", action="store_true"); snap.set_defaults(func=command_snapshot)
     act = sub.add_parser("act"); act.add_argument("--app", default="AIDash"); act.add_argument("--bundle-id"); act.add_argument("--sim-udid"); act.add_argument("--action", required=True); act.add_argument("--section"); act.add_argument("--goal-filter"); act.add_argument("--goal-id"); act.add_argument("--dry-run", action="store_true"); act.add_argument("--json", action="store_true"); act.set_defaults(func=command_act)
     explore = sub.add_parser("explore"); inspect_flags(explore); explore.add_argument("--dry-run", action="store_true"); explore.set_defaults(func=command_explore)
