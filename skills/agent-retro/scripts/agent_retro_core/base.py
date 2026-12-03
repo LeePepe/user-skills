@@ -244,24 +244,35 @@ def _exit_code(event: dict[str, Any]) -> int | None:
     if "_retro_exit_code" in event:
         return event["_retro_exit_code"]
     shell = _field(event, "shellExecution")
+    values: list[Any] = []
     if isinstance(shell, dict):
-        value = shell.get("exitCode")
-    else:
-        value = _field(event, "exitCode", "exit_code")
-    try:
-        if value is not None:
-            code = int(value)
+        values.append(shell.get("exitCode"))
+    values.extend((_field(event, "exitCode"), _field(event, "exit_code")))
+    for value in values:
+        try:
+            if value is not None:
+                code = int(value)
+                event["_retro_exit_code"] = code
+                return code
+        except (TypeError, ValueError):
+            continue
+
+    tool = _tool_name(event)
+    shell_tool = tool in {"", "bash", "read_bash", "shell"}
+    content = _result_content(event)
+    if shell_tool:
+        footer = re.search(r"<shellId:\s*[^>]*?\bexit code\s+(\d+)>", content, re.I)
+        if footer:
+            code = int(footer.group(1))
             event["_retro_exit_code"] = code
             return code
-    except (TypeError, ValueError):
-        pass
-    content = _result_content(event)
-    match = re.search(r"(?:<shellId:\s*[^>\n]*\s+)?completed with exit code\s+(\d+)", content, re.I)
-    if match:
-        code = int(match.group(1))
-        event["_retro_exit_code"] = code
-        return code
     success = _field(event, "success")
+    if shell_tool and success is not True:
+        match = re.search(r"(?:exit(?:\s+code)?|returncode)\s*[:=]\s*(\d+)", content, re.I)
+        if match:
+            code = int(match.group(1))
+            event["_retro_exit_code"] = code
+            return code
     if success is True:
         event["_retro_exit_code"] = 0
         return 0

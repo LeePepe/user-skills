@@ -147,14 +147,16 @@ def _script_target(command: str) -> str | None:
     return match.group(1) if match else None
 
 
+def _is_tool_output_bloat(text: str) -> bool:
+    return len(text.encode("utf-8")) > 20_000 or bool(
+        re.match(r"^\s*Output too large to read at once\b", text)
+    )
+
+
 def _is_healthy_small_output(event: dict[str, Any]) -> bool:
     out = _result_content(event)
     code = _exit_code(event)
-    return (
-        len(out.encode("utf-8")) <= 20_000
-        and "Output too large to read at once" not in out
-        and code in (None, 0)
-    )
+    return not _is_tool_output_bloat(out) and code in (None, 0)
 
 
 def _i3_recovered_progressively(tools: list[dict[str, Any]], index: int, failing: dict[str, Any], reason: str) -> bool:
@@ -381,7 +383,7 @@ def _metric_scan(events: list[dict[str, Any]], handoffs: list[dict[str, Any]], s
         for index, event in enumerate(tools):
             if _exit_code(event) == 2:
                 i3_hits.append((event, "exit=2", index))
-            if len(_result_content(event).encode("utf-8")) > 20_000 or "Output too large to read at once" in _result_content(event):
+            if _is_tool_output_bloat(_result_content(event)):
                 i3_hits.append((event, "tool output >20KB", index))
         if i3_hits and allowed("I3_l2_exit2_and_output_bloat", sid):
             first_invoked = _first_invoked_skill(seq)
