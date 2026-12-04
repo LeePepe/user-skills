@@ -36,4 +36,4 @@ A provider-agnostic pipeline for precise, cited, adversarially checked research.
 
 R09 uses `0.65 * p_direct + 0.35 * (s_tier / 3.0)`; R06 quote failures are hard stops. Without independent verification, confidence is capped at MEDIUM. If no child CLI is available, run serially and state the downgrade.
 
-References: `channel-playbooks.md`, `verification-protocol.md`, `cross-model-verification.md`, `report-template.md`, and `source-tiers.json` are disclosed only when their trigger matches.
+References: `channel-playbooks.md`, `verification-protocol.md`, `cross-model-verification.md`, `report-template.md`, `source-tiers.json`, and [`eval-cases.json`](references/eval-cases.json) are disclosed only when their trigger matches.

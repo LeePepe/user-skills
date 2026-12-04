@@ -219,6 +219,45 @@ class ResearchTests(unittest.TestCase):
         answers["relation"] = {"choice": "contradicts", "probabilities": {"contradicts": 0.8}}
         self.assertEqual(research.evaluate_r06_truth_table({"status": "quote_found"}, answers)["verdict"], "CONTRADICTED")
 
+        # When preset answers are omitted, check-citations CLI calls check_citation() -> call_systemone(),
+        # and call_systemone() only transmits FALCON_SOURCE_KEY to loopback hosts.
+        import contextlib, io, unittest.mock
+        captured_headers: list[dict[str, str]] = []
+
+        class _FakeResp:
+            def __enter__(self):
+                return self
+            def __exit__(self, *args):
+                return False
+            def read(self):
+                return json.dumps({
+                    "answers": {
+                        "relation": {"choice": "supports", "probabilities": {"supports": 0.9}},
+                        "addresses_claim": {"noul": 0.9},
+                        "quant_and_scope_intact": {"noul": 0.9},
+                    }
+                }).encode("utf-8")
+
+        def _fake_urlopen(req, timeout=10):
+            captured_headers.append({k.lower(): v for k, v in req.header_items()})
+            return _FakeResp()
+
+        with unittest.mock.patch.object(research.urllib.request, "urlopen", side_effect=_fake_urlopen):
+            research.call_systemone({"state": {}, "questions": {}}, endpoint="http://127.0.0.1:19823", source_key="sec-loop")
+            research.call_systemone({"state": {}, "questions": {}}, endpoint="https://example.com/v1/systemone", source_key="sec-remote")
+            self.assertEqual(captured_headers[0].get("x-falcon-source-key"), "sec-loop")
+            self.assertNotIn("x-falcon-source-key", captured_headers[1])
+            self.assertNotIn("authorization", captured_headers[1])
+
+            with tempfile.TemporaryDirectory() as claim_dir:
+                claim_file = Path(claim_dir) / "claim.json"
+                claim_file.write_text(json.dumps({"claim": "A quoted value", "verbatim_quote": "A quoted value", "source_text": "A quoted value"}), encoding="utf-8")
+                buf_cc = io.StringIO()
+                with contextlib.redirect_stdout(buf_cc):
+                    rc_cc = research.main(["check-citations", "--input", str(claim_file), "--endpoint", "http://localhost:19823"])
+                self.assertEqual(rc_cc, 0)
+                self.assertEqual(json.loads(buf_cc.getvalue())["verdict"], "VERIFIED")
+
     def test_research_flow_map_and_topic_channel_routing(self):
         import contextlib, io
         buf = io.StringIO()

@@ -552,8 +552,8 @@
       "hig_routes": [
         "designing-for-ios.md",
         "designing-for-macos.md",
-        "designing-for-visionos.md",
-        "spatial-layout.md",
+        "designing-for-ipados.md",
+        "layout.md",
         "icons.md",
         "app-icons.md"
       ]
@@ -1197,11 +1197,11 @@
       ],
       "hig_routes": [
         "layout.md",
-        "spatial-layout.md",
+        "windows.md",
         "split-views.md",
         "sidebars.md",
         "tab-bars.md",
-        "navigation-bars.md",
+        "tab-views.md",
         "toolbars.md",
         "scroll-views.md"
       ]
@@ -1320,7 +1320,7 @@
       "hig_routes": [
         "typography.md",
         "writing.md",
-        "VoiceOver.md",
+        "voiceover.md",
         "accessibility.md"
       ]
     }

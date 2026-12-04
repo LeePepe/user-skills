@@ -14,15 +14,9 @@ if str(Path(__file__).resolve().parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from skill_runtime import (  # noqa: E402
-    ACI_MAX_BYTES,
-    RagDoc,
-    SelfDisclosingArgumentParser,
-    VaultIsolationError,
-    compact_json_dumps,
-    hybrid_search,
-    is_safe_local_dir,
-    load_markdown_vault_corpus,
-    redact_text,
+    ACI_MAX_BYTES, RagDoc, SelfDisclosingArgumentParser, VaultIsolationError,
+    compact_json_dumps, hybrid_search, is_safe_local_dir,
+    load_markdown_vault_corpus, redact_text, resolve_vendor_repos_root,
 )
 
 REFERENCE = "skills/save-tool/SKILL.md"
@@ -64,10 +58,13 @@ def _load_collected_tools_corpus(vault_dir: Path, *, max_docs: int = 240) -> lis
                     seen_ids.add(item.doc_id)
                     docs.append(item)
         break
-    repos_dir = safe_dir / "repos"
-    if is_safe_local_dir(repos_dir):
+    repo_roots: list[tuple[Path, bool]] = [(local_repos, False)] if is_safe_local_dir(local_repos := safe_dir / "repos") else []
+    if safe_dir == _assert_collected_tools_dir(DEFAULT_COLLECTED_TOOLS_DIR) or not repo_roots:
+        if (vendor_repos := resolve_vendor_repos_root()).is_dir() and not vendor_repos.is_symlink() and all(vendor_repos != r for r, _ in repo_roots):
+            repo_roots.append((vendor_repos, True))
+    for repos_dir, allow_ext in repo_roots:
         for repo in sorted(p for p in repos_dir.iterdir() if p.is_dir() and not p.is_symlink() and not p.name.startswith(".")):
-            for doc in load_markdown_vault_corpus(repo, corpus_scope="collected-tools", max_docs=4):
+            for doc in load_markdown_vault_corpus(repo, corpus_scope="collected-tools", max_docs=4, allow_external_volume=allow_ext):
                 rel = f"repos/{repo.name}/{doc.metadata.get('rel_path', '')}".rstrip("/")
                 did = f"collected-tools:{rel}"
                 if did in seen_ids or len(docs) >= max_docs:
@@ -75,17 +72,7 @@ def _load_collected_tools_corpus(vault_dir: Path, *, max_docs: int = 240) -> lis
                 seen_ids.add(did)
                 tags = tuple(dict.fromkeys([repo.name, *doc.tags]))
                 docs.append(
-                    RagDoc(
-                        did,
-                        "collected-tools",
-                        doc.title,
-                        doc.summary,
-                        doc.body,
-                        tags,
-                        doc.paths,
-                        doc.updated_at,
-                        {**doc.metadata, "rel_path": rel, "repo_slug": repo.name},
-                    )
+                    RagDoc(did, "collected-tools", doc.title, doc.summary, doc.body, tags, doc.paths, doc.updated_at, {**doc.metadata, "rel_path": rel, "repo_slug": repo.name})
                 )
     if len(docs) < max_docs:
         for item in load_markdown_vault_corpus(safe_dir, corpus_scope="collected-tools", max_docs=max_docs):

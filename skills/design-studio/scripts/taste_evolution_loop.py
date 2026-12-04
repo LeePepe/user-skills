@@ -32,7 +32,7 @@ POSITIVE_WORDS = re.compile(r"(?i)compact|hierarch|breath|clear|calm|glass|split
 ANTI_WORDS = re.compile(r"(?i)reject|rejection|anti[- ]?pattern|cramped|truncat|overflow|flat card|bottom capsule|clutter|不选|拒绝|打回|反模式|拥挤|截断|溢出|扁平|胶囊|杂乱")
 REJECTION_WORDS = re.compile(r"(?i)reject(?:ed|ion)?|declin(?:e|ed)|not selected|do not use|anti[- ]?pattern|不选|拒绝|打回|不要|禁用|反模式")
 TRACEBACK_RE = re.compile(r"\[(IMPL_BUG|SPEC_GAP)\]")
-SELECTION_NAMES = re.compile(r"^preview-selection(?:-r\d+)?\.json$")
+SELECTION_NAMES = re.compile(r"^preview-selection(?:-r\d+|\.round-\d+)?\.json$")
 INTERNAL_CODE_RE = re.compile(r"(?<![A-Za-z0-9_-])(?:S(?:1[0-2]|[1-9])|M[1-5]|EV-\d{1,4}|DC-\d{1,4}|H[1-5]|R10|V[1-5])(?![A-Za-z0-9_-])")
 UUID_RE = re.compile(r"\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b")
 HEX_SHA_RE = re.compile(r"(?<![A-Za-z0-9_-])[0-9a-fA-F]{7,40}(?![A-Za-z0-9_-])")
@@ -60,7 +60,7 @@ def _sanitize_ai_text(value: Any) -> str:
 def _goal_and_round(path: Path, root: Path) -> tuple[str, str]:
     relative = Path(_relative(path, root))
     goal = relative.parts[0] if relative.parts else "unknown"
-    sel_match = re.search(r"preview-selection-r(\d+)\.json$", path.name)
+    sel_match = re.search(r"preview-selection(?:-r|\.round-)(\d+)\.json$", path.name)
     if sel_match:
         return goal, f"r{sel_match.group(1)}"
     if SELECTION_NAMES.fullmatch(path.name):
@@ -155,6 +155,11 @@ def _inventory(payload: Mapping[str, Any]) -> set[str]:
                     found.add(vid)
             elif _clean(item):
                 found.add(_clean(item))
+    if not found:
+        selected = _clean(payload.get("selectedVariantID") or payload.get("selectedVariantId"))
+        if selected:
+            found.add(selected)
+        found.update(_as_ids(payload.get("starredVariantIDs") or payload.get("starredVariantIds")))
     return found
 
 
@@ -368,13 +373,13 @@ def harvest(handoff_root: Path | str | None = None) -> dict[str, Any]:
                 _add_evidence(positive, kind="note", variant_id=variant_id, text=entry_note, source=source, goal=goal, round_id=round_id)
         selected = _clean(payload.get("selectedVariantID") or payload.get("selectedVariantId"))
         if selected in file_inventory:
-            context = _variant_context(payload, selected, _variant_entry(payload, selected), notes.get(selected, ""))
+            context = _variant_context(payload, selected, _variant_entry(payload, selected), notes.get(selected, "")) or (selected if not variants else "")
             if context:
                 _add_evidence(positive, kind="selected", variant_id=selected, text=context, source=source, goal=goal, round_id=round_id)
         for variant in _as_ids(payload.get("starredVariantIDs") or payload.get("starredVariantIds")):
             if variant not in file_inventory:
                 continue
-            context = _variant_context(payload, variant, _variant_entry(payload, variant), notes.get(variant, ""))
+            context = _variant_context(payload, variant, _variant_entry(payload, variant), notes.get(variant, "")) or (variant if not variants else "")
             if context:
                 _add_evidence(positive, kind="starred", variant_id=variant, text=context, source=source, goal=goal, round_id=round_id)
         for variant, note in _notes(payload.get("notesByVariant")):

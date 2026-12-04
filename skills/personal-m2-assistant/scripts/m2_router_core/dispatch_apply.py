@@ -7,6 +7,7 @@ from .constants_and_paths import _run_command, append_herdr_origin_tag, merge_ta
 from .apply_engine import _post_json
 
 def apply_plan(plan: dict[str, Any], *, approve: bool = False, register_new_domains: bool = False, cleanup_duplicates: bool = False, replace_stale_m2: bool = False, domain_map_file: str | Path | None = None, plan_file: str | Path | None = None, apply_receipt_file: str | Path | None = None, state_file: str | Path | None = None, reset_state: bool = False, handoff_root: str | Path | None = None, agent_records: list[dict[str, Any]] | None = None, transport: str = "auto", sync_linear: bool = False, no_sync_linear: bool = False, hub_issue: str | None = None, local_hostname: str | None = None, linear_runner: CommandRunner | None = None, hub_issue_payload: dict[str, Any] | None = None, caller_bot: str = "", no_supervision: bool = False, no_routine: bool = False, spawn_background_sync: bool = False, source_cindy_session_id: str = "", source_cindy_device_id: str = "", source_cindy_workspace_kind: str = "", auto_detect_cindy_source: bool = False, verify_cindy_source: bool = False, cindy_mcp_caller: Callable[..., dict[str, Any]] | None = None, mock_cindy_mcp: dict[str, Any] | None = None, runner: Callable[..., subprocess.CompletedProcess[str]] = _run_command, poster: Callable[..., dict[str, Any]] = _post_json) -> dict[str, Any]:
+    """Dispatch approved work; stdout previews persist only explicitly supplied state/receipt paths."""
     if plan.get("schema_version") != SCHEMA_VERSION:
         raise RouterError("unsupported plan schema")
     if not approve:
@@ -14,7 +15,13 @@ def apply_plan(plan: dict[str, Any], *, approve: bool = False, register_new_doma
     plan_id = _text(plan.get("plan_id"), "m2p-plan")
     safe_plan_id = re.sub(r"[^a-zA-Z0-9_.-]+", "-", plan_id).strip("-") or "m2p-plan"
     resolved_plan_file = _text(plan_file or plan.get("plan_file"), f"/tmp/m2-plan-{safe_plan_id}.json")
-    resolved_receipt_path = Path(apply_receipt_file).expanduser() if apply_receipt_file else Path(f"/tmp/m2-apply-{safe_plan_id}.json")
+    default_receipt_dir = Path("/tmp")
+    env_state_anchor = _text(os.environ.get("M2_SUPERVISION_STATE_FILE"))
+    if state_file or plan_file or env_state_anchor:
+        anchor_dir = Path(state_file or plan_file or env_state_anchor).expanduser().parent
+        if anchor_dir not in {Path("/tmp"), Path("/private/tmp")}:
+            default_receipt_dir = anchor_dir
+    resolved_receipt_path = Path(apply_receipt_file).expanduser() if apply_receipt_file else (default_receipt_dir / f"m2-apply-{safe_plan_id}.json")
     plan_cindy_cb = resolve_cindy_callback_config(
         source_cindy_session_id=source_cindy_session_id,
         source_cindy_device_id=source_cindy_device_id,
@@ -208,7 +215,9 @@ def apply_plan(plan: dict[str, Any], *, approve: bool = False, register_new_doma
         safe_plan_id=safe_plan_id,
         persist_by_default=True,
     )
-    assert resolved_state_path is not None
+    has_explicit_persistence = bool(state_file or apply_receipt_file)
+    if is_stdout_only and not has_explicit_persistence:
+        resolved_state_path = None
     binary = _text(os.environ.get("HERDR_BIN") or shutil.which("herdr"), "herdr")
     explicit_sync_requested = bool(sync_linear or linear_runner is not None or hub_issue_payload is not None)
     live_records = agent_records if agent_records is not None else (
@@ -320,6 +329,9 @@ def apply_plan(plan: dict[str, Any], *, approve: bool = False, register_new_doma
             for key in (*ROLLUP_METADATA_KEYS, "handoff_in_progress", "goal_tl"):
                 slot.pop(key, None)
             slot.update(_slot_metadata(tgt))
+            slot["transport"] = rec["transport"]
+            if has_explicit_persistence and rec["transport"] == "stdout":
+                slot["retained"] = True
         events.append({
             "seq": len(events) + 1,
             "type": "apply",
@@ -335,9 +347,12 @@ def apply_plan(plan: dict[str, Any], *, approve: bool = False, register_new_doma
 
     board_state = _with_locked_supervision_state(resolved_state_path, _register_dispatched_slots, reset=reset_state)
     board_rollup = _compute_board_rollup(board_state)
-    cache_path = _resolve_cross_device_cache_path(state_file, plan_file=plan_file, apply_receipt_file=apply_receipt_file)
+    cache_path = (
+        _resolve_cross_device_cache_path(state_file, plan_file=plan_file, apply_receipt_file=apply_receipt_file)
+        if resolved_state_path is not None else None
+    )
     host = _resolve_local_hostname(local_hostname)
-    existing_cache = _load_cross_device_cache(cache_path)
+    existing_cache = _load_cross_device_cache(cache_path) if cache_path is not None else {}
     existing_devices = existing_cache.setdefault("devices", {})
     now_ts = _cst_now_iso()
     existing_devices[host] = _build_local_device_shard(
@@ -347,7 +362,8 @@ def apply_plan(plan: dict[str, Any], *, approve: bool = False, register_new_doma
     )
     existing_cache["schema"] = M2_SYNC_SCHEMA
     existing_cache["updated_at"] = now_ts
-    _save_cross_device_cache(cache_path, existing_cache)
+    if cache_path is not None:
+        _save_cross_device_cache(cache_path, existing_cache)
 
     should_sync, sync_reason = _should_trigger_linear_sync(
         sync_linear=sync_linear,
@@ -358,7 +374,7 @@ def apply_plan(plan: dict[str, Any], *, approve: bool = False, register_new_doma
         hub_issue_payload=hub_issue_payload,
     )
     linear_sync_result: dict[str, Any]
-    if should_sync:
+    if should_sync and not is_stdout_only:
         linear_sync_result = sync_cross_device_hub(
             board_rollup,
             hub_issue=hub_issue,
@@ -372,7 +388,7 @@ def apply_plan(plan: dict[str, Any], *, approve: bool = False, register_new_doma
             "ok": True if not no_sync_linear else False,
             "updated": False,
             "deferred_to_background_task": not no_sync_linear and not is_stdout_only,
-            "skipped_reason": sync_reason if no_sync_linear else "deferred_to_post_apply_background_task",
+            "skipped_reason": "stdout_transport" if is_stdout_only else sync_reason if no_sync_linear else "deferred_to_post_apply_background_task",
         }
     _attach_cross_device_to_rollup(
         board_rollup,
@@ -442,12 +458,13 @@ def apply_plan(plan: dict[str, Any], *, approve: bool = False, register_new_doma
         except OSError:
             background_sync_pid = None
     watchdog_tasks: list[dict[str, Any]] = []
+    skip_watchdog = grok_supervision_disabled or (is_stdout_only and not has_explicit_persistence)
     for rec in receipts:
         slot_id = _text(rec.get("slot_id"), "m2")
         run_seq = int(rec.get("run_seq") or 1)
         run_label = _text(rec.get("run_label"), slot_id)
         safe_slot = re.sub(r"[^a-zA-Z0-9_.-]+", "-", slot_id).strip("-") or "m2"
-        if grok_supervision_disabled:
+        if skip_watchdog:
             rec["watchdog_cmd"] = None
             rec["watchdog_copilot_cli"] = None
             continue
@@ -482,14 +499,14 @@ def apply_plan(plan: dict[str, Any], *, approve: bool = False, register_new_doma
             "watchdog_copilot_cli": target_cli,
         })
 
-    watch_cmd = None if grok_supervision_disabled else (
+    watch_cmd = None if skip_watchdog else (
         f"python3 ~/Development/user-skills/skills/personal-m2-assistant/scripts/m2-router.py "
         f"--watch --plan-file {shlex.quote(resolved_plan_file)} "
         f"--apply-receipt-file {shlex.quote(str(resolved_receipt_path))} "
         f"--state-file {shlex.quote(str(resolved_state_path))} "
         f"--interval 15 --max-wait 2400 --json{handoff_watch_arg}"
     )
-    watch_cli = None if grok_supervision_disabled else {
+    watch_cli = None if skip_watchdog else {
         "tool": "bash",
         "mode": "async",
         "detach": True,
@@ -501,8 +518,8 @@ def apply_plan(plan: dict[str, Any], *, approve: bool = False, register_new_doma
         "ok": True,
         "plan_id": plan.get("plan_id"),
         "approved": True,
-        "apply_receipt_path": str(resolved_receipt_path),
-        "supervision_state_path": str(resolved_state_path),
+        "apply_receipt_path": str(resolved_receipt_path) if not is_stdout_only or apply_receipt_file else None,
+        "supervision_state_path": str(resolved_state_path) if resolved_state_path is not None else None,
         "cindy_callback": plan_cindy_cb,
         "cindy_callback_status": _text(plan_cindy_cb.get("status"), "unconfigured"),
         "registered_new_domains": registered,
@@ -528,9 +545,10 @@ def apply_plan(plan: dict[str, Any], *, approve: bool = False, register_new_doma
     if grok_supervision_disabled:
         payload["quota_protection_mode"] = GROK_QUOTA_PROTECTION_MODE
         payload["quota_protection"] = quota_protection
-    try:
-        resolved_receipt_path.parent.mkdir(parents=True, exist_ok=True)
-        resolved_receipt_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    except OSError as error:
-        payload["apply_receipt_write_warning"] = str(error)
+    if not is_stdout_only or apply_receipt_file:
+        try:
+            resolved_receipt_path.parent.mkdir(parents=True, exist_ok=True)
+            resolved_receipt_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        except OSError as error:
+            payload["apply_receipt_write_warning"] = str(error)
     return payload

@@ -15,13 +15,17 @@ Core engines:
 from __future__ import annotations
 
 import argparse
+import contextlib
 from datetime import date, timedelta
 import importlib.util
 import json
+import os
 from pathlib import Path
 import re
+import sqlite3
 import subprocess
 import sys
+import tempfile
 from typing import Any, Mapping, Sequence
 
 VALID_ACTION_ENUMS: tuple[str, ...] = (
@@ -640,25 +644,37 @@ def _load_from_financial_cli(financial_root: Path) -> dict[str, Any]:
     if not cli_bin.is_file():
         raise FileNotFoundError(f"Financial CLI not found at {cli_bin}")
 
-    funds_proc = subprocess.run(
-        [sys.executable, str(cli_bin), "funds", "--json"],
-        cwd=financial_root,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    if funds_proc.returncode != 0:
-        raise RuntimeError(f"finance funds --json failed ({funds_proc.returncode}): {funds_proc.stderr.strip()}")
-    funds_data = json.loads(funds_proc.stdout)
+    with tempfile.TemporaryDirectory(prefix="portfolio-advisor-ro-") as tmp_dir:
+        cli_env = dict(os.environ)
+        src_db = financial_root / "data" / "finance.db"
+        if src_db.is_file():
+            snap_db = Path(tmp_dir) / "finance-snapshot.db"
+            with contextlib.closing(sqlite3.connect(f"file:{src_db}?mode=ro", uri=True)) as src_conn, contextlib.closing(sqlite3.connect(snap_db)) as dst_conn:
+                src_conn.backup(dst_conn)
+            snap_db.chmod(0o444)
+            cli_env["DATABASE_URL"] = f"sqlite+aiosqlite:///{snap_db}"
 
-    accounts_proc = subprocess.run(
-        [sys.executable, str(cli_bin), "accounts", "--json"],
-        cwd=financial_root,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    accounts_data = json.loads(accounts_proc.stdout) if accounts_proc.returncode == 0 else []
+        funds_proc = subprocess.run(
+            [sys.executable, str(cli_bin), "funds", "--json"],
+            cwd=financial_root,
+            env=cli_env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if funds_proc.returncode != 0:
+            raise RuntimeError(f"finance funds --json failed ({funds_proc.returncode}): {funds_proc.stderr.strip()}")
+        funds_data = json.loads(funds_proc.stdout)
+
+        accounts_proc = subprocess.run(
+            [sys.executable, str(cli_bin), "accounts", "--json"],
+            cwd=financial_root,
+            env=cli_env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        accounts_data = json.loads(accounts_proc.stdout) if accounts_proc.returncode == 0 else []
 
     confirmations_by_code: dict[str, list[dict[str, Any]]] = {}
     for conf in funds_data.get("confirmations") or []:

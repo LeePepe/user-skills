@@ -260,6 +260,32 @@ class KnowledgeDigestModularTests(unittest.TestCase):
             self.assertEqual(bad_flag.returncode, 2)
             self.assertIn("skills/knowledge-digest/references/templates.md", bad_flag.stderr)
 
+            # publish_blog persists new article entry to blog_repo/learn/articles-manifest.json on disk
+            blog_repo = root / "blog"
+            (blog_repo / "learn").mkdir(parents=True)
+            (blog_repo / "assets").mkdir(parents=True)
+            (blog_repo / "assets" / "blog.css").write_text(".prose { max-width: 68ch; }\n", encoding="utf-8")
+            (blog_repo / "learn" / "articles-manifest.json").write_text("[]\n", encoding="utf-8")
+            (blog_repo / "build_site.py").write_text(
+                "from pathlib import Path\n"
+                "REPO_ROOT = Path(__file__).resolve().parent\n"
+                "LEARN_DIR = REPO_ROOT / 'learn'\n"
+                "THOUGHTS_DIR = REPO_ROOT / 'thoughts'\n"
+                "VAULT_DIR = REPO_ROOT / 'vault'\n"
+                "VAULT_THOUGHTS_DIR = VAULT_DIR / 'thoughts'\n"
+                "LEARN_ARTICLES = []\n"
+                "def main():\n"
+                "    for art in LEARN_ARTICLES:\n"
+                "        out = LEARN_DIR / art['slug'] / 'index.html'\n"
+                "        out.parent.mkdir(parents=True, exist_ok=True)\n"
+                "        out.write_text('<!doctype html><html data-lp-theme=\"light\"><head><link rel=\"stylesheet\" href=\"/assets/colors.css\"><link rel=\"stylesheet\" href=\"/assets/strata-theme.css\"><link rel=\"stylesheet\" href=\"/assets/blog.css\"><script src=\"/assets/theme.js\"></script></head><body><header class=\"site-header shell\"><div class=\"site-header__bar\"><a href=\"/learn/\">Learn</a><button data-theme-option=\"light\">L</button><button data-theme-option=\"dark\">D</button><button data-theme-option=\"system\">S</button></div></header><main class=\"post-layout\"><article class=\"card article\"><div class=\"prose\"><p>ok</p></div></article><aside class=\"toc\"></aside></main></body></html>', encoding='utf-8')\n",
+                encoding="utf-8",
+            )
+            pub_res = self.mod.publish_blog(slug="modular-vault-smoke", blog_repo=blog_repo, vault_dir=vault, mode="observe")
+            self.assertTrue(pub_res["ok"])
+            manifest_disk = json.loads((blog_repo / "learn" / "articles-manifest.json").read_text(encoding="utf-8"))
+            self.assertEqual([item["slug"] for item in manifest_disk], ["modular-vault-smoke"])
+
     def test_eval_drawer_cap_and_counter_case_ratio(self) -> None:
         doc = json.loads(EVAL_DRAWER_PATH.read_text(encoding="utf-8"))
         active = doc.get("active_cases", [])

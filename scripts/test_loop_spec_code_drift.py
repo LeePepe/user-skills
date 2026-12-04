@@ -174,12 +174,34 @@ class SpecCodeDriftPatrolTests(unittest.TestCase):
         (drained_goal / "queue.json").write_text(json.dumps({"drained": True, "tasks": [{"task_id": "T1", "status": "done"}]}), encoding="utf-8")
         (drained_goal / "spec.md").write_text("Repository: Financial\nMissing: `Sources/AlsoGone.swift`\n", encoding="utf-8")
 
-        # 3) Active goal with unambiguous renamed path -> collect --auto-fix rewrites path and leaves 0 findings
+        # 3) Active goal with unambiguous renamed path: default collect (auto_fix=False) does NOT mutate spec.md;
+        # explicit collect --auto-fix rewrites path and refreshes spec_sha header
         active_spec = handoff / "goal-a" / "spec.md"
         active_spec.write_text(
-            "Repository: Financial\nContract tests: `Tests/RouterTests.swift`\nMoved file: `Sources/OldSubdir/RenamedModule.swift`\n",
+            "---\nversion: 1\nspec_sha: stale\n---\nRepository: Financial\nContract tests: `Tests/RouterTests.swift`\nMoved file: `Sources/OldSubdir/RenamedModule.swift`\n",
             encoding="utf-8",
         )
+        no_fix_proc = subprocess.run(
+            [
+                sys.executable,
+                str(SCRIPT),
+                "collect",
+                "--dev-root",
+                str(dev),
+                "--handoff-root",
+                str(handoff),
+                "--repos",
+                "Financial",
+                "--json",
+            ],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        no_fix_out = json.loads(no_fix_proc.stdout)
+        self.assertEqual(no_fix_out["auto_fixed"], [])
+        self.assertIn("Sources/OldSubdir/RenamedModule.swift", active_spec.read_text(encoding="utf-8"))
+
         proc = subprocess.run(
             [
                 sys.executable,
@@ -203,7 +225,9 @@ class SpecCodeDriftPatrolTests(unittest.TestCase):
         self.assertFalse(out["actionable"])
         self.assertGreaterEqual(out["skipped_historical_handoffs_count"], 2)
         self.assertEqual(len(out["auto_fixed"]), 1)
-        self.assertIn("Sources/RenamedModule.swift", active_spec.read_text(encoding="utf-8"))
+        updated_spec = active_spec.read_text(encoding="utf-8")
+        self.assertIn("Sources/RenamedModule.swift", updated_spec)
+        self.assertNotIn("spec_sha: stale", updated_spec)
 
 
 if __name__ == "__main__":

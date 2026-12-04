@@ -745,6 +745,28 @@ def _scan_tech_context_and_adrs(
     return findings
 
 
+def _refresh_doc_sha_if_present(text: str, filename: str) -> str:
+    m = re.match(r"\A---\r?\n(.*?)\r?\n---\r?\n?(.*)\Z", text.replace("\r\n", "\n").replace("\r", "\n"), re.DOTALL)
+    if not m:
+        return text
+    sha_key = "design_sha" if "design" in filename.lower() else "spec_sha"
+    if not re.search(rf"(?m)^\s*{re.escape(sha_key)}\s*:", m.group(1)):
+        return text
+    spec_gate_path = SCRIPT_PATH.with_name("spec_gate.py")
+    if spec_gate_path.is_file():
+        try:
+            gate = _load_module("spec_drift_spec_gate", spec_gate_path)
+            fields, body = gate.parse_document(text)
+            if sha_key in fields:
+                fields.pop(sha_key, None)
+                stamped = gate.render_document(fields, body)
+                fields[sha_key] = gate.canonical_spec_digest(stamped)
+                return gate.render_document(fields, body)
+        except Exception:
+            pass
+    return text
+
+
 def _unique_basename_rename_match(value: str, tracked: Mapping[str, str]) -> str | None:
     basename = Path(value.replace("\\", "/")).name
     if not basename or "." not in basename:
@@ -818,6 +840,7 @@ def _scan_repo(
                     continue
                 stale.append(_finding(repo_name, "spec_staleness", "missing_referenced_path", f"规格文档 `{path.name}` 引用了不存在的路径 `{value}`", file=str(path), line=line, evidence=value, remediation="Update the specification to the renamed path or restore the documented module.", action_type="SYNC_SPEC_DOC"))
         if doc_modified and not dry_run and path.is_file():
+            text = _refresh_doc_sha_if_present(text, filename)
             try:
                 path.write_text(text, encoding="utf-8")
             except OSError:
@@ -1163,7 +1186,7 @@ def loop_check(
     mock_jev_json: Any = None,
     jev_fn: Callable[..., Any] | None = None,
     target_date: date | None = None,
-    auto_fix: bool = True,
+    auto_fix: bool = False,
     dry_run: bool = False,
 ) -> dict[str, Any]:
     report = scan(
@@ -1274,7 +1297,7 @@ def _parser() -> argparse.ArgumentParser:
         p.add_argument("--handoff-root", type=Path, default=None)
         p.add_argument("--fixture-root", type=Path, default=None)
         p.add_argument("--repos", default=None, help="comma-separated repository names")
-        p.add_argument("--auto-fix", action="store_true", default=(name in {"collect", "loop-check"}))
+        p.add_argument("--auto-fix", action="store_true", default=False)
         p.add_argument("--no-auto-fix", dest="auto_fix", action="store_false")
         p.add_argument("--mock-jev-json", default=None)
         p.add_argument("--dry-run", action="store_true")

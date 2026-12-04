@@ -428,6 +428,7 @@ def discover_aidata_signals(
             "window_days": days,
         }
 
+    query_params = {"until_day": None, "days": days or 14, "since_day": None}
     with contextlib.closing(sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)) as conn:
         for sql_file in sorted(q_dir.glob("*.sql")):
             query_name = f"retro/{sql_file.stem}"
@@ -438,7 +439,7 @@ def discover_aidata_signals(
             if not sql_text:
                 continue
             try:
-                cur = conn.execute(sql_text)
+                cur = conn.execute(sql_text, query_params)
                 cols = [d[0] for d in (cur.description or [])]
                 rows = [dict(zip(cols, row)) for row in cur.fetchall()[:10]]
                 if rows:
@@ -489,7 +490,7 @@ def _observed_at(value: Any) -> datetime | None:
     except (ValueError, TypeError):
         return None
 def _timed_rows(conn: sqlite3.Connection, table: str, days: int = 7) -> list[dict[str, Any]]:
-    columns = [row[1] for row in conn.execute(f'PRAGMA table_info("{table}")')]
+    columns = [row[1] for row in conn.execute(f'PRAGMA table_xinfo("{table}")') if int(row[6] or 0) in (0, 2, 3)]
     time_column = next((name for name in ("observed_at", "completed_at", "ended_at", "started_at",
                         "timestamp", "first_seen_at", "ts", "created_at", "cst_day") if name in columns), None)
     if time_column is None:
@@ -887,12 +888,13 @@ def compute_agent_efficiency(
             "coverage_status": eff_cov,
         })
     if m3["breached"]:
+        ttft_label = f"{m3['p90_ttft_ms']}ms" if m3["p90_ttft_ms"] is not None else "N/A"
         recommendations.append({
             "id": "improve-m3-gateway-flow",
             "ref": "proposal://improve-m3-gateway-flow",
-            "title": f"治理网关阻塞与首字延迟：P90 TTFT {m3['p90_ttft_ms']}ms · 4xx 错误 {m3['gateway_4xx_count']} 次",
+            "title": f"治理网关阻塞与首字延迟：P90 TTFT {ttft_label} · 4xx 错误 {m3['gateway_4xx_count']} 次",
             "detail": (
-                f"采样 {m3['sampled_requests']} 次请求中 P90 TTFT={m3['p90_ttft_ms']}ms (阈值 3000ms)，"
+                f"采样 {m3['sampled_requests']} 次请求中 P90 TTFT={ttft_label} (阈值 3000ms)，"
                 f"重试率={_percent_label(m3['retry_rate'])}，4xx={m3['gateway_4xx_count']} 次，近 7d TASK_BLOCKED={m3['blocked_events_7d']} 次。"
                 f"建议收紧路由超时回退与配额预检锁。"
                 f" | window_cst=7d | source_as_of={eff_as_of} | sample_size={m3['sampled_requests']}"
@@ -937,7 +939,12 @@ def compute_agent_efficiency(
 
     new_ids = ["reduce-m1-ping-pong", "reduce-m2-retry-tax", "improve-m3-automated-share", "improve-m4-steer-autonomy", "improve-m5-first-pass-pr-green"]
     for proposal in recommendations:
-        index = int(proposal["id"].split("-")[1][1:]) - 1
+        m_prop = re.match(r"^improve-m([1-5])-", str(proposal.get("id") or ""))
+        if not m_prop:
+            for key in freshness:
+                proposal.setdefault(key, freshness[key])
+            continue
+        index = int(m_prop.group(1)) - 1
         proposal["legacy_ids"] = [proposal["id"]]
         proposal["legacy_refs"] = [proposal["ref"]]
         proposal["id"] = new_ids[index]

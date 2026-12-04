@@ -388,6 +388,7 @@ class LocalHygienePatrolTests(unittest.TestCase):
         suppressed = patrol.run_loop_check(
             dev_root=dev_root,
             handoff_root=handoff_root,
+            state_dir=dev_root / ".gc-state",
             target_date=date(2026, 11, 19),
             repos=("user-skills",),
             herdr_json={"workspaces": [], "agents": []},
@@ -403,6 +404,7 @@ class LocalHygienePatrolTests(unittest.TestCase):
         fallback_res = patrol.run_loop_check(
             dev_root=dev_root,
             handoff_root=handoff_root,
+            state_dir=dev_root / ".gc-state",
             target_date=date(2026, 11, 19),
             repos=("user-skills",),
             herdr_json={"workspaces": [], "agents": []},
@@ -431,6 +433,7 @@ class LocalHygienePatrolTests(unittest.TestCase):
         collected = patrol.run_loop_check(
             dev_root=dev_root,
             handoff_root=handoff_root,
+            state_dir=dev_root / ".gc-state",
             target_date=date(2026, 11, 19),
             repos=("user-skills",),
             herdr_json={"workspaces": [], "agents": []},
@@ -490,10 +493,10 @@ class LocalHygienePatrolTests(unittest.TestCase):
         cli_env = {**os.environ, "PATH": f"{bin_dir}:{os.environ.get('PATH', '')}", "GTT_JEV_LIVE": "0"}
 
         for subcmd, extra in (
-            ("scan", []),
-            ("run-gc", ["--dry-run"]),
-            ("collect", ["--dry-run", "--date", "2026-11-19"]),
-            ("loop-check", ["--dry-run", "--date", "2026-11-19"]),
+            ("scan", ["--no-cache"]),
+            ("run-gc", ["--dry-run", "--state-dir", str(dev_root / ".gc-state")]),
+            ("collect", ["--dry-run", "--date", "2026-11-19", "--state-dir", str(dev_root / ".gc-state")]),
+            ("loop-check", ["--dry-run", "--date", "2026-11-19", "--state-dir", str(dev_root / ".gc-state")]),
         ):
             proc = subprocess.run(
                 [

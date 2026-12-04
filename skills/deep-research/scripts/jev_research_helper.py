@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import re
 import sys
+from urllib.parse import urlsplit
 import urllib.request
 from typing import Any
 
@@ -148,11 +149,19 @@ def _resolve_falcon_source_key(source_key: str | None = None, role: str = "deep-
     return None
 
 
+def _is_loopback_endpoint(url: str) -> bool:
+    try:
+        host = (urlsplit(url).hostname or "").strip("[]").lower()
+    except ValueError:
+        return False
+    return host in {"127.0.0.1", "localhost", "::1"}
+
+
 def call_systemone(payload: dict[str, Any], endpoint: str | None = None, source_key: str | None = None) -> dict[str, Any]:
     url = endpoint or os.environ.get("FALCON_BASE_URL", "http://127.0.0.1:19823")
     if not url.rstrip("/").endswith("/v1/systemone"):
         url = url.rstrip("/") + "/v1/systemone"
-    resolved_key = _resolve_falcon_source_key(source_key, role="deep-research")
+    resolved_key = _resolve_falcon_source_key(source_key, role="deep-research") if _is_loopback_endpoint(url) else None
     body = dict(payload)
     body.setdefault("model", "microsoft-decision-1")
     headers = {
@@ -266,8 +275,17 @@ def main(argv: list[str] | None = None) -> int:
         response = call_systemone(payload, args.endpoint, os.environ.get("FALCON_SOURCE_KEY"))
         print(json.dumps(evaluate_r09_truth_table(response.get("answers", {}), data["candidates"])))
     else:
-        step1 = check_citation_step1(data.get("verbatim_quote"), data.get("source_text"))
-        result = evaluate_r06_truth_table(step1, data.get("answers"))
+        if "answers" in data and data.get("answers") is not None:
+            step1 = check_citation_step1(data.get("verbatim_quote"), data.get("source_text"))
+            result = evaluate_r06_truth_table(step1, data.get("answers"))
+        else:
+            result = check_citation(
+                str(data.get("claim", "")),
+                data.get("verbatim_quote"),
+                data.get("source_text"),
+                source_section=data.get("source_section"),
+                endpoint=args.endpoint,
+            )
         print(json.dumps(result))
     return 0
 

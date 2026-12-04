@@ -287,6 +287,27 @@ class DesignStudioMaterialSeparationTests(unittest.TestCase):
                 self.assertFalse(miss["material_separation"]["secondary_contrast_ok"])
                 self.assertIn("palette-missing-secondary-contrast", [a["code"] for a in miss["advisories"]])
 
+        # 4. Warm-white paper micro-step shades (#FAF8F5 / #F4F1EA / #EFECE5) must not be misclassified as 29.4% single_accent
+        paper_shades = SABER_SCAFFOLD.classify_palette_roles(
+            [{"hex": "#FAF8F5", "pct": 58.8}, {"hex": "#F4F1EA", "pct": 29.4}, {"hex": "#EFECE5", "pct": 11.8}]
+        )
+        self.assertEqual(paper_shades["measured_percentages"]["single_accent"], 0.0)
+        self.assertIsNone(paper_shades["palette_roles"]["single_accent"]["hex"])
+
+        # 5. Text(verbatim: "中文...") with .monospaced or .rounded font design is caught by UI_CJK_FONT_DESIGN_MISUSE
+        verbatim_cjk_swift = (
+            'struct VerbatimTitleView: View {\n'
+            '    var body: some View {\n'
+            '        Text(verbatim: "心率漂移率偏高")\n'
+            '            .font(.system(size: 15, weight: .semibold, design: .rounded))\n'
+            '    }\n'
+            '}'
+        )
+        verbatim_res = _run_subprocess(VERIFY_DESIGN_CASES, "audit-code", "--platform", "mobile", "--snippet", verbatim_cjk_swift)
+        self.assertEqual(verbatim_res.returncode, 1, verbatim_res.stdout + verbatim_res.stderr)
+        verbatim_findings = json.loads(verbatim_res.stdout)["findings"]
+        self.assertTrue(any(f.get("case_id") == "UI_CJK_FONT_DESIGN_MISUSE" for f in verbatim_findings), verbatim_findings)
+
     def test_measure_palette_real_png_image_and_invalid_spec_error(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             # Real PNG image measurement: 60 rows #FAF8F5, 30 rows #E2DDD3, 10 rows #1E7A46

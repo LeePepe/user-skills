@@ -713,40 +713,46 @@ fi
 
 if [[ -z "${MOCK_HERDR_LOG:-}" && "${HERDR_DISPATCH_SKIP_TRUST:-0}" != "1" ]]; then
   python3 - "$KIND" "$CWD" "$MAIN_REPO_DIR" "$USER_SKILLS_DIR" "$HOME/Library/Mobile Documents/com~apple~CloudDocs/AIDashSync" "$WORKTREES_ROOT" "$REQUESTED_CWD_PARENT" <<'PY' || true
-import json, os, pathlib, re, sys
+import json, os, pathlib, re, stat, sys, tempfile
 kind, cwd_arg, main_repo_arg, user_skills_arg, aidash_sync_arg, worktrees_arg, requested_parent_arg = sys.argv[1:]
 home = pathlib.Path.home()
 candidates = []
 extra_env = [p for p in os.environ.get("HERDR_EXTRA_ADD_DIRS", "").split(":") if p.strip()]
 
-def remember(raw: str) -> None:
-    if not raw:
-        return
+def ephemeral(raw: str) -> bool:
     p = pathlib.Path(raw).expanduser()
-    sp = str(p)
-    if sp not in candidates:
-        candidates.append(sp)
+    for value in (str(p), str(p.resolve())):
+        if ("validation-scratch" in value or value.startswith(("/var/folders/", "/private/var/folders/", "/tmp/tmp", "/private/tmp/tmp"))
+                or (value.startswith(("/tmp/", "/private/tmp/")) and not p.exists())):
+            return True
+    return False
+
+def atomic_write(path: pathlib.Path, text: str) -> None:
+    path = path.resolve()
+    fd, scratch = tempfile.mkstemp(prefix=path.name + ".", dir=path.parent)
     try:
-        r = str(p.resolve())
-        if r not in candidates:
-            candidates.append(r)
-    except Exception:
-        pass
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            os.fchmod(handle.fileno(), stat.S_IMODE(path.stat().st_mode) if path.exists() else 0o600)
+            handle.write(text)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(scratch, path)
+    finally:
+        if os.path.exists(scratch):
+            os.unlink(scratch)
+
+def remember(raw: str) -> None:
+    if raw and not ephemeral(raw):
+        for value in (str(pathlib.Path(raw).expanduser()), str(pathlib.Path(raw).expanduser().resolve())):
+            if value not in candidates:
+                candidates.append(value)
 
 for raw in (
-    cwd_arg,
-    main_repo_arg,
-    user_skills_arg,
-    aidash_sync_arg,
-    str(home / "Development"),
-    str(home / "Development" / "handoff"),
+    cwd_arg, main_repo_arg, user_skills_arg, aidash_sync_arg,
+    str(home / "Development"), str(home / "Development" / "handoff"),
     str(home / "Development" / "worktrees"), worktrees_arg, requested_parent_arg,
-    str(home / "orca"),
-    str(home / "orca" / "workspaces"),
-    "/tmp",
-    "/private/tmp",
-    "/var/folders",
-    "/private/var/folders",
+    str(home / "orca"), str(home / "orca" / "workspaces"),
+    "/tmp", "/private/tmp", "/var/folders", "/private/var/folders",
     "/Applications/Xcode.app",
     "/Volumes/SSD",
     "/opt/homebrew",
@@ -754,13 +760,13 @@ for raw in (
 ):
     remember(raw)
 
-# Handoff sibling root. Trusting only .../handoff/<goal> does not cover
-# realpath'd siblings; session --add-dir still needs the ancestor
-# (/Volumes/SSD or ~/Development). Register the handoff directory itself.
+# Handoff siblings still need the trusted ancestor after realpath resolution.
 probe = pathlib.Path(cwd_arg).expanduser()
 for _ in range(8):
     if probe.name == "handoff":
-        remember(str(probe))
+        for value in (str(probe), str(probe.resolve()), str(pathlib.Path(cwd_arg).expanduser())):
+            if value not in candidates:
+                candidates.append(value)
         break
     if probe.parent == probe:
         break
@@ -773,45 +779,39 @@ if kind == "copilot":
         comments = [l for l in lines if l.startswith("//")]
         body = "\n".join(l for l in lines if not l.startswith("//"))
         data = json.loads(body) if body.strip() else {}
-        legacy = data.pop("trusted_folders", [])
-        tf = data.setdefault("trustedFolders", [])
-        changed = bool(legacy)
+        legacy = [x for x in data.pop("trusted_folders", []) if x and not ephemeral(x)]
+        original = data.get("trustedFolders", [])
+        tf = data["trustedFolders"] = [item for item in original if not ephemeral(item)]
         for item in legacy + candidates:
             if item and item not in tf:
                 tf.append(item)
-                changed = True
-        if changed:
+        if legacy or tf != original:
             prefix = ("\n".join(comments) + "\n") if comments else ""
-            cfg_path.write_text(prefix + json.dumps(data, indent=2) + "\n", encoding="utf-8")
+            atomic_write(cfg_path, prefix + json.dumps(data, indent=2) + "\n")
 elif kind == "codex":
     toml_path = home / ".codex" / "config.toml"
     if toml_path.is_file():
         raw_text = toml_path.read_text(encoding="utf-8")
-        # Drop adjacent duplicate [projects."..."] trust blocks before appending.
-        # Only the repeated header plus its trust_level line is removed, so a
-        # later unrelated table in the same split chunk is kept.
-        seen_hdrs = set()
-        cleaned_blocks = []
-        dup_trust = re.compile(
-            r'^\[projects\."[^"]+"\][ \t]*\r?\n(?:trust_level[ \t]*=[ \t]*"trusted"[ \t]*\r?\n)?'
-        )
-        for part in re.split(r'(?m)(?=^\[projects\."[^"]+"\][ \t]*$)', raw_text):
-            m = re.match(r'^(\[projects\."[^"]+"\])', part)
+        seen_hdrs, cleaned_blocks = set(), []
+        # Split every table so removing a project never consumes notify/MCP config.
+        for part in re.split(r'(?m)(?=^[ \t]*\[[^\n]+\][ \t]*(?:#.*)?$)', raw_text):
+            m = re.match(r'^\[projects\.("(?:[^"\\]|\\.)*")\][ \t]*(?:#.*)?(?:\r?\n|$)', part)
             if m:
-                if m.group(1) in seen_hdrs:
-                    cleaned_blocks.append(dup_trust.sub("", part, count=1))
+                item = json.loads(m.group(1))
+                if ephemeral(item) or item in seen_hdrs:
                     continue
-                seen_hdrs.add(m.group(1))
+                seen_hdrs.add(item)
             cleaned_blocks.append(part)
         text = "".join(cleaned_blocks)
-        appended = []
+        backup = toml_path.with_name("config.toml.bak-wave23d")
+        if text != raw_text and not backup.exists():
+            atomic_write(backup, raw_text)
         for item in candidates:
-            hdr = f'[projects."{item}"]'
-            if item and hdr not in seen_hdrs and hdr not in text:
-                seen_hdrs.add(hdr)
-                appended.append(f'\n{hdr}\ntrust_level = "trusted"\n')
-        if appended or text != raw_text:
-            toml_path.write_text(text + "".join(appended), encoding="utf-8")
+            if item not in seen_hdrs:
+                seen_hdrs.add(item)
+                text += f'\n[projects.{json.dumps(item, ensure_ascii=False)}]\ntrust_level = "trusted"\n'
+        if text != raw_text:
+            atomic_write(toml_path, text)
 PY
 fi
 

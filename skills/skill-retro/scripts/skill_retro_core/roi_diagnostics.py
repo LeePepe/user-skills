@@ -37,8 +37,8 @@ def compute_skill_roi_diagnostics(warehouse_db: Path | None=None, copilot_db: Pa
         with contextlib.suppress(sqlite3.Error, OSError), _safe_sqlite_connect(wh) as conn:
             if conn is not None:
                 for table in ('fact_turn', 'fact_gtt_task_run', 'skill_day', 'hermes_skill_day'):
-                    columns = {row[1] for row in conn.execute(f'PRAGMA table_info({table})')}
-                    column = next((name for name in ('cst_day', 'day', 'date', 'occurred_at', 'timestamp', 'started_at', 'created_at') if name in columns), None)
+                    columns = {row[1] for row in conn.execute(f'PRAGMA table_xinfo("{table}")') if int(row[6] or 0) in (0, 2, 3)}
+                    column = next((name for name in ('cst_day', 'day', 'date', 'occurred_at', 'completed_at', 'ts', 'timestamp', 'started_at', 'created_at') if name in columns), None)
                     if column:
                         for row in conn.execute(f'SELECT "{column}" FROM "{table}"'):
                             stamp = _observed_at(row[0])
@@ -99,12 +99,18 @@ def compute_skill_roi_diagnostics(warehouse_db: Path | None=None, copilot_db: Pa
         record['reference_source'] = record['reference_source'] or reference_source
         return record
 
+    _LINE_SUFFIX_RE = re.compile(r':\d+(?:-\d+)?(?::\d+)?$')
+
+    def _clean_skill_rel_path(raw_path: str, *, prefix: str) -> str:
+        stripped = _LINE_SUFFIX_RE.sub('', str(raw_path or '').strip())
+        return _normalize_skill_rel_path(stripped, prefix=prefix)
+
     def add_reference(source: str, sid: str, skill: str, path: str, stamp: datetime, byte_len: Any=0) -> None:
         norm_sk = _norm_skill(skill)
         record = session_for(source, sid, norm_sk, stamp, reference_source=True)
-        ref_path = str(path or '').strip()
+        ref_path = _LINE_SUFFIX_RE.sub('', str(path or '').strip())
         if ref_path:
-            rel_norm = _normalize_skill_rel_path(ref_path, prefix='references') or ref_path
+            rel_norm = _clean_skill_rel_path(ref_path, prefix='references') or ref_path
             if sid:
                 seen_ref_sigs_30d.add((sid, norm_sk, rel_norm))
             try:
@@ -112,7 +118,7 @@ def compute_skill_roi_diagnostics(warehouse_db: Path | None=None, copilot_db: Pa
             except (TypeError, ValueError):
                 size = 0
             record['refs'].setdefault(ref_path, size)
-            rel_ref = _normalize_skill_rel_path(ref_path, prefix='references')
+            rel_ref = _clean_skill_rel_path(ref_path, prefix='references')
             if rel_ref:
                 ref_bucket = per_skill_refs.setdefault(norm_sk, {}).setdefault(rel_ref, {'hits': 0, 'sessions': set(), 'max_bytes': 0})
                 ref_bucket['hits'] += 1
@@ -123,9 +129,9 @@ def compute_skill_roi_diagnostics(warehouse_db: Path | None=None, copilot_db: Pa
 
     def add_script(source: str, sid: str, skill: str, path: str, stamp: datetime, exit_code: Any=0, duration_ms: Any=None) -> None:
         norm_sk = _norm_skill(skill)
-        raw_path_str = str(path or '').strip()
+        raw_path_str = _LINE_SUFFIX_RE.sub('', str(path or '').strip())
         is_legacy_proxy = raw_path_str == 'legacy:bash'
-        rel_script = '' if is_legacy_proxy else _normalize_skill_rel_path(raw_path_str, prefix='scripts')
+        rel_script = '' if is_legacy_proxy else _clean_skill_rel_path(raw_path_str, prefix='scripts')
         if not is_legacy_proxy and (not _is_valid_skill_script_rel_path(rel_script)):
             return
         has_exit = exit_code not in (None, '')
@@ -547,15 +553,15 @@ def compute_skill_roi_diagnostics(warehouse_db: Path | None=None, copilot_db: Pa
             observed.append(stamp)
             observe(norm_sk, 'usage', stamp)
         elif kind == 'reference_hit':
-            ref_p = str(s_row.get('reference_path') or '').strip()
-            rel_norm = _normalize_skill_rel_path(ref_p, prefix='references') or ref_p
+            ref_p = _LINE_SUFFIX_RE.sub('', str(s_row.get('reference_path') or '').strip())
+            rel_norm = _clean_skill_rel_path(ref_p, prefix='references') or ref_p
             if sid and (sid, norm_sk, rel_norm) in seen_ref_sigs_30d:
                 continue
             _bump_channel(norm_sk, ch)
             add_reference(shard_src, sid or tid, norm_sk, ref_p, stamp, s_row.get('byte_len'))
         elif kind == 'script_call':
-            sc_p = str(s_row.get('script_path') or '').strip()
-            rel_sc = _normalize_skill_rel_path(sc_p, prefix='scripts') or sc_p
+            sc_p = _LINE_SUFFIX_RE.sub('', str(s_row.get('script_path') or '').strip())
+            rel_sc = _clean_skill_rel_path(sc_p, prefix='scripts') or sc_p
             if sid and (sid, norm_sk, rel_sc) in seen_script_sigs_30d:
                 continue
             _bump_channel(norm_sk, ch)

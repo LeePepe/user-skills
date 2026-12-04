@@ -211,7 +211,9 @@ def classify_palette_roles(swatches: Sequence[Mapping[str, Any]] | None) -> dict
 
         accent_candidates = [c for c in remaining if c is not remaining[0] or len(remaining) == 2]
         best_accent = max(accent_candidates, key=_accent_score)
-        if _saturation(_hex_to_rgb(best_accent["hex"])) >= 0.18 or len(remaining) >= 2:
+        best_hsv_sat = _hsv_hue_sat(best_accent["hex"])[1]
+        best_contrast = _contrast_ratio(canvas_primary["hex"], best_accent["hex"])
+        if best_hsv_sat >= 0.12 or best_contrast >= 2.2:
             accent_primary = best_accent
         leftover_for_structure = [c for c in remaining if c is not accent_primary]
         if leftover_for_structure:
