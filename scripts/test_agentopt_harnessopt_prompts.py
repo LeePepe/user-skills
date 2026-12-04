@@ -705,6 +705,158 @@ class AgentOptHarnessOptPromptTests(unittest.TestCase):
             )
             self.assertEqual(empty_proc.returncode, 0, empty_proc.stderr)
 
+    def test_same_shell_cross_round_transitions_rebind_rollback_target(self) -> None:
+        so_text = SKILLOPT_PROMPT.read_text(encoding="utf-8")
+        ho_text = HARNESSOPT_PROMPT.read_text(encoding="utf-8")
+        self.assertNotIn("ROUND_BEFORE_TAG:-", so_text)
+        self.assertNotIn("ROUND_BEFORE_TAG:-", ho_text)
+
+        so_tag = _extract_fenced_bash_block(so_text, 'ROUND_BEFORE_TAG="skill-opt/${SKILL}/round-${r}-before"\ngit tag -f')
+        so_guard = _extract_fenced_bash_block(so_text, "HARD DIFF GUARD REJECT")
+        so_rollback = _extract_fenced_bash_block(so_text, 'git reset --hard "${ROUND_BEFORE_TAG}" && git clean -fd')
+        so_accept = _extract_fenced_bash_block(so_text, 'git commit -m "skill-opt(${SKILL})').replace(
+            "<defect summary>", "accepted round"
+        )
+
+        # (a) SkillOpt shared-shell: r=0 setup -> r=1 accept -> r=2 gate reject & diff-guard reject preserve r=1 HEAD
+        with tempfile.TemporaryDirectory() as raw:
+            repo = Path(raw)
+            _init_demo_repo(repo)
+            baseline_head = _git(repo, "rev-parse", "HEAD").stdout.strip()
+            so_script = f"""
+set -euo pipefail
+SKILL="demo-skill"
+r=0
+ROUND_BEFORE_TAG="skill-opt/${{SKILL}}/baseline"
+BEST_TAG="skill-opt/${{SKILL}}/round-0-best"
+git tag -f "${{ROUND_BEFORE_TAG}}"
+git tag -f "${{BEST_TAG}}"
+
+# Round 1: accept prose drawer
+r=1
+{so_tag}
+printf '# Accepted R1\\n' > skills/demo-skill/references/r1.md
+{so_guard}
+{so_accept}
+R1_HEAD="$(git rev-parse HEAD)"
+
+# Round 2a: gate reject in the SAME shell (must revert to R1_HEAD, NOT baseline)
+r=2
+{so_tag}
+printf '# Rejected R2\\n' > skills/demo-skill/references/r2_bad.md
+printf 'bad edit\\n' >> skills/demo-skill/SKILL.md
+{so_guard}
+{so_rollback}
+AFTER_R2_GATE_REJECT="$(git rev-parse HEAD)"
+test "${{AFTER_R2_GATE_REJECT}}" = "${{R1_HEAD}}"
+test ! -e skills/demo-skill/references/r2_bad.md
+test -f skills/demo-skill/references/r1.md
+
+# Round 2b: hard-diff-guard reject in a subshell inheriting ROUND_BEFORE_TAG from r=1 if stale
+printf 'illegal\\n' > skills/demo-skill/scripts/sneak.py
+set +e
+( {so_guard} )
+GUARD_RC=$?
+set -e
+test "${{GUARD_RC}}" -ne 0
+test "$(git rev-parse HEAD)" = "${{R1_HEAD}}"
+test ! -e skills/demo-skill/scripts/sneak.py
+test -f skills/demo-skill/references/r1.md
+echo "R1_HEAD=${{R1_HEAD}}"
+"""
+            proc = subprocess.run(
+                ["bash", "-c", so_script],
+                cwd=repo,
+                env=_clean_git_env(
+                    {
+                        "GIT_AUTHOR_NAME": "Test",
+                        "GIT_AUTHOR_EMAIL": "test@example.com",
+                        "GIT_COMMITTER_NAME": "Test",
+                        "GIT_COMMITTER_EMAIL": "test@example.com",
+                    }
+                ),
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(proc.returncode, 0, f"SkillOpt shared-shell failed:\nstdout={proc.stdout}\nstderr={proc.stderr}")
+            final_head = _git(repo, "rev-parse", "HEAD").stdout.strip()
+            self.assertNotEqual(final_head, baseline_head, "Round-2 rejection must NOT undo Round-1 accepted commit")
+            self.assertEqual(_git(repo, "status", "--porcelain").stdout.strip(), "")
+
+        # (b) HarnessOpt shared-shell: r=0 bootstrap accept -> r=1 reject (keeps r=0) -> r=1 accept -> r=2 reject (keeps r=1)
+        ho_tag = _extract_fenced_bash_block(ho_text, 'ROUND_BEFORE_TAG="harness-opt/${SKILL}/round-${r}-before"\ngit tag -f')
+        ho_guard = _extract_fenced_bash_block(ho_text, "HARD DIFF GUARD REJECT")
+        ho_rollback = _extract_fenced_bash_block(ho_text, 'git reset --hard "${ROUND_BEFORE_TAG}" && git clean -fd')
+        with tempfile.TemporaryDirectory() as raw:
+            repo = Path(raw)
+            _init_demo_repo(repo)
+            baseline_head = _git(repo, "rev-parse", "HEAD").stdout.strip()
+            ho_script = f"""
+set -euo pipefail
+SKILL="demo-skill"
+r=0
+ROUND_BEFORE_TAG="harness-opt/${{SKILL}}/baseline"
+BEST_TAG="harness-opt/${{SKILL}}/baseline"
+git tag -f "${{ROUND_BEFORE_TAG}}"
+
+# Bootstrap (r=0) accepted commit
+printf 'BOOT = 1\\n' > skills/demo-skill/scripts/boot.py
+{ho_guard}
+printf '%s\\n' "${{CHANGED_FILES}}" | grep -v '^$' | while IFS= read -r f; do git add -- "$f"; done
+git commit -q -m "harness-opt bootstrap"
+BEST_TAG="harness-opt/${{SKILL}}/round-0-best"
+git tag -f "${{BEST_TAG}}"
+BOOT_HEAD="$(git rev-parse HEAD)"
+
+# Round 1: rejected after bootstrap in SAME shell (must preserve BOOT_HEAD, NOT revert to baseline!)
+r=1
+{ho_tag}
+printf 'BAD_R1 = 1\\n' > skills/demo-skill/scripts/r1_bad.py
+{ho_guard}
+{ho_rollback}
+test "$(git rev-parse HEAD)" = "${{BOOT_HEAD}}"
+test -f skills/demo-skill/scripts/boot.py
+test ! -e skills/demo-skill/scripts/r1_bad.py
+
+# Round 1 retry: accepted commit -> Round 2 rejected (must preserve R1_HEAD, NOT BOOT_HEAD or baseline!)
+printf 'GOOD_R1 = 2\\n' > skills/demo-skill/scripts/r1_good.py
+{ho_guard}
+printf '%s\\n' "${{CHANGED_FILES}}" | grep -v '^$' | while IFS= read -r f; do git add -- "$f"; done
+git commit -q -m "harness-opt r1"
+BEST_TAG="harness-opt/${{SKILL}}/round-1-best"
+git tag -f "${{BEST_TAG}}"
+R1_HEAD="$(git rev-parse HEAD)"
+
+r=2
+{ho_tag}
+printf 'prose violation\\n' >> skills/demo-skill/SKILL.md
+set +e
+( {ho_guard} )
+GUARD_RC=$?
+set -e
+test "${{GUARD_RC}}" -ne 0
+test "$(git rev-parse HEAD)" = "${{R1_HEAD}}"
+test -f skills/demo-skill/scripts/r1_good.py
+"""
+            proc = subprocess.run(
+                ["bash", "-c", ho_script],
+                cwd=repo,
+                env=_clean_git_env(
+                    {
+                        "GIT_AUTHOR_NAME": "Test",
+                        "GIT_AUTHOR_EMAIL": "test@example.com",
+                        "GIT_COMMITTER_NAME": "Test",
+                        "GIT_COMMITTER_EMAIL": "test@example.com",
+                    }
+                ),
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(proc.returncode, 0, f"HarnessOpt shared-shell failed:\nstdout={proc.stdout}\nstderr={proc.stderr}")
+            final_head = _git(repo, "rev-parse", "HEAD").stdout.strip()
+            self.assertNotEqual(final_head, baseline_head)
+            self.assertEqual(_git(repo, "status", "--porcelain").stdout.strip(), "")
+
 
 if __name__ == "__main__":
     unittest.main()

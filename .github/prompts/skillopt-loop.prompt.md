@@ -67,10 +67,13 @@ Before touching any line in `skills/<skill>/SKILL.md` or `skills/<skill>/referen
    ```bash
    SKILL="${SKILL:-<skill>}"
    ROUNDS="${ROUNDS:-3}"
+   r=0
+   ROUND_BEFORE_TAG="skill-opt/${SKILL}/baseline"
+   BEST_TAG="skill-opt/${SKILL}/round-0-best"
    test -d "skills/${SKILL}" && test -f "skills/${SKILL}/SKILL.md"
    test -z "$(git status --porcelain)" || { echo "Dirty worktree — aborting before tag/reset loop" >&2; exit 1; }
-   git tag -f "skill-opt/${SKILL}/baseline"
-   git tag -f "skill-opt/${SKILL}/round-0-best"
+   git tag -f "${ROUND_BEFORE_TAG}"
+   git tag -f "${BEST_TAG}"
    ```
 
 2. **Record baseline contract, eval, uptake, and Valve metrics**:
@@ -80,13 +83,14 @@ Before touching any line in `skills/<skill>/SKILL.md` or `skills/<skill>/referen
    python3 skills/skill-contract/scripts/skill_contract.py uptake-eval --skill "${SKILL}" --strict
    wc -l -c "skills/${SKILL}/SKILL.md" "skills/${SKILL}"/references/*.md 2>/dev/null || true
    ```
-   Pin `baseline_advisories`, `baseline_uptake_rate`, `baseline_l0_bytes`, `best_round = 0`, `best_tag = skill-opt/${SKILL}/round-0-best`, `noop_streak = 0`, and `regression_streak = 0`.
+   Pin `baseline_advisories`, `baseline_uptake_rate`, `baseline_l0_bytes`, `best_round = 0`, `BEST_TAG = skill-opt/${SKILL}/round-0-best`, `noop_streak = 0`, and `regression_streak = 0`.
 
 ## Per-Round Procedure (`r` in `1..${input:rounds:3}`)
 
 ### 1. Tag the round's starting state
 ```bash
-git tag -f "skill-opt/${SKILL}/round-${r}-before"
+ROUND_BEFORE_TAG="skill-opt/${SKILL}/round-${r}-before"
+git tag -f "${ROUND_BEFORE_TAG}"
 ```
 
 ### 2. Diagnose & classify (`SKILL_DEFECT` vs `EXECUTION_LAPSE`)
@@ -96,16 +100,18 @@ Inspect the latest failure evidence from `python3 skills/skill-retro/scripts/ski
 - Apply the smallest surgical patch to `skills/${SKILL}/SKILL.md` and/or `skills/${SKILL}/references/*.md` via `editFiles` (Ensure any newly added `references/*.md` is linked from `SKILL.md` so `orphan-reference` stays zero).
 
 ### 3. Hard Diff Guard (Auto-Rollback on Violation)
-Run **before** any evaluation gate (`--no-renames` ensures moving/deleting a denylist file into an allowlist path still surfaces the denylisted source path):
+Run **before** any evaluation gate (`--no-renames` ensures moving/deleting a denylist file into an allowlist path still surfaces the denylisted source path, and unconditional `ROUND_BEFORE_TAG` rebinding prevents stale cross-round rollback targets):
 ```bash
-ROUND_BEFORE_TAG="${ROUND_BEFORE_TAG:-skill-opt/${SKILL}/round-${r}-before}"
+if [ "${r:-0}" = "0" ]; then
+  ROUND_BEFORE_TAG="skill-opt/${SKILL}/baseline"
+else
+  ROUND_BEFORE_TAG="skill-opt/${SKILL}/round-${r}-before"
+fi
 CHANGED_FILES="$( { git diff --no-renames --name-only; git diff --cached --no-renames --name-only; git ls-files --others --exclude-standard; } | sort -u )"
 ALLOWED_RE="^skills/${SKILL}/(SKILL\.md|references/[^/]+\.md)$"
 DENY_RE="^skills/[^/]+/scripts/|^skills/[^/]+/references/eval-cases\.json$|^skills/skill-contract/"
-
 DENY_HIT="$(printf '%s\n' "${CHANGED_FILES}" | grep -E "${DENY_RE}" || true)"
 ALLOW_VIOLATION="$(printf '%s\n' "${CHANGED_FILES}" | grep -v '^$' | grep -v -E "${ALLOWED_RE}" || true)"
-
 if [ -n "${DENY_HIT}" ] || [ -n "${ALLOW_VIOLATION}" ]; then
   echo "HARD DIFF GUARD REJECT: deny=[${DENY_HIT}] outside_allowlist=[${ALLOW_VIOLATION}]" >&2
   git reset --hard "${ROUND_BEFORE_TAG}"
@@ -135,19 +141,24 @@ Verify Valve budgets on touched Markdown files:
 | Gate exit `0` AND resolves a verified `SKILL_DEFECT` (or improves `uptake_rate` / shrinks drift) without regressions | **accept_new_best** | Stage verified `${CHANGED_FILES}` only, `git commit -m "skill-opt(${SKILL}) r${r}: <defect summary>"` + `git tag -f "skill-opt/${SKILL}/round-${r}-best"` |
 | Gate exit `0` with cosmetic-only churn (`0` defect delta) | **flat** | `git reset --hard "skill-opt/${SKILL}/round-${r}-before" && git clean -fd` (`noop_streak += 1`; avoid history noise & remove untracked drafts) |
 
-Rollback command (used identically for `reject`, `flat`, and `abort` so newly created untracked `.md` drawers never leak into later rounds):
+Rollback command (used identically for `reject`, `flat`, and `abort`; rebinds `ROUND_BEFORE_TAG` unconditionally for the active round `r` so prior-round tags never persist in the same shell):
 ```bash
-ROUND_BEFORE_TAG="${ROUND_BEFORE_TAG:-skill-opt/${SKILL}/round-${r}-before}"
+if [ "${r:-0}" = "0" ]; then
+  ROUND_BEFORE_TAG="skill-opt/${SKILL}/baseline"
+else
+  ROUND_BEFORE_TAG="skill-opt/${SKILL}/round-${r}-before"
+fi
 git reset --hard "${ROUND_BEFORE_TAG}" && git clean -fd
 ```
 
-Accept command (stage only the allowlist-verified `${CHANGED_FILES}` from step 3 — never blind wildcards):
+Accept command (stage only the allowlist-verified `${CHANGED_FILES}` from step 3 — never blind wildcards — and advance `BEST_TAG`):
 ```bash
 printf '%s\n' "${CHANGED_FILES}" | grep -v '^$' | while IFS= read -r f; do
   git add -- "$f"
 done
 git commit -m "skill-opt(${SKILL}) r${r}: <defect summary>"
-git tag -f "skill-opt/${SKILL}/round-${r}-best"
+BEST_TAG="skill-opt/${SKILL}/round-${r}-best"
+git tag -f "${BEST_TAG}"
 ```
 
 ### 6. One-Row Progress Stream

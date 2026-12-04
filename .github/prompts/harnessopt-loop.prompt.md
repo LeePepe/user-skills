@@ -62,9 +62,12 @@ final:
 ```bash
 SKILL="${SKILL:-<skill>}"
 ROUNDS="${ROUNDS:-2}"
+r=0
+ROUND_BEFORE_TAG="harness-opt/${SKILL}/baseline"
+BEST_TAG="harness-opt/${SKILL}/baseline"
 test -d "skills/${SKILL}" && test -f "skills/${SKILL}/SKILL.md"
 test -z "$(git status --porcelain)" || { echo "Dirty worktree — aborting before tag/reset loop" >&2; exit 1; }
-git tag -f "harness-opt/${SKILL}/baseline"
+git tag -f "${ROUND_BEFORE_TAG}"
 python3 skills/skill-contract/scripts/skill_contract.py audit --strict
 ```
 
@@ -118,25 +121,26 @@ Handle the Owner's reply:
 *(Non-interactive M1 autonomous subagent note: only proceed past 0.4 without pausing when a locked `spec.md` / `briefs/*.md` `Mandate` already pre-approved the exact code decisions.)*
 
 ### 0.5 Apply Bootstrap Patch + Hard Diff Guard + Smoke Test
-Apply the approved decisions across allowlist `.py` files, run the **Hard Diff Guard** (step 3 below with `r=0` / `ROUND_BEFORE_TAG="harness-opt/${SKILL}/baseline"`, rolling back and running `git clean -fd` on any violation), run the **Fast Smoke Gate** (step 4.1 below; on failure, `git reset --hard "harness-opt/${SKILL}/baseline" && git clean -fd`), then stage verified `${CHANGED_FILES}`, commit, and tag `harness-opt/${SKILL}/round-0-best` citing the approved decisions.
+Apply the approved decisions across allowlist `.py` files with `r=0`, run the **Hard Diff Guard** (step 3 below, which unconditionally sets `ROUND_BEFORE_TAG="harness-opt/${SKILL}/baseline"` when `r=0` and runs `git reset --hard && git clean -fd` on any violation), run the **Fast Smoke Gate** (step 4.1 below; on failure, `git reset --hard "${ROUND_BEFORE_TAG}" && git clean -fd`), then stage verified `${CHANGED_FILES}`, commit, and advance `BEST_TAG="harness-opt/${SKILL}/round-0-best"` (`git tag -f "${BEST_TAG}"`) citing the approved decisions.
 
 ## Per-Round Procedure (`r` in `1..${input:rounds:2}`)
 
 ### 1. Tag the round's "before" state
 ```bash
-git tag -f "harness-opt/${SKILL}/round-${r}-before"
+ROUND_BEFORE_TAG="harness-opt/${SKILL}/round-${r}-before"
+git tag -f "${ROUND_BEFORE_TAG}"
 ```
 
 ### 2. Pick 1 Residual Surface & Patch Allowlist Code + Tests
 Pick one surface from `{cli-surface, parser-regex, latency-cache, test-twin}` addressing the top remaining `cluster_residuals` item (if the prior round was `flat` or `reject`, switch surfaces; if the cluster is prose-only, log `route -> /skillopt-loop` and pick the next code cluster). Include focused positive + counter-case unit tests for every behavior change.
 
 ### 3. Hard Diff Guard (Auto-Reject & Rollback on Violation)
-Pass `--no-renames` on both unstaged and staged diffs so `git mv` from a denylisted file (`SKILL.md` / `references/*.md`) into `scripts/` cannot hide deletion of the denylisted source:
+Pass `--no-renames` on both unstaged and staged diffs so `git mv` from a denylisted file (`SKILL.md` / `references/*.md`) into `scripts/` cannot hide deletion of the denylisted source, and rebind `ROUND_BEFORE_TAG` unconditionally for the active round `r`:
 ```bash
 if [ "${r:-0}" = "0" ]; then
-  ROUND_BEFORE_TAG="${ROUND_BEFORE_TAG:-harness-opt/${SKILL}/baseline}"
+  ROUND_BEFORE_TAG="harness-opt/${SKILL}/baseline"
 else
-  ROUND_BEFORE_TAG="${ROUND_BEFORE_TAG:-harness-opt/${SKILL}/round-${r}-before}"
+  ROUND_BEFORE_TAG="harness-opt/${SKILL}/round-${r}-before"
 fi
 CHANGED_FILES="$( { git diff --no-renames --name-only; git diff --cached --no-renames --name-only; git ls-files --others --exclude-standard; } | sort -u )"
 SKILL_US="${SKILL//-/_}"
@@ -183,10 +187,14 @@ fi
 
 ### 5. Gate Decision, Rollback & One-Row Progress
 
-- **Pass + measurable defect fix / latency or roadblock reduction** -> `accept_new_best`: stage verified `${CHANGED_FILES}` only (`printf '%s\n' "${CHANGED_FILES}" | grep -v '^$' | while IFS= read -r f; do git add -- "$f"; done`), commit, and `git tag -f "harness-opt/${SKILL}/round-${r}-best"`.
-- **Any gate failure, new `script-lines` / `ast-namespace-pollution` / `internal_doc_cli_drift` regression, or no-op churn** -> `reject` / `flat` (removes both tracked edits and round-created untracked `.py` files):
+- **Pass + measurable defect fix / latency or roadblock reduction** -> `accept_new_best`: stage verified `${CHANGED_FILES}` only (`printf '%s\n' "${CHANGED_FILES}" | grep -v '^$' | while IFS= read -r f; do git add -- "$f"; done`), commit, and advance `BEST_TAG="harness-opt/${SKILL}/round-${r}-best"` (`git tag -f "${BEST_TAG}"`).
+- **Any gate failure, new `script-lines` / `ast-namespace-pollution` / `internal_doc_cli_drift` regression, or no-op churn** -> `reject` / `flat` (rebinds `ROUND_BEFORE_TAG` unconditionally for active round `r` and removes both tracked edits and round-created untracked `.py` files):
   ```bash
-  ROUND_BEFORE_TAG="${ROUND_BEFORE_TAG:-harness-opt/${SKILL}/round-${r}-before}"
+  if [ "${r:-0}" = "0" ]; then
+    ROUND_BEFORE_TAG="harness-opt/${SKILL}/baseline"
+  else
+    ROUND_BEFORE_TAG="harness-opt/${SKILL}/round-${r}-before"
+  fi
   git reset --hard "${ROUND_BEFORE_TAG}" && git clean -fd
   ```
 - Stream progress row: `r=<r> surface=<pick> diff=±<N>L/<F>f smoke=<ok|fail> verify=<ok|fail> audit=<ok|fail> action=<accept_new_best|reject|flat> best=<best_tag>`.
