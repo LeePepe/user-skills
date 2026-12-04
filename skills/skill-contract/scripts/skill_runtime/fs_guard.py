@@ -8,7 +8,7 @@ from pathlib import Path
 import tempfile
 import threading
 import time
-from typing import Any
+from typing import Any, Mapping
 
 _SF_DATALESS = getattr(os, "SF_DATALESS", 0x40000000)
 _CACHE: dict[tuple[str, str], tuple[float, tuple[int, int, int, str], Any]] = {}
@@ -17,6 +17,52 @@ _LOCK = threading.RLock()
 
 def _path(value: str | os.PathLike[str]) -> Path:
     return Path(os.fspath(value)).expanduser()
+
+
+def resolve_vendor_repos_root(
+    *, home_dir: Path | None = None, env: Mapping[str, str] | None = None,
+    ssd_root: Path | None = None,
+) -> Path:
+    """Resolve vendor repos without requiring an external disk or creating paths.
+
+    Injected homes skip host SSD discovery unless ssd_root is also supplied.
+    """
+    home = home_dir if home_dir is not None else Path.home()
+    environ = os.environ if env is None else env
+    for key in ("VENDOR_REPOS_DIR", "EXT_REPOS_ROOT"):
+        value = environ.get(key, "").strip()
+        if value:
+            return Path(value).expanduser()
+    logical = home / "Development/vendor-cache/collected-tools-repos"
+    manifest = home / ".agents/vault/tools/repos-manifest.json"
+    try:
+        data = json.loads(manifest.read_text(encoding="utf-8"))
+        value = data.get("vendor_cache_root") if isinstance(data, dict) else None
+        if isinstance(value, str) and value.strip():
+            cached = Path(value.strip()).expanduser()
+            if cached.is_dir():
+                return logical if logical.is_dir() else cached
+    except (OSError, ValueError):
+        pass
+    if logical.is_dir():
+        return logical
+    ssd = ssd_root
+    if ssd is None and home_dir is None:
+        ssd = Path("/Volumes/SSD/Development/vendor-cache/collected-tools-repos")
+    if ssd is not None and ssd.is_dir():
+        return ssd
+    legacy = home / "Development/Personal/collected-tools/repos"
+    return legacy if legacy.is_dir() else logical
+
+
+def format_logical_vendor_repos_root(
+    *, home_dir: Path | None = None, env: Mapping[str, str] | None = None,
+    ssd_root: Path | None = None,
+) -> str:
+    """Keep home-relative route paths portable while preserving explicit overrides."""
+    root = resolve_vendor_repos_root(home_dir=home_dir, env=env, ssd_root=ssd_root)
+    home = home_dir if home_dir is not None else Path.home()
+    return str(Path("~") / root.relative_to(home)) if root.is_relative_to(home) else str(root)
 
 
 def _unsafe(path: Path) -> bool:

@@ -7,6 +7,8 @@ import re
 from pathlib import Path
 from typing import Any
 
+from skill_runtime import format_logical_vendor_repos_root
+
 from . import shared
 from .saber_gates import SABER_NINE_ROW_RECIPE, build_three_layer_funnel, compact_saber_route_t3
 from .shared import (
@@ -143,7 +145,7 @@ def command_route(args: argparse.Namespace) -> int:
     disclose_navigation = (not dims) or bool(set(dims) & navigation_dims)
     disclose_modernization = (not dims) or bool(set(dims) & modernization_dims) or any(c.get("id") == "DC-015" for c in active_plan_c)
     dim_set = set(dims)
-    ext_root = "~/Development/Personal/collected-tools/repos"
+    ext_root = format_logical_vendor_repos_root()
     if args.platform in ("desktop", "mobile"):
         shipswift_pkgs = {
             "animation": f"{ext_root}/shipswift/ShipSwift/SWPackage/SWAnimation",
@@ -412,13 +414,13 @@ def command_route(args: argparse.Namespace) -> int:
             pro_max_focused.append(f"{pro_max_root}/data/charts.csv")
         if has_ln or has_cp:
             pro_max_focused.extend([
-                f"{pro_max_root}/data/web-interface.csv",
+                f"{pro_max_root}/data/app-interface.csv",
                 f"{pro_max_root}/data/ux-guidelines.csv",
                 f"{pro_max_root}/data/stacks/html-tailwind.csv",
                 f"{pro_max_root}/data/stacks/react.csv",
                 f"{pro_max_root}/data/stacks/astro.csv",
             ])
-        pro_max_focused = list(dict.fromkeys(pro_max_focused)) or [f"{pro_max_root}/data/web-interface.csv"]
+        pro_max_focused = list(dict.fromkeys(pro_max_focused)) or [f"{pro_max_root}/data/app-interface.csv"]
 
         vercel_root = f"{ext_root}/vercel-agent-skills/skills"
         vercel_focused: list[str] = []
@@ -486,7 +488,7 @@ def command_route(args: argparse.Namespace) -> int:
             "awesome_web_design_md": {
                 "root": web_design_md_root,
                 "focused_files": [
-                    f"{web_design_md_root}/linear/DESIGN.md",
+                    f"{web_design_md_root}/linear.app/DESIGN.md",
                     f"{web_design_md_root}/stripe/DESIGN.md",
                     f"{web_design_md_root}/vercel/DESIGN.md",
                     f"{web_design_md_root}/notion/DESIGN.md",
@@ -701,7 +703,7 @@ def command_flow_map(args: argparse.Namespace) -> int:
         "shared_tiers": {
             "tier_0_raw_archives": [
                 "~/Development/Personal/knowledge-vault/",
-                "~/Development/Personal/collected-tools/repos/",
+                f"{format_logical_vendor_repos_root()}/",
             ],
             "tier_1_indexed_vault": {
                 "taxonomy_dimensions": len(taxonomy.get("dimensions", [])),

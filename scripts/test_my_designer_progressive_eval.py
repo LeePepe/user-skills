@@ -329,6 +329,43 @@ def _invoke(module, *args):
 
 
 class PlatformAndSpecReplayTests(unittest.TestCase):
+    def test_vendor_root_override_routes_every_platform_and_current_upstream_files(self):
+        with tempfile.TemporaryDirectory(dir=REPO_ROOT) as raw:
+            root = Path(raw)
+            logical = str(Path("~") / root.relative_to(Path.home())) if root.is_relative_to(Path.home()) else str(root)
+            expected_web_files = (
+                "ui-ux-pro-max-skill/src/ui-ux-pro-max/data/app-interface.csv",
+                "awesome-web-design-md/design-md/linear.app/DESIGN.md",
+            )
+            for relative in expected_web_files:
+                path = root / relative
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.touch()
+            with mock.patch.dict("os.environ", {"VENDOR_REPOS_DIR": str(root)}):
+                for platform in ("desktop", "mobile", "web"):
+                    with self.subTest(platform=platform):
+                        result = _run_cli("route", "--platform", platform, "--full")
+                        self.assertEqual(result.returncode, 0, result.stderr)
+                        payload = json.loads(result.stdout)
+                        routing = payload["external_skill_sources"]
+                        rendered = json.dumps(routing)
+                        self.assertIn(logical + "/", rendered)
+                        self.assertNotIn("Development/Personal/collected-tools/repos", rendered)
+                        self.assertNotIn("/Volumes/SSD/", rendered)
+                        if platform == "web":
+                            sources = routing["allowed_web"]
+                            self.assertEqual(sources["apple_liquid_glass_web"]["root"], "~/Development/handoff/apple-liquid-glass-html-recipe")
+                            for relative in expected_web_files:
+                                self.assertIn(logical + "/" + relative, rendered)
+                                self.assertTrue(Path(logical + "/" + relative).expanduser().is_file())
+                            self.assertNotIn("/data/web-interface.csv", rendered)
+                            self.assertNotIn("/linear/DESIGN.md", rendered)
+                flow = _run_cli("flow-map")
+                self.assertEqual(flow.returncode, 0, flow.stderr)
+                archives = json.loads(flow.stdout)["shared_tiers"]["tier_0_raw_archives"]
+                self.assertIn(logical + "/", archives)
+
+
     def test_surface_alias_across_platform_aware_commands_and_top_level(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

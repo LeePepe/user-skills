@@ -5,7 +5,7 @@
     "~/Development/user-skills",
     "~/Development/Skills",
     "~/Development/job skills",
-    "~/Development/Personal/collected-tools/repos"
+    "~/Development/vendor-cache/collected-tools-repos"
   ],
   "cli_skill_roots": [
     "~/.agents/skills",

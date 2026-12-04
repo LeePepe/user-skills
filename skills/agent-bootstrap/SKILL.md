@@ -33,8 +33,10 @@ Use this skill when onboarding or verifying any Agent / ADE (`Cindy`, `Claude Co
   1. `taste/`: **Global** aesthetic principles (`global/taste-principles.md`, `global/typography-density.md`) and `inbox/` for unassigned selection receipts (`preview-selection*.json`).
   2. `materials/`: **Optional reference material library** (`materials/ui-vault/{desktop-macos,mobile-ios,web}.json` — 8D inspiration cards queried via `design_catalog.py --rag-query`, not mandatory rules).
   3. `knowledge/`: Personal knowledge cards (`concepts/`, `craft/`, `thoughts/`, `raw/`, `index.md`, `topic-ledger.json`, `nasm-24-syllabus.json`; compatibility symlink `knowledge-vault -> knowledge`).
-  4. `tools/`: Stockpiled tool notes (`README.md`, `*.md`) and `repos-manifest.json` (recording remotes & SHAs of third-party repos cached at `/Volumes/SSD/Development/vendor-cache/collected-tools-repos/`; compatibility symlink `collected-tools -> tools`).
+  4. `tools/`: Stockpiled tool notes (`README.md`, `*.md`) and `repos-manifest.json` (recording remotes & SHAs of third-party repos cached at `~/Development/vendor-cache/collected-tools-repos/`; Mac mini: `bootstrap_hub.py` auto-links `~/Development/vendor-cache` to the external disk; compatibility symlink `collected-tools -> tools`).
   5. `archive/`: Text-only Goal handoff archive (`<project>/<goal-id>/{spec.md,design.md,ledger.md,preview-selection*.json}`) extracted via `scripts/archive_handoffs.py`.
+
+Vendor repo roots resolve through `VENDOR_REPOS_DIR` / `EXT_REPOS_ROOT`, an existing manifest `vendor_cache_root`, the logical cache, an existing Mac mini SSD cache, then the legacy cache. Fresh machines default to `~/Development/vendor-cache/collected-tools-repos/`, never an unmounted external disk.
 
 ## 3. Host ADE Self-Mounting Matrix & Routing Precedence
 

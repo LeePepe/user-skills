@@ -20,6 +20,7 @@ from urllib.request import Request, urlopen
 SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
+from skill_runtime import resolve_vendor_repos_root  # noqa: E402
 from skill_runtime.cli_contract import SelfDisclosingArgumentParser, compact_json_dumps, redact_text  # noqa: E402
 
 SKILL_DIR = SCRIPT_DIR.parent
@@ -53,7 +54,7 @@ DEFAULT_COLLECTED_TOOLS_DIR = next(
     ),
     Path.home() / "Development" / "Personal" / "collected-tools",
 )
-DEFAULT_VENDOR_REPOS_DIR = Path("/Volumes/SSD/Development/vendor-cache/collected-tools-repos")
+DEFAULT_VENDOR_REPOS_DIR = resolve_vendor_repos_root()
 DEFAULT_RADAR_PATH = Path.home() / "Development" / "AIDash" / "aidata" / "L1_collect" / "raw" / "github_repo"
 _DIGEST_VAULT_MODULE: Any | None = None
 REFERENCE = "skills/knowledge-digest/references/templates.md"

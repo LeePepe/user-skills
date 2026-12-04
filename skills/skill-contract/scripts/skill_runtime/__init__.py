@@ -23,10 +23,12 @@ from .cli_contract import (
 from .copilot_trace import read_copilot_sessions
 from .fs_guard import (
     atomic_write_json,
+    format_logical_vendor_repos_root,
     get_cached,
     is_safe_local_dir,
     is_safe_local_file,
     put_cached,
+    resolve_vendor_repos_root,
     safe_read_text,
     stat_watermark_cache,
 )
@@ -52,6 +54,7 @@ __all__ = [
     "SkillVersionInfo", "VaultIsolationError",
     "append_herdr_origin_tag", "atomic_write_json", "compact_json_dumps",
     "extract_dispatched_instruction", "format_herdr_origin_tag", "format_rag_context_hint",
+    "format_logical_vendor_repos_root", "resolve_vendor_repos_root",
     "get_cached", "hybrid_search", "is_safe_local_dir", "is_safe_local_file",
     "is_valid_skill_slug", "load_design_vault_corpus", "load_handoff_corpus",
     "normalize_herdr_agent_role", "parse_herdr_origin_tag",

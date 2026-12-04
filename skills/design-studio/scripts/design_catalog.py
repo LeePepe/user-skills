@@ -23,6 +23,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT / "scripts") not in sys.path:
     sys.path.insert(0, str(ROOT / "scripts"))
+from skill_runtime import resolve_vendor_repos_root  # noqa: E402
 from skill_runtime.hybrid_rag import VaultIsolationError, hybrid_search, load_design_vault_corpus  # noqa: E402
 
 
@@ -383,7 +384,7 @@ for observation in request.results ?? [] { if let candidate = observation.topCan
     return extracted
 
 
-BAMA_MEASURE_SWIFT = Path.home() / "Development" / "Personal" / "collected-tools" / "repos" / "bama" / "skills" / "design" / "design-from-app" / "scripts" / "measure.swift"
+BAMA_MEASURE_SWIFT = resolve_vendor_repos_root() / "bama/skills/design/design-from-app/scripts/measure.swift"
 
 
 def _parse_png_palette(path, top=6):
