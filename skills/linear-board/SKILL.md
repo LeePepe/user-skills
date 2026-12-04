@@ -44,7 +44,7 @@ description: 管理 Linear TIA Idea Inbox 与 Global Goal Status Board；运行�
 ```bash
 python3 scripts/linear-sync.py idea --title "..." --description "..." --project "Agent Workflow"
 python3 scripts/linear-sync.py ensure-goal --handoff-dir <dir> --issue TIA-123
-python3 scripts/linear-sync.py sync-ledger --handoff-dir <dir> --issue TIA-123
+python3 scripts/linear-sync.py sync-ledger --handoff-dir <dir>
 ```
 
 未指定 project 时按 ledger、Goal 与仓库关键词路由；workflow/skills/编排归入 `Agent Workflow`，产品归入对应个人项目。Goal 发布前核对 parent、team、状态和 Owner。

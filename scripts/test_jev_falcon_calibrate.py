@@ -132,6 +132,60 @@ class FalconJevCalibrationTests(unittest.TestCase):
         exec(compile(source, "jev_client.py", "exec"), client_dir, client_dir)
         self.assertEqual(client_dir["normalize_score"]("high"), 1.0)
         self.assertAlmostEqual(client_dir["normalize_score"](3), 1.0)
+        with tempfile.TemporaryDirectory() as mig_tmp:
+            mig_dir = Path(mig_tmp)
+            mig_db = mig_dir / "falcon.sqlite"
+            mig_cfg = mig_dir / "falcon-cfg"
+            mig_cfg.mkdir(parents=True, exist_ok=True)
+            existing_token = "falcon_test_preserved_token_1234567890"
+            (mig_cfg / "source-keys.json").write_text(
+                json.dumps({"personal-m2-assistant": existing_token}),
+                encoding="utf-8",
+            )
+            con = sqlite3.connect(mig_db)
+            con.executescript(
+                """
+                PRAGMA foreign_keys = ON;
+                CREATE TABLE upstream_profiles (id TEXT PRIMARY KEY, enabled INTEGER NOT NULL);
+                CREATE TABLE sources (
+                  id TEXT PRIMARY KEY, name TEXT NOT NULL, profile_id TEXT NOT NULL,
+                  enabled INTEGER NOT NULL, archived INTEGER NOT NULL, created_at REAL NOT NULL,
+                  FOREIGN KEY (profile_id) REFERENCES upstream_profiles(id)
+                );
+                CREATE TABLE source_keys (
+                  id TEXT PRIMARY KEY, source_id TEXT NOT NULL, digest BLOB NOT NULL,
+                  suffix TEXT NOT NULL, created_at REAL NOT NULL, revoked_at REAL,
+                  FOREIGN KEY (source_id) REFERENCES sources(id)
+                );
+                CREATE UNIQUE INDEX source_keys_active ON source_keys(source_id) WHERE revoked_at IS NULL;
+                """
+            )
+            import hashlib as _hashlib
+
+            con.execute("INSERT INTO upstream_profiles VALUES ('DCEEA28D-5712-474D-9FC5-4612EF59F42B', 1)")
+            con.execute(
+                "INSERT INTO sources VALUES ('2d4dd5b4-8645-4292-ba33-3534b6b75b57', 'personal-m2-assistant', 'DCEEA28D-5712-474D-9FC5-4612EF59F42B', 1, 0, 1.0)"
+            )
+            con.execute(
+                "INSERT INTO source_keys VALUES ('bba84338-2418-42ab-b3da-e36ba82d0ba7', '2d4dd5b4-8645-4292-ba33-3534b6b75b57', ?, '7890', 1.0, NULL)",
+                (_hashlib.sha256(existing_token.encode("utf-8")).digest(),),
+            )
+            con.commit()
+            con.close()
+
+            sync_res = client_dir["sync_falcon_source_keys"](mig_db, mig_cfg)
+            self.assertTrue(sync_res["ok"])
+            self.assertEqual(sync_res["migrated_sources"], 1)
+            self.assertEqual(sync_res["migrated_keys"], 1)
+            con = sqlite3.connect(mig_db)
+            source_ids = [r[0] for r in con.execute("SELECT id FROM sources").fetchall()]
+            key_rows = con.execute("SELECT id, source_id FROM source_keys").fetchall()
+            con.close()
+            self.assertEqual(len(source_ids), len(client_dir["FALCON_SKILL_SOURCES"]))
+            self.assertTrue(all(sid == sid.upper() for sid in source_ids))
+            self.assertTrue(all(kid == kid.upper() and sid == sid.upper() for kid, sid in key_rows))
+            synced_keys = json.loads((mig_cfg / "source-keys.json").read_text(encoding="utf-8"))
+            self.assertEqual(synced_keys["personal-m2-assistant"], existing_token)
         commands = (ROOT / "skills" / "agent-retro" / "scripts" / "agent_retro_core" / "commands.py").read_text(encoding="utf-8")
         self.assertIn('"noul": {"type": "noul"', commands)
         self.assertIn('agent_role="agent-retro"', commands)

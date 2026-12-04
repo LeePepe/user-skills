@@ -1223,6 +1223,38 @@ class SkillRetroDiagnosticTests(unittest.TestCase):
                 self.assertTrue(
                     all(s["decision_source"] == "jev_decide:telemetry_floor_preserved" for s in triage_live["selected_skills"])
                 )
+                self.assertTrue(
+                    all(s["jev_fallback_reason"] == "telemetry_floor_preserved" for s in triage_live["selected_skills"])
+                )
+                decisions_by_sk = {d["skill"]: d for d in triage_live["decisions"]}
+                self.assertEqual(decisions_by_sk["design-studio"]["jev_fallback_reason"], "telemetry_floor_preserved")
+                for d in triage_live["decisions"]:
+                    if d["priority_score"] <= 0:
+                        self.assertEqual(d["jev_fallback_reason"], "zero_priority_score")
+                triage_no_jev = SKILL_RETRO.triage_skills(
+                    pick_top=1,
+                    use_jev=False,
+                    dev_root=paths["dev_root"],
+                    handoff_root=paths["handoff_root"],
+                )
+                self.assertTrue(all(d["jev_fallback_reason"] == "disabled" for d in triage_no_jev["decisions"]))
+                triage_empty_jev = SKILL_RETRO.triage_skills(
+                    pick_top=1,
+                    use_jev=True,
+                    mock_jev_json={},
+                    dev_root=paths["dev_root"],
+                    handoff_root=paths["handoff_root"],
+                )
+                self.assertTrue(all(d["jev_fallback_reason"] == "jev_unavailable_or_empty" for d in triage_empty_jev["decisions"]))
+            uptake_map_path = ROOT / "skills" / "skill-retro" / "references" / "uptake_map.json"
+            uptake_doc = json.loads(uptake_map_path.read_text(encoding="utf-8"))
+            for check in uptake_doc.get("checks", []):
+                drawer_rel = str(check.get("remediation_drawer") or "")
+                self.assertTrue(drawer_rel, f"Missing remediation_drawer in check {check.get('id')}")
+                self.assertTrue(
+                    (ROOT / drawer_rel).is_file(),
+                    f"Non-existent remediation_drawer {drawer_rel} in check {check.get('id')}",
+                )
 
     def test_repo_kit_fallback_discovery_and_self_driven_loop_brief_emission(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

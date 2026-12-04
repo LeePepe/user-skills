@@ -77,7 +77,7 @@
         "**/spec.md"
       ],
       "severity": "hard",
-      "remediation_drawer": "skills/my-designer/references/design-modernization-and-traceback.md",
+      "remediation_drawer": "skills/my-designer/references/design-flow-architecture.md",
       "description": "UI/product design task produces or maintains a design.md or spec.md contract."
     },
     {
@@ -99,7 +99,7 @@
       "target": "\\.lineLimit\\(\\s*1\\s*\\)\\s*\\.truncationMode\\(",
       "must_not_match": "\\.lineLimit\\(\\s*1\\s*\\)\\s*\\.truncationMode\\(",
       "severity": "hard",
-      "remediation_drawer": "skills/my-designer/references/design-modernization-and-traceback.md",
+      "remediation_drawer": "skills/my-designer/references/breathing-and-clarity.md",
       "description": "Avoids forced single-line truncation on numeric/metric labels that causes '...' clipping."
     },
     {
