@@ -24,7 +24,18 @@ if str(SCRIPT_DIR) not in sys.path:
 from feedback_guard import _receipt_summary  # noqa: E402
 from jev_client import jev_decide  # noqa: E402
 from skill_runtime.cli_contract import SelfDisclosingArgumentParser  # noqa: E402
-from goal_supervisor_cache import read_or_compute, watch_root_snapshot  # noqa: E402
+from goal_supervisor_cache import (  # noqa: E402
+    EVENT_RE,
+    UNRESOLVED_EVENT_TYPES,
+    dedupe_attention_items,
+    iter_goal_files,
+    ledger_attention as _ledger_attention,
+    parse_time,
+    queue_tasks as _queue_tasks,
+    read_or_compute,
+    task_age_seconds,
+    watch_root_snapshot,
+)
 from summary_runtime import emit_json  # noqa: E402
 ROLE_TTL_SECONDS = {
     "explorer": 600,
@@ -35,18 +46,6 @@ ROLE_TTL_SECONDS = {
     "team_lead": 2400,
 }
 VALID_MODES = {"off", "observe", "auto"}
-EVENT_RE = re.compile(
-    r"(?P<timestamp>\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:?\d\d))"
-    r".*?\bEVT=(?P<event>[A-Z0-9_]+)"
-)
-UNRESOLVED_EVENT_TYPES = {
-    "NEED_GO": "decision",
-    "NEED_OWNER_DECISION": "decision",
-    "TASK_BLOCKED": "blocked",
-    "INPUT_BLOCKED": "blocked",
-    "REVIEW_FAIL": "review",
-    "HANDBACK": "handback",
-}
 VISIBLE_ACTIVITY_RE = re.compile(
     r"(?:[○◎●⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏]\s*(?:Working|Thinking|Running(?:\s+tests)?)\b"
     r"|(?m:^\s*(?:Working|Thinking|Running\s+tests)(?:…|\.{3})?(?=\s|$|[.…]))"
@@ -55,14 +54,6 @@ VISIBLE_ACTIVITY_RE = re.compile(
     r"|\b(?:esc|ctrl\+c)(?:\s*/\s*(?:esc|ctrl\+c))?\s+(?:to\s+)?interrupt\b)",
     re.IGNORECASE,
 )
-def parse_time(value: str) -> dt.datetime:
-    value = value.strip().replace("Z", "+00:00")
-    if re.search(r"[+-]\d{4}$", value):
-        value = f"{value[:-2]}:{value[-2:]}"
-    parsed = dt.datetime.fromisoformat(value)
-    if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=dt.timezone.utc)
-    return parsed.astimezone(dt.timezone.utc)
 def json_output(value: Any, as_json: bool, summary: bool = False) -> None:
     if as_json and summary:
         emit_json(value, True, scalar_keys=("command", "mode", "goal_id", "healthy", "needs_a_person_count", "status", "ok", "reason", "goal_done", "event_count", "events", "auto_unblocked", "unblock_action"), list_keys=("goals", "anomalies", "needs_a_person", "active_agents", "unresolved_events", "unblock_events"))
@@ -271,7 +262,7 @@ def bind_live_tl(name: str, cwd: str, goals: list[dict[str, Any]]) -> str:
 
 def goal_metadata(root: Path) -> list[dict[str, Any]]:
     metadata: list[dict[str, Any]] = []
-    for ledger in sorted(root.glob("*/ledger.md")):
+    for ledger in iter_goal_files(root, "ledger.md"):
         events = goal_events(ledger)
         if any(event == "GOAL_DONE" for _, event in events):
             continue
@@ -1214,49 +1205,6 @@ def telemetry(args: argparse.Namespace) -> dict[str, Any]:
         destination.write_text(json.dumps(result, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     return result
 
-def _ledger_attention(goal: Path, now: dt.datetime) -> list[dict[str, Any]]:
-    ledger = goal / "ledger.md"
-    if not ledger.is_file():
-        return []
-    lines = ledger.read_text(encoding="utf-8").splitlines()
-    closed: set[str] = set()
-    parsed: list[dict[str, Any]] = []
-    for line in lines:
-        event_match = re.search(r"\bEVT=([A-Z0-9_]+)", line)
-        if not event_match:
-            continue
-        event = event_match.group(1)
-        event_id_match = re.search(r"\bid=([EB]\d+)\b", line)
-        event_id = event_id_match.group(1) if event_id_match else ""
-        if event in {"RESOLVED", "ACK"} and event_id:
-            closed.add(event_id)
-            continue
-        if event not in UNRESOLVED_EVENT_TYPES or (event_id and event_id in closed):
-            continue
-        timestamp_match = EVENT_RE.search(line)
-        timestamp = parse_time(timestamp_match.group("timestamp")) if timestamp_match else now
-        task_match = re.search(r"\b(?:task|task_id)=([^\s|]+)", line)
-        note_match = re.search(r"\bnote=([^|]+)", line)
-        note = note_match.group(1).strip() if note_match else line.strip()
-        parsed.append(
-            {
-                "event": event, "event_id": event_id, "task_id": task_match.group(1) if task_match else "",
-                "timestamp": timestamp, "note": note,
-            }
-        )
-    return [item for item in parsed if not item["event_id"] or item["event_id"] not in closed]
-
-def _queue_tasks(goal: Path) -> list[dict[str, Any]]:
-    queue = goal / "queue.json"
-    if not queue.is_file():
-        return []
-    try:
-        payload = json.loads(queue.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return []
-    tasks = payload.get("tasks", payload) if isinstance(payload, dict) else payload
-    return [item for item in tasks if isinstance(item, dict)] if isinstance(tasks, list) else []
-
 def _attention_item(
     action: str, goal: Path, task_id: str, waits_for: str, summary: str, age_sec: int
 ) -> dict[str, Any]:
@@ -1303,14 +1251,15 @@ def status(args: argparse.Namespace) -> dict[str, Any]:
         for task in ([] if goal_is_done else _queue_tasks(goal["path"])):
             task_status = str(task.get("status", ""))
             if task_status not in {"blocked", "handback"}: continue
-            needs.append(_attention_item(task_status, goal["path"], str(task.get("task_id") or task.get("id") or ""), tl if task_status == "handback" else coordinator_bot(goal["path"]), str(task.get("note") or task.get("title") or f"{task_status} task"), 0))
+            needs.append(_attention_item(task_status, goal["path"], str(task.get("task_id") or task.get("id") or ""), tl if task_status == "handback" else coordinator_bot(goal["path"]), str(task.get("note") or task.get("title") or f"{task_status} task"), task_age_seconds(goal["path"], task, now, goal.get("latest"))))
         queue_tasks = _queue_tasks(goal["path"])
         if not goal_is_done and queue_tasks and all(str(task.get("status", "")) == "done" for task in queue_tasks):
-            needs.append(_attention_item("review", goal["path"], "", tl, "queue drained; review and record GOAL_DONE", 0))
+            needs.append(_attention_item("review", goal["path"], "", tl, "queue drained; review and record GOAL_DONE", task_age_seconds(goal["path"], queue_tasks[-1], now, goal.get("latest"))))
     for anomaly in scan_result["anomalies"]:
         if anomaly.get("type") not in {"BLOCKED_AGENT", "ZOMBIE_LEASE", "ORPHAN_TL_WAIT", "STUCK_LOOP"}: continue
         goal = root / str(anomaly.get("goal_id", ""))
-        needs.append(_attention_item("blocked" if anomaly["type"] == "BLOCKED_AGENT" else "stale", goal, "", str(anomaly.get("agent") or "tl"), f"{anomaly['type'].lower()} for {anomaly.get('agent', 'unknown')}", int(anomaly.get("elapsed_sec", 0))))
+        needs.append(_attention_item("blocked" if anomaly["type"] == "BLOCKED_AGENT" else "stale", goal, "", str(anomaly.get("agent") or "tl"), f"{anomaly['type'].lower()} for {anomaly.get('agent', 'unknown')}", int(anomaly.get("elapsed_sec", 0)) or task_age_seconds(goal, None, now)))
+    needs = dedupe_attention_items(needs)
     priority = {"decision": 0, "blocked": 1, "handback": 2, "review": 3, "stale": 4}
     needs.sort(key=lambda item: (priority.get(item["action"], 99), -item["age_sec"], item["goal_id"]))
     running_workers = sum(agent_status(item) == "working" and role_for(agent_name(item)) != "team_lead" for item in agents)

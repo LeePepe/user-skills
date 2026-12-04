@@ -910,6 +910,42 @@ class DailyBriefDualTargetTests(unittest.TestCase):
                 self.assertIn("技能自演进提案", next_day_brief["markdown"])
                 self.assertTrue(issue_brief.verify_dual_zone_issue(next_day_brief["markdown"])["ok"])
 
+    def test_icloud_sync_disabled_by_default_and_opt_in_via_multica_enable_icloud_sync(self):
+        from unittest import mock as _mock
+
+        gc_spec = loop_runner.resolve_loop_spec("local-herdr-worktree-gc")
+        roi_spec = loop_runner.resolve_loop_spec("skills-roi-diagnostic")
+        icloud_calls: list[str] = []
+
+        def fake_loader(name: str, path: Path):
+            if name == "loop_icloud_skills_sync":
+                icloud_calls.append("gc_sync")
+                return _mock.Mock(run_full_sync=lambda **_kw: icloud_calls.append("run_full_sync"))
+            if name == "loop_icloud_skills_sync_telem":
+                icloud_calls.append("roi_telem")
+                return _mock.Mock(export_telemetry_shards=lambda: icloud_calls.append("export_telemetry_shards"))
+            if name == "loop_local_hygiene_patrol":
+                return _mock.Mock(run_loop_check=lambda **_kw: {"loop_id": "local-herdr-worktree-gc", "has_delta": False})
+            if name == "loop_skill_retro":
+                return _mock.Mock(
+                    collect_skill_retro_snapshot=lambda **_kw: {"skill_retro": {"proposals": []}, "summary": {}},
+                    _default_skill_retro_watermark_path=lambda: Path(tempfile.gettempdir()) / "wm.json",
+                )
+            raise AssertionError(f"unexpected module load: {name}")
+
+        with _mock.patch.object(loop_runner, "_load_module", side_effect=fake_loader):
+            with _mock.patch.dict("os.environ", {}, clear=False):
+                os.environ.pop("MULTICA_ENABLE_ICLOUD_SYNC", None)
+                loop_runner._default_loop_collector(gc_spec, target_date=date(2026, 12, 4), dry_run=False)
+                loop_runner._default_loop_collector(roi_spec, target_date=date(2026, 12, 4), dry_run=False)
+                self.assertEqual(icloud_calls, [])
+
+            with _mock.patch.dict("os.environ", {"MULTICA_ENABLE_ICLOUD_SYNC": "1"}, clear=False):
+                loop_runner._default_loop_collector(gc_spec, target_date=date(2026, 12, 4), dry_run=False)
+                loop_runner._default_loop_collector(roi_spec, target_date=date(2026, 12, 4), dry_run=False)
+                self.assertIn("run_full_sync", icloud_calls)
+                self.assertIn("export_telemetry_shards", icloud_calls)
+
 
 if __name__ == "__main__":
     unittest.main()

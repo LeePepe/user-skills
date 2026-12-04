@@ -695,6 +695,17 @@ class RepoKitGateAuditorTests(unittest.TestCase):
             "repos_scanned": 400,
             "drift_count": 400,
             "needs_sync_count": 400,
+            "needs_adopt_count": 60,
+            "needs_adopt": [
+                {
+                    "repo": f"legacy-{index}",
+                    "repo_path": "/development/" + ("y" * 120),
+                    "reason": "missing_v1_contract_guide",
+                    "guide": "docs/repository-guide.md",
+                    "remediation": "run repo-kit adopt first",
+                }
+                for index in range(60)
+            ],
             "applied": False,
             "synced_count": 0,
             "synced_repos": [],
@@ -714,13 +725,178 @@ class RepoKitGateAuditorTests(unittest.TestCase):
         compact = REPO_SYNC._compact_sync_report(payload)
         self.assertTrue(compact["summary_compacted"])
         self.assertLessEqual(len(json.dumps(compact, ensure_ascii=False, indent=2).encode()), 15_000)
-        for key in ("ok", "schema", "skill", "subcommand", "shared_ci_dir", "shared_ci_head_sha", "repos_scanned", "drift_count", "needs_sync_count", "applied", "synced_count", "synced_repos"):
+        for key in (
+            "ok", "schema", "skill", "subcommand", "shared_ci_dir", "shared_ci_head_sha",
+            "repos_scanned", "drift_count", "needs_sync_count", "needs_adopt_count",
+            "needs_adopt", "applied", "synced_count", "synced_repos",
+        ):
             self.assertIn(key, compact)
         self.assertEqual(compact["sync_plan_total"], 400)
+        self.assertEqual(compact["needs_adopt_count"], 60)
         self.assertGreater(compact["sync_plan_truncated"], 0)
+        self.assertGreater(compact["needs_adopt_truncated"], 0)
         full = REPO_SYNC._compact_sync_report(payload, full=True)
         self.assertEqual(len(full["sync_plan"]), 400)
+        self.assertEqual(len(full["needs_adopt"]), 60)
         self.assertNotIn("summary_compacted", full)
+
+    def test_sync_all_needs_adopt_guard_and_v1_atomic_linkage(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "dev"
+            root.mkdir()
+            provider = _init_real_git_repo(root / "shared-ci", "https://github.com/LeePepe/shared-ci.git")
+            old_verify = (
+                "#!/usr/bin/env bash\n"
+                'shared_ci="${SHARED_CI:-$root/.shared-ci}"\n'
+                'context() { python3 -I -B "$shared_ci/scripts/context/_context.py" "$@"; }\n'
+                'for layer in $layers; do\n'
+                '    context run "$layer" --mode "$mode"\n'
+                "done\n"
+            )
+            new_verify = (
+                "#!/usr/bin/env bash\n"
+                'shared_ci="${SHARED_CI:-$root/.shared-ci}"\n'
+                'context() { python3 -I -B "$shared_ci/scripts/context/_context.py" "$@"; }\n'
+                'if [ -n "$layers" ]; then\n'
+                '    context run $layers --mode "$mode"\n'
+                "fi\n"
+            )
+            for relative, content in {
+                "templates/scripts/verify": old_verify,
+                "templates/githooks/pre-push": '#!/usr/bin/env bash\nexec "$(git rev-parse --show-toplevel)/scripts/verify"\n',
+                "templates/repo-contract.json": '{"schema": 1, "guide": "docs/repository-guide.md", "shared_ci": "<40-char-sha>", "dependencies": {}}\n',
+            }.items():
+                path = provider / relative
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(content, encoding="utf-8")
+            subprocess.run(["git", "-C", str(provider), "add", "."], check=True)
+            subprocess.run(["git", "-C", str(provider), "commit", "-qm", "old-templates"], check=True)
+            old_sha = subprocess.check_output(["git", "-C", str(provider), "rev-parse", "HEAD"], text=True).strip()
+
+            (provider / "templates/scripts/verify").write_text(new_verify, encoding="utf-8")
+            subprocess.run(["git", "-C", str(provider), "add", "templates/scripts/verify"], check=True)
+            subprocess.run(["git", "-C", str(provider), "commit", "-qm", "parallel-verify"], check=True)
+            new_sha = subprocess.check_output(["git", "-C", str(provider), "rev-parse", "HEAD"], text=True).strip()
+            self.assertNotEqual(old_sha, new_sha)
+
+            # 1. Unmigrated legacy repo (AGENTS.md + workflows, no contract or guide) -> needs_adopt, zero writes
+            legacy = _init_real_git_repo(root / "legacy-app", "https://github.com/LeePepe/legacy-app.git")
+            (legacy / "AGENTS.md").write_text("# Legacy instructions\n", encoding="utf-8")
+            (legacy / ".github" / "workflows").mkdir(parents=True)
+            (legacy / ".github" / "workflows" / "ci.yml").write_text("name: CI\n", encoding="utf-8")
+            _commit_as(legacy, name="testowner", email="testowner@users.noreply.github.com")
+
+            # 2. Adopted v1 contract repo -> atomic update of contract, workflows, AGENTS.md, managed verify & .shared-ci
+            adopted = _init_real_git_repo(root / "adopted-kit", "https://github.com/LeePepe/adopted-kit.git")
+            (adopted / "docs").mkdir(parents=True)
+            (adopted / "docs" / "repository-guide.md").write_text("# Guide\n", encoding="utf-8")
+            (adopted / ".github" / "workflows").mkdir(parents=True)
+            (adopted / ".github" / "repo-contract.json").write_text(
+                json.dumps(
+                    {"schema": 1, "guide": "docs/repository-guide.md", "shared_ci": old_sha, "dependencies": {}},
+                    indent=2,
+                ) + "\n",
+                encoding="utf-8",
+            )
+            (adopted / ".github" / "workflows" / "ci.yml").write_text(
+                f"jobs:\n  quality:\n    uses: LeePepe/shared-ci/.github/workflows/quality.yml@{old_sha}\n",
+                encoding="utf-8",
+            )
+            (adopted / ".github" / "workflows" / "review.yaml").write_text(
+                f"jobs:\n  codex:\n    uses: leepepe/shared-ci/.github/workflows/codex-review.yml@{old_sha}\n",
+                encoding="utf-8",
+            )
+            (adopted / "AGENTS.md").write_text(
+                f"- Protocol: [Agent protocol](https://github.com/LeePepe/shared-ci/blob/{old_sha}/ai/agent-protocol.md)\n"
+                f"- Pin: LeePepe/shared-ci@{old_sha}\n",
+                encoding="utf-8",
+            )
+            _write_exec(adopted / "scripts" / "verify", old_verify)
+            _write_exec(
+                adopted / ".githooks" / "pre-push",
+                '#!/usr/bin/env bash\nexec "$(git rev-parse --show-toplevel)/scripts/verify"\n',
+            )
+            _commit_as(adopted, name="testowner", email="testowner@users.noreply.github.com")
+            local_shared_ci = adopted / ".shared-ci"
+            local_shared_ci.mkdir()
+            subprocess.run(["git", "-C", str(local_shared_ci), "init", "-q"], check=True)
+            subprocess.run(
+                ["git", "-C", str(local_shared_ci), "fetch", "-q", "--depth=1", str(provider), old_sha],
+                check=True,
+            )
+            subprocess.run(["git", "-C", str(local_shared_ci), "checkout", "-q", "--detach", "FETCH_HEAD"], check=True)
+
+            # 3. Adopted repo with custom scripts/verify and dirty .shared-ci -> preserves both
+            custom_adopted = _init_real_git_repo(root / "custom-adopted", "https://github.com/LeePepe/custom-adopted.git")
+            (custom_adopted / "docs").mkdir(parents=True)
+            (custom_adopted / "docs" / "repository-guide.md").write_text("# Guide\n", encoding="utf-8")
+            (custom_adopted / ".github").mkdir(parents=True)
+            (custom_adopted / ".github" / "repo-contract.json").write_text(
+                json.dumps(
+                    {"schema": 1, "guide": "docs/repository-guide.md", "shared_ci": old_sha, "dependencies": {}},
+                    indent=2,
+                ) + "\n",
+                encoding="utf-8",
+            )
+            custom_verify = "#!/usr/bin/env bash\necho custom-verify\n"
+            _write_exec(custom_adopted / "scripts" / "verify", custom_verify)
+            _write_exec(
+                custom_adopted / ".githooks" / "pre-push",
+                '#!/usr/bin/env bash\nexec "$(git rev-parse --show-toplevel)/scripts/verify"\n',
+            )
+            dirty_cache = custom_adopted / ".shared-ci"
+            dirty_cache.mkdir()
+            subprocess.run(["git", "-C", str(dirty_cache), "init", "-q"], check=True)
+            subprocess.run(
+                ["git", "-C", str(dirty_cache), "fetch", "-q", "--depth=1", str(provider), old_sha],
+                check=True,
+            )
+            subprocess.run(["git", "-C", str(dirty_cache), "checkout", "-q", "--detach", "FETCH_HEAD"], check=True)
+            (dirty_cache / "untracked.txt").write_text("dirty\n", encoding="utf-8")
+
+            dry = REPO_SYNC.sync_repositories(dev_root=root, shared_ci_dir=provider, apply=False)
+            self.assertEqual(dry["needs_adopt_count"], 1)
+            self.assertEqual(dry["needs_adopt"][0]["repo"], "legacy-app")
+            self.assertEqual(dry["needs_adopt"][0]["reason"], "missing_v1_contract_guide")
+            self.assertEqual({item["repo"] for item in dry["sync_plan"]}, {"adopted-kit", "custom-adopted"})
+
+            applied = REPO_SYNC.sync_repositories(dev_root=root, shared_ci_dir=provider, apply=True)
+            self.assertEqual(applied["needs_adopt_count"], 1)
+            self.assertFalse((legacy / ".github" / "repo-contract.json").exists())
+            self.assertFalse((legacy / "scripts" / "verify").exists())
+
+            self.assertEqual(
+                json.loads((adopted / ".github" / "repo-contract.json").read_text(encoding="utf-8"))["shared_ci"],
+                new_sha,
+            )
+            self.assertIn(f"quality.yml@{new_sha}", (adopted / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8"))
+            self.assertIn(
+                f"leepepe/shared-ci/.github/workflows/codex-review.yml@{new_sha}",
+                (adopted / ".github" / "workflows" / "review.yaml").read_text(encoding="utf-8"),
+            )
+            agents_updated = (adopted / "AGENTS.md").read_text(encoding="utf-8")
+            self.assertNotIn(old_sha, agents_updated)
+            self.assertEqual(agents_updated.count(new_sha), 2)
+            self.assertEqual((adopted / "scripts" / "verify").read_text(encoding="utf-8"), new_verify)
+            self.assertEqual((adopted / "scripts" / "verify").stat().st_mode & 0o777, 0o755)
+            synced_head = subprocess.check_output(
+                ["git", "-C", str(local_shared_ci), "rev-parse", "HEAD"], text=True
+            ).strip()
+            self.assertEqual(synced_head, new_sha)
+
+            # Custom verify & dirty .shared-ci preserved untouched
+            self.assertEqual((custom_adopted / "scripts" / "verify").read_text(encoding="utf-8"), custom_verify)
+            dirty_head = subprocess.check_output(
+                ["git", "-C", str(dirty_cache), "rev-parse", "HEAD"], text=True
+            ).strip()
+            self.assertEqual(dirty_head, old_sha)
+            custom_entry = next(item for item in applied["sync_plan"] if item["repo"] == "custom-adopted")
+            self.assertEqual(custom_entry.get("shared_ci_checkout_note"), "preserved_dirty_local_shared_ci")
+
+            # Idempotent second run
+            second = REPO_SYNC.sync_repositories(dev_root=root, shared_ci_dir=provider, apply=False)
+            self.assertEqual(second["sync_plan"], [])
+            self.assertEqual(second["needs_adopt_count"], 1)
 
     def test_pr_facts_and_sync_all_cli_flag_parity_counter_cases(self) -> None:
         commands = [

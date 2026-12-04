@@ -4342,6 +4342,7 @@ class WaveOneRegressionTests(unittest.TestCase):
             self.assertIn("--changed", (repo / "scripts/verify").read_text())
             self.assertIn("custom-policy", (custom / "scripts/verify").read_text())
             self.assertEqual(self._cli(self.auditor, *args)["sync_plan"], [])
+            self.assertEqual(self._cli(self.auditor, *args)["needs_adopt_count"], 0)
             local_plan = self._cli(self.auditor, *args, "--include-local-only")
             self.assertEqual([item["repo"] for item in local_plan["sync_plan"]], ["local-only"])
             explicit = self._cli(self.auditor, *args, "--repos", "local-only")

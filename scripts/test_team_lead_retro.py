@@ -1682,9 +1682,155 @@ else:
             invalidated = subprocess.run(pre_args, env=cache_env, capture_output=True, text=True, check=False)
             self.assertEqual(invalidated.returncode, 1)
             self.assertFalse(json.loads(invalidated.stdout).get("cache", {}).get("hit", False))
-            self.assertLessEqual(len(GOAL_SUPERVISOR.read_text(encoding="utf-8").splitlines()), 1604)
+            self.assertLessEqual(len(GOAL_SUPERVISOR.read_text(encoding="utf-8").splitlines()), 1595)
             self.assertLessEqual(len(CI_MONITOR.read_text(encoding="utf-8").splitlines()), 790)
             self.assertLessEqual(len(FEEDBACK_GUARD.read_text(encoding="utf-8").splitlines()), 1395)
+
+    def test_wave8_goal_supervisor_symlink_skip_ghost_resolution_dedupe_and_real_age(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            real_handoff = base / "real_handoff"
+            real_handoff.mkdir()
+            root_link = base / "handoff_link"
+            root_link.symlink_to(real_handoff)
+
+            # 1. Valid goal with out-of-order REVIEW_FAIL -> REVIEW_PASS -> REVIEW_FAIL -> DONE + Tasks table done
+            goal_done_task = real_handoff / "aidata-cloud-sync-fast-skip"
+            goal_done_task.mkdir()
+            (goal_done_task / "ledger.md").write_text(
+                "# Goal: aidata-cloud-sync-fast-skip\n"
+                "- TL: aidata-cloud-sync-fix-tl-r1\n\n"
+                "## Tasks\n"
+                "| ID | 依赖 | 标题 | 负责 | 状态 | PR/head |\n"
+                "|---|---|---|---|---|---|\n"
+                "| T1-aidata-cloud-sync-and-stage3-fix | — | Fix cloud sync | tl | done | #356 |\n\n"
+                "## Events\n"
+                "- 2026-12-04T06:32:26+08:00 | EVT=REVIEW_FAIL | id=E7 | task=T1-aidata-cloud-sync-and-stage3-fix | note=V5=FAIL round 1\n"
+                "- 2026-12-04T06:50:59+08:00 | EVT=REVIEW_PASS | id=E11 | task=T1-aidata-cloud-sync-and-stage3-fix | note=V5=PASS\n"
+                "- 2026-12-04T06:33:43+08:00 | EVT=REVIEW_FAIL | id=E9 | task=T1-aidata-cloud-sync-and-stage3-fix | note=early out-of-order REVIEW_FAIL\n"
+                "- 2026-12-04T06:56:34+08:00 | EVT=DONE | id=E12 | task=T1-aidata-cloud-sync-and-stage3-fix | note=Merged PR #356\n",
+                encoding="utf-8",
+            )
+            (goal_done_task / "queue.json").write_text(
+                json.dumps(
+                    {
+                        "tasks": [
+                            {
+                                "task_id": "T1-aidata-cloud-sync-and-stage3-fix",
+                                "status": "done",
+                                "mandate": {"accepted_at": "2026-12-04T05:32:42+08:00"},
+                            }
+                        ]
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            # Symlink alias pointing to goal_done_task + briefs / underscore non-goal dirs (must be skipped)
+            (real_handoff / "tia-464-xhs-ops").symlink_to(goal_done_task)
+            for ignored in ("briefs", "_watch"):
+                ig_dir = real_handoff / ignored
+                ig_dir.mkdir()
+                (ig_dir / "ledger.md").write_text(
+                    "- 2026-12-04T01:00:00Z | EVT=NEED_GO | id=E1 | note=should be ignored\n",
+                    encoding="utf-8",
+                )
+
+            # 2. Counter-case: REVIEW_FAIL -> REVIEW_PASS -> new REVIEW_FAIL on an in_progress task MUST remain active,
+            #    and duplicate REVIEW_FAIL / TASK_BLOCKED + queue.json blocked must dedupe by (goal_id, task_id, action)
+            #    with real non-zero age_sec fallback from file mtime / accepted_at.
+            goal_active = real_handoff / "linear-bot-bridge"
+            goal_active.mkdir()
+            ledger_active = goal_active / "ledger.md"
+            ledger_active.write_text(
+                "# Goal: linear-bot-bridge\n"
+                "- TL: linear-bot-bridge-goal-tl-r1\n"
+                "- EVT=TASK_BLOCKED | task=T1-linear-bot-bridge | note=short note\n"
+                "- 2026-12-04T01:00:00Z | EVT=REVIEW_FAIL | id=E1 | task=T2-review | note=first fail\n"
+                "- 2026-12-04T01:10:00Z | EVT=REVIEW_PASS | id=E2 | task=T2-review | note=pass r1\n"
+                "- 2026-12-04T01:20:00Z | EVT=REVIEW_FAIL | id=E3 | task=T2-review | note=new regression fail\n"
+                "- 2026-12-04T01:25:00Z | EVT=REVIEW_FAIL | id=E4 | task=T2-review | note=new regression fail with richer summary details\n",
+                encoding="utf-8",
+            )
+            queue_active = goal_active / "queue.json"
+            queue_active.write_text(
+                json.dumps(
+                    {
+                        "tasks": [
+                            {
+                                "task_id": "T1-linear-bot-bridge",
+                                "status": "blocked",
+                                "note": "Code accepted; live ingress rejected by Linear App user not valid",
+                                "mandate": {"accepted_at": "2026-12-04T00:30:00Z"},
+                            },
+                            {
+                                "task_id": "T2-review",
+                                "status": "in_progress",
+                            },
+                        ]
+                    }
+                ),
+                encoding="utf-8",
+            )
+            past_epoch = 1796342400  # 2026-12-04T00:00:00Z
+            os.utime(ledger_active, (past_epoch, past_epoch))
+            os.utime(queue_active, (past_epoch, past_epoch))
+
+            agents_file = base / "agents.json"
+            agents_file.write_text(json.dumps({"agents": []}), encoding="utf-8")
+
+            res = subprocess.run(
+                [
+                    sys.executable,
+                    str(GOAL_SUPERVISOR),
+                    "status",
+                    "--check",
+                    "--no-cache",
+                    "--handoff-root",
+                    str(root_link),
+                    "--herdr-json",
+                    str(agents_file),
+                    "--now",
+                    "2026-12-04T02:00:00Z",
+                    "--json",
+                ],
+                cwd=REPO_ROOT,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(res.returncode, 1, res.stderr)
+            payload = json.loads(res.stdout)
+            self.assertEqual(payload["system"]["active_goals_count"], 2)
+            needs = payload["needs_a_person"]
+            goal_ids = {item["goal_id"] for item in needs}
+            self.assertNotIn("tia-464-xhs-ops", goal_ids)
+            self.assertNotIn("briefs", goal_ids)
+            self.assertNotIn("_watch", goal_ids)
+
+            # Completed task T1-aidata-cloud-sync-and-stage3-fix has zero ghost review items; only queue drained review remains
+            aidata_items = [item for item in needs if item["goal_id"] == "aidata-cloud-sync-fast-skip"]
+            self.assertEqual(len(aidata_items), 1, aidata_items)
+            self.assertEqual(aidata_items[0]["task_id"], "")
+            self.assertEqual(aidata_items[0]["action"], "review")
+            self.assertGreater(aidata_items[0]["age_sec"], 0)
+
+            # linear-bot-bridge T1 blocked is deduplicated to 1 entry and T2-review post-pass REVIEW_FAIL is preserved and deduplicated to 1 entry
+            lbb_blocked = [
+                item for item in needs if item["goal_id"] == "linear-bot-bridge" and item["task_id"] == "T1-linear-bot-bridge"
+            ]
+            self.assertEqual(len(lbb_blocked), 1, lbb_blocked)
+            self.assertEqual(lbb_blocked[0]["action"], "blocked")
+            self.assertIn("Code accepted; live ingress rejected", lbb_blocked[0]["summary"])
+            self.assertGreater(lbb_blocked[0]["age_sec"], 0)
+
+            lbb_review = [
+                item for item in needs if item["goal_id"] == "linear-bot-bridge" and item["task_id"] == "T2-review"
+            ]
+            self.assertEqual(len(lbb_review), 1, lbb_review)
+            self.assertEqual(lbb_review[0]["action"], "review")
+            self.assertIn("richer summary details", lbb_review[0]["summary"])
+            self.assertEqual(lbb_review[0]["age_sec"], 2100)
 
 
 if __name__ == "__main__":
