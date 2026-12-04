@@ -48,15 +48,25 @@
   "active_cases": [
     {
       "id": "EV-003",
-      "title": "team-lead L0 wires phase handoff anchors and R10 scripts",
+      "title": "pre-review-check passes a valid owned diff and fails closed for a missing brief",
       "tags": [
         "contract",
         "r10",
         "executable"
       ],
-      "cmd": "python3 -c 'from pathlib import Path; text=Path(\"skills/team-lead/SKILL.md\").read_text(encoding=\"utf-8\"); assert all(token in text for token in (\"spec.md\", \"design.md\", \"briefs/\", \"pre-review-check\", \"ci-monitor.py\")); print(\"EV-003 PASS\")'",
-      "negative_cmd": "python3 -c 'from pathlib import Path; text=Path(\"skills/team-lead/SKILL.md\").read_text(encoding=\"utf-8\"); assert \"nonexistent-phase-anchor\" in text'",
+      "cmd": "python3 -c 'import json, subprocess, sys, tempfile\nfrom pathlib import Path\nwith tempfile.TemporaryDirectory(dir=\".\") as directory:\n    root = Path(directory).resolve()\n    wt = root / \"wt\"; wt.mkdir()\n    brief = root / \"brief.md\"\n    brief.write_text(\"# Brief\\n## Owned Paths\\n- demo.txt\\n\", encoding=\"utf-8\")\n    subprocess.run([\"git\", \"-C\", str(wt), \"init\", \"-q\"], check=True)\n    subprocess.run([\"git\", \"-C\", str(wt), \"config\", \"user.email\", \"t@e.invalid\"], check=True)\n    subprocess.run([\"git\", \"-C\", str(wt), \"config\", \"user.name\", \"T\"], check=True)\n    (wt / \"demo.txt\").write_text(\"v1\\n\", encoding=\"utf-8\")\n    subprocess.run([\"git\", \"-C\", str(wt), \"add\", \"demo.txt\"], check=True)\n    subprocess.run([\"git\", \"-C\", str(wt), \"commit\", \"-qm\", \"init\"], check=True)\n    (wt / \"demo.txt\").write_text(\"v2\\n\", encoding=\"utf-8\")\n    subprocess.run([\"git\", \"-C\", str(wt), \"commit\", \"-qam\", \"update\"], check=True)\n    result = subprocess.run([sys.executable, \"skills/team-lead/scripts/feedback_guard.py\", \"pre-review-check\", \"--worktree\", str(wt), \"--brief\", str(brief), \"--base-ref\", \"HEAD~1\", \"--no-cache\"], capture_output=True, text=True, check=False)\n    sys.stdout.write(result.stdout)\n    sys.stderr.write(result.stderr)\n    raise SystemExit(result.returncode)\n'",
+      "expect_exit": 0,
+      "expect_json_subset": {
+        "ok": true,
+        "changed_files": [
+          "demo.txt"
+        ]
+      },
+      "negative_cmd": "python3 -c 'import subprocess, sys, tempfile\nfrom pathlib import Path\nwith tempfile.TemporaryDirectory(dir=\".\") as directory:\n    root = Path(directory).resolve()\n    result = subprocess.run([sys.executable, \"skills/team-lead/scripts/feedback_guard.py\", \"pre-review-check\", \"--worktree\", str(root), \"--brief\", str(root / \"missing.md\"), \"--no-cache\"], capture_output=True, text=True, check=False)\n    sys.stdout.write(result.stdout)\n    sys.stderr.write(result.stderr)\n    raise SystemExit(result.returncode)\n'",
       "expect_fail_exit": 1,
+      "negative_stdout_contains": [
+        "missing_brief"
+      ],
       "registered_at": "2026-11-29"
     },
     {
@@ -82,60 +92,74 @@
     },
     {
       "id": "EV-006",
-      "title": "local_hygiene_patrol.py shared symlink exposes scan, run-gc, and loop-check",
+      "title": "local hygiene scan consumes an isolated empty Herdr snapshot without anomalies",
       "tags": [
         "hygiene",
         "herdr",
         "git-gc"
       ],
-      "cmd": "python3 skills/m2-dispatcher/scripts/local_hygiene_patrol.py --help",
+      "registered_at": "2026-11-19",
+      "cmd": "python3 -c 'import json, subprocess, sys, tempfile\nfrom pathlib import Path\nwith tempfile.TemporaryDirectory(dir=\".\") as directory:\n    root = Path(directory).resolve()\n    snapshot = root / \"herdr.json\"\n    snapshot.write_text(json.dumps({\"agents\": [], \"workspaces\": []}), encoding=\"utf-8\")\n    result = subprocess.run([sys.executable, '\"'\"'skills/m2-dispatcher/scripts/local_hygiene_patrol.py'\"'\"', *([\"scan\", \"--dev-root\", str(root), \"--handoff-root\", str(root / \"handoff\"), \"--repos\", \"fixture\", \"--herdr-json\", str(snapshot), \"--no-cache\", \"--json\"])], capture_output=True, text=True, check=False)\n    sys.stdout.write(result.stdout)\n    sys.stderr.write(result.stderr)\n    raise SystemExit(result.returncode)\n'",
       "expect_exit": 0,
-      "expect_stdout_contains": [
-        "scan",
-        "run-gc",
-        "loop-check"
-      ],
-      "registered_at": "2026-11-19"
+      "expect_json_subset": {
+        "ok": true,
+        "anomalies": [],
+        "anomaly_count": 0,
+        "main_checkouts.repos_scanned": 0
+      }
     },
     {
       "id": "EV-007",
-      "title": "multica_vpn_bridge.py shared symlink exposes serve/install-launchd/status and rejects wildcard Azure bind",
+      "title": "VPN bridge install dry-run renders explicit launchd configuration without installation",
       "tags": [
         "multica",
         "vpn",
         "bridge",
         "security"
       ],
-      "cmd": "python3 skills/m2-dispatcher/scripts/multica_vpn_bridge.py --help",
-      "expect_exit": 0,
-      "expect_stdout_contains": [
-        "generate-azure-bridge-script"
-      ],
       "negative_cmd": "python3 skills/m2-dispatcher/scripts/multica_vpn_bridge.py generate-azure-bridge-script --bind-host 0.0.0.0",
-      "registered_at": "2026-11-20"
+      "registered_at": "2026-11-20",
+      "cmd": "python3 skills/m2-dispatcher/scripts/multica_vpn_bridge.py install-launchd --dry-run --label eval.multica.bridge --bind-host 127.0.0.1 --upstream-host 10.8.0.2 --web-port 13001 --api-port 18081 --plist-path .eval-vpn-bridge.plist --log-dir .eval-vpn-logs --script-path skills/team-lead/scripts/multica_vpn_bridge.py --python-bin python3",
+      "expect_exit": 0,
+      "expect_json_subset": {
+        "ok": true,
+        "action": "dry_run",
+        "label": "eval.multica.bridge",
+        "payload.Label": "eval.multica.bridge",
+        "payload.KeepAlive": true,
+        "payload.RunAtLoad": true
+      },
+      "expect_stdout_contains": [
+        "127.0.0.1",
+        "10.8.0.2",
+        "13001",
+        "18081"
+      ]
     },
     {
       "id": "EV-008",
-      "title": "icloud_skills_sync.py shared symlink exposes publish/pull/heal-symlinks/export-telemetry/sync",
+      "title": "iCloud heal-symlinks creates a canonical skill link and is idempotent on replay",
       "tags": [
         "icloud",
         "sync",
         "telemetry",
         "symlinks"
       ],
-      "cmd": "python3 skills/m2-dispatcher/scripts/icloud_skills_sync.py --help",
-      "expect_exit": 0,
-      "expect_stdout_contains": [
-        "heal-symlinks",
-        "export-telemetry",
-        "install-launchd"
-      ],
       "negative_cmd": "python3 skills/m2-dispatcher/scripts/icloud_skills_sync.py invalid-subcmd",
-      "registered_at": "2026-11-20"
+      "registered_at": "2026-11-20",
+      "cmd": "python3 -c 'import contextlib, io, json, runpy, tempfile\nfrom pathlib import Path\nfrom unittest.mock import patch\nwith tempfile.TemporaryDirectory(dir=\".\") as directory:\n    root = Path(directory).resolve()\n    repo = root / \"repo\"\n    skill = repo / \"skills\" / \"fixture\"\n    skill.mkdir(parents=True)\n    (skill / \"SKILL.md\").write_text(\"---\\nname: fixture\\ndescription: Fixture skill\\n---\\n\", encoding=\"utf-8\")\n    client = root / \"client\"\n    with patch(\"pathlib.Path.home\", return_value=root):\n        main = runpy.run_path(\"skills/m2-dispatcher/scripts/icloud_skills_sync.py\")[\"main\"]\n        argv = [\"heal-symlinks\", \"--repo-root\", str(repo), \"--client-dir\", str(client), \"--no-pi-harness\", \"--json\"]\n        with contextlib.redirect_stdout(io.StringIO()) as first:\n            assert main(argv) == 0\n        assert json.loads(first.getvalue())[\"created_count\"] == 1\n        assert (client / \"fixture\").is_symlink()\n        assert (client / \"fixture\").resolve() == skill\n        raise SystemExit(main(argv))\n'",
+      "expect_exit": 0,
+      "expect_json_subset": {
+        "ok": true,
+        "total_canonical_skills": 1,
+        "created_count": 0,
+        "updated_count": 0,
+        "pi_harness.ran": false
+      }
     },
     {
       "id": "EV-009",
-      "title": "autopilot_watchdog.py shared symlink exposes check and loop-check for skill-retro, daily-learn, and aidata",
+      "title": "watchdog reports missing daily-learn evidence without escalating in dry-run check-only mode",
       "tags": [
         "multica",
         "watchdog",
@@ -143,17 +167,20 @@
         "m2-escalation",
         "aidata"
       ],
-      "cmd": "python3 skills/m2-dispatcher/scripts/autopilot_watchdog.py --help",
-      "expect_exit": 0,
-      "expect_stdout_contains": [
-        "check",
-        "loop-check",
-        "skill-retro",
-        "daily-learn",
-        "aidata"
-      ],
       "negative_cmd": "python3 skills/m2-dispatcher/scripts/autopilot_watchdog.py check --target invalid-target --no-escalate",
-      "registered_at": "2026-11-22"
+      "registered_at": "2026-11-22",
+      "cmd": "python3 -c 'import runpy, subprocess\nfrom unittest.mock import patch\nmain = runpy.run_path(\"skills/m2-dispatcher/scripts/autopilot_watchdog.py\")[\"main\"]\ndef offline_multica(command, **kwargs):\n    assert \"trigger\" not in command and \"create\" not in command\n    return subprocess.CompletedProcess(command, 0, \"[]\", \"\")\nwith patch(\"subprocess.run\", side_effect=offline_multica) as runner:\n    code = main([\"check\", \"--target\", \"daily-learn\", \"--date\", \"2026-12-01\", \"--dry-run\", \"--no-escalate\", \"--json\"])\n    assert runner.call_count > 0\nraise SystemExit(code)\n'",
+      "expect_exit": 1,
+      "expect_json_subset": {
+        "schema": "autopilot-health-watchdog/v1",
+        "ok": false,
+        "status": "UNHEALTHY",
+        "checked_targets": [
+          "daily-learn"
+        ],
+        "escalations": [],
+        "reverified": false
+      }
     },
     {
       "id": "EV-011",
@@ -206,24 +233,30 @@
     },
     {
       "id": "EV-015",
-      "title": "ci-monitor checks cache bypass",
+      "title": "ci-monitor checks --no-cache bypasses seeded facts and returns bounded live mock check data",
       "tags": [
         "ci-monitor",
         "cache",
         "counter-case"
-      ],
-      "cmd": "python3 skills/team-lead/scripts/ci-monitor.py checks --help --summary",
-      "expect_exit": 0,
-      "expect_stdout_contains": [
-        "no-cache",
-        "summary"
       ],
       "negative_cmd": "python3 skills/team-lead/scripts/ci-monitor.py checks --unknown-team-lead-flag",
       "expect_fail_exit": 2,
       "negative_stderr_contains": [
         "skills/team-lead/references/playbook.md"
       ],
-      "registered_at": "2026-11-29"
+      "registered_at": "2026-11-29",
+      "cmd": "python3 -c 'import json, os, runpy, subprocess, tempfile, time\nfrom pathlib import Path\nfrom unittest.mock import patch\nmain = runpy.run_path(\"skills/team-lead/scripts/ci-monitor.py\")[\"main\"]\nwith tempfile.TemporaryDirectory(dir=\".\") as directory:\n    cache = Path(directory).resolve() / \"checks.json\"\n    cached = json.dumps({\"fixture/demo#42\": {\"fetched_at\": time.time(), \"payload\": {\"ok\": True, \"pr\": 99, \"checks\": []}}})\n    cache.write_text(cached, encoding=\"utf-8\")\n    view = {\"number\": 42, \"state\": \"OPEN\", \"mergeStateStatus\": \"BLOCKED\", \"statusCheckRollup\": [{\"name\": \"fixture-check\", \"status\": \"COMPLETED\", \"conclusion\": \"FAILURE\", \"isRequired\": True}]}\n    def github(command, **kwargs):\n        assert command[:4] == [\"gh\", \"pr\", \"view\", \"42\"]\n        return subprocess.CompletedProcess(command, 0, json.dumps(view), \"\")\n    with patch.dict(os.environ, {\"CI_MONITOR_CACHE_PATH\": str(cache), \"CI_MONITOR_CACHE_TTL\": \"3600\"}), patch(\"subprocess.run\", side_effect=github) as runner:\n        code = main([\"checks\", \"--pr\", \"42\", \"--repo\", \"fixture/demo\", \"--no-cache\", \"--summary\"])\n        assert runner.call_count == 1\n    assert cache.read_text(encoding=\"utf-8\") == cached\n    raise SystemExit(code)\n'",
+      "expect_exit": 0,
+      "expect_json_subset": {
+        "ok": true,
+        "pr": 42,
+        "state": "OPEN",
+        "summary": true,
+        "cache.hit": false,
+        "check_count": 1,
+        "checks.0.conclusion": "FAILURE",
+        "gate_tier": "soft_advisory_exit_0"
+      }
     },
     {
       "id": "EV-M2-015",

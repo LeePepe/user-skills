@@ -156,6 +156,8 @@ def _apply_herdr(target: dict[str, Any], plan: dict[str, Any], prompt: str, *, r
         dispatch,
         "--name",
         name,
+        "--role",
+        "m2_dispatcher",
         "--kind",
         _text(target.get("kind"), "copilot"),
         "--cwd",

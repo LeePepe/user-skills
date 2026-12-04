@@ -71,7 +71,7 @@ def _compact_route_payload(payload: dict[str, Any]) -> dict[str, Any]:
         if aggressive_cases and isinstance(compact.get("plan_a_lenses"), list):
             for lens in compact["plan_a_lenses"]:
                 if isinstance(lens, dict) and isinstance(lens.get("summary"), str):
-                    lens["summary"] = lens["summary"][:64] + "…"
+                    lens["summary"] = (lens["summary"][:140] + "…") if len(lens["summary"]) > 140 else lens["summary"]
         t3 = compact.get("three_tier_spectrum", {}).get("tier_3_exploration_quota", {})
         if isinstance(t3, dict):
             compact_saber_route_t3(t3)

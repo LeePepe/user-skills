@@ -5,21 +5,25 @@
   "active_cases": [
     {
       "id": "EV-001",
-      "title": "m2-router.py --help exposes Grok Bot quota-protection CLI flags",
+      "title": "m2-router --no-supervision independently disables watchdog polling without a Grok caller",
       "tags": [
         "cli",
         "grok-bot",
         "quota-protection"
       ],
-      "cmd": "python3 skills/personal-m2-assistant/scripts/m2-router.py --help",
+      "registered_at": "2026-11-16",
+      "cmd": "python3 skills/personal-m2-assistant/scripts/m2-router.py --watch --plan-file '{\"schema_version\": 1, \"plan_id\": \"m2p-eval\", \"targets\": [{\"topic_id\": \"shared-ci\", \"target_repo\": \"shared-ci\", \"wave_order\": 1, \"m2_status\": \"EXISTING_M2\"}]}' --no-supervision --no-herdr --no-dsh --no-sync-linear --json",
       "expect_exit": 0,
-      "expect_stdout_contains": [
-        "--caller-bot",
-        "--no-supervision",
-        "--no-routine",
-        "--force-watch"
-      ],
-      "registered_at": "2026-11-16"
+      "expect_json_subset": {
+        "ok": true,
+        "all_settled": true,
+        "skipped": true,
+        "polls": 0,
+        "reason": "grok_bot_supervision_disabled",
+        "quota_protection_mode": "grok_bot_no_supervision",
+        "quota_protection.supervision_disabled": true,
+        "quota_protection.routine_disabled": true
+      }
     },
     {
       "id": "EV-002",
@@ -65,25 +69,25 @@
     },
     {
       "id": "EV-004",
-      "title": "personal-m2-assistant SKILL.md documents Grok Bot quota-protection contract",
+      "title": "m2-router --no-routine independently disables watchdog polling without a Grok caller",
       "tags": [
-        "contract",
-        "grok-bot",
-        "l0"
+        "quota-protection",
+        "watchdog",
+        "behavioral"
       ],
-      "file": "skills/personal-m2-assistant/SKILL.md",
-      "must_contain": [
-        "grok_bot_no_supervision",
-        "--caller-bot grok",
-        "--no-supervision",
-        "--force-watch",
-        "grok_bot_supervision_disabled",
-        "--new-workspace --workspace-label <space>",
-        "--sync-herdr-to-issue",
-        "post_apply_sync_task",
-        "target_issue_writes"
-      ],
-      "registered_at": "2026-11-16"
+      "registered_at": "2026-11-16",
+      "cmd": "python3 skills/personal-m2-assistant/scripts/m2-router.py --watch --plan-file '{\"schema_version\": 1, \"plan_id\": \"m2p-eval\", \"targets\": [{\"topic_id\": \"shared-ci\", \"target_repo\": \"shared-ci\", \"wave_order\": 1, \"m2_status\": \"EXISTING_M2\"}]}' --no-routine --no-herdr --no-dsh --no-sync-linear --json",
+      "expect_exit": 0,
+      "expect_json_subset": {
+        "ok": true,
+        "all_settled": true,
+        "skipped": true,
+        "polls": 0,
+        "reason": "grok_bot_supervision_disabled",
+        "quota_protection_mode": "grok_bot_no_supervision",
+        "quota_protection.supervision_disabled": true,
+        "quota_protection.routine_disabled": true
+      }
     },
     {
       "id": "EV-005",

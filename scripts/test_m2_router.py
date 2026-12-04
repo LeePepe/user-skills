@@ -5549,6 +5549,93 @@ class M2RouterTests(unittest.TestCase):
         self.assertEqual(len(ex_rep["auto_resumed"]), 2)
         self.assertIn("NEEDS OWNER (empty_turn_auto_resume_exhausted)", res_exhausted["summary_markdown"])
 
+    def test_wave21d_m2_dispatcher_role_and_cindy_bridge_concurrent_cache_and_dual_mac_hostnames(self):
+        # 1) apply_engine._apply_herdr passes --role m2_dispatcher when spawning NEW_M2
+        plan = self.router.build_plan(
+            "新建一个 QuantLab 话题 M2",
+            [],
+            mock_magpie={"route": "CREATE_NEW_M2", "targets": [{
+                "topic_id": "new-topic-quantlab",
+                "target_repo": "QuantLab",
+                "sub_prompt": "初始化 QuantLab 研究",
+                "wave_order": 1,
+                "dispatch_script": "/tmp/fake-herdr-dispatch",
+            }]},
+        )
+        calls: list[list[str]] = []
+
+        def fake_runner(args, **kwargs):
+            calls.append(list(args))
+            return SimpleNamespace(returncode=0, stdout='{"ok": true, "reused_existing": false, "workspace_id": "wQ1"}', stderr="")
+
+        applied = self.router.apply_plan(plan, approve=True, no_sync_linear=True, runner=fake_runner)
+        self.assertTrue(applied["ok"])
+        dispatch_cmd = next(cmd for cmd in calls if cmd[0] == "/tmp/fake-herdr-dispatch")
+        self.assertIn("--role", dispatch_cmd)
+        role_idx = dispatch_cmd.index("--role")
+        self.assertEqual(dispatch_cmd[role_idx + 1], "m2_dispatcher")
+
+        # 2) MacBook Pro and dynamic socket.gethostname() are recognized as local Cindy devices (never misclassified as remote)
+        sid = "1216bc8b-0dcb-448d-b394-289347b9455e"
+        with patch("socket.gethostname", return_value="tianpli-MacBook-Pro.local"):
+            for local_tok in ("MacBook Pro", "MacBook-Pro", "tianpli", "tianpli-MacBook-Pro.local", "local"):
+                val = self.router.validate_cindy_session_id(f"{local_tok}::{sid}", source_device_id=local_tok)
+                self.assertTrue(val["valid"], local_tok)
+                self.assertEqual(val["source_device_id"], "local", local_tok)
+                self.assertEqual(val["target_session_id"], sid, local_tok)
+                self.assertEqual(val["source_device_name"], "tianpli-MacBook-Pro", local_tok)
+
+        # 3) discover_cindy_mcp_bridge uses 5-way concurrent probing with <=2.5s timeout and hits module cache on repeat discovery
+        cb_mod = next(m for m in self.router._CORE_MODULES if m.__name__.endswith("cindy_bridge"))
+        cb_mod._LAST_ACTIVE_CINDY_BRIDGE.clear()
+        loc_root = self.test_root / "cindy-locs" / "acc1" / "thread-index" / "locations"
+        loc_root.mkdir(parents=True, exist_ok=True)
+        target_tid = "00000000-0000-4000-8000-000000000012"
+        for i in range(15):
+            tid = f"00000000-0000-4000-8000-{i:012d}"
+            f_path = loc_root / f"loc-{i:02d}.json"
+            f_path.write_text(json.dumps({"threadId": tid}), encoding="utf-8")
+
+        probe_Calls: list[tuple[str, str, float]] = []
+
+        def fake_mcp_post(url, *, token, method, params, mcp_session_id="", req_id=1, timeout=8.0):
+            probe_Calls.append((method, (params.get("_meta") or {}).get("threadId", ""), timeout))
+            if method == "initialize":
+                return {"jsonrpc": "2.0", "id": req_id, "result": {"protocolVersion": "2024-11-05"}}, "mcp-sid-fast"
+            tid = (params.get("_meta") or {}).get("threadId")
+            if tid == target_tid:
+                return {
+                    "jsonrpc": "2.0",
+                    "id": req_id,
+                    "result": {"content": [{"type": "text", "text": json.dumps({"ok": True, "session_id": sid})}]},
+                }, "mcp-sid-fast"
+            return {"jsonrpc": "2.0", "id": req_id, "result": {"isError": True, "content": [{"type": "text", "text": "NO_SESSION_CONTEXT"}]}}, "mcp-sid-fast"
+
+        with patch.object(self.router, "_mcp_jsonrpc_post", side_effect=fake_mcp_post):
+            first_bridge = self.router.discover_cindy_mcp_bridge(
+                helper_url="http://127.0.0.1:56705/mcp/cindy_helper",
+                token="tok-fast",
+                locations_root=self.test_root / "cindy-locs",
+                runner=lambda *a, **kw: SimpleNamespace(returncode=0, stdout="", stderr=""),
+                timeout=8.0,
+            )
+            self.assertTrue(first_bridge["ok"])
+            self.assertEqual(first_bridge["thread_id"], target_tid)
+            self.assertTrue(all(t <= 2.5 for _, _, t in probe_Calls))
+
+            probe_Calls.clear()
+            second_bridge = self.router.discover_cindy_mcp_bridge(
+                helper_url="http://127.0.0.1:56705/mcp/cindy_helper",
+                token="tok-fast",
+                locations_root=self.test_root / "cindy-locs",
+                runner=lambda *a, **kw: SimpleNamespace(returncode=0, stdout="", stderr=""),
+            )
+            self.assertTrue(second_bridge["ok"])
+            self.assertTrue(second_bridge.get("cache_hit"))
+            self.assertEqual(len(probe_Calls), 1)
+            self.assertEqual(probe_Calls[0][1], target_tid)
+        cb_mod._LAST_ACTIVE_CINDY_BRIDGE.clear()
+
 
 if __name__ == "__main__":
     unittest.main()

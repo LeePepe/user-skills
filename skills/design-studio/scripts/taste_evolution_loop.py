@@ -60,8 +60,16 @@ def _sanitize_ai_text(value: Any) -> str:
 def _goal_and_round(path: Path, root: Path) -> tuple[str, str]:
     relative = Path(_relative(path, root))
     goal = relative.parts[0] if relative.parts else "unknown"
-    match = re.search(r"preview-selection-r(\d+)\.json$", path.name)
-    return goal, f"r{match.group(1)}" if match else "active"
+    sel_match = re.search(r"preview-selection-r(\d+)\.json$", path.name)
+    if sel_match:
+        return goal, f"r{sel_match.group(1)}"
+    if SELECTION_NAMES.fullmatch(path.name):
+        return goal, "active"
+    rev_match = re.search(r"(?:^|[-_])r(\d+)(?:[-_.]|$)", path.stem, re.IGNORECASE)
+    if rev_match:
+        return goal, f"review:r{rev_match.group(1)}"
+    rel_subpath = "/".join(relative.parts[1:]) if len(relative.parts) > 1 else path.name
+    return goal, f"file:{rel_subpath}"
 
 
 def _default_handoff_root() -> Path:
@@ -198,7 +206,11 @@ def _add_evidence(store: dict[tuple[str, str, str], dict[str, Any]], *, kind: st
     if classification and classification not in row["classifications"]:
         row["classifications"].append(classification)
     if goal is None or round_id is None:
-        row["count"] += 1
+        dedup_unit = ("source", source or "inline")
+        seen_units = row.setdefault("_seen_units", set())
+        if dedup_unit not in seen_units:
+            seen_units.add(dedup_unit)
+            row["count"] += 1
         return
     rounds = row["_rounds"].setdefault(goal, set())
     if round_id not in rounds:
@@ -257,6 +269,8 @@ def _noise_line(text: str) -> bool:
         return True
     if re.search(r"(?:^|\b)(?:no|none|zero|0)\s*(?:[\[\(]?(?:impl[_ ]?bug|spec[_ ]?gap)[\]\)]?|findings?|defects?|issues?)", lowered):
         return True
+    if re.search(r"(?:[\[\(]?(?:impl[_ ]?bug|spec[_ ]?gap)[\]\)]?|findings?|defects?|issues?)\s*(?:count\s*)?(?:[:=]\s*|\(\s*)(?:0|zero|none)\b\s*\)?", lowered):
+        return True
     if re.search(r"\b(?:final\s+verdict|verdict)\s*:", lowered):
         return True
     if re.search(r"(?:^|\s)(?:python3?|pytest|bash|sh|curl|gh|multica|git|sips|xcrun|xcodebuild)\s+\S+|\./scripts/\S+|--(?:audit|check|verify|worktree|brief|receipt)\b|\bexit\s*=\s*0\b", lowered):
@@ -266,18 +280,38 @@ def _noise_line(text: str) -> bool:
     return False
 
 
-def _extract_defect_sentence(text: str) -> str:
+def _extract_defect_clauses(text: str) -> list[str]:
     cleaned = re.sub(r"^\s*(?:[-*+]|\d+\.)\s*", "", _clean(text))
-    parts = [p.strip() for p in re.split(r"(?<=[。！？.!?;；])\s+|\s+[—–]\s+", cleaned) if p.strip()]
-    for part in parts:
-        if _noise_line(part):
-            continue
-        if TRACEBACK_RE.search(part):
-            return part
-    for part in parts:
-        if not _noise_line(part) and REJECTION_WORDS.search(part):
-            return part
-    return ""
+    if not cleaned or cleaned.startswith("#") or (cleaned.startswith("|") and cleaned.endswith("|")):
+        return []
+    sentences = [p.strip() for p in re.split(r"(?<=[。！？.!?])\s+|\s+[—–]\s+", cleaned) if p.strip()]
+    results: list[str] = []
+    for sent in sentences:
+        subclauses = [c.strip() for c in re.split(r"\s*[;；]\s*|\s*[,，]\s+", sent) if c.strip()]
+        valid_subs: list[str] = []
+        saw_noise_sub = False
+        for sub in subclauses:
+            if _noise_line(sub):
+                saw_noise_sub = True
+                continue
+            if TRACEBACK_RE.search(sub) or REJECTION_WORDS.search(sub):
+                valid_subs.append(sub)
+        if valid_subs:
+            if not saw_noise_sub and len(valid_subs) == 1 and not _noise_line(sent):
+                results.append(sent)
+            else:
+                results.extend(valid_subs)
+        elif not _noise_line(sent) and (TRACEBACK_RE.search(sent) or REJECTION_WORDS.search(sent)):
+            results.append(sent)
+    return results
+
+
+def _extract_defect_sentence(text: str) -> str:
+    clauses = _extract_defect_clauses(text)
+    for clause in clauses:
+        if TRACEBACK_RE.search(clause):
+            return clause
+    return clauses[0] if clauses else ""
 
 
 def _variant_entry(payload: Mapping[str, Any], variant_id: str) -> Mapping[str, Any]:
@@ -350,6 +384,7 @@ def harvest(handoff_root: Path | str | None = None) -> dict[str, Any]:
             _add_evidence(rejections, kind="rejection", variant_id=variant, text=reason, source=source, goal=goal, round_id=round_id)
     for path in _review_files(root):
         source = _relative(path, root)
+        goal, round_id = _goal_and_round(path, root)
         try:
             lines = path.read_text(encoding="utf-8").splitlines()
         except (OSError, UnicodeDecodeError):
@@ -357,16 +392,16 @@ def harvest(handoff_root: Path | str | None = None) -> dict[str, Any]:
             continue
         for number, line in enumerate(lines, 1):
             text = _clean(line)
-            if _noise_line(text):
+            if not text:
                 continue
-            sentence = _extract_defect_sentence(text)
-            if _noise_line(sentence):
-                continue
-            match = TRACEBACK_RE.search(sentence)
-            if match:
-                _add_evidence(tracebacks, kind="visual_traceback", variant_id="", text=sentence, source=source, line=number, classification=match.group(1))
-            elif REJECTION_WORDS.search(sentence):
-                _add_evidence(rejections, kind="review_rejection", variant_id="", text=sentence, source=source, line=number)
+            for sentence in _extract_defect_clauses(text):
+                if _noise_line(sentence):
+                    continue
+                match = TRACEBACK_RE.search(sentence)
+                if match:
+                    _add_evidence(tracebacks, kind="visual_traceback", variant_id="", text=sentence, source=source, line=number, classification=match.group(1), goal=goal, round_id=round_id)
+                elif REJECTION_WORDS.search(sentence):
+                    _add_evidence(rejections, kind="review_rejection", variant_id="", text=sentence, source=source, line=number, goal=goal, round_id=round_id)
     def ordered(values: dict[tuple[str, str, str], dict[str, Any]]) -> list[dict[str, Any]]:
         rows = []
         for row in values.values():

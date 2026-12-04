@@ -22,35 +22,30 @@
   "active_cases": [
     {
       "id": "EV-001",
-      "title": "digest_vault.py exposes precheck-card and reconcile-state CLI subcommands",
+      "title": "precheck-card accepts a complete indexed concept card",
       "tags": [
         "cli",
         "guardrail"
       ],
-      "cmd": "python3 skills/knowledge-digest/scripts/digest_vault.py --help",
+      "registered_at": "2026-11-19",
+      "cmd": "python3 -c 'import json, subprocess, sys, tempfile\nfrom pathlib import Path\nwith tempfile.TemporaryDirectory(dir=\".\") as directory:\n    root = Path(directory).resolve()\n    concepts = root / \"concepts\"\n    concepts.mkdir()\n    card = concepts / \"backpressure.md\"\n    card.write_text(\"---\\ntitle: Backpressure\\ncategory: Engineering\\nupdated: 2026-12-01\\n---\\n## TL;DR\\nA bounded queue slows producers.\\n## FAQ\\nWhy bound queues? To cap memory.\\n## Actionable Checklist\\n- Set a queue limit.\\n\", encoding=\"utf-8\")\n    (root / \"index.md\").write_text(\"[Backpressure](concepts/backpressure.md)\\n\", encoding=\"utf-8\")\n    result = subprocess.run([sys.executable, '\"'\"'skills/knowledge-digest/scripts/digest_vault.py'\"'\"', *([\"precheck-card\", \"--file\", str(card), \"--vault-dir\", str(root), \"--require-index\"])], capture_output=True, text=True, check=False)\n    sys.stdout.write(result.stdout)\n    sys.stderr.write(result.stderr)\n    raise SystemExit(result.returncode)\n'",
       "expect_exit": 0,
-      "expect_stdout_contains": [
-        "precheck-card",
-        "reconcile-state",
-        "archive",
-        "discover-topics"
-      ],
-      "registered_at": "2026-11-19"
+      "expect_json_subset": {
+        "ok": true,
+        "folder": "concepts",
+        "rel_path": "concepts/backpressure.md",
+        "indexed": true,
+        "violations": []
+      }
     },
     {
       "id": "EV-002",
-      "title": "knowledge-digest L0 wires precheck-card, reconcile-state, and eval-cases.json",
+      "title": "reconcile-state reports learned/proposed drift without modifying state in observe mode",
       "tags": [
         "contract",
         "vault"
       ],
       "file": "skills/knowledge-digest/SKILL.md",
-      "cmd": "python3 skills/knowledge-digest/scripts/digest_vault.py --help",
-      "expect_exit": 0,
-      "expect_stdout_contains": [
-        "precheck-card",
-        "reconcile-state"
-      ],
       "must_contain": [
         "precheck-card",
         "reconcile-state",
@@ -62,7 +57,19 @@
       "must_not_contain": [
         "../deep-research/SKILL.md",
         "../my-designer/SKILL.md"
-      ]
+      ],
+      "cmd": "python3 -c 'import json, subprocess, sys, tempfile\nfrom pathlib import Path\nwith tempfile.TemporaryDirectory(dir=\".\") as directory:\n    root = Path(directory).resolve()\n    ledger = root / \"topic-ledger.json\"\n    ledger.write_text(json.dumps({\"topics\": [{\"topic_key\": \"backpressure\", \"source_uri\": \"https://example.invalid/backpressure\", \"question\": \"How does backpressure bound memory?\", \"source_fingerprint\": \"fixture-backpressure\", \"learning_state\": \"learned\", \"revision\": 2}]}), encoding=\"utf-8\")\n    state = root / \"state.json\"\n    state_text = json.dumps({\"schema_version\": 1, \"topics\": {\"backpressure\": {\"learning_state\": \"proposed\", \"revision\": 1}}})\n    state.write_text(state_text, encoding=\"utf-8\")\n    result = subprocess.run([sys.executable, '\"'\"'skills/knowledge-digest/scripts/digest_vault.py'\"'\"', *([\"reconcile-state\", \"--vault-dir\", str(root), \"--topic-ledger-path\", str(ledger), \"--state-path\", str(state), \"--proposals-path\", str(root / \"proposals.jsonl\")])], capture_output=True, text=True, check=False)\n    assert state.read_text(encoding=\"utf-8\") == state_text\n    sys.stdout.write(result.stdout)\n    sys.stderr.write(result.stderr)\n    raise SystemExit(result.returncode)\n'",
+      "expect_exit": 1,
+      "expect_json_subset": {
+        "ok": false,
+        "apply": false,
+        "drift_count": 1,
+        "reconciled": [],
+        "drifts.0.topic_key": "backpressure",
+        "drifts.0.ledger_state": "learned",
+        "drifts.0.state_file_learning_state": "proposed",
+        "drifts.0.target_revision": 3
+      }
     },
     {
       "id": "EV-003",
@@ -77,20 +84,23 @@
     },
     {
       "id": "EV-004",
-      "title": "workflow research loop exposes deterministic CLI stages",
+      "title": "research rerank-r09 scores a mocked high-signal candidate and preserves grounded dimension",
       "tags": [
         "workflow",
         "research-loop"
       ],
-      "cmd": "python3 skills/knowledge-digest/scripts/skill_agent_research_loop.py --help",
+      "registered_at": "2026-11-19",
+      "cmd": "python3 -c 'import json, subprocess, sys, tempfile\nfrom pathlib import Path\nwith tempfile.TemporaryDirectory(dir=\".\") as directory:\n    root = Path(directory).resolve()\n    candidates = root / \"candidates.json\"\n    candidates.write_text(json.dumps({\"candidates\": [{\"topic_key\": \"bounded-agent-queue\", \"title\": \"Bounded agent queues\", \"source_uri\": \"https://example.invalid/agent-queue\", \"excerpt\": \"A bounded agent queue caps pending work.\", \"architecture_dimension\": \"HARNESS_RUNTIME\"}]}), encoding=\"utf-8\")\n    answers = {\"cand_0_direct\": {\"noul\": 0.9}, \"cand_0_tier\": {\"score\": 2.5}, \"cand_0_dimension\": {\"choice\": \"HARNESS_RUNTIME\"}, \"cand_0_dimension_noul\": {\"noul\": 0.9}}\n    result = subprocess.run([sys.executable, '\"'\"'skills/knowledge-digest/scripts/skill_agent_research_loop.py'\"'\"', *([\"rerank-r09\", \"--input-json\", str(candidates), \"--mock-jev-json\", json.dumps(answers)])], capture_output=True, text=True, check=False)\n    sys.stdout.write(result.stdout)\n    sys.stderr.write(result.stderr)\n    raise SystemExit(result.returncode)\n'",
       "expect_exit": 0,
-      "expect_stdout_contains": [
-        "discover",
-        "rerank-r09",
-        "digest-dual-zone",
-        "loop-check"
-      ],
-      "registered_at": "2026-11-19"
+      "expect_json_subset": {
+        "ok": true,
+        "status": "ranked",
+        "ranked.0.topic_key": "bounded-agent-queue",
+        "ranked.0.architecture_dimension": "HARNESS_RUNTIME",
+        "ranked.0.r09.p_direct": 0.9,
+        "ranked.0.r09.s_tier": 2.5,
+        "ranked.0.r09.action": "KEEP_PRIMARY"
+      }
     },
     {
       "id": "EV-005",
@@ -143,21 +153,22 @@
     },
     {
       "id": "EV-008",
-      "title": "digest_vault.py exposes Hybrid RAG search CLI subcommand",
+      "title": "knowledge search returns the matching fixture card within the requested top-k and scope",
       "tags": [
         "cli",
         "rag"
       ],
-      "cmd": "python3 skills/knowledge-digest/scripts/digest_vault.py search --help",
+      "registered_at": "2026-11-28",
+      "cmd": "python3 -c 'import json, subprocess, sys, tempfile\nfrom pathlib import Path\nwith tempfile.TemporaryDirectory(dir=\".\") as directory:\n    root = Path(directory).resolve()\n    concepts = root / \"concepts\"\n    concepts.mkdir()\n    (concepts / \"backpressure.md\").write_text(\"# Backpressure\\nBackpressure bounds queue memory by slowing producers.\\n\", encoding=\"utf-8\")\n    result = subprocess.run([sys.executable, '\"'\"'skills/knowledge-digest/scripts/digest_vault.py'\"'\"', *([\"search\", \"--query\", \"backpressure\", \"--top-k\", \"1\", \"--vault-dir\", str(root), \"--json\"])], capture_output=True, text=True, check=False)\n    sys.stdout.write(result.stdout)\n    sys.stderr.write(result.stderr)\n    raise SystemExit(result.returncode)\n'",
       "expect_exit": 0,
+      "expect_json_subset": {
+        "ok": true,
+        "corpus_scope": "knowledge-vault",
+        "hit_count": 1
+      },
       "expect_stdout_contains": [
-        "--query",
-        "--top-k",
-        "--use-jev",
-        "--vault-dir",
-        "--json"
-      ],
-      "registered_at": "2026-11-28"
+        "backpressure.md"
+      ]
     },
     {
       "id": "EV-009",
@@ -226,19 +237,24 @@
     },
     {
       "id": "EV-013",
-      "title": "research-loop help remains a clean healthy CLI pass",
+      "title": "research loop skips an empty isolated corpus without fetching or materializing candidates",
       "tags": [
         "positive",
         "cli",
         "research-loop"
       ],
-      "cmd": "python3 skills/knowledge-digest/scripts/skill_agent_research_loop.py --help",
+      "registered_at": "2026-11-30",
+      "cmd": "python3 -c 'import json, subprocess, sys, tempfile\nfrom pathlib import Path\nwith tempfile.TemporaryDirectory(dir=\".\") as directory:\n    root = Path(directory).resolve()\n    ledger = root / \"topic-ledger.json\"\n    ledger_text = json.dumps({\"topics\": []})\n    ledger.write_text(ledger_text, encoding=\"utf-8\")\n    result = subprocess.run([sys.executable, '\"'\"'skills/knowledge-digest/scripts/skill_agent_research_loop.py'\"'\"', *([\"loop-check\", \"--vault-dir\", str(root), \"--topic-ledger-path\", str(ledger), \"--collected-tools-dir\", str(root / \"tools\"), \"--radar-path\", str(root / \"radar\"), \"--mock-jev-json\", \"{}\", \"--day\", \"2026-12-01\"])], capture_output=True, text=True, check=False)\n    assert ledger.read_text(encoding=\"utf-8\") == ledger_text\n    assert not (root / \"concepts\").exists()\n    sys.stdout.write(result.stdout)\n    sys.stderr.write(result.stderr)\n    raise SystemExit(result.returncode)\n'",
       "expect_exit": 0,
-      "expect_stdout_contains": [
-        "discover",
-        "loop-check"
-      ],
-      "registered_at": "2026-11-30"
+      "expect_json_subset": {
+        "ok": true,
+        "status": "SKIPPED_NO_HIGH_SIGNAL",
+        "has_delta": false,
+        "delta_count": 0,
+        "selected": [],
+        "dual_zone_markdown": "",
+        "raw.discovery.source_status.curated_public": "disabled"
+      }
     }
   ]
 }

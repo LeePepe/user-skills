@@ -1,6 +1,7 @@
 """Host-supported Cindy MCP HTTP bridge, source session guard, and delivery state machine."""
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from ._imports import *
 from .constants_and_paths import CommandRunner, RouterError, _run_command, _text, strip_herdr_origin_comments
 from .rollup_state import _cst_now_iso
@@ -11,16 +12,34 @@ DEFAULT_CINDY_DEVICE_NAME = "lee的Mac Mini"
 DEFAULT_CINDY_WORKSPACE_KIND = "dialogue"
 CINDY_DELIVERY_TOOL_SPEC = 'cindy_helper.call_tool(name="send_to_session")'
 
-_HERDR_AGENT_ID_RE = re.compile(
-    r"^(?:m2-[a-z0-9_-]*-r\d+|.*-(?:goal-tl|writer|reviewer|explorer|pr-monitor)-r\d+|m2-[a-z0-9_-]+)$",
-    re.I,
-)
+_HERDR_AGENT_ID_RE = re.compile(r"^(?:m2-[a-z0-9_-]*-r\d+|.*-(?:goal-tl|writer|reviewer|explorer|pr-monitor)-r\d+|m2-[a-z0-9_-]+)$", re.I)
 _HERDR_PANE_ID_RE = re.compile(r"^w[A-Za-z0-9]+(?::[pt]\d+)?$")
 _INVALID_CINDY_PLACEHOLDERS = {"unknown", "none", "null", "todo", "n/a", "unspecified", "false", "true"}
-_LOCAL_DEVICE_TOKENS = {"", "local", "lee的mac mini", "mac-mini", "macmini", "localhost"}
+_LOCAL_DEVICE_TOKENS = {"", "local", "localhost", "lee的mac mini", "leedemac-mini", "mac-mini", "macmini", "macbook pro", "macbook-pro", "macbookpro", "lee的macbook pro", "tianpli"}
 _NON_RETRYABLE_CINDY_ERRORS = {"NOT_FOUND", "DELETED", "UNSUPPORTED_CAPABILITY", "INVALID_ARGS"}
 _CINDY_M3_TITLE_RE = re.compile(r"(?:\[\s*M3\s*\]|(?:^|\b)M3(?:\b|[\s_:-])|M3\s*总管|大总管|(?:^|[\s\b])总管(?:$|[\s\b]))", re.I)
 _CINDY_M2_SPACE_RE = re.compile(r"\[\s*M2\s*\]\s*([^\n\r]+)", re.I)
+_LAST_ACTIVE_CINDY_BRIDGE: dict[str, str] = {}
+
+
+def _local_hostname_tokens() -> set[str]:
+    try:
+        host = _text(socket.gethostname()).casefold()
+    except Exception:
+        host = ""
+    short = host.split(".", 1)[0].strip() if host else ""
+    return {tok for tok in (host, short, short.replace("-", " "), short.replace(" ", "-")) if tok}
+
+
+def _resolve_local_cindy_device_name(local_device_name: Any = "") -> str:
+    explicit = _text(local_device_name)
+    if explicit and explicit != DEFAULT_CINDY_DEVICE_NAME:
+        return explicit
+    try:
+        host = _text(socket.gethostname()).split(".", 1)[0].strip()
+    except Exception:
+        host = ""
+    return host if (host and any(tok in host.casefold() for tok in ("macbook", "tianpli"))) else (explicit or DEFAULT_CINDY_DEVICE_NAME)
 
 
 def strip_cindy_device_prefix(session_id: Any) -> str:
@@ -46,37 +65,33 @@ def is_from_cindy_caller(*, cindy_callback: dict[str, Any] | None = None, source
     )
 
 
-def _is_local_cindy_device(device_id: Any, *, local_device_name: Any = DEFAULT_CINDY_DEVICE_NAME) -> bool:
-    raw = _text(device_id).casefold()
-    if raw in _LOCAL_DEVICE_TOKENS:
+def _is_local_cindy_device(device_id: Any, *, local_device_name: Any = "") -> bool:
+    raw = _text(device_id).casefold().split(".", 1)[0].strip()
+    if raw in _LOCAL_DEVICE_TOKENS or raw in _local_hostname_tokens():
         return True
-    local_name_cf = _text(local_device_name, DEFAULT_CINDY_DEVICE_NAME).casefold()
+    local_name_cf = _resolve_local_cindy_device_name(local_device_name).casefold()
     return bool(local_name_cf and raw == local_name_cf)
 
 
-def validate_cindy_session_id(session_id: Any, *, source_device_id: Any = DEFAULT_CINDY_DEVICE_ID, local_device_name: Any = DEFAULT_CINDY_DEVICE_NAME) -> dict[str, Any]:
+def validate_cindy_session_id(session_id: Any, *, source_device_id: Any = DEFAULT_CINDY_DEVICE_ID, local_device_name: Any = "") -> dict[str, Any]:
     """Validate source Cindy session ID and enforce the local device routing guard."""
     raw, raw_dev = _text(session_id), _text(source_device_id, DEFAULT_CINDY_DEVICE_ID)
-    resolved_dev_name = _text(local_device_name, DEFAULT_CINDY_DEVICE_NAME)
+    resolved_dev_name = _resolve_local_cindy_device_name(local_device_name)
     norm_dev = DEFAULT_CINDY_DEVICE_ID if _is_local_cindy_device(raw_dev, local_device_name=resolved_dev_name) else raw_dev
 
     def _res(valid: bool, sid: str, target_sid: str, reason: str, dev: str = norm_dev) -> dict[str, Any]:
         return {"valid": valid, "session_id": sid, "target_session_id": target_sid, "source_device_id": dev, "source_device_name": resolved_dev_name if dev == DEFAULT_CINDY_DEVICE_ID else dev, "reason": reason}
 
-    if not raw:
-        return _res(False, "", "", "empty_session_id")
-    if raw.casefold() in _INVALID_CINDY_PLACEHOLDERS:
-        return _res(False, raw, "", "placeholder_session_id")
+    if not raw or raw.casefold() in _INVALID_CINDY_PLACEHOLDERS:
+        return _res(False, raw, "", "placeholder_session_id" if raw else "empty_session_id")
     if raw.startswith(("cindy://", "https://", "http://")):
         return _res(True, raw, raw, "ok")
     dev_prefix, inner_sid = (_text(p) for p in raw.split("::", 1)) if "::" in raw else ("", raw)
     if not inner_sid or inner_sid.casefold() in _INVALID_CINDY_PLACEHOLDERS:
         return _res(False, raw, "", "placeholder_session_id")
-    if _HERDR_PANE_ID_RE.match(inner_sid):
-        return _res(False, raw, "", "herdr_pane_id_rejected")
-    if _HERDR_AGENT_ID_RE.match(inner_sid):
-        return _res(False, raw, "", "herdr_agent_id_rejected")
-    explicit_local = _text(source_device_id).casefold() in {"local", "lee的mac mini", resolved_dev_name.casefold()}
+    if _HERDR_PANE_ID_RE.match(inner_sid) or _HERDR_AGENT_ID_RE.match(inner_sid):
+        return _res(False, raw, "", "herdr_pane_id_rejected" if _HERDR_PANE_ID_RE.match(inner_sid) else "herdr_agent_id_rejected")
+    explicit_local = bool(_text(source_device_id)) and _is_local_cindy_device(source_device_id, local_device_name=resolved_dev_name)
     if dev_prefix and not (_is_local_cindy_device(dev_prefix, local_device_name=resolved_dev_name) or explicit_local):
         return _res(True, inner_sid, f"{dev_prefix}::{inner_sid}", "ok", dev=dev_prefix)
     return _res(True, inner_sid, inner_sid, "ok", dev=DEFAULT_CINDY_DEVICE_ID)
@@ -84,13 +99,10 @@ def validate_cindy_session_id(session_id: Any, *, source_device_id: Any = DEFAUL
 
 def _parse_mcp_http_body(raw_text: str) -> dict[str, Any]:
     text = (raw_text or "").strip()
-    if not text:
-        return {}
     for cand in ([text] if text.startswith("{") else [l.strip()[5:].strip() for l in reversed(text.splitlines()) if l.strip().startswith("data:")]):
         if cand.startswith("{"):
             try:
-                parsed = json.loads(cand)
-                if isinstance(parsed, dict):
+                if isinstance(parsed := json.loads(cand), dict):
                     return parsed
             except json.JSONDecodeError:
                 continue
@@ -109,8 +121,7 @@ def _unwrap_cindy_mcp_result(rpc_body: dict[str, Any]) -> dict[str, Any]:
     text = _text(content[0].get("text")) if isinstance(content, list) and content and isinstance(content[0], dict) else ""
     if text.startswith("{"):
         try:
-            parsed = json.loads(text)
-            if isinstance(parsed, dict):
+            if isinstance(parsed := json.loads(text), dict):
                 if is_error and parsed.get("ok") is not False:
                     parsed["ok"] = False
                 return parsed
@@ -121,15 +132,10 @@ def _unwrap_cindy_mcp_result(rpc_body: dict[str, Any]) -> dict[str, Any]:
 
 
 def _mcp_jsonrpc_post(url: str, *, token: str, method: str, params: dict[str, Any], mcp_session_id: str = "", req_id: int = 1, timeout: float = 8.0) -> tuple[dict[str, Any], str]:
-    headers = {"Content-Type": "application/json", "Accept": "application/json, text/event-stream"}
-    if token:
-        headers["Authorization"] = f"Bearer {token}"
-    if mcp_session_id:
-        headers["Mcp-Session-Id"] = mcp_session_id
+    headers = {"Content-Type": "application/json", "Accept": "application/json, text/event-stream", **({"Authorization": f"Bearer {token}"} if token else {}), **({"Mcp-Session-Id": mcp_session_id} if mcp_session_id else {})}
     req = urllib.request.Request(url, data=json.dumps({"jsonrpc": "2.0", "id": req_id, "method": method, "params": params}).encode("utf-8"), headers=headers, method="POST")
     with urllib.request.urlopen(req, timeout=timeout) as resp:
-        raw = resp.read().decode("utf-8", errors="replace")
-        return _parse_mcp_http_body(raw), _text(resp.headers.get("Mcp-Session-Id") or resp.headers.get("mcp-session-id") or mcp_session_id)
+        return _parse_mcp_http_body(resp.read().decode("utf-8", errors="replace")), _text(resp.headers.get("Mcp-Session-Id") or resp.headers.get("mcp-session-id") or mcp_session_id)
 
 
 def _extract_pi_helper_url(bridge_obj: dict[str, Any], *, session_id: str = "", instance_id: str = "") -> str:
@@ -147,8 +153,28 @@ def _extract_pi_helper_url(bridge_obj: dict[str, Any], *, session_id: str = "", 
     return (f"http://127.0.0.1:{port}/mcp/cindy_helper?session={session_id}" + (f"&instance={instance_id}" if instance_id else "")) if (port and session_id) else ""
 
 
-def discover_cindy_mcp_bridge(*, helper_url: str = "", token: str = "", thread_id: str = "", pi_bridge: str | dict[str, Any] | None = None, pi_session_id: str = "", runner: CommandRunner = _run_command, locations_root: str | Path | None = None, timeout: float = 5.0) -> dict[str, Any]:
+def discover_cindy_mcp_bridge(*, helper_url: str = "", token: str = "", thread_id: str = "", pi_bridge: str | dict[str, Any] | None = None, pi_session_id: str = "", runner: CommandRunner = _run_command, locations_root: str | Path | None = None, timeout: float = 2.5) -> dict[str, Any]:
     """Discover a live bound Cindy MCP HTTP bridge on this host without touching SQLite."""
+    probe_timeout = min(float(timeout or 2.5), 2.5)
+    init_params = {"protocolVersion": "2024-11-05", "capabilities": {}, "clientInfo": {"name": "personal-m2-assistant", "version": "1.0.0"}}
+
+    def _probe_codex_thread(c_url: str, c_tok: str, cand_tid: str, mcp_sid: str = "") -> dict[str, Any] | None:
+        try:
+            active_sid = mcp_sid or _mcp_jsonrpc_post(c_url, token=c_tok, method="initialize", params=init_params, req_id=1, timeout=probe_timeout)[1]
+            rpc_res, active_sid = _mcp_jsonrpc_post(c_url, token=c_tok, method="tools/call", params={"name": "call_tool", "arguments": {"name": "get_current_session_id", "args": {}}, "_meta": {"threadId": cand_tid}}, mcp_session_id=active_sid, req_id=2, timeout=probe_timeout)
+            unwrapped = _unwrap_cindy_mcp_result(rpc_res)
+            if unwrapped.get("ok") is True and _text(unwrapped.get("session_id")):
+                _LAST_ACTIVE_CINDY_BRIDGE.update({"route": "codex_app_server", "url": c_url, "token": c_tok, "thread_id": cand_tid, "mcp_session_id": active_sid})
+                return {"ok": True, "route": "codex_app_server", "url": c_url, "token": c_tok, "thread_id": cand_tid, "mcp_session_id": active_sid, "bound_session_id": _text(unwrapped.get("session_id")), "current_session": unwrapped}
+        except Exception:
+            return None
+        return None
+
+    c_url_cache, c_tok_cache, c_tid_cache = _text(_LAST_ACTIVE_CINDY_BRIDGE.get("url")), _text(_LAST_ACTIVE_CINDY_BRIDGE.get("token")), _text(_LAST_ACTIVE_CINDY_BRIDGE.get("thread_id"))
+    if c_url_cache and c_tok_cache and c_tid_cache and (not helper_url or _text(helper_url) == c_url_cache) and (not thread_id or _text(thread_id) == c_tid_cache):
+        if hit := _probe_codex_thread(c_url_cache, c_tok_cache, c_tid_cache, _text(_LAST_ACTIVE_CINDY_BRIDGE.get("mcp_session_id"))):
+            return {**hit, "cache_hit": True}
+
     codex_endpoints, thread_ids, pi_endpoints = [], [], []
     env_url, env_tok, env_tid = _text(helper_url or os.environ.get("CINDY_MCP_HELPER_URL")), _text(token or os.environ.get("LIZI_MCP_TOKEN")), _text(thread_id or os.environ.get("CODEX_THREAD_ID"))
     if env_tid:
@@ -159,8 +185,7 @@ def discover_cindy_mcp_bridge(*, helper_url: str = "", token: str = "", thread_i
     env_pi_sid, env_pi_inst = _text(pi_session_id or os.environ.get("CINDY_PI_SESSION_ID")), _text(os.environ.get("CINDY_PI_INSTANCE_ID"))
     if raw_pi:
         try:
-            pi_obj = raw_pi if isinstance(raw_pi, dict) else json.loads(str(raw_pi))
-            if isinstance(pi_obj, dict):
+            if isinstance(pi_obj := (raw_pi if isinstance(raw_pi, dict) else json.loads(str(raw_pi))), dict):
                 pi_tok, pi_u = _text(pi_obj.get("token") or env_tok), _extract_pi_helper_url(pi_obj, session_id=env_pi_sid, instance_id=env_pi_inst)
                 if pi_u and pi_tok and (pi_u, pi_tok) not in pi_endpoints:
                     pi_endpoints.append((pi_u, pi_tok))
@@ -168,7 +193,7 @@ def discover_cindy_mcp_bridge(*, helper_url: str = "", token: str = "", thread_i
             pass
 
     try:
-        ps_res = runner(["ps", "eww", "-ax"], timeout=timeout)
+        ps_res = runner(["ps", "eww", "-ax"], timeout=probe_timeout)
         ps_out = getattr(ps_res, "stdout", "") if getattr(ps_res, "returncode", 1) == 0 else ""
     except Exception:
         ps_out = ""
@@ -179,8 +204,7 @@ def discover_cindy_mcp_bridge(*, helper_url: str = "", token: str = "", thread_i
             thread_ids.append(m_tid.group(1))
         if m_url and m_tok and (m_url.group(1), m_tok.group(1)) not in codex_endpoints:
             codex_endpoints.append((m_url.group(1), m_tok.group(1)))
-        m_pi = re.search(r"CINDY_PI_MCP_BRIDGE=(\{.*?\})(?=\s+[A-Z_]+=|$)", line)
-        if m_pi:
+        if m_pi := re.search(r"CINDY_PI_MCP_BRIDGE=(\{.*?\})(?=\s+[A-Z_]+=|$)", line):
             try:
                 p_obj = json.loads(m_pi.group(1))
                 m_psid, m_pinst = re.search(r"CINDY_PI_SESSION_ID=([^\s\"']+)", line), re.search(r"CINDY_PI_INSTANCE_ID=([^\s\"']+)", line)
@@ -194,33 +218,32 @@ def discover_cindy_mcp_bridge(*, helper_url: str = "", token: str = "", thread_i
     if loc_base.is_dir():
         for loc_file in sorted(loc_base.glob("*/thread-index/locations/*.json"), key=lambda p: p.stat().st_mtime if p.exists() else 0.0, reverse=True)[:15]:
             try:
-                cand_tid = _text(json.loads(loc_file.read_text(encoding="utf-8")).get("threadId"))
-                if cand_tid and cand_tid not in thread_ids:
+                if (cand_tid := _text(json.loads(loc_file.read_text(encoding="utf-8")).get("threadId"))) and cand_tid not in thread_ids:
                     thread_ids.append(cand_tid)
             except (OSError, ValueError):
                 continue
 
-    init_params = {"protocolVersion": "2024-11-05", "capabilities": {}, "clientInfo": {"name": "personal-m2-assistant", "version": "1.0.0"}}
     for c_url, c_tok in codex_endpoints:
         try:
-            _, mcp_sid = _mcp_jsonrpc_post(c_url, token=c_tok, method="initialize", params=init_params, req_id=1, timeout=timeout)
+            _, mcp_sid = _mcp_jsonrpc_post(c_url, token=c_tok, method="initialize", params=init_params, req_id=1, timeout=probe_timeout)
         except Exception:
             continue
-        for cand_tid in thread_ids[:15]:
-            try:
-                rpc_res, mcp_sid = _mcp_jsonrpc_post(c_url, token=c_tok, method="tools/call", params={"name": "call_tool", "arguments": {"name": "get_current_session_id", "args": {}}, "_meta": {"threadId": cand_tid}}, mcp_session_id=mcp_sid, req_id=2, timeout=timeout)
-                unwrapped = _unwrap_cindy_mcp_result(rpc_res)
-                if unwrapped.get("ok") is True and _text(unwrapped.get("session_id")):
-                    return {"ok": True, "route": "codex_app_server", "url": c_url, "token": c_tok, "thread_id": cand_tid, "mcp_session_id": mcp_sid, "bound_session_id": _text(unwrapped.get("session_id")), "current_session": unwrapped}
-            except Exception:
-                continue
+        cand_threads = thread_ids[:15]
+        if len(cand_threads) == 1:
+            if hit := _probe_codex_thread(c_url, c_tok, cand_threads[0], mcp_sid):
+                return hit
+        elif cand_threads:
+            with ThreadPoolExecutor(max_workers=min(5, len(cand_threads))) as pool:
+                fut_map = {pool.submit(_probe_codex_thread, c_url, c_tok, tid, mcp_sid): idx for idx, tid in enumerate(cand_threads)}
+                if hits := [(fut_map[fut], res) for fut in as_completed(fut_map) if (res := fut.result())]:
+                    return min(hits, key=lambda pair: pair[0])[1]
 
     for p_url, p_tok in pi_endpoints:
         try:
-            _, mcp_sid = _mcp_jsonrpc_post(p_url, token=p_tok, method="initialize", params=init_params, req_id=1, timeout=timeout)
-            rpc_res, mcp_sid = _mcp_jsonrpc_post(p_url, token=p_tok, method="tools/call", params={"name": "call_tool", "arguments": {"name": "get_current_session_id", "args": {}}}, mcp_session_id=mcp_sid, req_id=2, timeout=timeout)
-            unwrapped = _unwrap_cindy_mcp_result(rpc_res)
-            if unwrapped.get("ok") is True:
+            _, mcp_sid = _mcp_jsonrpc_post(p_url, token=p_tok, method="initialize", params=init_params, req_id=1, timeout=probe_timeout)
+            rpc_res, mcp_sid = _mcp_jsonrpc_post(p_url, token=p_tok, method="tools/call", params={"name": "call_tool", "arguments": {"name": "get_current_session_id", "args": {}}}, mcp_session_id=mcp_sid, req_id=2, timeout=probe_timeout)
+            if (unwrapped := _unwrap_cindy_mcp_result(rpc_res)).get("ok") is True:
+                _LAST_ACTIVE_CINDY_BRIDGE.update({"route": "pi_mcp_bridge", "url": p_url, "token": p_tok, "thread_id": "", "mcp_session_id": mcp_sid})
                 return {"ok": True, "route": "pi_mcp_bridge", "url": p_url, "token": p_tok, "thread_id": "", "mcp_session_id": mcp_sid, "bound_session_id": _text(unwrapped.get("session_id")), "current_session": unwrapped}
         except Exception:
             continue
@@ -296,7 +319,7 @@ def resolve_cindy_callback_config(*, source_cindy_session_id: Any = "", source_c
     raw_sid = _text(source_cindy_session_id or os.environ.get("M2_SOURCE_CINDY_SESSION_ID") or (prev.get("source_session_id") if prev.get("configured") else ""))
     raw_dev = _text(source_cindy_device_id or os.environ.get("M2_SOURCE_CINDY_DEVICE_ID") or prev.get("source_device_id"), DEFAULT_CINDY_DEVICE_ID)
     raw_kind = _text(source_cindy_workspace_kind or os.environ.get("M2_SOURCE_CINDY_WORKSPACE_KIND") or prev.get("workspace_kind"), DEFAULT_CINDY_WORKSPACE_KIND)
-    local_dev_name = _text(prev.get("source_device_name"), DEFAULT_CINDY_DEVICE_NAME)
+    local_dev_name = _resolve_local_cindy_device_name(prev.get("source_device_name"))
     if not raw_sid and auto_detect_cindy_source:
         curr = _invoke_cindy_mcp("call_tool", "get_current_session_id", {}, cindy_mcp_caller=cindy_mcp_caller, mock_cindy_mcp=mock_cindy_mcp, runner=runner)
         if curr.get("ok") is True and _text(curr.get("session_id")):
@@ -341,16 +364,10 @@ def format_cindy_callback_prompt_section(cindy_callback: dict[str, Any] | None) 
 
 def _message_matches_event(candidate_text: Any, *, marker: str, event_key: str, message_sha256: str = "") -> bool:
     raw = _text(candidate_text)
-    if not raw:
-        return False
-    return marker in raw or event_key in raw or (bool(message_sha256) and hashlib.sha256(raw.encode("utf-8")).hexdigest() == message_sha256)
+    return bool(raw and (marker in raw or event_key in raw or (bool(message_sha256) and hashlib.sha256(raw.encode("utf-8")).hexdigest() == message_sha256)))
 
 
-def _reconcile_cindy_delivery(
-    *, target_session_id: str, marker: str, event_key: str, message_text: str, message_sha256: str,
-    delivery_id: str = "", bridge: dict[str, Any] | None = None, cindy_mcp_caller: Callable[..., dict[str, Any]] | None = None,
-    mock_cindy_mcp: dict[str, Any] | None = None, runner: CommandRunner = _run_command,
-) -> dict[str, Any]:
+def _reconcile_cindy_delivery(*, target_session_id: str, marker: str, event_key: str, message_text: str, message_sha256: str, delivery_id: str = "", bridge: dict[str, Any] | None = None, cindy_mcp_caller: Callable[..., dict[str, Any]] | None = None, mock_cindy_mcp: dict[str, Any] | None = None, runner: CommandRunner = _run_command) -> dict[str, Any]:
     """Reconcile an unknown delivery via delivery_id query, list_session_queue, and get_chat_history."""
     if delivery_id:
         probe = _invoke_cindy_mcp("call_tool", "send_to_session", {"target_session_id": target_session_id, "message": message_text, "delivery_id": delivery_id}, bridge=bridge, cindy_mcp_caller=cindy_mcp_caller, mock_cindy_mcp=mock_cindy_mcp, runner=runner)
@@ -363,15 +380,13 @@ def _reconcile_cindy_delivery(
     q_res = _invoke_cindy_mcp("call_tool", "list_session_queue", {"session_id": target_session_id}, bridge=bridge, cindy_mcp_caller=cindy_mcp_caller, mock_cindy_mcp=mock_cindy_mcp, runner=runner)
     if q_res.get("ok") is True and isinstance(q_res.get("queue"), list):
         for item in q_res["queue"]:
-            item_text = _text(item.get("message") or item.get("content") or item.get("text")) if isinstance(item, dict) else _text(item)
-            if _message_matches_event(item_text, marker=marker, event_key=event_key, message_sha256=message_sha256):
+            if _message_matches_event(_text(item.get("message") or item.get("content") or item.get("text")) if isinstance(item, dict) else _text(item), marker=marker, event_key=event_key, message_sha256=message_sha256):
                 return {"found": True, "reconciled": True, "reconciled_via": "list_session_queue", "delivery_status": "queued", "status": "queued", "wake_kind": "queued", "delivery_state": "pending", "delivered_confirmed": True, "processed_confirmed": False, "status_note": "queued_in_target_session_not_yet_processed"}
 
     h_res = _invoke_cindy_mcp("call_tool", "get_chat_history", {"session_ids": [target_session_id], "include_rewound": False, "include_full_history": False, "limit": 10, "order": "desc"}, bridge=bridge, cindy_mcp_caller=cindy_mcp_caller, mock_cindy_mcp=mock_cindy_mcp, runner=runner)
     if h_res.get("ok") is True:
         for msg in (h_res.get("messages") if isinstance(h_res.get("messages"), list) else (h_res.get("items") or [])):
-            msg_text = _text(msg.get("content") or msg.get("message") or msg.get("text")) if isinstance(msg, dict) else _text(msg)
-            if _message_matches_event(msg_text, marker=marker, event_key=event_key, message_sha256=message_sha256):
+            if _message_matches_event(_text(msg.get("content") or msg.get("message") or msg.get("text")) if isinstance(msg, dict) else _text(msg), marker=marker, event_key=event_key, message_sha256=message_sha256):
                 return {"found": True, "reconciled": True, "reconciled_via": "get_chat_history", "delivery_status": "accepted", "status": "accepted", "wake_kind": "accepted", "delivery_state": "accepted", "delivered_confirmed": True, "processed_confirmed": True, "status_note": "reconciled_in_chat_history"}
 
     both_ok = q_res.get("ok") is True and h_res.get("ok") is True
@@ -382,16 +397,10 @@ def _format_default_cindy_report(*, marker: str, plan_id: str, target_report: di
     slot_id = _text(target_report.get("slot_id") or target_report.get("topic_id"), "m2")
     run_label, topic_id, status = _text(target_report.get("run_label"), slot_id), _text(target_report.get("topic_id"), slot_id), _text(target_report.get("status"), "done")
     target_name, pane_id, target_repo = _text(target_report.get("target") or target_report.get("session_id"), slot_id), _text(target_report.get("pane_id")), _text(target_report.get("target_repo"), "unspecified")
-    session_url = _text(target_report.get("session_url") or target_report.get("sessionUrl") or target_report.get("task_link"))
-    blocked_reason, m1_prog = _text(target_report.get("blocked_reason")), _text(target_report.get("m1_progress"), "—")
+    session_url, blocked_reason, m1_prog = _text(target_report.get("session_url") or target_report.get("sessionUrl") or target_report.get("task_link")), _text(target_report.get("blocked_reason")), _text(target_report.get("m1_progress"), "—")
     vis_summary = strip_herdr_origin_comments(_text(target_report.get("visible_summary"), "—"))
     icon, label = ("✅", "M2 完成回传") if status in {"idle", "done"} else ("🚨", "M2 监督异常/阻塞告警")
-    lines = [
-        marker, f"### {icon} {label} · `{run_label}` (`{topic_id}` · `{plan_id}`)",
-        f"- **状态 (`Status`)**: `{status}` (`quiescent={bool(target_report.get('quiescent'))}`)",
-        f"- **会话 / 窗格 (`Session / Pane`)**: `{target_name}`" + (f" (`{pane_id}`)" if pane_id else ""),
-        f"- **关联仓库 (`Target Repo`)**: `{target_repo}`",
-    ]
+    lines = [marker, f"### {icon} {label} · `{run_label}` (`{topic_id}` · `{plan_id}`)", f"- **状态 (`Status`)**: `{status}` (`quiescent={bool(target_report.get('quiescent'))}`)", f"- **会话 / 窗格 (`Session / Pane`)**: `{target_name}`" + (f" (`{pane_id}`)" if pane_id else ""), f"- **关联仓库 (`Target Repo`)**: `{target_repo}`"]
     if session_url:
         lines.append(f"- **Cindy M2 会话链接 (`Session URL`)**: {session_url}")
     if blocked_reason:
@@ -402,25 +411,17 @@ def _format_default_cindy_report(*, marker: str, plan_id: str, target_report: di
     return "\n".join(lines)
 
 
-def deliver_cindy_completion_report(
-    plan: dict[str, Any], *, target_report: dict[str, Any] | None = None, apply_receipt: dict[str, Any] | None = None,
-    watch_target: str = "", state_path: Path | None = None, explicit_message: str = "",
-    source_cindy_session_id: str = "", source_cindy_device_id: str = "", source_cindy_workspace_kind: str = "",
-    cindy_mcp_caller: Callable[..., dict[str, Any]] | None = None, mock_cindy_mcp: dict[str, Any] | None = None, runner: CommandRunner = _run_command,
-) -> dict[str, Any]:
+def deliver_cindy_completion_report(plan: dict[str, Any], *, target_report: dict[str, Any] | None = None, apply_receipt: dict[str, Any] | None = None, watch_target: str = "", state_path: Path | None = None, explicit_message: str = "", source_cindy_session_id: str = "", source_cindy_device_id: str = "", source_cindy_workspace_kind: str = "", cindy_mcp_caller: Callable[..., dict[str, Any]] | None = None, mock_cindy_mcp: dict[str, Any] | None = None, runner: CommandRunner = _run_command) -> dict[str, Any]:
     """Deliver a completion or alert report to the verified source Cindy session with reconciliation and idempotence."""
     from .apply_engine import _with_locked_supervision_state
 
-    plan_id = _text(plan.get("plan_id"), "m2p-plan")
-    rep = dict(target_report or {})
+    plan_id, rep = _text(plan.get("plan_id"), "m2p-plan"), dict(target_report or {})
     if not rep:
         candidates = [dict(x) for x in (((apply_receipt or {}).get("receipts") or []) + (plan.get("targets") or [])) if isinstance(x, dict)]
         wf = _text(watch_target).casefold()
         rep = next((item for item in candidates if not wf or wf in {_text(item.get(k)).casefold() for k in ("slot_id", "run_label", "topic_id", "target", "target_repo")} - {""}), candidates[0] if candidates else {})
 
-    slot_id = _text(rep.get("slot_id") or rep.get("topic_id") or rep.get("target_repo") or watch_target, "m2-1")
-    run_seq = int(rep.get("run_seq") or 1)
-    terminal_status = _text(rep.get("status"), "done")
+    slot_id, run_seq, terminal_status = _text(rep.get("slot_id") or rep.get("topic_id") or rep.get("target_repo") or watch_target, "m2-1"), int(rep.get("run_seq") or 1), _text(rep.get("status"), "done")
     if terminal_status in {"running", "working", "unknown"}:
         terminal_status = "done"
 
@@ -433,13 +434,10 @@ def deliver_cindy_completion_report(
     event_key, marker = f"{plan_id}:{slot_id}:r{run_seq}:{terminal_status}", f"<!-- M2-CINDY-REPORT:{plan_id}:{slot_id}:r{run_seq}:{terminal_status} -->"
     raw_msg = _text(explicit_message)
     report_with_marker = (raw_msg if marker in raw_msg else f"{marker}\n{raw_msg}") if raw_msg else _format_default_cindy_report(marker=marker, plan_id=plan_id, target_report=rep)
-    message_sha256 = hashlib.sha256(report_with_marker.encode("utf-8")).hexdigest()
-
-    current_ledger: dict[str, Any] = {}
+    message_sha256, current_ledger = hashlib.sha256(report_with_marker.encode("utf-8")).hexdigest(), {}
     if state_path and state_path.is_file():
         try:
-            loaded_st = json.loads(state_path.read_text(encoding="utf-8"))
-            if isinstance(loaded_st, dict) and isinstance(loaded_st.get("cindy_delivery_ledger"), dict):
+            if isinstance(loaded_st := json.loads(state_path.read_text(encoding="utf-8")), dict) and isinstance(loaded_st.get("cindy_delivery_ledger"), dict):
                 current_ledger = loaded_st["cindy_delivery_ledger"]
         except (OSError, ValueError):
             current_ledger = {}
@@ -462,11 +460,7 @@ def deliver_cindy_completion_report(
         if prev_status in {"accepted", "queued"}:
             return {**existing_entry, "ok": True, "configured": True, "event_key": event_key, "idempotent_skip": True, "sent": False}
         if prev_status == "unknown":
-            rec_res = _reconcile_cindy_delivery(
-                target_session_id=target_sid, marker=marker, event_key=event_key, message_text=_text(existing_entry.get("message"), report_with_marker),
-                message_sha256=_text(existing_entry.get("message_sha256"), message_sha256), delivery_id=_text(existing_entry.get("delivery_id")),
-                cindy_mcp_caller=cindy_mcp_caller, mock_cindy_mcp=mock_cindy_mcp, runner=runner,
-            )
+            rec_res = _reconcile_cindy_delivery(target_session_id=target_sid, marker=marker, event_key=event_key, message_text=_text(existing_entry.get("message"), report_with_marker), message_sha256=_text(existing_entry.get("message_sha256"), message_sha256), delivery_id=_text(existing_entry.get("delivery_id")), cindy_mcp_caller=cindy_mcp_caller, mock_cindy_mcp=mock_cindy_mcp, runner=runner)
             if rec_res.get("found"):
                 return _persist_entry({**existing_entry, "ok": True, "configured": True, "event_key": event_key, "delivery_status": rec_res["delivery_status"], "status": rec_res["status"], "wake_kind": rec_res["wake_kind"], "delivery_state": rec_res["delivery_state"], "delivered_confirmed": bool(rec_res["delivered_confirmed"]), "processed_confirmed": bool(rec_res["processed_confirmed"]), "status_note": _text(rec_res.get("status_note")), "reconciled": True, "reconciled_via": _text(rec_res.get("reconciled_via")), "idempotent_skip": True, "sent": False, "retryable": False, "updated_at": _cst_now_iso()})
             if rec_res.get("keep_unknown"):

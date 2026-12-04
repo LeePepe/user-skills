@@ -167,6 +167,17 @@ class ProgressiveRouterTests(unittest.TestCase):
         self.assertIn("DC-009", plan_c_ids)
         self.assertIn("DC-010", plan_c_ids)
 
+        # Verify aggressive route compaction relaxes plan_a_lenses summary truncation to 140 chars
+        buf_agg = io.StringIO()
+        with contextlib.redirect_stdout(buf_agg):
+            code_agg = design_cases.main(["route", "--platform", "desktop", "--dimensions", "glass-material,chart-dataviz,visual-style,typography-copy"])
+        self.assertEqual(code_agg, 0)
+        payload_agg = json.loads(buf_agg.getvalue())
+        self.assertGreater(len(payload_agg["plan_c_active_cases"]), 3)
+        for lens in payload_agg["plan_a_lenses"]:
+            self.assertLessEqual(len(lens["summary"]), 141)
+        self.assertTrue(any(len(lens["summary"]) > 65 for lens in payload_agg["plan_a_lenses"]))
+
     def test_flow_map_and_anti_explosion_budget(self):
         import contextlib, io
         buf = io.StringIO()
