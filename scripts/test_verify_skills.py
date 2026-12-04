@@ -783,8 +783,12 @@ class VerifySkillsTests(unittest.TestCase):
         self.assertNotIn("gemini-3.8-flash", content)
         self.assertNotIn("composer-2.5", content)
         self.assertNotIn("kimi-k3-high", content)
-        self.assertIn("kimi: moonshot", content)
-        self.assertIn("model: kimi,", content)
+        self.assertNotIn("cli: cursor-agent, model: kimi", content)
+        self.assertNotIn('fallback_models: {copilot: "gemini-4-argon", codex: "gpt-6.1-sol", cursor:', content)
+        self.assertIn("research_co: {cli: codex, model: gpt-6.1-sol", content)
+        self.assertIn("-s read-only", content)
+        self.assertIn("kimi: moonshot", content)  # Explicit model registry remains available.
+        self.assertNotIn("model: kimi,", content)
         self.assertGreaterEqual(content.count("pr_monitor:"), 2)
         code_reviewer_blocks = re.findall(
             r"code_reviewer:\n((?:[ \t]+- \{[^\n]+\}\n)+)",

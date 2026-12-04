@@ -29,7 +29,7 @@ Phase 0 仅对齐并冻结 `spec.md`，不建业务 Worktree/派 Writer。Owner 
 
 `Steering` 加载 `my-designer`（`L0 -> L1 -> L2`）写 `design.md`／`spec.md`，核对 `Package.resolved` 与 `shared-design-system` upstream primitives。`Writer` 按 Designer Prompt 实现，跑 `shared-ci/scripts/context/design_contract.py`，ImageRenderer／Playwright 实图入 R10。**Visual Traceback** 保留 `sips -g pixelWidth`、zero numeric truncation `…` 与 `followed the brief verbatim` V2 P1 门禁。`[IMPL_BUG]` 退 Writer；`[SPEC_GAP]` 由 Steering 修 `design.md` 重签 `spec_sha`。无私有符号的通用案例才可 `skill_contract.py sink-rule`／`register-case --id auto`。
 
-**Fresh Eyes 独立核验**：`herdr-dispatch.sh --role fresh_eyes`（别名 `fresh-eyes` / `design_reviewer` / `designer_cross_reviewer`）固定 Codex Astra `gpt-6-astra`，不经 reviewing 组漂移。不可用时 TL 记原因，以 `--kind copilot` 重派 xAI `grok-4.7`；均异于 Google Primary Designer。`--exclude-vendor` 命中厂商则拒绝；禁原会话自审。
+**Fresh Eyes 独立核验**：`herdr-dispatch.sh --role fresh_eyes`（`fresh-eyes` / `design_reviewer` / `designer_cross_reviewer`）固定 Codex Astra `gpt-6-astra`，不经 reviewing 漂移。不可用时 `--kind copilot` 走 raven-local：排除 google 用 `gpt-6.1-sol`，否则 `gemini-4-carbon`。`--exclude-vendor` 冲突拒绝；禁自审。
 - **Discoverability**：逐控件核对 Default/Active/Disabled signifiers，零弱化／隐藏操作。
 - **Pose change through movement**：多阶段物理运动须改变姿态／状态，并验证 `prefers-reduced-motion` 替代路径。
 - **8-Symptom Diagnostic Menu / Speak Design**：Generic → 换主字体；Cluttered → 删一组控件；Boring → 主对象姿态变化；Cheap → 统一材质；Too slow/floaty → 缩短过渡；Chaotic motion → 删竞争动画；Hard to read → 提高正文对比；Bad on phone → 固定宽改自适应。须给证据、单变量处方与复验条件，禁空泛赞美；数值偏离仅 advisory。
@@ -72,7 +72,7 @@ R10 标识 `Astra` / `Fresh Eyes` 及实际模型；Phase 1 仍需 PNG、空白�
 |---|---|---|---|
 | Steering / Team lead (`team_lead`) | `group/steering` (`strong`: `gemini-4-carbon`/`gemini-4-argon`/`gpt-6.1-sol`) | Owner / 协调者 bot | 整个 Goal（探查、规划、Spec/Design、`≤3` 文件收尾、冲突判定与 `EVT=RULING`） |
 | Primary Designer (`designer`) | `group/designer` (`mid`; Gemini 4 `gemini-4-argon` / `gemini-4-neon`) | Steering | 仅 UI Demo 阶段独立产出 10 个原型 Prompt；不改 Spec/Design 或生产代码 |
-| Fresh Eyes Design Cross-Reviewer (`fresh_eyes`) | Astra `gpt-6-astra`（Codex direct）；xAI 回退见上 | Steering | Phase 0 Spec / Phase 1 Visual Traceback；仅审查、写 R10 |
+| Fresh Eyes Design Cross-Reviewer (`fresh_eyes`) | Astra `gpt-6-astra`；`gemini-4-carbon`/`gpt-6.1-sol` 回退 | Steering | Phase 0 Spec / Phase 1 Visual Traceback；仅审查、写 R10 |
 | 写者（`writer`） / 升档写者（`writer_escalated`） | `group/coding` (`worker`: `gpt-5.6-luna`/`mai-code-2`/`mai-code-2-flash`) / `group/coding-escalated` (`mid`: `gpt-6.1-sol`) | Steering | 按 Designer Prompt 实现 HTML 原型与生产代码（`writer_escalated` 仅限 V3 第 2 轮） |
 | 代码 Reviewer (`code_reviewer`) | `group/reviewing` (`mid`: `gemini-4-argon`/`gpt-6.1-sol`，**与写者不同家**） | Steering | Goal 收口单次审查（若仓库 CI 已有 `codex-review-target` 则直接复用） |
 | Explorer（可选） | `group/coding` (`worker`) | Steering | 仅 `>8` 文件高噪声跨仓搜索时按需启动 |

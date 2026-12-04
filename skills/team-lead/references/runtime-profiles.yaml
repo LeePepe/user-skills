@@ -25,7 +25,7 @@ gateway:
       stays: turn
       default_vendor_family: [google, openai]
       alt_by_excluded_vendor: {google: "group/reviewing-openai", openai: "group/reviewing", microsoft: "group/reviewing"}
-      fallback_models: {copilot: "gemini-4-argon", codex: "gpt-6.1-sol", cursor: "kimi"}
+      fallback_models: {copilot: "gemini-4-argon", codex: "gpt-6.1-sol"}
     coding:
       id: "group/coding"
       roles: [writer, explorer, pr_monitor, mechanical]
@@ -41,7 +41,7 @@ gateway:
       stays: session
       default_vendor_family: [openai]
       fallback_models: {codex: "gpt-6.1-sol"}
-    design_reviewing: {id: "group/design-reviewing", roles: [fresh_eyes], routing: direct, default_vendor_family: [openai, xai], fallback_models: {codex: "gpt-6-astra", copilot: "grok-4.7"}}
+    design_reviewing: {id: "group/design-reviewing", roles: [fresh_eyes], routing: direct, default_vendor_family: [openai, google], fallback_models: {codex: "gpt-6-astra", copilot: "gemini-4-carbon"}}
     designer:
       id: "group/designer"
       roles: [designer]
@@ -114,7 +114,7 @@ common:
 
 machines:
   mac-mini:
-    allowed_cli: [claude, codex, cursor-agent, copilot]
+    allowed_cli: [claude, codex, copilot]
     strong:
       team_lead:
         - {cli: claude, model: opus, vendor: anthropic, flags: "--model opus --allowedTools Bash Read Write Edit Grep Glob"}
@@ -128,7 +128,7 @@ machines:
       code_reviewer:
         - {cli: copilot, model: gemini-4-argon, vendor: google, effort: high, context: long_context, context_window: 983k, flags: "--model gemini-4-argon --reasoning-effort high --context long_context --allow-all --deny-tool 'shell(git commit:*)' --deny-tool 'shell(git push:*)' --deny-tool 'shell(git merge:*)' --deny-tool 'shell(git rebase:*)' --deny-tool 'shell(git reset:*)' --deny-tool 'shell(git checkout:*)' --deny-tool 'shell(rm -rf /:*)' --deny-tool 'shell(herdr server stop:*)' --add-dir ~/Development --add-dir ~/.copilot --add-dir ~/.agents --add-dir ~/.codex --add-dir ~/orca --add-dir /Volumes/SSD --add-dir /tmp --add-dir /private/tmp --add-dir /var/folders --add-dir /private/var/folders --no-ask-user"}
         - {cli: codex, model: gpt-6.1-sol, vendor: openai, effort: high, context: long_context, context_window: 1000000, flags: "exec -m gpt-6.1-sol -c model_reasoning_effort=\"high\" -c model_context_window=1000000 -s read-only"}
-      fresh_eyes: {cli: codex, model: gpt-6-astra, vendor: openai, effort: high, context: long_context, flags: "-m gpt-6-astra -c model_reasoning_effort=\"high\" -c model_context_window=1000000 -s read-only", fallback: {cli: copilot, model: grok-4.7, vendor: xai, effort: high, context: long_context, flags: *readonly_receipt_flags}}
+      fresh_eyes: {cli: codex, model: gpt-6-astra, vendor: openai, effort: high, context: long_context, flags: "-m gpt-6-astra -c model_reasoning_effort=\"high\" -c model_context_window=1000000 -s read-only", fallback: {cli: copilot, model: gemini-4-carbon, vendor: google, effort: high, context: long_context, flags: *readonly_receipt_flags}}
       designer:
         - {cli: copilot, model: gemini-4-argon, vendor: google, effort: high, context: long_context, context_window: 983k, flags: "--model gemini-4-argon --reasoning-effort high --context long_context --allow-all --deny-tool 'shell(rm -rf /:*)' --deny-tool 'shell(herdr server stop:*)' --add-dir ~/Development --add-dir ~/.copilot --add-dir ~/.agents --add-dir ~/.codex --add-dir ~/orca --add-dir /Volumes/SSD --add-dir /tmp --add-dir /private/tmp --add-dir /var/folders --add-dir /private/var/folders --no-ask-user"}
         - {cli: copilot, model: gemini-4-neon, vendor: google, effort: high, context: long_context, flags: "--model gemini-4-neon --reasoning-effort high --context long_context --allow-all --deny-tool 'shell(rm -rf /:*)' --deny-tool 'shell(herdr server stop:*)' --add-dir ~/Development --add-dir ~/.copilot --add-dir ~/.agents --add-dir ~/.codex --add-dir ~/orca --add-dir /Volumes/SSD --add-dir /tmp --add-dir /private/tmp --add-dir /var/folders --add-dir /private/var/folders --no-ask-user"}
@@ -151,8 +151,7 @@ machines:
     research:
       research_primary: {cli: copilot, model: gemini-4-argon, vendor: google, effort: high, context: long_context, context_window: 983k, flags: "--model gemini-4-argon --reasoning-effort high --context long_context --allow-all --deny-tool 'shell(git commit:*)' --deny-tool 'shell(git push:*)' --deny-tool 'shell(git merge:*)' --deny-tool 'shell(git rebase:*)' --deny-tool 'shell(git reset:*)' --deny-tool 'shell(git checkout:*)' --deny-tool 'shell(rm -rf /:*)' --deny-tool 'shell(herdr server stop:*)' --add-dir ~/Development --add-dir ~/.copilot --add-dir ~/.agents --add-dir ~/.codex --add-dir ~/orca --add-dir /Volumes/SSD --add-dir /tmp --add-dir /private/tmp --add-dir /var/folders --add-dir /private/var/folders --no-ask-user"}
       research_co:
-        - {cli: cursor-agent, model: kimi, vendor: moonshot, flags: "--model kimi --mode ask"}
-        - {cli: codex, model: gpt-6.1-sol, vendor: openai, effort: high, context: long_context, context_window: 1000000, flags: "-m gpt-6.1-sol -c model_reasoning_effort=\"high\" -c model_context_window=1000000"}
+        - {cli: codex, model: gpt-6.1-sol, vendor: openai, effort: high, context: long_context, context_window: 1000000, flags: "-m gpt-6.1-sol -c model_reasoning_effort=\"high\" -c model_context_window=1000000 -s read-only"}
       research_arbiter: {ref: arbitration}
 
   macbook:
@@ -166,7 +165,7 @@ machines:
       code_reviewer:
         - {cli: copilot, model: gemini-4-argon, vendor: google, effort: high, context: long_context, context_window: 983k, flags: "--model gemini-4-argon --reasoning-effort high --context long_context --allow-all --deny-tool 'shell(git commit:*)' --deny-tool 'shell(git push:*)' --deny-tool 'shell(git merge:*)' --deny-tool 'shell(git rebase:*)' --deny-tool 'shell(git reset:*)' --deny-tool 'shell(git checkout:*)' --deny-tool 'shell(rm -rf /:*)' --deny-tool 'shell(herdr server stop:*)' --add-dir ~/Development --add-dir ~/.copilot --add-dir ~/.agents --add-dir ~/.codex --add-dir ~/orca --add-dir /Volumes/SSD --add-dir /tmp --add-dir /private/tmp --add-dir /var/folders --add-dir /private/var/folders --no-ask-user"}
         - {cli: codex, model: gpt-6.1-sol, vendor: openai, effort: high, context: long_context, context_window: 1000000, flags: "exec -m gpt-6.1-sol -c model_reasoning_effort=\"high\" -c model_context_window=1000000 -s read-only"}
-      fresh_eyes: {cli: codex, model: gpt-6-astra, vendor: openai, effort: high, context: long_context, flags: "-m gpt-6-astra -c model_reasoning_effort=\"high\" -c model_context_window=1000000 -s read-only", fallback: {cli: copilot, model: grok-4.7, vendor: xai, effort: high, context: long_context, flags: *readonly_receipt_flags}}
+      fresh_eyes: {cli: codex, model: gpt-6-astra, vendor: openai, effort: high, context: long_context, flags: "-m gpt-6-astra -c model_reasoning_effort=\"high\" -c model_context_window=1000000 -s read-only", fallback: {cli: copilot, model: gemini-4-carbon, vendor: google, effort: high, context: long_context, flags: *readonly_receipt_flags}}
       designer:
         - {cli: copilot, model: gemini-4-argon, vendor: google, effort: high, context: long_context, context_window: 983k, flags: "--model gemini-4-argon --reasoning-effort high --context long_context --allow-all --deny-tool 'shell(rm -rf /:*)' --deny-tool 'shell(herdr server stop:*)' --add-dir ~/Development --add-dir ~/.copilot --add-dir ~/.agents --add-dir ~/.codex --add-dir ~/orca --add-dir /Volumes/SSD --add-dir /tmp --add-dir /private/tmp --add-dir /var/folders --add-dir /private/var/folders --no-ask-user"}
         - {cli: copilot, model: gemini-4-neon, vendor: google, effort: high, context: long_context, flags: "--model gemini-4-neon --reasoning-effort high --context long_context --allow-all --deny-tool 'shell(rm -rf /:*)' --deny-tool 'shell(herdr server stop:*)' --add-dir ~/Development --add-dir ~/.copilot --add-dir ~/.agents --add-dir ~/.codex --add-dir ~/orca --add-dir /Volumes/SSD --add-dir /tmp --add-dir /private/tmp --add-dir /var/folders --add-dir /private/var/folders --no-ask-user"}
@@ -188,7 +187,7 @@ machines:
         - {cli: copilot, model: mai-code-2-flash, vendor: microsoft, effort: high, flags: "--model mai-code-2-flash --reasoning-effort high --allow-all --deny-tool 'shell(rm -rf /:*)' --deny-tool 'shell(herdr server stop:*)' --add-dir ~/Development --add-dir ~/.copilot --add-dir ~/.agents --add-dir ~/.codex --add-dir ~/orca --add-dir /Volumes/SSD --add-dir /tmp --add-dir /private/tmp --add-dir /var/folders --add-dir /private/var/folders --no-ask-user"}
     research:
       research_primary: {cli: copilot, model: gemini-4-argon, vendor: google, effort: high, context: long_context, context_window: 983k, flags: "--model gemini-4-argon --reasoning-effort high --context long_context --allow-all --deny-tool 'shell(git commit:*)' --deny-tool 'shell(git push:*)' --deny-tool 'shell(git merge:*)' --deny-tool 'shell(git rebase:*)' --deny-tool 'shell(git reset:*)' --deny-tool 'shell(git checkout:*)' --deny-tool 'shell(rm -rf /:*)' --deny-tool 'shell(herdr server stop:*)' --add-dir ~/Development --add-dir ~/.copilot --add-dir ~/.agents --add-dir ~/.codex --add-dir ~/orca --add-dir /Volumes/SSD --add-dir /tmp --add-dir /private/tmp --add-dir /var/folders --add-dir /private/var/folders --no-ask-user"}
-      research_co: {cli: codex, model: gpt-6.1-sol, vendor: openai, effort: high, context: long_context, context_window: 1000000, flags: "-m gpt-6.1-sol -c model_reasoning_effort=\"high\" -c model_context_window=1000000"}
+      research_co: {cli: codex, model: gpt-6.1-sol, vendor: openai, effort: high, context: long_context, context_window: 1000000, flags: "-m gpt-6.1-sol -c model_reasoning_effort=\"high\" -c model_context_window=1000000 -s read-only"}
       research_arbiter: {ref: arbitration}
 
 notes:
@@ -198,12 +197,12 @@ notes:
     → start on copilot/gemini-4-carbon). See bots-and-agents.md Measurement.
   model_assignment: >
     strong uses opus with claude and gemini-4-carbon with copilot (group/steering: gemini-4-carbon, gemini-4-argon, gpt-6.1-sol);
-    mid uses gpt-6.1-sol with codex, gemini-4-argon with copilot for reviewing, and gemini-4-argon + gemini-4-neon for designer; Fresh Eyes uses codex/gpt-6-astra, copilot/grok-4.7 on unavailability;
+    mid uses gpt-6.1-sol with codex, gemini-4-argon with copilot for reviewing, and gemini-4-argon + gemini-4-neon for designer; Fresh Eyes uses codex/gpt-6-astra, copilot/gemini-4-carbon on unavailability (or gpt-6.1-sol when Google is excluded);
     worker (writer, explorer, pr_monitor, mechanical) uses copilot with gpt-5.6-luna, mai-code-2, and mai-code-2-flash; writer and explorer prioritize gpt-5.6-luna -> mai-code-2 -> mai-code-2-flash;
     writer_escalated (codex gpt-6.1-sol) is strictly reserved for V3 Round 2 fix escalation and never used for Round 1 (r1) writer dispatches;
     pr_monitor explicitly uses mai-code-2-flash -> gpt-5.6-luna so TL delegates PR/CI status watching instead of polling inline;
     all Copilot/Codex entries enforce effort: high and long_context on every model supporting long_context;
-    research uses gemini-4-argon with copilot and kimi with cursor-agent.
+    research uses gemini-4-argon with copilot and gpt-6.1-sol with codex; cursor-agent remains available only for explicit user selection.
   diagnostic_goal_tl: >
     Owner 2026-10-26 (Joy → Hotty → flower). Diagnostic Goals only — root cause
     of CLI / team-lead / TL slowness, effectiveness, or which skill was used:
