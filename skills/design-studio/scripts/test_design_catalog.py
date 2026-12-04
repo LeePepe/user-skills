@@ -1746,7 +1746,7 @@ class PreviewSelectionResetTests(unittest.TestCase):
     def test_measure_palette_hue_independence_and_secondary_contrast_advisories(self):
         bal = json.loads(run("--measure-palette", "#FAF8F5:60,#E2DDD3:30,#1E7A46:10").stdout)
         self.assertTrue(bal["ok"] and bal["material_separation"]["hue_independent"] and bal["material_separation"]["secondary_contrast_ok"])
-        self.assertEqual((bal["measured_ratio"], bal["advisories"]), ("60:30:10", []))
+        self.assertEqual((bal["measured_ratio"], bal["sample_coverage_pct"], bal["advisories"]), ("60:30:10", 100.0, []))
         soup = json.loads(run("measure-palette", "#E6F4EA:60,#81C995:30,#137333:10").stdout)
         self.assertFalse(soup["material_separation"]["hue_independent"])
         self.assertIn("palette-monochrome-tint-soup", [a["code"] for a in soup["advisories"]])
@@ -1756,6 +1756,68 @@ class PreviewSelectionResetTests(unittest.TestCase):
         flat = json.loads(run("--measure-palette", "#ECECEC:60,#E6E6E6:30,#1E7A46:10").stdout)
         self.assertFalse(flat["material_separation"]["secondary_contrast_ok"])
         self.assertIn("palette-missing-secondary-contrast", [a["code"] for a in flat["advisories"]])
+        partial = json.loads(run("--measure-palette", "#FAF8F5:30,#E2DDD3:15,#1E7A46:5").stdout)
+        self.assertEqual(partial["sample_coverage_pct"], 50.0)
+        self.assertEqual(partial["measured_percentages"], {"canvas": 30.0, "structure": 15.0, "single_accent": 5.0})
+        self.assertEqual(partial["measured_ratio"], "30:15:5")
+        self.assertIn("palette-partial-sample-coverage", [a["code"] for a in partial["advisories"]])
+
+    def test_png_all_five_scanline_filters_and_swift_subprocess_timeouts(self):
+        def encode_png(rows_rgba, filter_types, color_type=6):
+            bpp = 3 if color_type == 2 else 4
+            width, height = len(rows_rgba[0]), len(rows_rgba)
+            prior = bytearray(width * bpp)
+            encoded = bytearray()
+            for y, pixels in enumerate(rows_rgba):
+                ft = filter_types[y % len(filter_types)]
+                raw = bytearray()
+                for r, g, b, a in pixels:
+                    raw.extend((r, g, b) if bpp == 3 else (r, g, b, a))
+                filt = bytearray(len(raw))
+                for i, val in enumerate(raw):
+                    left = raw[i - bpp] if i >= bpp else 0
+                    up = prior[i]
+                    ul = prior[i - bpp] if i >= bpp else 0
+                    if ft == 0:
+                        pred = 0
+                    elif ft == 1:
+                        pred = left
+                    elif ft == 2:
+                        pred = up
+                    elif ft == 3:
+                        pred = (left + up) >> 1
+                    else:
+                        p = left + up - ul
+                        pa, pb, pc = abs(p - left), abs(p - up), abs(p - ul)
+                        pred = left if (pa <= pb and pa <= pc) else (up if pb <= pc else ul)
+                    filt[i] = (val - pred) & 255
+                encoded.append(ft)
+                encoded.extend(filt)
+                prior = raw
+            chunk = lambda k, d: struct.pack(">I", len(d)) + k + d + struct.pack(">I", zlib.crc32(k + d) & 0xFFFFFFFF)
+            ihdr = struct.pack(">IIBBBBB", width, height, 8, color_type, 0, 0, 0)
+            return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", zlib.compress(bytes(encoded))) + chunk(b"IEND", b"")
+
+        canvas, struct_c, accent = (0xF8, 0xF4, 0xEC, 0xFF), (0x24, 0x28, 0x20, 0xFF), (0xC8, 0x4C, 0x30, 0xFF)
+        rows = [[canvas] * 6 + [struct_c] * 3 + [accent] for _ in range(10)]
+        with tempfile.TemporaryDirectory(dir=TEMP_DIR_ROOT) as directory:
+            for color_type in (2, 6):
+                for ft_list in ([0], [1], [2], [3], [4], [0, 1, 2, 3, 4]):
+                    img = Path(directory) / f"f_{color_type}_{'_'.join(map(str, ft_list))}.png"
+                    img.write_bytes(encode_png(rows, ft_list, color_type=color_type))
+                    swatches = DESIGN_CATALOG._parse_png_palette(img, top=6)
+                    self.assertEqual(swatches, [{"hex": "#F8F4EC", "pct": 60.0}, {"hex": "#242820", "pct": 30.0}, {"hex": "#C84C30", "pct": 10.0}])
+            mixed_png = Path(directory) / "mixed.png"
+            mixed_png.write_bytes(encode_png(rows, [1, 2, 3, 4, 0], color_type=6))
+            seen_timeouts = []
+            def timeout_runner(cmd, **kw):
+                seen_timeouts.append(kw.get("timeout"))
+                raise subprocess.TimeoutExpired(cmd=cmd, timeout=kw["timeout"])
+            with self.assertRaises(ValueError):
+                DESIGN_CATALOG.ocr_image(mixed_png, runner=timeout_runner)
+            fallback = DESIGN_CATALOG.measure_image_palette(mixed_png, runner=timeout_runner)
+            self.assertEqual(seen_timeouts, [30, 30])
+            self.assertEqual(fallback[0], {"hex": "#F8F4EC", "pct": 60.0})
 
     def test_positive_and_counter_case_replay_remotion_video_pointer_and_cli_aliases(self):
         # Positive Case Replay: CLI aliases (-q, -k, --platform ios/macos, --surface video)

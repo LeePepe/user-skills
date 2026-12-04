@@ -808,5 +808,86 @@ class SaberContractReviewTests(unittest.TestCase):
                     self.assertEqual({v["file"] for v in violations}, {str(legacy)})
 
 
+class GeometryC3AlignmentTests(unittest.TestCase):
+    def setUp(self) -> None:
+        spec = importlib.util.spec_from_file_location("geom_c3_evidence", EVIDENCE)
+        assert spec and spec.loader
+        self.evidence = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.evidence)
+
+    def test_empty_tree_and_nonpositive_viewport_fail_closed(self) -> None:
+        for label, payload in (
+            ("empty_dict", {}),
+            ("empty_nodes", {"viewportWidth": 390, "viewportHeight": 844, "nodes": []}),
+            ("empty_children", {"viewport": {"width": 390, "height": 844}, "children": []}),
+            ("zero_viewport", {"viewportWidth": 0, "nodes": [{"frame": {"x": 0, "y": 0, "width": 50, "height": 20}}]}),
+            ("neg_viewport", {"viewport": {"width": -320, "height": 640}, "children": [{"frame": {"x": 0, "y": 0, "width": 50, "height": 20}}]}),
+        ):
+            with self.subTest(case=label):
+                errs, _ = self.evidence.audit_geometry(payload, platform="mobile")
+                self.assertIn("GEOM_EMPTY_TREE", errs)
+
+    def test_vertical_viewport_overflow_and_scrollable_or_hidden_exemptions(self) -> None:
+        bottom_errs, _ = self.evidence.audit_geometry(
+            {"viewportWidth": 390, "viewportHeight": 800, "nodes": [{"role": "card", "frame": {"x": 16, "y": 720, "width": 358, "height": 120}}]},
+            platform="mobile",
+        )
+        self.assertEqual(bottom_errs, ["GEOM_VIEWPORT_OVERFLOW"])
+        top_errs, _ = self.evidence.audit_geometry(
+            {"viewport": {"width": 390, "height": 800}, "children": [{"role": "card", "frame": {"x": 16, "y": -8, "width": 358, "height": 40}}]},
+            platform="mobile",
+        )
+        self.assertEqual(top_errs, ["GEOM_VIEWPORT_OVERFLOW"])
+        exempt_errs, _ = self.evidence.audit_geometry(
+            {
+                "viewportWidth": 390,
+                "viewportHeight": 800,
+                "nodes": [
+                    {"role": "scrollView", "frame": {"x": 0, "y": 0, "width": 390, "height": 800},
+                     "children": [{"role": "card", "frame": {"x": 16, "y": 920, "width": 358, "height": 140}}]},
+                    {"scrollable": True, "children": [{"role": "row", "frame": {"x": 16, "y": 1100, "width": 358, "height": 60}}]},
+                    {"kind": "list", "nodes": [{"role": "row", "frame": {"x": 16, "y": 1200, "width": 358, "height": 48}}]},
+                    {"role": "card", "hidden": True, "frame": {"x": 16, "y": 950, "width": 358, "height": 80}},
+                    {"role": "card", "visible": False, "frame": {"x": 16, "y": -20, "width": 358, "height": 40}},
+                ],
+            },
+            platform="mobile",
+        )
+        self.assertEqual(exempt_errs, [])
+
+    def test_backdrop_layer_exemption_vs_real_sibling_and_text_collision(self) -> None:
+        layered_ok, _ = self.evidence.audit_geometry(
+            {
+                "viewportWidth": 390,
+                "viewportHeight": 300,
+                "nodes": [
+                    {"role": "background", "frame": {"x": 0, "y": 0, "width": 390, "height": 300}},
+                    {"kind": "chrome", "frame": {"x": 0, "y": 0, "width": 390, "height": 44}},
+                    {"role": "cardBackground", "frame": {"x": 16, "y": 16, "width": 358, "height": 120}},
+                    {"kind": "glass", "frame": {"x": 16, "y": 16, "width": 358, "height": 120}},
+                    {"role": "decorative", "frame": {"x": 280, "y": 20, "width": 80, "height": 80}},
+                    {"role": "title", "text": "Portfolio", "frame": {"x": 32, "y": 32, "width": 200, "height": 28}},
+                    {"role": "metric", "text": "$12,480", "frame": {"x": 32, "y": 68, "width": 200, "height": 36}},
+                ],
+            },
+            platform="mobile",
+        )
+        self.assertEqual(layered_ok, [])
+        real_bad, _ = self.evidence.audit_geometry(
+            {
+                "viewportWidth": 390,
+                "viewportHeight": 300,
+                "nodes": [
+                    {"role": "background", "frame": {"x": 0, "y": 0, "width": 390, "height": 300}},
+                    {"role": "title", "text": "Portfolio", "frame": {"x": 32, "y": 32, "width": 200, "height": 28}},
+                    {"role": "metric", "text": "$12,480", "frame": {"x": 120, "y": 40, "width": 160, "height": 28}},
+                ],
+            },
+            platform="mobile",
+        )
+        self.assertIn("GEOM_SIBLING_OVERLAP", real_bad)
+        self.assertIn("GEOM_TEXT_COLLISION", real_bad)
+
+
 if __name__ == "__main__":
     unittest.main()

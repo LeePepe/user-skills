@@ -375,8 +375,8 @@ for observation in request.results ?? [] { if let candidate = observation.topCan
 '''
     try:
         completed = runner(["swift", "-e", script, str(path)], check=True,
-                           capture_output=True, text=True)
-    except (OSError, subprocess.CalledProcessError) as error:
+                           capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.SubprocessError) as error:
         raise ValueError(f"OCR failed for image: {path}") from error
     extracted = completed.stdout.strip()
     if not extracted:
@@ -388,47 +388,70 @@ BAMA_MEASURE_SWIFT = resolve_vendor_repos_root() / "bama/skills/design/design-fr
 
 
 def _parse_png_palette(path, top=6):
-    """Deterministic pure-Python PNG RGB/RGBA palette fallback when Swift is not used."""
-    import struct
-    import zlib
-
+    """Deterministic pure-Python PNG RGB/RGBA palette fallback with full 5-filter unfiltering."""
     raw = Path(path).read_bytes()
-    if raw[:8] != b"\x89PNG\r\n\x1a\n":
+    if len(raw) < 33 or raw[:8] != b"\x89PNG\r\n\x1a\n":
         return []
     pos = 8
-    width = height = bit_depth = color_type = 0
+    width = height = bit_depth = color_type = comp = filt = interlace = 0
     idat = bytearray()
-    while pos + 8 <= len(raw):
+    while pos + 12 <= len(raw):
         length = struct.unpack(">I", raw[pos:pos + 4])[0]
         chunk_type = raw[pos + 4:pos + 8]
-        chunk_data = raw[pos + 8:pos + 8 + length]
-        pos += 12 + length
-        if chunk_type == b"IHDR":
-            width, height, bit_depth, color_type = struct.unpack(">IIBB", chunk_data[:10])
+        chunk_end = pos + 8 + length
+        if chunk_end + 4 > len(raw):
+            return []
+        chunk_data = raw[pos + 8:chunk_end]
+        pos = chunk_end + 4
+        if chunk_type == b"IHDR" and len(chunk_data) >= 13:
+            width, height, bit_depth, color_type, comp, filt, interlace = struct.unpack(">IIBBBBB", chunk_data[:13])
         elif chunk_type == b"IDAT":
             idat.extend(chunk_data)
         elif chunk_type == b"IEND":
             break
-    if width <= 0 or height <= 0 or bit_depth != 8 or color_type not in (2, 6):
+    if width <= 0 or height <= 0 or bit_depth != 8 or color_type not in (2, 6) or comp != 0 or filt != 0 or interlace != 0 or not idat:
         return []
     bpp = 3 if color_type == 2 else 4
     try:
         decompressed = zlib.decompress(bytes(idat))
     except zlib.error:
         return []
-    stride = 1 + width * bpp
+    row_bytes = width * bpp
+    stride = 1 + row_bytes
+    prior = bytearray(row_bytes)
     counts = {}
     total = 0
     for y in range(height):
         row_start = y * stride
         if row_start + stride > len(decompressed):
             break
-        filter_byte = decompressed[row_start]
-        if filter_byte != 0:
-            break
+        filter_type = decompressed[row_start]
+        row = bytearray(decompressed[row_start + 1:row_start + stride])
+        if filter_type == 1:
+            for i in range(bpp, row_bytes):
+                row[i] = (row[i] + row[i - bpp]) & 255
+        elif filter_type == 2:
+            for i in range(row_bytes):
+                row[i] = (row[i] + prior[i]) & 255
+        elif filter_type == 3:
+            for i in range(row_bytes):
+                left = row[i - bpp] if i >= bpp else 0
+                row[i] = (row[i] + ((left + prior[i]) >> 1)) & 255
+        elif filter_type == 4:
+            for i in range(row_bytes):
+                a = row[i - bpp] if i >= bpp else 0
+                b = prior[i]
+                c = prior[i - bpp] if i >= bpp else 0
+                p = a + b - c
+                pa, pb, pc = abs(p - a), abs(p - b), abs(p - c)
+                pr = a if (pa <= pb and pa <= pc) else (b if pb <= pc else c)
+                row[i] = (row[i] + pr) & 255
+        elif filter_type != 0:
+            return []
+        prior = row
         for x in range(width):
-            px = row_start + 1 + x * bpp
-            r, g, b = decompressed[px], decompressed[px + 1], decompressed[px + 2]
+            px = x * bpp
+            r, g, b = row[px], row[px + 1], row[px + 2]
             hx = f"#{(r // 4) * 4:02X}{(g // 4) * 4:02X}{(b // 4) * 4:02X}"
             counts[hx] = counts.get(hx, 0) + 1
             total += 1
@@ -450,7 +473,7 @@ def measure_image_palette(path, top=6, runner=None):
         try:
             completed = run_fn(
                 ["swift", str(BAMA_MEASURE_SWIFT), "palette", str(img_path)],
-                check=True, capture_output=True, text=True,
+                check=True, capture_output=True, text=True, timeout=30,
             )
             entries = [
                 {"hex": m.group(1).upper(), "pct": float(m.group(2))}
@@ -459,7 +482,7 @@ def measure_image_palette(path, top=6, runner=None):
             ]
             if entries:
                 return entries[:top]
-        except (OSError, subprocess.CalledProcessError):
+        except (OSError, subprocess.SubprocessError):
             pass
     return _parse_png_palette(img_path, top=top)
 
@@ -1055,6 +1078,7 @@ def command_vault_ingest(args):
             if palette_analysis:
                 entry["palette_roles"] = palette_analysis["palette_roles"]
                 entry["measured_ratio"] = palette_analysis["measured_ratio"]
+                entry["sample_coverage_pct"] = palette_analysis["sample_coverage_pct"]
                 entry["material_separation"] = palette_analysis["material_separation"]
             if archetype_ref:
                 entry["archetype_ref"] = archetype_ref
@@ -1092,6 +1116,7 @@ def command_vault_ingest(args):
     if measured_palette is not None:
         out.update(measured_palette=measured_palette, palette_roles=palette_analysis["palette_roles"],
                    measured_ratio=palette_analysis["measured_ratio"], measured_percentages=palette_analysis["measured_percentages"],
+                   sample_coverage_pct=palette_analysis["sample_coverage_pct"],
                    material_separation=palette_analysis["material_separation"], advisories=palette_analysis["advisories"])
     if archetype_ref:
         out["archetype_ref"] = archetype_ref

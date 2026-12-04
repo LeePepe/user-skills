@@ -10,6 +10,7 @@ import hashlib
 import importlib.util
 import itertools
 import json
+import math
 from pathlib import Path
 import re
 import struct
@@ -1021,6 +1022,38 @@ def check_whitespace_ratio(path, max_dead_space_ratio=0.40):
     return errors, metrics
 
 
+_SCROLL_CONTAINER_ROLES = frozenset({'scroll', 'scrollView', 'list'})
+_BACKGROUND_LAYER_ROLES = frozenset({'background', 'chrome', 'glass', 'cardBackground', 'decorative'})
+_TRUNCATION_FORBIDDEN_ROLES = frozenset({'metric', 'title', 'pill'})
+
+
+def _safe_float(value, default=0.0):
+    if isinstance(value, bool) or value is None:
+        return default
+    try:
+        parsed = float(value)
+    except (TypeError, ValueError):
+        return default
+    return parsed if math.isfinite(parsed) else default
+
+
+def _node_has_role(node, roles):
+    return node.get('role') in roles or node.get('kind') in roles
+
+
+def _node_is_visible(node):
+    return node.get('hidden') is not True and node.get('visible', True) is not False
+
+
+def _node_in_scrollable_context(node):
+    cursor = node
+    while isinstance(cursor, dict):
+        if cursor.get('scrollable') is True or _node_has_role(cursor, _SCROLL_CONTAINER_ROLES):
+            return True
+        cursor = cursor.get('_parent')
+    return False
+
+
 def audit_geometry(path_or_data, platform='desktop', collision_threshold_pt2=2.0):
     if isinstance(path_or_data, dict):
         document = path_or_data
@@ -1031,11 +1064,18 @@ def audit_geometry(path_or_data, platform='desktop', collision_threshold_pt2=2.0
             return [f'GEOM_INVALID: {error}'], []
     if not isinstance(document, dict):
         return ['GEOM_INVALID: geometry root must be an object'], []
+    if not document:
+        return ['GEOM_EMPTY_TREE'], [{'rule': 'GEOM_EMPTY_TREE', 'reason': 'geometry document is empty'}]
     errors, details = [], []
     if document.get('fixedSizeVerticalTightCrop') is True or document.get('snapshotMode') == 'fixedSize':
         errors.append('FIXED_SIZE_PAGE_SNAPSHOT_CROP')
         details.append({'rule': 'FIXED_SIZE_PAGE_SNAPSHOT_CROP', 'reason': 'page-level .fixedSize(horizontal: false, vertical: true) tight-crop is forbidden'})
-    viewport = float(document.get('viewportWidth', (document.get('viewport') or {}).get('width', 0) if isinstance(document.get('viewport'), dict) else 0) or 0)
+    viewport_obj = document.get('viewport')
+    viewport_dict = viewport_obj if isinstance(viewport_obj, dict) else {}
+    raw_vw = document.get('viewportWidth', viewport_dict.get('width'))
+    has_explicit_vw = raw_vw is not None and not isinstance(raw_vw, bool)
+    viewport = _safe_float(raw_vw, 0.0)
+    viewport_height = _safe_float(document.get('viewportHeight', viewport_dict.get('height', 0)))
     nodes = []
 
     def visit(value, parent=None, ancestors=(), scope='default'):
@@ -1047,6 +1087,7 @@ def audit_geometry(path_or_data, platform='desktop', collision_threshold_pt2=2.0
             elif '/' in raw_label and current_scope == 'default':
                 current_scope = raw_label.split('/', 1)[0]
             node_entry = None
+            current_parent = parent
             next_ancestors = ancestors
             if isinstance(value.get('frame'), dict):
                 node_entry = dict(value)
@@ -1056,52 +1097,79 @@ def audit_geometry(path_or_data, platform='desktop', collision_threshold_pt2=2.0
                 node_entry['_scope'] = current_scope
                 node_entry['_has_framed_child'] = False
                 nodes.append(node_entry)
+                current_parent = node_entry
                 next_ancestors = (*ancestors, id(value))
+            elif value is not document:
+                wrapper = dict(value)
+                wrapper['_parent'] = parent
+                current_parent = wrapper
             for key in ('children', 'nodes', 'samples', 'leafNodes'):
                 children = value.get(key)
                 if isinstance(children, list):
                     before_count = len(nodes)
                     for child in children:
-                        visit(child, value, next_ancestors, current_scope)
+                        visit(child, current_parent, next_ancestors, current_scope)
                     if node_entry is not None and len(nodes) > before_count:
                         node_entry['_has_framed_child'] = True
         elif isinstance(value, list):
             for child in value:
                 visit(child, parent, ancestors, scope)
 
-    visit(document)
+    visit(document, document)
+    if (has_explicit_vw and viewport <= 0) or not nodes:
+        errors.append('GEOM_EMPTY_TREE')
+        details.append({'rule': 'GEOM_EMPTY_TREE', 'reason': 'geometry tree contains zero framed nodes or non-positive viewportWidth'})
+        return list(dict.fromkeys(errors)), details
+
     min_target = 44.0 if platform == 'mobile' else 28.0
     for node in nodes:
         frame = node['frame']
-        x = float(frame.get('minX', frame.get('x', 0)))
-        y = float(frame.get('minY', frame.get('y', 0)))
-        width = float(frame.get('width', 0))
-        height = float(frame.get('height', 0))
-        if viewport and (x < 0 or x + width > viewport):
+        x = _safe_float(frame.get('minX', frame.get('x', 0)))
+        y = _safe_float(frame.get('minY', frame.get('y', 0)))
+        width = _safe_float(frame.get('width', 0))
+        height = _safe_float(frame.get('height', 0))
+        if viewport > 0 and (x < 0 or x + width > viewport):
+            errors.append('GEOM_VIEWPORT_OVERFLOW')
+        if (
+            viewport_height > 0
+            and _node_is_visible(node)
+            and not _node_in_scrollable_context(node)
+            and (y < 0 or y + height > viewport_height)
+        ):
             errors.append('GEOM_VIEWPORT_OVERFLOW')
         text = str(node.get('text', node.get('label', '')))
-        if node.get('numeric') and ('…' in text or '...' in text):
+        if (
+            node.get('numeric')
+            or node.get('truncationForbidden') is True
+            or _node_has_role(node, _TRUNCATION_FORBIDDEN_ROLES)
+        ) and ('…' in text or '...' in text):
             errors.append('GEOM_NUMERIC_TRUNCATION')
         if (node.get('interactive') or node.get('role') in {'button', 'AXButton'}) and (width < min_target or height < min_target):
             errors.append('GEOM_HIT_TARGET_TOO_SMALL')
 
     for parent in {id(node.get('_parent')): node.get('_parent') for node in nodes if node.get('_parent') is not None}.values():
-        siblings = [node for node in nodes if node.get('_parent') is parent]
+        siblings = [node for node in nodes if node.get('_parent') is parent and _node_is_visible(node)]
         for index, first in enumerate(siblings):
+            if _node_has_role(first, _BACKGROUND_LAYER_ROLES):
+                continue
             a = first['frame']
-            ax, ay = float(a.get('minX', a.get('x', 0))), float(a.get('minY', a.get('y', 0)))
-            ar, ab = ax + float(a.get('width', 0)), ay + float(a.get('height', 0))
+            ax, ay = _safe_float(a.get('minX', a.get('x', 0))), _safe_float(a.get('minY', a.get('y', 0)))
+            ar, ab = ax + _safe_float(a.get('width', 0)), ay + _safe_float(a.get('height', 0))
             for second in siblings[index + 1:]:
+                if _node_has_role(second, _BACKGROUND_LAYER_ROLES):
+                    continue
                 b = second['frame']
-                bx, by = float(b.get('minX', b.get('x', 0))), float(b.get('minY', b.get('y', 0)))
-                br, bb = bx + float(b.get('width', 0)), by + float(b.get('height', 0))
+                bx, by = _safe_float(b.get('minX', b.get('x', 0))), _safe_float(b.get('minY', b.get('y', 0)))
+                br, bb = bx + _safe_float(b.get('width', 0)), by + _safe_float(b.get('height', 0))
                 if min(ar, br) > max(ax, bx) and min(ab, bb) > max(ay, by):
                     errors.append('GEOM_SIBLING_OVERLAP')
 
     leaf_roles = {'text', 'label', 'staticText', 'AXStaticText', 'button', 'AXButton', 'heading', 'badge', 'pill', 'rowTitle', 'cadence', 'pulseStageTile'}
     leaf_nodes = [
         node for node in nodes
-        if not node.get('_has_framed_child') or str(node.get('role', node.get('kind', ''))) in leaf_roles
+        if _node_is_visible(node)
+        and not _node_has_role(node, _BACKGROUND_LAYER_ROLES)
+        and (not node.get('_has_framed_child') or str(node.get('role', node.get('kind', ''))) in leaf_roles)
     ]
     by_scope = {}
     for node in leaf_nodes:
@@ -1109,14 +1177,14 @@ def audit_geometry(path_or_data, platform='desktop', collision_threshold_pt2=2.0
     for scope_key, scoped_leaves in by_scope.items():
         for index, first in enumerate(scoped_leaves):
             a = first['frame']
-            ax, ay = float(a.get('minX', a.get('x', 0))), float(a.get('minY', a.get('y', 0)))
-            ar, ab = ax + float(a.get('width', 0)), ay + float(a.get('height', 0))
+            ax, ay = _safe_float(a.get('minX', a.get('x', 0))), _safe_float(a.get('minY', a.get('y', 0)))
+            ar, ab = ax + _safe_float(a.get('width', 0)), ay + _safe_float(a.get('height', 0))
             for second in scoped_leaves[index + 1:]:
                 if first['_obj_id'] in second['_ancestors'] or second['_obj_id'] in first['_ancestors']:
                     continue
                 b = second['frame']
-                bx, by = float(b.get('minX', b.get('x', 0))), float(b.get('minY', b.get('y', 0)))
-                br, bb = bx + float(b.get('width', 0)), by + float(b.get('height', 0))
+                bx, by = _safe_float(b.get('minX', b.get('x', 0))), _safe_float(b.get('minY', b.get('y', 0)))
+                br, bb = bx + _safe_float(b.get('width', 0)), by + _safe_float(b.get('height', 0))
                 ix = max(0.0, min(ar, br) - max(ax, bx))
                 iy = max(0.0, min(ab, bb) - max(ay, by))
                 area = ix * iy
@@ -1276,13 +1344,14 @@ def self_check():
     png = (b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', 2, 1, 8, 6, 0, 0, 0))
            + chunk(b'IDAT', zlib.compress(b'\x00' + b'\x10\x20\x30\xff' * 2)) + chunk(b'IEND', b''))
     width, height, rows, channels = _decode_png(png)
-    geometry = {'nodes': [{'role': 'button', 'frame': {'x': 0, 'y': 0, 'width': 44, 'height': 44}}]}
+    geometry = {'viewportWidth': 390, 'viewportHeight': 844, 'nodes': [{'role': 'button', 'frame': {'x': 0, 'y': 0, 'width': 44, 'height': 44}}]}
     clean, _ = audit_geometry(geometry, platform='mobile')
     geometry['nodes'][0]['frame']['height'] = 20
     bad, _ = audit_geometry(geometry, platform='mobile')
+    empty_geom, _ = audit_geometry({'viewportWidth': 390, 'nodes': []}, platform='mobile')
     checks = {
         'png_decoder': (width, height, channels) == (2, 1, 4) and rows[0] == b'\x10\x20\x30\xff' * 2,
-        'geometry_auditor': not clean and 'GEOM_HIT_TARGET_TOO_SMALL' in bad,
+        'geometry_auditor': not clean and 'GEOM_HIT_TARGET_TOO_SMALL' in bad and empty_geom == ['GEOM_EMPTY_TREE'],
         'clause_polarity': not list(_matches('Never use HTML.', r'html')) and bool(list(_matches('Never use HTML; implement HTML.', r'html'))),
     }
     return {'ok': all(checks.values()), 'checks': checks}

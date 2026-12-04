@@ -124,6 +124,57 @@ class TasteHarvestTests(unittest.TestCase):
         self.assertEqual(result["visual_tracebacks"][0]["text"], "[IMPL_BUG] flat cards without hierarchy.")
         self.assertNotIn("loop-design-taste-evolution", json.dumps(result))
 
+    def test_trailing_zero_noise_clause_splitting_and_round_file_dedup(self):
+        for noisy in (
+            "[IMPL_BUG]: 0",
+            "[SPEC_GAP]: 0",
+            "[IMPL_BUG] = 0",
+            "[IMPL_BUG] (0)",
+            "findings: 0",
+            "defects = 0",
+            "**[SPEC_GAP]**: 0",
+        ):
+            with self.subTest(noisy=noisy):
+                self.assertTrue(loop._noise_line(noisy), noisy)
+                self.assertEqual(loop._extract_defect_clauses(noisy), [])
+
+        mixed_semi = "1 [IMPL_BUG] button clipped on iPhone SE; 0 [SPEC_GAP]"
+        self.assertEqual(loop._extract_defect_clauses(mixed_semi), ["1 [IMPL_BUG] button clipped on iPhone SE"])
+        mixed_comma = "[IMPL_BUG]: 0, [SPEC_GAP] missing compact split header"
+        self.assertEqual(loop._extract_defect_clauses(mixed_comma), ["[SPEC_GAP] missing compact split header"])
+        dual_real = "1 [IMPL_BUG] button clipped; 1 [SPEC_GAP] missing dark token"
+        self.assertEqual(
+            loop._extract_defect_clauses(dual_real),
+            ["1 [IMPL_BUG] button clipped", "1 [SPEC_GAP] missing dark token"],
+        )
+
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        r_dir = root / "goal-alpha" / "receipts"
+        r_dir.mkdir(parents=True)
+        (r_dir / "visual-review-r1.md").write_text(
+            "[IMPL_BUG]: 0\n"
+            "1 [IMPL_BUG] button clipped; 0 [SPEC_GAP]\n"
+            "1 [IMPL_BUG] button clipped; [SPEC_GAP] = 0\n"
+            "Rejected flat card clutter, findings: 0\n"
+            "Rejected flat card clutter\n",
+            encoding="utf-8",
+        )
+        single_file_harvest = loop.harvest(root)
+        self.assertEqual(len(single_file_harvest["visual_tracebacks"]), 1)
+        tb = single_file_harvest["visual_tracebacks"][0]
+        self.assertEqual(tb["text"], "1 [IMPL_BUG] button clipped")
+        self.assertEqual(tb["count"], 1)
+        self.assertEqual(len(tb["sources"]), 2)
+        rej = next(r for r in single_file_harvest["rejections"] if r["kind"] == "review_rejection")
+        self.assertEqual(rej["count"], 1)
+
+        # Adding a second distinct review round in the same goal legitimately increments count to 2
+        (r_dir / "visual-review-r2.md").write_text("1 [IMPL_BUG] button clipped\n", encoding="utf-8")
+        two_round_harvest = loop.harvest(root)
+        self.assertEqual(two_round_harvest["visual_tracebacks"][0]["count"], 2)
+
 
 class TasteDecisionTests(unittest.TestCase):
     def test_mock_choice_is_used_without_live_call_and_gate_ids_are_stable(self):

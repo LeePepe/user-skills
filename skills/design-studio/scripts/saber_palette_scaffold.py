@@ -163,6 +163,7 @@ def classify_palette_roles(swatches: Sequence[Mapping[str, Any]] | None) -> dict
         empty_role = {"hex": None, "pct": 0.0, "target_pct": 0.0, "swatches": []}
         return {
             "schema": "saber-palette-roles/v1", "target_ratio": "60:30:10", "measured_ratio": "0:0:0",
+            "sample_coverage_pct": 0.0,
             "measured_percentages": {"canvas": 0.0, "structure": 0.0, "single_accent": 0.0},
             "palette_roles": {r: {**empty_role, "target_pct": PALETTE_TARGET_PCT[r]} for r in PALETTE_TARGET_PCT},
             "material_separation": {
@@ -177,7 +178,9 @@ def classify_palette_roles(swatches: Sequence[Mapping[str, Any]] | None) -> dict
                             "target_ratio": "60:30:10", "message": "No valid RGB/RGBA hex swatches measured; supply a readable screenshot for 60:30:10 role analysis."}],
         }
 
-    total_pct = sum(item["pct"] for item in normalized)
+    raw_total_pct = sum(item["pct"] for item in normalized)
+    sample_coverage_pct = round(raw_total_pct, 1)
+    total_pct = raw_total_pct
     if total_pct <= 0.0:
         even = round(100.0 / len(normalized), 2)
         for item in normalized:
@@ -238,13 +241,14 @@ def classify_palette_roles(swatches: Sequence[Mapping[str, Any]] | None) -> dict
         buckets[nearest_role].append(extra)
 
     raw_sums = {role: sum(item["pct"] for item in items) for role, items in buckets.items()}
-    norm_factor = (100.0 / total_pct) if total_pct > 0 else 1.0
+    norm_factor = (100.0 / total_pct) if total_pct > 100.0 else 1.0
     pcts = {role: round(raw_sums[role] * norm_factor, 1) for role in ("canvas", "structure", "single_accent")}
     rounded_ints = {role: int(round(pcts[role])) for role in ("canvas", "structure", "single_accent")}
-    drift = 100 - sum(rounded_ints.values())
-    if drift != 0 and sum(raw_sums.values()) > 0:
-        largest_role = max(("canvas", "structure", "single_accent"), key=lambda r: pcts[r])
-        rounded_ints[largest_role] += drift
+    if raw_total_pct <= 0.0 or abs(total_pct - 100.0) <= 1.5 or total_pct > 100.0:
+        drift = 100 - sum(rounded_ints.values())
+        if drift != 0 and sum(raw_sums.values()) > 0:
+            largest_role = max(("canvas", "structure", "single_accent"), key=lambda r: pcts[r])
+            rounded_ints[largest_role] += drift
     measured_ratio = f"{rounded_ints['canvas']}:{rounded_ints['structure']}:{rounded_ints['single_accent']}"
 
     annotated_palette: list[dict[str, Any]] = []
@@ -344,8 +348,19 @@ def classify_palette_roles(swatches: Sequence[Mapping[str, Any]] | None) -> dict
             ),
         })
 
+    if 0.0 < sample_coverage_pct < 95.0:
+        advisories.append({
+            "code": "palette-partial-sample-coverage",
+            "tier": "soft_advisory_exit_0",
+            "sample_coverage_pct": sample_coverage_pct,
+            "measured_ratio": measured_ratio,
+            "target_ratio": "60:30:10",
+            "message": f"Measured top swatches cover {sample_coverage_pct}% of the screen (<95%); preserving true un-normalized percentages without inflating partial samples to 100%.",
+        })
+
     return {
         "schema": "saber-palette-roles/v1", "target_ratio": "60:30:10", "measured_ratio": measured_ratio,
+        "sample_coverage_pct": sample_coverage_pct,
         "measured_percentages": pcts,
         "palette_roles": {
             "canvas": {"hex": canvas_hex, "pct": pcts["canvas"], "target_pct": 60.0, "swatches": [s["hex"] for s in buckets["canvas"]]},
@@ -457,10 +472,15 @@ def main(argv: list[str] | None = None) -> int:
     missing_secondary = classify_palette_roles(
         [{"hex": "#ECECEC", "pct": 90.0}, {"hex": "#1E7A46", "pct": 10.0}]
     )
+    partial_sample = classify_palette_roles(
+        [{"hex": "#FAF8F5", "pct": 30.0}, {"hex": "#E2DDD3", "pct": 15.0}, {"hex": "#1E7A46", "pct": 5.0}]
+    )
     soup_codes = [a["code"] for a in monochrome_soup["advisories"]]
     missing_codes = [a["code"] for a in missing_secondary["advisories"]]
+    partial_codes = [a["code"] for a in partial_sample["advisories"]]
     ok = (
         balanced["measured_ratio"] == "60:30:10"
+        and balanced["sample_coverage_pct"] == 100.0
         and balanced["material_separation"]["hue_independent"] is True
         and balanced["material_separation"]["secondary_contrast_ok"] is True
         and not balanced["advisories"]
@@ -470,6 +490,9 @@ def main(argv: list[str] | None = None) -> int:
         and monochrome_soup["material_separation"]["hue_independent"] is False
         and "palette-missing-secondary-contrast" in missing_codes
         and missing_secondary["material_separation"]["secondary_contrast_ok"] is False
+        and partial_sample["sample_coverage_pct"] == 50.0
+        and partial_sample["measured_ratio"] == "30:15:5"
+        and "palette-partial-sample-coverage" in partial_codes
         and normalize_ref_role("composition") == "composition"
         and normalize_ref_role("surface_color") == "surface_color"
     )
