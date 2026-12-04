@@ -36,6 +36,40 @@ class SharedFirstTests(unittest.TestCase):
                             self.assertIn(token, result[field])
                     self.assertEqual(len(result["proposal_card_markdown"].splitlines()), 3)
 
+    def test_cross_app_connectivity_is_shared_mechanism_not_repo_policy(self):
+        for text in (
+            "WatchConnectivity .unreachable vs disconnected state machine across two apps",
+            "两个 App 的 WatchConnectivity .unreachable 被误判断连",
+            "Apple framework connectivity pitfall shared across >=2 apps",
+        ):
+            with self.subTest(text=text):
+                cause, tier, _ = sink._deterministic_heuristic(text)
+                self.assertEqual(tier, "tier_3_qa_or_shared")
+                target, _ = sink._recommend_target_and_reason(cause, tier, text)
+                self.assertIn("shared-swift-kits", target)
+                self.assertIn("apple-qa-explorer", target)
+        self.assertEqual(sink._deterministic_heuristic("Watch 心率 .unreachable 被误判为未连接")[1], "tier_1_repo_test")
+        self.assertEqual(sink._deterministic_heuristic("两个 App 各自的单仓业务状态机规则")[1], "tier_1_repo_test")
+
+    def test_shared_framework_scope_overrides_isolated_jev_tier(self):
+        class Jev:
+            @staticmethod
+            def jev_decide(**kwargs):
+                criteria = kwargs["questions"]["sink_tier_valid"]["criteria"]
+                self.assertEqual(set(criteria), {"true", "false"})
+                self.assertIn("tier_3_qa_or_shared", criteria["true"])
+                return {"root_cause": "domain_state_edge", "root_cause_valid": 0.95,
+                        "sink_tier": "tier_1_repo_test", "sink_tier_valid": 0.95}
+
+            @staticmethod
+            def normalize_score(value):
+                return None
+
+        with patch.object(sink, "_load_jev_client", return_value=Jev):
+            result = sink.triage_anomaly_sink("WatchConnectivity .unreachable state machine across two apps")
+        self.assertEqual(result["sink_tier"], "tier_3_qa_or_shared")
+        self.assertEqual(result["jev_source"], "deterministic_shared_first")
+
     def test_business_data_missing_or_healthy_gates_do_not_become_shared_drift(self):
         for text in (
             "VitalStride 和 Financial 多个仓库缺失业务记录",

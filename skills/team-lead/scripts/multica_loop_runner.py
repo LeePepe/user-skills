@@ -1038,7 +1038,7 @@ def build_loop_autopilot_description(spec: LoopSpec) -> str:
             "   - **Target 3 · `aidata` (`27cd6086`)**: verifies `ran_today` (`status == \"completed\"`), `issue_and_snapshot_materialized` (today's `[AIDash 日报 & Retro]` issue + yesterday's `aidata/L5_apps/digest/archive/daily/<yesterday>.md` + `skills-roi.json` `coverage_status != \"missing\"`), and `sources_healthy` (no permission/timeout/collection errors across digest archive, `cron-errors.log`, `state.json`, or run output).\n\n"
             "2. **Step 2 · Automatic Escalation to M2 -> Investigate -> Fix -> Rerun -> Re-Verify (Only on Failure)**:\n"
             "   If any target fails any basic vital metric:\n"
-            "   - Inspect the packaged failure evidence (`autopilot_id`, `failed_metrics`, `latest_run_id`, `session_id`, `degraded_sources`, `snippet`) in `/tmp/multica-loop-autopilot-health-watchdog-collect.json`.\n"
+            "   - Inspect the packaged failure evidence (`autopilot_id`, `failed_metrics`, `latest_run_id`, `session_id`, `degraded_sources`, `snippet`) in `snapshots/multica-loop-autopilot-health-watchdog-collect.json` beside the watermark file (`~/.cache/multica-loop-runner/watermarks.json` by default).\n"
             "   - As M2-Dispatcher, route to the owning M2 (`m2-skills-hub` or `aidash-aidata`), investigate the failing session/script root cause, apply the fix, rerun `aidata_digest_run.sh` (for `aidata`) and immediately trigger rerun (`multica autopilot trigger <autopilot_id>`), then re-verify `python3 \"" + watchdog_rel + "\" check --date today --json` until `status == \"HEALTHY\"` / `\"RECOVERED_AFTER_M2_RERUN\"` (no desktop popups; digest-only reporting).\n"
         )
     if spec.loop_id == "design-taste-evolution":
@@ -1059,7 +1059,7 @@ def build_loop_autopilot_description(spec: LoopSpec) -> str:
         "   ```\n"
         + execution_note
         + "2. **Agent Synthesis Fallback (only when triggered by `multica_loop_runner.py` or manual run)**:\n"
-        "   Inspect `/tmp/multica-loop-" + spec.loop_id + "-collect.json`, synthesize root causes, and file/update a Dual-Zone (`issue-brief` verified) issue assigned to Owner (`lee@multica.local`).\n"
+        "   Inspect `snapshots/multica-loop-" + spec.loop_id + "-collect.json` beside the watermark file (`~/.cache/multica-loop-runner/watermarks.json` by default), synthesize root causes, and file/update a Dual-Zone (`issue-brief` verified) issue assigned to Owner.\n"
     )
 
 
@@ -1703,6 +1703,9 @@ def evaluate_jev_actionability(
     """Step 2 (Layer 1): Jev fast-thinking judgment with >0.70 / <0.30 / 0.30..0.70 truth table."""
     delta_count = int(collected.get("delta_count") or 0)
     severity = str(collected.get("severity") or "medium").lower()
+    anomaly_kinds = collected.get("anomaly_kinds")
+    if isinstance(anomaly_kinds, (list, tuple, set)) and anomaly_kinds and all(kind == "stale_clean_table" for kind in anomaly_kinds) and delta_count <= 1 and severity != "high":
+        return {"actionable": False, "route": "ignore", "probability": 0.0, "urgency_score": 0.0, "decision_source": "layer0_benign_single_table_lag"}
     deterministic_fallback_actionable = bool(collected.get("has_delta")) and delta_count > 0 and severity in {"high", "medium"}
     default_route = spec.delivery_mode
 
@@ -1722,7 +1725,11 @@ def evaluate_jev_actionability(
         },
         "delivery_route_match": {
             "type": "noul",
-            "instructions": "Does the selected delivery_route accurately fit the observed loop delta?",
+            "instructions": "Do the observed anomaly kinds, severity and delta count fit an available lightest-sufficient delivery route? Multiple deltas alone do not imply uncertainty.",
+            "criteria": {
+                "true": "The evidence supports dual_zone_issue for a concrete bounded Owner checklist, autopilot_trigger for multiple/material anomalies needing root-cause synthesis, or ignore for benign noise (especially <=1 stale_clean_table with non-high severity).",
+                "false": "No supported route fits the observed delta, evidence is insufficient/contradictory, or the chosen route would wake an agent or file an issue for harmless single-table lag.",
+            },
         },
         "urgency_score": {
             "type": "score",
@@ -1735,6 +1742,7 @@ def evaluate_jev_actionability(
         "date": collected.get("date"),
         "delta_count": delta_count,
         "severity": severity,
+        "anomaly_kinds": anomaly_kinds,
         "summary": str(collected.get("summary") or "")[:300],
     }
 
@@ -2114,9 +2122,10 @@ def run_loop(
         }
 
     # Persist collected snapshot for downstream Autopilot consumption if triggered
-    tmp_snapshot = Path(f"/tmp/multica-loop-{spec.loop_id}-collect.json")
+    tmp_snapshot = (state_path or _default_watermark_path()).parent / "snapshots" / f"multica-loop-{spec.loop_id}-collect.json"
     if not dry_run:
         try:
+            tmp_snapshot.parent.mkdir(parents=True, exist_ok=True)
             tmp_snapshot.write_text(json.dumps(collected, ensure_ascii=False, indent=2), encoding="utf-8")
         except OSError:
             pass
@@ -2163,7 +2172,7 @@ def run_loop(
             "ok": True,
             "loop_id": spec.loop_id,
             "status": "SKIPPED_NOT_ACTIONABLE",
-            "layer_reached": 1,
+            "layer_reached": 0 if str(jev_verdict.get("decision_source", "")).startswith("layer0_") else 1,
             "watermark": new_watermark,
             "jev": jev_verdict,
         }

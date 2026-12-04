@@ -93,6 +93,89 @@ def _answer_value(value: Any) -> Any:
                 return value[key]
     return value
 
+
+PRIOR_CONTEXT_VALUE_CRITERIA: dict[str, str] = {
+    "essential": "Direct rework, bug fix, or acceptance feedback on the exact completed Goal, where prior diffs/decisions are strictly required.",
+    "helpful": "Sequential capability or philosophy evolution on the exact same Skill or module family (e.g., refining my-designer UI simplification rules right after adding visual semiotics to my-designer) when context usage is not bloated (<50%).",
+    "noise_or_irrelevant": "Shifting to a different Skill, unrelated problem, or independent feature where old turns add noise, OR the session context is bloated (>=50%) or explicitly reset.",
+}
+
+_CONTEXT_PERCENT_RE = re.compile(
+    r"(?:context\s*(?:\(\s*|\s+usage\s*[:=]?\s*|\s+))(\d{1,3})(?:\.\d+)?\s*%"
+    r"|(\d{1,3})(?:\.\d+)?\s*%\s*context\b",
+    re.I,
+)
+_SKILL_SLUG_RE = re.compile(
+    r"\b(?:my-designer|design-studio|personal-m2-assistant|m2-dispatcher|team-lead|linear-board|"
+    r"issue-brief|skill-contract|skill-retro|agent-retro|retro-loop|story-craft|knowledge-digest|"
+    r"deep-research|save-tool|howto|grilling|grill-me|code-review|codebase-design|repo-kit|"
+    r"xcode-cli|apple-qa-explorer|ios-concurrency-swiftui|ios-debugging-performance|"
+    r"ios-architecture-testing|aidash-metrics|layered-data-warehouse|asset-screener|"
+    r"portfolio-advisor|agent-bootstrap|nas-smart-home)\b"
+    r"|skills/([a-z0-9][a-z0-9_-]+)",
+    re.I,
+)
+
+
+def _extract_context_usage_pct(session: dict[str, Any], visible_text: str = "") -> float | None:
+    for key in ("context_usage_pct", "context_percent", "context_pct", "context_usage"):
+        raw = session.get(key)
+        if isinstance(raw, (int, float)) and not isinstance(raw, bool):
+            val = float(raw)
+            return val * 100.0 if 0.0 < val <= 1.0 and key == "context_usage" else val
+        if isinstance(raw, str) and raw.strip():
+            cleaned = raw.strip().rstrip("%").strip()
+            try:
+                return float(cleaned)
+            except ValueError:
+                pass
+    blob = " ".join(
+        _text(v)
+        for v in (
+            visible_text,
+            session.get("visible"),
+            session.get("visible_text"),
+            session.get("summary"),
+            session.get("title"),
+        )
+        if _text(v)
+    )
+    match = _CONTEXT_PERCENT_RE.search(blob)
+    if match:
+        pct_str = match.group(1) or match.group(2)
+        try:
+            return float(pct_str)
+        except (TypeError, ValueError):
+            return None
+    return None
+
+
+def _extract_skill_or_module_anchors(text: str) -> set[str]:
+    anchors: set[str] = set()
+    for match in _SKILL_SLUG_RE.finditer(text):
+        slug = (match.group(1) or match.group(0)).strip().casefold()
+        if slug.startswith("skills/"):
+            slug = slug.split("/", 1)[1]
+        if slug:
+            anchors.add(slug)
+    return anchors
+
+
+def _same_skill_or_module_family(
+    target: dict[str, Any],
+    session: dict[str, Any],
+    message: str,
+    recent_session_context: dict[str, Any] | None = None,
+) -> bool:
+    new_blob = " ".join(_text(v) for v in (message, target.get("sub_prompt"), target.get("skill"), target.get("skill_name")))
+    recent_summary = _text((recent_session_context or {}).get("summary"))
+    old_blob = " ".join(_text(session.get(k)) for k in ("title", "summary")) + " " + recent_summary
+    new_skills = _extract_skill_or_module_anchors(new_blob)
+    old_skills = _extract_skill_or_module_anchors(old_blob)
+    if new_skills and old_skills:
+        return bool(new_skills & old_skills)
+    return False
+
 def _core_context_overlap(target: dict[str, Any], session: dict[str, Any], message: str, domain_map: dict[str, Any] | None) -> bool:
     topic = _topic_by_id(domain_map or {}).get(_text(target.get("topic_id"))) if domain_map else None
     terms = (
@@ -139,6 +222,10 @@ def _evaluate_m2_context_continuity(
             recent_session_context["turns"] = [str(turn)[:400] for turn in recent_session_context["turns"][-4:]]
     else:
         recent_session_context = {}
+    context_usage_pct = _extract_context_usage_pct(session, visible_text=visible_text)
+    context_bloated = bool(context_usage_pct is not None and context_usage_pct >= 50.0)
+    same_skill_evolution = _same_skill_or_module_family(target, session, message, recent_session_context)
+    explicit_reset = _is_explicit_new_m2_request(message, target)
     if not relevant and mock_jev is None:
         try:
             jev_path = ROUTER_FILE.resolve().parents[2] / "team-lead" / "scripts" / "jev_client.py"
@@ -148,26 +235,52 @@ def _evaluate_m2_context_continuity(
                 "m2_disposition": {
                     "type": "choice",
                     "criteria": {
-                        "NEW_M2_EXPLICIT": "explicit new task/Agent/discussion",
-                        "NEW_M2_TOPIC_SHIFT": "unrelated task; preserve old window",
-                        "REUSE_EXISTING_M2": "direct continuation or same-domain adjustment",
-                        "REPLACE_STALE_M2": "completed stale goal in the same Space",
+                        "NEW_M2_EXPLICIT": "The user explicitly asks for a new task, Agent, or discussion.",
+                        "NEW_M2_TOPIC_SHIFT": "Unrelated skill or business problem; preserve the active old window and open a new Space.",
+                        "REUSE_EXISTING_M2": "Direct continuation OR sequential capability/philosophy refinement on the exact same Skill or module family when context usage is not bloated (<50%).",
+                        "REPLACE_STALE_M2": "Old Goal is completed AND the new request shifts to an unrelated skill/problem or context usage is bloated (>=50%).",
                     },
-                    "instructions": "Choose the M2 disposition.",
+                    "instructions": "Choose the M2 session disposition.",
                 },
-                "is_same_goal_continuation": {"type": "noul", "instructions": "Only a direct follow-up, acceptance feedback, or rework of the completed old Goal itself is continuation; an independent new feature or bug fix in the same repo or topic_id is unrelated."},
-                "prior_context_value": {"type": "choice", "criteria": {"essential":"essential", "helpful":"helpful", "noise_or_irrelevant":"noise_or_irrelevant"}, "instructions": "Classify the old context for this request. Only direct work on the completed old Goal can be essential/helpful; an independent same-repo or same-topic request is noise_or_irrelevant."},
-                "prior_context_value_match": {"type": "noul", "instructions": "Does the prior_context_value classification match the request? For an independent new task, a value below 0.50 means no conflict."},
+                "is_same_goal_continuation": {
+                    "type": "noul",
+                    "instructions": (
+                        "Does this request directly continue, refine, or evolve the exact same Goal, Skill, or module "
+                        "family from the existing session (when context usage <50%), rather than shifting to an unrelated "
+                        "skill or independent feature?"
+                    ),
+                },
+                "prior_context_value": {
+                    "type": "choice",
+                    "criteria": dict(PRIOR_CONTEXT_VALUE_CRITERIA),
+                    "instructions": (
+                        "Classify the value of the existing session context for the new request. If the previous Goal "
+                        "in this Space is completed and the new request targets the exact same Skill or module family "
+                        "for a follow-on capability or philosophy refinement while context usage is not bloated (<50%), "
+                        "classify as helpful (do NOT evict as noise_or_irrelevant)."
+                    ),
+                },
+                "prior_context_value_match": {
+                    "type": "noul",
+                    "instructions": "Is the prior session context essential or helpful for the new request (score >=0.50 for essential/helpful, <0.50 for noise_or_irrelevant)?",
+                    "criteria": {
+                        "true": "Prior context is essential or helpful (direct continuation or sequential evolution on the same Skill/module with context <50%).",
+                        "false": "Prior context is noise_or_irrelevant (different Skill/problem or bloated context >=50%).",
+                    },
+                },
             }
             result = module.jev_decide({
                 "old_goal_id": old_goal_id,
-                "old_title": session.get("title", ""),
-                "old_summary": session.get("summary", ""),
-                "new_message": message,
+                "old_title": str(session.get("title", ""))[:240],
+                "old_summary": str(session.get("summary", ""))[:400],
+                "new_message": message[:1600],
                 "topic_id": target.get("topic_id", ""),
                 "completion_evidence": completion_evidence,
+                "context_usage_pct": context_usage_pct,
+                "context_bloated": context_bloated,
+                "same_skill_or_module_family": same_skill_evolution,
                 "recent_session_context": recent_session_context,
-                "sub_prompt": target.get("sub_prompt") or message,
+                "sub_prompt": str(target.get("sub_prompt") or message)[:1600],
             }, questions, agent_role="personal-m2-assistant", timeout_sec=1.5)
             semantic = _decision_answers(result) if isinstance(result, dict) else {}
         except (OSError, ImportError, TypeError, AssertionError):
@@ -182,6 +295,11 @@ def _evaluate_m2_context_continuity(
     if disposition not in {"NEW_M2_EXPLICIT", "NEW_M2_TOPIC_SHIFT", "REUSE_EXISTING_M2", "REPLACE_STALE_M2"}:
         disposition = ""
     match = _answer_value(semantic.get("prior_context_value_match"))
+    preserve_same_skill = bool(same_skill_evolution and not context_bloated and not explicit_reset and disposition != "NEW_M2_EXPLICIT")
+    if preserve_same_skill and value in {None, "noise_or_irrelevant"}:
+        value = "helpful"
+        if disposition in {"", "REPLACE_STALE_M2", "NEW_M2_TOPIC_SHIFT"}:
+            disposition = "REUSE_EXISTING_M2"
     valid = same_score is not None and 0 <= same_score <= 1 and value in {"essential", "helpful", "noise_or_irrelevant"}
     match_conflict = False
     if match is not None:
@@ -202,22 +320,25 @@ def _evaluate_m2_context_continuity(
                 match_conflict = not (0 <= numeric_match < threshold)
     protected = _has_active_visible_tail(visible_text) or _gc_protected(session)
     zero_core_overlap = bool(
-        same_score is not None
+        not preserve_same_skill
+        and same_score is not None
         and same_score < 0.55
         and not _core_context_overlap(target, session, message, domain_map)
     )
     unrelated = bool(
         not protected
+        and not preserve_same_skill
         and (
             disposition in {"NEW_M2_TOPIC_SHIFT", "REPLACE_STALE_M2"}
             or zero_core_overlap
             or (valid and value == "noise_or_irrelevant" and not match_conflict and same_score < 0.50)
+            or (context_bloated and old_done and same_score is not None and same_score < 0.70)
         )
     )
-    if disposition == "NEW_M2_EXPLICIT":
+    if explicit_reset or (disposition == "NEW_M2_EXPLICIT" and not old_done):
         action = "NEW_M2_EXPLICIT"
         status = "NEW_M2"
-    elif unrelated and old_done:
+    elif (unrelated or disposition == "NEW_M2_EXPLICIT") and old_done:
         action = "REPLACE_STALE_M2"
         status = "NEW_M2"
     elif unrelated:
@@ -232,13 +353,26 @@ def _evaluate_m2_context_continuity(
         "m2_disposition": disposition or ("REPLACE_STALE_M2" if action == "REPLACE_STALE_M2" else action),
         "old_goal_done": old_done,
         "completion_evidence": completion_evidence,
+        "context_usage_pct": context_usage_pct,
+        "context_bloated": context_bloated,
+        "same_skill_evolution": same_skill_evolution,
         "is_same_goal_continuation": same_score,
         "prior_context_value": value,
         "prior_context_value_match": match,
         "semantic_evidence_valid": valid,
         "semantic_unrelated": unrelated,
         "zero_core_overlap": zero_core_overlap,
-        "eviction_reason": "completed_goal_and_jev_unrelatedness" if action == "REPLACE_STALE_M2" else "preserve_old_window_topic_shift" if action == "NEW_M2_TOPIC_SHIFT" else "conservative_reuse",
+        "eviction_reason": (
+            "completed_goal_context_bloated"
+            if action == "REPLACE_STALE_M2" and context_bloated
+            else "completed_goal_and_jev_unrelatedness"
+            if action == "REPLACE_STALE_M2"
+            else "preserve_old_window_topic_shift"
+            if action == "NEW_M2_TOPIC_SHIFT"
+            else "preserve_same_skill_evolution"
+            if preserve_same_skill
+            else "conservative_reuse"
+        ),
         "stale_session_id": _text(session.get("session_id")),
         "stale_pane_id": _text(session.get("pane_id")),
     }

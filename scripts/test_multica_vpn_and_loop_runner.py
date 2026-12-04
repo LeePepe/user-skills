@@ -6,6 +6,7 @@ import os
 import subprocess
 import tempfile
 import unittest
+from unittest import mock
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
@@ -412,6 +413,51 @@ class MulticaLoopRunnerPipelineTests(unittest.TestCase):
             self.assertEqual(res["layer_reached"], 0)
             self.assertEqual(res["token_cost"], 0)
             self.assertFalse(jev_called)
+
+    def test_single_table_lag_is_ignored_before_jev_or_delivery(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            calls = []
+            collected = {**self._sample_collected(), "anomaly_kinds": ["stale_clean_table"], "delta_count": 1}
+            result = loop_runner.run_loop(
+                "daily-learn-recommend", state_path=Path(tmp) / "watermarks.json",
+                collector_fn=lambda *args, **kwargs: collected,
+                jev_fn=lambda **kwargs: calls.append("jev"),
+                runner=lambda *args, **kwargs: calls.append("delivery"),
+            )
+            self.assertEqual(result["status"], "SKIPPED_NOT_ACTIONABLE")
+            self.assertEqual(result["layer_reached"], 0)
+            self.assertEqual(result["jev"]["route"], "ignore")
+            self.assertEqual(calls, [])
+
+    def test_default_state_snapshot_and_autopilot_instructions_share_location(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp) / "watermarks.json"
+            with mock.patch.object(loop_runner, "_default_watermark_path", return_value=state):
+                result = loop_runner.run_loop("daily-learn-recommend", collector_fn=lambda *args, **kwargs: self._sample_collected(), jev_fn=lambda **kwargs: {"actionable_probability": {"noul": 0.1}}, dry_run=False,
+                    runner=lambda *args, **kwargs: self.fail("unexpected delivery"))
+            self.assertEqual(result["status"], "SKIPPED_NOT_ACTIONABLE")
+            snapshot = state.parent / "snapshots" / "multica-loop-daily-learn-recommend-collect.json"
+            self.assertTrue(snapshot.is_file())
+            description = loop_runner.build_loop_autopilot_description(loop_runner.resolve_loop_spec("daily-learn-recommend"))
+            self.assertIn("snapshots/" + snapshot.name, description)
+
+    def test_multi_delta_high_severity_and_other_anomalies_still_use_jev(self):
+        spec = loop_runner.resolve_loop_spec("daily-learn-recommend")
+        for changes in ({"delta_count": 2}, {"severity": "high"}, {"anomaly_kinds": []},
+                        {"anomaly_kinds": ["stale_clean_table", "missing_table"]}):
+            calls = []
+            def judge(**kwargs):
+                calls.append(kwargs)
+                self.assertIn("criteria", kwargs["questions"]["delivery_route_match"])
+                self.assertIn("anomaly_kinds", kwargs["state"])
+                return None
+            collected = {**self._sample_collected(), "anomaly_kinds": ["stale_clean_table"], "delta_count": 1, **changes}
+            with self.subTest(changes=changes):
+                loop_runner.evaluate_jev_actionability(collected, spec=spec, jev_fn=judge)
+                self.assertEqual(len(calls), 1)
+        for kinds in (["stale_clean_table"], ["stale_clean_table", "stale_clean_table"]):
+            verdict = loop_runner.evaluate_jev_actionability({"anomaly_kinds": kinds, "delta_count": 0, "severity": "low"}, spec=spec, jev_fn=lambda **kwargs: self.fail("Layer 0 woke Jev"))
+            self.assertFalse(verdict["actionable"])
 
     def test_step2_jev_low_probability_suppresses_layer2_wake(self):
         with tempfile.TemporaryDirectory() as tmp:

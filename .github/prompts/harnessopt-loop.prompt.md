@@ -44,6 +44,7 @@ final:
 | **Allowlist only** | `git diff --no-renames --name-only` + `git diff --cached --no-renames --name-only` + untracked files `⊆ {skills/<skill>/scripts/**/*.py, skills/<skill>/tests/test_*.py, scripts/test_<skill>*.py, tests/test_<skill>*.py}` |
 | **Skill Prose & Eval Denylist** | Auto-reject, `git reset --hard`, & `git clean -fd` if `skills/<skill>/SKILL.md`, `skills/<skill>/references/*.md`, `skills/<skill>/references/eval-cases.json`, or `skills/skill-contract/**` (unless `<skill>` is `skill-contract`) moves or is renamed |
 | **Round-0 User Briefing Gate** | Cluster 3–5 concrete harness defects, synthesize `<=3` explicit code decisions, and pause for Owner approval when interactive before writing any patch |
+| **RSI Zero-PII Anti-Overfitting** | Reject & auto-rollback (`git reset --hard && git clean -fd`) any candidate `.py` or test diff that hardcodes trace-harvested personal names, corporate aliases, or non-example emails (`private-relation-term`, `non-example-email`); use semantic roles (`current_user`, `manager`, `1:1_direct`) and synthetic fixtures (`alice`, `bob`, `mgr@example.com`) |
 | **Smoke Before Full Gate** | Targeted `python3 -m unittest` loop propagates first failure (`SMOKE_RC != 0`) before running `./scripts/verify` + `skill_contract.py audit --strict` |
 | **Script Size & Hygiene** | Keep `.py` scripts `<= 800` soft / `<= 1,000` hard lines, stdout `<= 20KB` (`--summary`), `<= 3`-line stderr on `exit=2`, and zero `ast-namespace-pollution` |
 
@@ -132,7 +133,7 @@ git tag -f "${ROUND_BEFORE_TAG}"
 ```
 
 ### 2. Pick 1 Residual Surface & Patch Allowlist Code + Tests
-Pick one surface from `{cli-surface, parser-regex, latency-cache, test-twin}` addressing the top remaining `cluster_residuals` item (if the prior round was `flat` or `reject`, switch surfaces; if the cluster is prose-only, log `route -> /skillopt-loop` and pick the next code cluster). Include focused positive + counter-case unit tests for every behavior change.
+Pick one surface from `{cli-surface, parser-regex, latency-cache, test-twin}` addressing the top remaining `cluster_residuals` item (if the prior round was `flat` or `reject`, switch surfaces; if the cluster is prose-only, log `route -> /skillopt-loop` and pick the next code cluster). Include focused positive + counter-case unit tests for every behavior change using synthetic Zero-PII fixtures (`alice`, `bob`, `alice_corp`, `bob_mgr`, `alice@corp.test`, `mgr@example.com`) — never hardcode trace-harvested real names, aliases, or non-example emails.
 
 ### 3. Hard Diff Guard (Auto-Reject & Rollback on Violation)
 Pass `--no-renames` on both unstaged and staged diffs so `git mv` from a denylisted file (`SKILL.md` / `references/*.md`) into `scripts/` cannot hide deletion of the denylisted source, and rebind `ROUND_BEFORE_TAG` unconditionally for the active round `r`:
@@ -178,17 +179,17 @@ fi
    [ "${SMOKE_RC}" -eq 0 ]
    ```
    On non-zero exit: run `git reset --hard "${ROUND_BEFORE_TAG}" && git clean -fd`, increment `regression_streak += 1`, and continue to next round.
-2. **Full Repository & Contract Gate**:
+2. **Full Repository & Contract Gate** (including Zero-PII `private-relations.json` & non-example email gate):
    ```bash
    ./scripts/verify && \
-   python3 skills/skill-contract/scripts/skill_contract.py audit --strict && \
+   python3 skills/skill-contract/scripts/skill_contract.py audit --strict --no-cache && \
    python3 skills/skill-contract/scripts/skill_contract.py eval --skill "${SKILL}" --strict
    ```
 
 ### 5. Gate Decision, Rollback & One-Row Progress
 
 - **Pass + measurable defect fix / latency or roadblock reduction** -> `accept_new_best`: stage verified `${CHANGED_FILES}` only (`printf '%s\n' "${CHANGED_FILES}" | grep -v '^$' | while IFS= read -r f; do git add -- "$f"; done`), commit, and advance `BEST_TAG="harness-opt/${SKILL}/round-${r}-best"` (`git tag -f "${BEST_TAG}"`).
-- **Any gate failure, new `script-lines` / `ast-namespace-pollution` / `internal_doc_cli_drift` regression, or no-op churn** -> `reject` / `flat` (rebinds `ROUND_BEFORE_TAG` unconditionally for active round `r` and removes both tracked edits and round-created untracked `.py` files):
+- **Any gate failure (including Zero-PII `private-relation-term` / `non-example-email`), new `script-lines` / `ast-namespace-pollution` / `internal_doc_cli_drift` regression, or no-op churn** -> `reject` / `flat` (rebinds `ROUND_BEFORE_TAG` unconditionally for active round `r` and removes both tracked edits and round-created untracked `.py` files):
   ```bash
   if [ "${r:-0}" = "0" ]; then
     ROUND_BEFORE_TAG="harness-opt/${SKILL}/baseline"

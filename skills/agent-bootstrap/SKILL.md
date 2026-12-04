@@ -51,6 +51,12 @@ Vendor repo roots resolve through `VENDOR_REPOS_DIR` / `EXT_REPOS_ROOT`, an exis
    - **Step 2 (Global Taste L3)**: Read `~/.agents/vault/taste/global/` when designing or reviewing UI/UX.
    - **Step 3 (On-Demand Materials / Knowledge / Tools L3)**: Query `~/.agents/vault/materials/ui-vault` via `design-studio`, `~/.agents/vault/knowledge` via `knowledge-digest`, or `~/.agents/vault/tools` via `save-tool` (Hybrid RAG `<=12KB` stdout, strict `VaultIsolationError` across scopes).
 
+## 4. Zero-PII & Role-Abstraction Iron Law
+
+- **Zero Hardcoded PII**: Skills (`user-skills` and local `job skills`), prompts, scripts, and tests must NEVER hardcode real human names, corporate/account aliases, personal or colleague emails, or org-specific whitelists. Use only synthetic fixtures (`alice`, `bob`, `carol`, `alice_corp`, `bob_mgr`, `alice@corp.test`, `mgr@example.com`) in examples and tests.
+- **Semantic Role/State Signals Only**: Routing, triage, and priority rules must operate strictly on semantic role/state predicates (`sender.role == "manager"` / `"skip_manager"`, `chat_type == "1:1_direct"`, `@current_user`, `auth_token_expired`, `ci_gate_blocked`).
+- **Runtime Local Relationship Table**: Live identities map to roles at runtime via git-ignored `~/.local/state/wat-context/private-relations.json` (`0700` parent directory, `0600` file, graceful empty-set fallback when absent). `skill_contract.py audit --strict` enforces both local sensitive-term abstinence and non-example email hygiene.
+
 ```bash
 python3 skills/agent-bootstrap/scripts/bootstrap_hub.py verify --json
 python3 skills/agent-bootstrap/scripts/bootstrap_hub.py mount --json

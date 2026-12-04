@@ -36,7 +36,8 @@ final:
 | **Allowlist only** | `git diff --no-renames --name-only` + `git diff --cached --no-renames --name-only` + untracked files `⊆ {skills/<skill>/SKILL.md, skills/<skill>/references/*.md}` |
 | **Hard Denylist** | Reject, `git reset --hard`, & `git clean -fd` immediately if `skills/<skill>/scripts/**`, `skills/<skill>/references/eval-cases.json`, any `*.json`/`*.yaml` data drawer, or `skills/skill-contract/**` is touched or renamed |
 | **EmbodiSkill Anti-Castration** | Mandatory `SKILL_DEFECT` vs `EXECUTION_LAPSE` test before every edit; never delete or rewrite existing valid body rules on `EXECUTION_LAPSE` |
-| **Strict Zero-Regression Gate** | `skill_contract.py audit`, `eval`, `uptake-eval`, and Valve line/byte budgets must all exit `0` with zero new soft advisories |
+| **RSI Zero-PII Anti-Overfitting** | Reject & auto-rollback (`git reset --hard && git clean -fd`) any candidate diff that introduces trace-harvested personal names, corporate aliases, or non-example emails (`private-relation-term`, `non-example-email`); abstract to semantic roles (`current_user`, `manager`, `1:1_direct`) |
+| **Strict Zero-Regression Gate** | `skill_contract.py audit --strict` (across both `--skill` and full repo), `eval`, `uptake-eval`, and Valve line/byte budgets must all exit `0` with zero new soft advisories |
 | **Local-Only Scratch Tags** | Reversible rollback via `git reset --hard "skill-opt/${SKILL}/round-${r}-before" && git clean -fd`; strip local scratch tags (`git tag -d`) before pushing |
 
 - **Allowlist** (editable):
@@ -98,6 +99,7 @@ Inspect the latest failure evidence from `python3 skills/skill-retro/scripts/ski
 - Print a compact classification table listing each cluster, its verdict (`SKILL_DEFECT` vs `EXECUTION_LAPSE`), and whether it routes to prose (`allowlist`) or `/harnessopt-loop`.
 - If **zero** `SKILL_DEFECT` clusters remain, stop early rather than churning healthy prose.
 - Apply the smallest surgical patch to `skills/${SKILL}/SKILL.md` and/or `skills/${SKILL}/references/*.md` via `editFiles` (Ensure any newly added `references/*.md` is linked from `SKILL.md` so `orphan-reference` stays zero).
+- **Zero-PII Trace Sanitization**: Never copy human names, account aliases, or non-example emails harvested from user session logs into skill prose; translate trace entities into semantic role/state signals (`current_user`, `manager`, `skip_manager`, `1:1_direct`) or synthetic RFC fixtures (`alice`, `bob`, `mgr@example.com`).
 
 ### 3. Hard Diff Guard (Auto-Rollback on Violation)
 Run **before** any evaluation gate (`--no-renames` ensures moving/deleting a denylist file into an allowlist path still surfaces the denylisted source path, and unconditional `ROUND_BEFORE_TAG` rebinding prevents stale cross-round rollback targets):
@@ -122,9 +124,10 @@ fi
 If triggered: increment `regression_streak += 1`, log `action=reject(diff-guard)`, and advance to the next round.
 
 ### 4. Contract, Eval, Uptake & Valve Budget Gate
-Run the exact `skill_contract.py` verification triad plus S2 CLI reality check:
+Run the exact `skill_contract.py` verification triad (including Zero-PII `private-relations.json` & non-example email checks) plus S2 CLI reality check:
 ```bash
 python3 skills/skill-contract/scripts/skill_contract.py audit --skill "${SKILL}" --strict --no-cache && \
+python3 skills/skill-contract/scripts/skill_contract.py audit --strict --no-cache && \
 python3 skills/skill-contract/scripts/skill_contract.py eval --skill "${SKILL}" --strict && \
 python3 skills/skill-contract/scripts/skill_contract.py uptake-eval --skill "${SKILL}" --strict && \
 python3 skills/skill-retro/scripts/skill_retro.py probe --skill "${SKILL}" --fast --json
@@ -137,7 +140,7 @@ Verify Valve budgets on touched Markdown files:
 
 | Condition | Action | Git Side Effect |
 |---|---|---|
-| Gate exit `!= 0`, new advisory/CLI drift, or rule castration detected | **reject** | `git reset --hard "skill-opt/${SKILL}/round-${r}-before" && git clean -fd` (`regression_streak += 1`) |
+| Gate exit `!= 0` (including Zero-PII `private-relation-term` / `non-example-email`), new advisory/CLI drift, or rule castration detected | **reject** | `git reset --hard "skill-opt/${SKILL}/round-${r}-before" && git clean -fd` (`regression_streak += 1`) |
 | Gate exit `0` AND resolves a verified `SKILL_DEFECT` (or improves `uptake_rate` / shrinks drift) without regressions | **accept_new_best** | Stage verified `${CHANGED_FILES}` only, `git commit -m "skill-opt(${SKILL}) r${r}: <defect summary>"` + `git tag -f "skill-opt/${SKILL}/round-${r}-best"` |
 | Gate exit `0` with cosmetic-only churn (`0` defect delta) | **flat** | `git reset --hard "skill-opt/${SKILL}/round-${r}-before" && git clean -fd` (`noop_streak += 1`; avoid history noise & remove untracked drafts) |
 

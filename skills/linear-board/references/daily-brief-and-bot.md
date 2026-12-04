@@ -30,12 +30,13 @@ Each layer contains a populated three-column table (`项目 | 单据 / PR | 一�
 
 ## Jev truth table
 
-Layer 0 deduplicates yesterday's issue/topic/PR/commit/ledger identities and suppresses items already covered by needs, active, or planned Todos. Layer 1 calls canonical `jev_decide` with `agent_role="linear_board"`, `timeout_sec=1.5`, and `falcon_only=True`. Offline, timeout, fallback, or invalid answers use the deterministic mapping.
+Layer 0 deduplicates yesterday's identities and covered Todos. Layer 1: canonical `jev_decide`, `agent_role="linear_board"`, `timeout_sec=1.5`, `falcon_only=True`.
 
-- `has_actionable_next_hop < 0.50`: drop.
-- Valid `next_hop_kind_match >= 0.50`: accept the returned `choice`; otherwise use the layer fallback.
-- Rank valid `[0,1]` priority descending, deterministic ties, then cap at three.
-- Gallery → owner decision; foundation → downstream gates; app/bridge/job → live E2E; multi-item or knowledge → story/retro.
+- Clean self-contained merges: no Todo. Never pad by layer/count; reserve `backlog_groomer` Top-3.
+- Jev requires `has_actionable_next_hop >= 0.55`, `next_hop_kind_match >= 0.55`, and a valid kind.
+- Offline/invalid fallback: gallery selection; actual TestFlight/build/service/job distribution needing live readback; or concrete unfinished adoption/narrative/verification.
+- Evidence: deferred/unchecked `spec.md`/`ledger.md` scope, descriptions or open follow-ups; checked/empty items never qualify.
+- Rank urgency `[0,1]` descending, deterministic ties; cap three.
 
 ## Personal L1–L3 hierarchy & @bot bridge safety
 

@@ -21,11 +21,11 @@ description: 个人跨 M2 唯一入口：将自然语言拆解到业务话题 M2
 
 ## Owner Gate 与 Phase 0
 
-1. `--plan` 只读发现、Jev/Falcon、Magpie 与缓存，不创建会话、关闭窗格或投递消息；默认展开所有 `~` 路径。当子参数为 `status` / `--status` / `汇总` / `查状态` / `汇总状态`（`is_status_subcommand_query` 命中 `subcommand_only`）时，直接短路至 `supervision_status(..., sync_linear=True)`（`sync_linear_on_status=true`），跳过 `--plan` 拆解与 `ask_user` Owner Gate 并直接输出 `unified_rollup_markdown`。
+1. `--plan` 只读发现、Jev/Falcon、Magpie 与缓存，不创建会话、关闭窗格或投递消息；默认展开所有 `~` 路径。当子参数为 `status` / `--status` / `汇总` / `查状态`（`is_status_subcommand_query` 命中 `subcommand_only`）时，直接短路至 `supervision_status(..., sync_linear=True)`（`sync_linear_on_status=true`），跳过 `--plan` 与 `ask_user` 并输出 `unified_rollup_markdown`。
 2. 计划输出 `plan.json`、`preview_markdown` 与终端 `preview_text`，同步 Linear Team TIA；使用 `ask_user` 请求 Owner 确认或修改。
 3. 仅 Owner 明确批准后运行 `--apply --plan-file <plan.json> --approve`；缺少 `--approve` 必须 fail-closed。
-4. 当消息包含“先讨论”“讨论一下”“先聊聊”“看看有哪些”“先调研”“不改代码”等探索意图时，`--plan` 设置 `phase0_discussion_only=true`，保留 M3 已拆解改写的目标 `sub_prompt`（无专属 `sub_prompt` 时回退原消息），不预锁架构/指标层级/`Hot-Append`。`is_exploratory_discussion_message` 是确定性入口；“请直接修改代码”不匹配。
-5. 派发后可生成 `post_apply_sync_task`，用 `--sync-herdr-to-issue` 更新 `TIA-463`；每个目标独立 `watchdog_tasks` / `watchdog_copilot_cli` / `--watch-target`，结果写入 `target_issue_writes`，累计码可达 `A2BCD`。安全 Allow 仅在合法 `apply_receipt`、目标匹配且命中只读安全基线时自动处理：`Allow path access`、`Curate Memory`、`Confirm folder trust`；业务决策永远交还 Owner。
+4. 当消息含“先讨论”“讨论一下”“先聊聊”“看看有哪些”“先调研”“不改代码”等探索意图时，`--plan` 设置 `phase0_discussion_only=true`，保留目标专属 `sub_prompt`（无专属时回退原消息），不预锁架构/指标层级/`Hot-Append`。`is_exploratory_discussion_message` 是确定性入口；“请直接修改代码”不匹配。
+5. 派发后可经 `--sync-herdr-to-issue` 更新 `TIA-463`；每个目标独立 `watchdog_tasks` / `watchdog_copilot_cli` / `--watch-target`，结果写入 `target_issue_writes`，累计码可达 `A2BCD`。安全 Allow 仅在合法 `apply_receipt`、目标匹配且命中只读安全基线时自动处理：`Allow path access`、`Curate Memory`、`Confirm folder trust`；业务决策永远交还 Owner。
 
 ## Grok Bot quota protection
 
@@ -36,7 +36,7 @@ description: 个人跨 M2 唯一入口：将自然语言拆解到业务话题 M2
 - 目标默认 `Gemini 4 Argon · 983K context`（`gemini-4-argon` / `long_context`）；NEW_M2 必须经安全 wrapper 使用 `--new-workspace --workspace-label <space> -- --model gemini-4-argon --context long_context`，不创建 Copilot Tab。人类路由提示以尾部 `<!-- herdr-origin:v1 kind=human_routed ... -->` 标记，并在 Herdr 标题、摘要和 Phase-0 检测前剥离。
 - `wave_order` 只表示软顺序；非 Phase 0 探索请求时，`--plan` 通过 `skill_runtime.hybrid_rag`（`M2_HANDOFF_ROOT` / `--handoff-root`）自动检索 Top-3 历史 handoff（`rag_hits`）并注入 `rag_context_hint` / `context_pass`，让新旧 M2 看到历史 `spec.md` 决策、`Owned Paths` 与踩坑回执（空目录优雅降级）。`stdout` transport 只输出 receipt，不产生副作用。
 - 真静默要求最后 8 行无 `background /tasks`、`Working`、`Thinking`、`Running`、`Waiting for` 等活动标记；Goal TL 仍 `in_progress` 时继续监督。当监控的 Herdr Copilot M2 会话（具备合法 `apply_receipt` 且 `auto_unblock_enabled=True`）进入 `idle` 准备收口前，自动检查 `~/.copilot/session-state/<sid>/events.jsonl` 尾部：若在 `user.message` / `tool.execution_complete` 之后的最后一条 `assistant.message` 满足 `content.strip() == ""` 且 `toolRequests == []`，则在有界重试内调用 `herdr agent prompt <target> "刚才模型流在工具执行后返回了空响应中断，请基于已读取的上下文直接继续完成本轮回复。"` 自动唤醒续跑并记录 `auto_resumed` 回执。`--status`、`--watch`、`--plan` 输出 `table_plus_bullets` 风格 `unified_rollup_markdown`：进行中表格、空闲待命项目符号、仅多波次有依赖时显示 Wave 依赖；人类 Markdown 隐藏 pane ID，JSON 的 `in_flight_details` 与 `remote_devices` 保留机器字段。
-- `--cleanup-duplicates` 仅清理安全重复 idle M2；保护 `HERDR_PANE_ID`、`w1:p1`、`w2J:p1`、Cindy/大总管及 working/blocked 窗格。Context Eviction 仅在旧 Goal 完成、无 review/Owner decision 且 Jev 同时确认同 Goal 概率低于 0.35 与旧上下文为噪声时成立。
+- `--cleanup-duplicates` 仅清理安全重复 idle M2；保护 `HERDR_PANE_ID`、`w1:p1`、`w2J:p1`、Cindy/大总管及 working/blocked 窗格。Context Eviction 仅在旧 Goal 完成、无 review/Owner decision，且非同 Skill/模块家族的未膨胀（`< 50%`）连续演进，并经 Jev 确认旧上下文为噪声（或已膨胀 `>= 50%` / 跨无关问题）时成立。
 - `m2-board-hook.sh` 的 `agentStop` / `sessionEnd` hook 以锁、指纹和 60s 节流避免空转；Linear 同步按设备分片保留 Work / Non-Work、Backlog 与最近完成。
 - **Cindy 原生 M2 会话与 Buddy 回传桥接（`auto_cindy_when_from_cindy` / `cindy_bridge.py`）**：
   - **`--transport` 与自动选路（`auto_cindy_when_from_cindy`）**：`--transport` 支持 `("auto", "herdr", "cindy", "dsh", "stdout")`。当 `transport="auto"` 且调用方来自 Cindy（传了 `--source-cindy-session-id`、`--auto-detect-cindy-source` 或处于 Cindy MCP 环境）时，自动将目标 M2 `transport` 解析为 `"cindy"`；非 Cindy 终端调用仍默认 `"herdr"`。

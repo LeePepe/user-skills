@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Render and optionally publish the personal Linear daily brief."""
 from __future__ import annotations
-import argparse, contextlib, importlib.util, json, math, os, re, subprocess, sys, time
+import argparse, contextlib, importlib.util, json, os, re, subprocess, sys, time
 from contextlib import contextmanager
 from functools import lru_cache
 from datetime import date, datetime, timedelta, timezone
@@ -11,6 +11,7 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 from cli_output import bounded_json
+from daily_brief_core.next_hop import completion_scope, decide_next_hop, handoff_scope
 from daily_brief_core.buddies_secretary import _extract_m3_board_in_flight, _goal_objectives, _humanize_summary, _is_superseded_or_noise, _objective_for, _truncate_boundary, build_secretary_markdown, collect_and_render_buddies_secretary, collect_git_parallel, collect_prs_parallel, collect_sources_parallel, list_issues_fast, prefetch_handoff_scopes, publish_buddy_brief, truncate_markdown_safe
 CST = timezone(timedelta(hours=8))
 OWNER_ID = "0680d5e4-720a-4724-a1d4-b9660c0d1495"
@@ -217,6 +218,7 @@ def _ledger_snapshot(path: Path, target: date, client: Any, cache: dict[str, Any
         if scope is None or _excluded_issue(scope, client, cache, warnings): return None, warnings
     title = next((line.split(":", 1)[1].strip() for line in lines if re.match(r"^#\s*Goal:", line)), path.parent.name)
     events = []
+    remaining = handoff_scope(path, lines) if has_yday else []
     for line in lines:
         match = EVENT_RE.match(line)
         if not match: continue
@@ -227,7 +229,7 @@ def _ledger_snapshot(path: Path, target: date, client: Any, cache: dict[str, Any
         if not fields.get("note"):
             fields["note"] = " · ".join(part.strip() for part in match["body"].split(" | ") if "=" not in part)
         fields.update({"timestamp": stamp.isoformat(), "line": line.strip(), "goal": path.parent.name,
-                       "title": title, "identifier": identifier, "ledger": path.as_uri(), "repo": header.get("repo", ""), "project": header.get("project", "")})
+                       "title": title, "identifier": identifier, "ledger": path.as_uri(), "repo": header.get("repo", ""), "project": header.get("project", ""), "unfinished_scope": remaining})
         events.append(fields)
     events.sort(key=lambda event: _timestamp(event["timestamp"]))
     return {"goal": path.parent.name, "title": title, "identifier": identifier, "ledger": path.as_uri(),
@@ -523,50 +525,11 @@ def _load_jev_runner() -> Callable[..., Any]:
 def _terminal_next_hop(text: str) -> bool:
     return bool(re.search(r"(?i)(?:清理(?:归档)?|归档|archive|archival|cleanup|clean up|close stale|cancel stale).{0,60}(?:过期|旧单|obsolete|stale|tickets?|issues?|单据|工单)|(?:过期|obsolete|stale).{0,30}(?:归档|cleanup|archive)|(?:fix typo|修正错别字|纯治理)", text))
 
-def _probability(value: Any, key: str) -> float | None:
-    if isinstance(value, dict): value = value.get(key, value.get("value"))
-    if isinstance(value, bool): return None
-    try: score = float(value)
-    except (ValueError, TypeError, OverflowError): return None
-    if key == "score" and 1.0 < score <= 3.0:
-        score = round(score / 3.0, 6)
-    return score if math.isfinite(score) and 0 <= score <= 1 else None
-
 def _next_hop_decision(item: dict[str, Any], jev_runner: Callable[..., Any] | None) -> tuple[str, float, str] | None:
-    if item["gallery"]: fallback_kind = "gallery_pick"
-    elif item["layer"] == 3 or len(item["identities"]) >= 2: fallback_kind = "story_or_retro"
-    elif item["layer"] == 1: fallback_kind = "downstream_adopt"
-    else: fallback_kind = "live_e2e_verify"
-    fallback_priority = 1.0 if item["gallery"] else 0.8 - item["layer"] * 0.1
-    fallback = None if item["terminal"] else (fallback_kind, fallback_priority, "deterministic_fallback")
-    questions = {
-        "has_actionable_next_hop": {"type": "noul", "instructions": "Does this completion have a concrete non-trivial follow-up needed today?"},
-        "next_hop_kind": {"type": "choice", "instructions": "Classify the observable follow-up context.", "criteria": {
-            "gallery_pick": "A completed gallery awaits Owner selection.",
-            "downstream_adopt": "A shared foundation change needs downstream adoption verification.",
-            "live_e2e_verify": "A delivered app, bridge, scheduled job needs live readback.",
-            "story_or_retro": "A completed milestone has reusable narrative evidence."}},
-        "next_hop_kind_match": {"type": "noul", "instructions": "Does this completion match a supplied follow-up category?"},
-        "next_hop_priority": {"type": "score", "criteria": ["none", "low", "medium", "high"], "instructions": "Score observable follow-up urgency from 0.0 (none) to 1.0 (highest)."},
-    }
-    try:
-        runner = jev_runner if jev_runner is not None else _load_jev_runner()
-        response = runner(state={"area": item["area"], "layer": LAYERS[item["layer"]][0], "gallery": item["gallery"],
-                                 "completed_items": len(item["identities"]), "source_context": [_plain(part)[:500] for part in item["parts"]]},
-                          questions=questions, agent_role="linear_board", goal_id="linear-daily-brief", timeout_sec=1.5, falcon_only=True)
-    except Exception: return fallback
-    if not isinstance(response, dict) or response.get("fallback_reason"): return fallback
-    answers = response.get("answers", response)
-    if not isinstance(answers, dict) or answers.get("fallback_reason"): return fallback
-    actionable = _probability(answers.get("has_actionable_next_hop"), "noul")
-    if actionable is None: return fallback
-    if actionable < 0.50: return None
-    matched = _probability(answers.get("next_hop_kind_match"), "noul")
-    kind = answers.get("next_hop_kind")
-    if isinstance(kind, dict): kind = kind.get("choice")
-    if matched is None or matched < 0.50 or not isinstance(kind, str) or kind not in questions["next_hop_kind"]["criteria"]: kind = fallback_kind
-    priority = _probability(answers.get("next_hop_priority"), "score")
-    return kind, fallback_priority if priority is None else priority, "jev_truth_table"
+    try: runner = jev_runner if jev_runner is not None else _load_jev_runner()
+    except Exception: runner = lambda **kwargs: None
+    context = {**item, "parts": [_plain(part)[:500] for part in item["parts"]]}
+    return decide_next_hop(context, runner, layer_name=LAYERS[item["layer"]][0])
 
 def _recommendations(yesterday: date, linear: list[dict[str, Any]], commits: list[dict[str, Any]], events: list[dict[str, Any]], prs: list[dict[str, Any]], entries: dict[str, dict[str, Any]], issue_urls: dict[str, str], jev_runner: Callable[..., Any] | None = None) -> list[dict[str, Any]]:
     covered_ids = set(REFERENCE_RE.findall(" ".join(str(entry["ref"]) + " " + " ".join(entry["parts"]) for entry in entries.values())))
@@ -605,7 +568,7 @@ def _recommendations(yesterday: date, linear: list[dict[str, Any]], commits: lis
         layer = _layer(project, item)
         gallery = layer == 0 and bool(re.search(r"(?i)\b(?:demo|gallery)\b|画廊|原型", " ".join(str(item.get(k) or "") for k in ("goal", "title", "subject", "note"))))
         source_text = " ".join(str(item.get(k) or "") for k in ("title", "subject", "note")) or str(item.get("goal") or "")
-        candidate = {"area": area, "layer": layer, "gallery": gallery, "terminal": _terminal_next_hop(source_text), "identities": {identity}, "priority": priority,
+        candidate = {"area": area, "layer": layer, "gallery": gallery, "terminal": _terminal_next_hop(source_text), "identities": {identity}, "priority": priority, "unfinished_scope": completion_scope(item),
                      "action": action, "ref": identifier or " · ".join(labels) or area, "repo": repo,
                      "parts": [_item(_issue_context(item) if source == "Linear" else _ledger_context(item) if source == "ledger" else f"{area}: {item.get('title') or item.get('subject') or ''} {action}", source)]}
         if key not in areas:
@@ -616,6 +579,7 @@ def _recommendations(yesterday: date, linear: list[dict[str, Any]], commits: lis
         current["terminal"] &= candidate["terminal"]
         current["identities"].add(identity)
         current["parts"].extend(candidate["parts"])
+        current["unfinished_scope"] = list(dict.fromkeys(current["unfinished_scope"] + candidate["unfinished_scope"]))[:8]
         if (priority, action) < (current["priority"], current["action"]):
             for field in ("priority", "action", "ref", "repo"):
                 current[field] = candidate[field]
