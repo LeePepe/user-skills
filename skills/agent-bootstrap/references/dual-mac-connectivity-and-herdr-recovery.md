@@ -40,6 +40,18 @@ Interpretation:
 
 For documentation-only examples, use RFC 5737 addresses such as `192.0.2.10` or `198.51.100.10`; never substitute a real address in this file.
 
+## VPN route bypass and physical-interface recovery
+
+When `route -n get "$peer"` selects a physical interface instead of the VPN interface, do not edit the default route while active sessions depend on it. Capture the current route and interface facts first:
+
+```bash
+route -n get "$peer"
+scutil --nwi
+networksetup -listnetworkserviceorder
+```
+
+Use the approved VPN client's reconnect or “route peer traffic through VPN” action, then re-run the three checks and the bounded SSH probe. If the client supports an explicit peer route, add only that host route through the VPN-provided gateway and record the previous route so it can be reverted; never guess a gateway or use a broad default-route replacement. Confirm the selected interface is the VPN interface and that the peer probe succeeds. Restore the prior route through the VPN client before disconnecting.
+
 ## SSH ControlMaster deadlock
 
 - Find the configured `ControlPath` from the SSH config; do not guess a socket location.
