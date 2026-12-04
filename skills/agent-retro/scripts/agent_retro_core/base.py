@@ -498,7 +498,7 @@ def _handoffs(root: Path) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     worktrees = Path(os.environ.get("AGENT_RETRO_WORKTREES", "~/Development/worktrees")).expanduser()
     ranked: list[tuple[float, Path]] = []
     for directory in root.iterdir():
-        if not directory.is_dir() or not _external_path_safe(directory):
+        if not directory.is_dir() or directory.is_symlink() or directory.name.startswith((".", "_")) or directory.name == "briefs" or not _external_path_safe(directory):
             continue
         ledger_path = directory / "ledger.md"
         try:

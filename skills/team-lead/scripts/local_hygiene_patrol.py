@@ -58,6 +58,12 @@ DEFAULT_CORE_REPOS: tuple[str, ...] = (
     "Financial",
     "shared-ci",
     "shared-design-system",
+    "CyclingApp",
+    "shared-swift-kits",
+    "shared-telemetry",
+    "VoxKit",
+    "dsh-personal-plugins",
+    "leepepe.github.io",
 )
 
 KNOWN_RUNTIME_CACHE_EXCLUDES: tuple[str, ...] = (
@@ -106,7 +112,7 @@ def _cache_watermark(dev_root: Path, handoff_root: Path, repos: Sequence[str]) -
         if worktree_meta.is_dir():
             candidates.extend(sorted(worktree_meta.rglob("*") ))
     if handoff_root.is_dir():
-        candidates.extend(sorted(handoff_root.glob("*/ledger.md")))
+        candidates.extend(sorted(goal / "ledger.md" for goal in handoff_root.iterdir() if goal.is_dir() and not goal.is_symlink() and not goal.name.startswith((".", "_")) and goal.name != "briefs"))
     for path in candidates:
         try:
             stat = path.stat()
@@ -299,7 +305,7 @@ def _scan_handoff_ledgers(handoff_root: Path) -> dict[str, dict[str, Any]]:
     if not handoff_root.is_dir():
         return records
     for goal_dir in sorted(handoff_root.iterdir()):
-        if not goal_dir.is_dir() or goal_dir.name.startswith("_"):
+        if not goal_dir.is_dir() or goal_dir.is_symlink() or goal_dir.name.startswith((".", "_")) or goal_dir.name == "briefs":
             continue
         ledger_path = goal_dir / "ledger.md"
         if not ledger_path.is_file():

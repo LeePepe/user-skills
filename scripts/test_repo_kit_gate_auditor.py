@@ -728,6 +728,7 @@ class RepoKitGateAuditorTests(unittest.TestCase):
             [str(ROOT / "skills/repo-kit/scripts/pr_facts.py"), "--pr", "not-a-number", "--worktree", str(ROOT), "--summary", "--full", "--no-cache", "--json"],
             [str(AUDITOR_PATH), "sync-all", "--root", str(ROOT), "--summary", "--full", "--no-cache", "--json"],
             [str(ROOT / "skills/repo-kit/scripts/repo_sync.py"), "--dir", str(ROOT), "--summary", "--full", "--no-cache", "--json"],
+            [str(ROOT / "skills/repo-kit/scripts/repo_sync.py"), "--dir", str(ROOT), "--shared-ci-dir", "/nonexistent", "--json"],
         ]
         for command in commands:
             proc = subprocess.run([sys.executable, *command], cwd=ROOT, capture_output=True, text=True, check=False)

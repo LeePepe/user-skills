@@ -187,6 +187,25 @@ class LocalHygienePatrolTests(unittest.TestCase):
             ],
         }
 
+    def test_default_core_repos_and_handoff_scan_exclude_non_goals(self):
+        self.assertEqual(len(patrol.DEFAULT_CORE_REPOS), 13)
+        self.assertEqual(set(patrol.DEFAULT_CORE_REPOS), {
+            "user-skills", "AIDash", "VoxPocket", "VitalStride", "Financial", "shared-ci",
+            "shared-design-system", "CyclingApp", "shared-swift-kits", "shared-telemetry", "VoxKit",
+            "dsh-personal-plugins", "leepepe.github.io",
+        })
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "briefs").mkdir()
+            (root / "briefs" / "ledger.md").write_text("EVT=GOAL_DONE\n", encoding="utf-8")
+            (root / "goal").mkdir()
+            (root / "goal" / "ledger.md").write_text("EVT=GOAL_DONE\n", encoding="utf-8")
+            (root / "target").mkdir()
+            (root / "goal-link").symlink_to(root / "target")
+            records = patrol._scan_handoff_ledgers(root)
+            self.assertEqual(set(records), {"goal"})
+            self.assertLessEqual(len(PATROL_PATH.read_text(encoding="utf-8").splitlines()), 1842)
+
     def test_relative_symlink_points_to_team_lead_canonical_script(self):
         self.assertTrue(M2_SYMLINK_PATH.is_symlink())
         raw_link = os.readlink(M2_SYMLINK_PATH)

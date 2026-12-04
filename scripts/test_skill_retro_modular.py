@@ -13,6 +13,8 @@ from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 FACADE_PATH = ROOT / "skills/skill-retro/scripts/skill_retro.py"
+sys.path.insert(0, str(FACADE_PATH.parent))
+from retro_core.handoff_distill import handoff_distill
 
 
 def load_facade():
@@ -272,6 +274,25 @@ class SkillRetroModularTests(unittest.TestCase):
         self.assertEqual(int(doc.get("proposals_total", len(doc["proposals"]))), 10)
         self.assertNotEqual(doc.get("layer2_script_efficacy_and_speed"), {"_truncated": True, "_type": "dict"})
         self.assertNotEqual(doc.get("observation_pool"), {"_truncated": True, "_type": "list"})
+
+    def test_handoff_distill_skips_container_and_symlinks_and_reclaims_tier_c_links(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            handoffs = root / "handoff"
+            (handoffs / "briefs").mkdir(parents=True)
+            (handoffs / "goal-one").mkdir()
+            (root / "handoff-tier-c").mkdir()
+            (root / "valid-target").mkdir()
+            (handoffs / "tier-c-link").symlink_to("handoff-tier-c")
+            (handoffs / "valid-link").symlink_to(root / "valid-target")
+            (handoffs / "broken-link").symlink_to(root / "missing")
+            result = handoff_distill(handoffs, archive_tier_c=True, archive_dir=root / "archive")
+            self.assertEqual(result["total_dirs"], 1)
+            self.assertTrue((handoffs / "briefs").is_dir())
+            self.assertTrue((handoffs / "valid-link").is_symlink())
+            self.assertEqual(set(result["unlinked_symlinks"]), {"tier-c-link", "broken-link"})
+            self.assertFalse((handoffs / "tier-c-link").exists())
+            self.assertFalse((handoffs / "broken-link").exists())
 
     def test_retro_core_aliases_budgets_and_exit2_reference(self):
         with tempfile.TemporaryDirectory() as tmp:
