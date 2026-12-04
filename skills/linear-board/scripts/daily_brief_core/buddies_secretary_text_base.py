@@ -142,12 +142,14 @@ def truncate_markdown_safe(text: str, limit: int = 80) -> str:
         tok = m.group(0)
         tok_vis = len(_plain(m.group(1))) if tok.startswith("[") else len(tok.strip("`*"))
         if vis + tok_vis > max(1, limit - 1):
-            if not out and not tok.startswith("["):
+            if tok.startswith("["):
+                truncated = True; pos = m.end(); continue
+            if not out:
                 inner = tok.strip("`*"); wrapper = "`" if tok.startswith("`") else "**"
                 out.append(f"{wrapper}{inner[:max(1, limit - 1)]}{wrapper}")
             truncated = True; pos = len(raw); break
         out.append(tok); vis += tok_vis; pos = m.end()
-    if not truncated and pos < len(raw):
+    if pos < len(raw):
         seg = raw[pos:]
         if vis + len(seg) > max(1, limit - 1):
             rem = max(1, limit - 1) - vis; cut_seg = seg[:rem].rstrip()
@@ -157,7 +159,9 @@ def truncate_markdown_safe(text: str, limit: int = 80) -> str:
             out.append(cut_seg); truncated = True
         else: out.append(seg)
     joined = _strip_dangling_tail("".join(out).strip())
-    if not joined: joined = _close_unmatched_parens(_plain(raw)[:max(1, limit - 1)].strip())
+    if not joined:
+        non_link = re.sub(r"\[([^\]]+)\]\((https?://[^\s)]+|file:///[^\s)]+)\)", "", raw).strip()
+        joined = _close_unmatched_parens(_plain(non_link)[:max(1, limit - 1)].strip()) if non_link else ""
     return (joined + "…") if truncated and joined and not joined.endswith("…") else joined
 def _truncate_boundary(text: str, limit: int = 80) -> str:
     return truncate_markdown_safe(text, limit)

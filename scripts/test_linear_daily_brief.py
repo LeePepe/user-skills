@@ -2285,6 +2285,12 @@ class BuddiesSecretaryTests(unittest.TestCase):
         self.assertNotIn("[TIA-435](https:", cut_tight)
         self.assertEqual(cut_tight.count("["), cut_tight.count("]"))
 
+        leading_oversize = "[超长链接标签不该被切成半截文字](https://linear.app/tianpeili/issue/TIA-435) 后续说明"
+        cut_leading = secretary.truncate_markdown_safe(leading_oversize, 8)
+        self.assertNotIn("超长链接标签", cut_leading)
+        self.assertIn("后续说明", cut_leading)
+        self.assertEqual(secretary.truncate_markdown_safe("[超长链接标签](https://linear.app/tianpeili/issue/TIA-435)", 4), "")
+
         # 2) Never leave unclosed inline backticks or ** or parentheses
         unclosed_code = "清理 `otter-workspace.temp 临时目录与残留构建缓存"
         cut_code = secretary.truncate_markdown_safe(unclosed_code, 16)
