@@ -22,22 +22,22 @@ for r in 1..R:
     surgical prose patch        — edit allowlist Markdown only (SKILL_DEFECT clusters only)
     hard diff guard             — auto-rollback if any denylist or non-allowlist file moved
     contract + uptake gates     — skill_contract.py audit + eval + uptake-eval + Valve budgets
-    decide: accept_new_best | accept | reject | flat  (git reset --hard on reject/flat)
+    decide: accept_new_best | accept | reject | flat  (git reset --hard + git clean -fd on reject/flat)
     one-row progress stream
 
 final:
-    restore best tag -> ./scripts/verify -> delete local skill-opt/<skill>/* scratch tags
+    restore best tag (git reset --hard + git clean -fd) -> ./scripts/verify -> delete local skill-opt/<skill>/* scratch tags
 ```
 
 ## Critical Invariants (Enforced Every Round)
 
 | Invariant | Enforcement |
 |---|---|
-| **Allowlist only** | `git diff --name-only` + untracked files `⊆ {skills/<skill>/SKILL.md, skills/<skill>/references/*.md}` |
-| **Hard Denylist** | Reject & `git reset --hard` immediately if `skills/<skill>/scripts/**`, `skills/<skill>/references/eval-cases.json`, any `*.json`/`*.yaml` data drawer, or `skills/skill-contract/**` is touched |
+| **Allowlist only** | `git diff --no-renames --name-only` + `git diff --cached --no-renames --name-only` + untracked files `⊆ {skills/<skill>/SKILL.md, skills/<skill>/references/*.md}` |
+| **Hard Denylist** | Reject, `git reset --hard`, & `git clean -fd` immediately if `skills/<skill>/scripts/**`, `skills/<skill>/references/eval-cases.json`, any `*.json`/`*.yaml` data drawer, or `skills/skill-contract/**` is touched or renamed |
 | **EmbodiSkill Anti-Castration** | Mandatory `SKILL_DEFECT` vs `EXECUTION_LAPSE` test before every edit; never delete or rewrite existing valid body rules on `EXECUTION_LAPSE` |
 | **Strict Zero-Regression Gate** | `skill_contract.py audit`, `eval`, `uptake-eval`, and Valve line/byte budgets must all exit `0` with zero new soft advisories |
-| **Local-Only Scratch Tags** | Reversible rollback via `git reset --hard skill-opt/<skill>/round-${r}-before`; strip local scratch tags (`git tag -d`) before pushing |
+| **Local-Only Scratch Tags** | Reversible rollback via `git reset --hard "skill-opt/${SKILL}/round-${r}-before" && git clean -fd`; strip local scratch tags (`git tag -d`) before pushing |
 
 - **Allowlist** (editable):
   - `skills/<skill>/SKILL.md`
@@ -96,9 +96,10 @@ Inspect the latest failure evidence from `python3 skills/skill-retro/scripts/ski
 - Apply the smallest surgical patch to `skills/${SKILL}/SKILL.md` and/or `skills/${SKILL}/references/*.md` via `editFiles` (Ensure any newly added `references/*.md` is linked from `SKILL.md` so `orphan-reference` stays zero).
 
 ### 3. Hard Diff Guard (Auto-Rollback on Violation)
-Run **before** any evaluation gate:
+Run **before** any evaluation gate (`--no-renames` ensures moving/deleting a denylist file into an allowlist path still surfaces the denylisted source path):
 ```bash
-CHANGED_FILES="$( { git diff --name-only; git diff --cached --name-only; git ls-files --others --exclude-standard; } | sort -u )"
+ROUND_BEFORE_TAG="${ROUND_BEFORE_TAG:-skill-opt/${SKILL}/round-${r}-before}"
+CHANGED_FILES="$( { git diff --no-renames --name-only; git diff --cached --no-renames --name-only; git ls-files --others --exclude-standard; } | sort -u )"
 ALLOWED_RE="^skills/${SKILL}/(SKILL\.md|references/[^/]+\.md)$"
 DENY_RE="^skills/[^/]+/scripts/|^skills/[^/]+/references/eval-cases\.json$|^skills/skill-contract/"
 
@@ -107,8 +108,9 @@ ALLOW_VIOLATION="$(printf '%s\n' "${CHANGED_FILES}" | grep -v '^$' | grep -v -E 
 
 if [ -n "${DENY_HIT}" ] || [ -n "${ALLOW_VIOLATION}" ]; then
   echo "HARD DIFF GUARD REJECT: deny=[${DENY_HIT}] outside_allowlist=[${ALLOW_VIOLATION}]" >&2
-  git reset --hard "skill-opt/${SKILL}/round-${r}-before"
-  git clean -fd -- "skills/${SKILL}"
+  git reset --hard "${ROUND_BEFORE_TAG}"
+  git clean -fd
+  exit 1
 fi
 ```
 If triggered: increment `regression_streak += 1`, log `action=reject(diff-guard)`, and advance to the next round.
@@ -129,9 +131,24 @@ Verify Valve budgets on touched Markdown files:
 
 | Condition | Action | Git Side Effect |
 |---|---|---|
-| Gate exit `!= 0`, new advisory/CLI drift, or rule castration detected | **reject** | `git reset --hard "skill-opt/${SKILL}/round-${r}-before"` (`regression_streak += 1`) |
-| Gate exit `0` AND resolves a verified `SKILL_DEFECT` (or improves `uptake_rate` / shrinks drift) without regressions | **accept_new_best** | `git add "skills/${SKILL}/SKILL.md" "skills/${SKILL}"/references/*.md && git commit -m "skill-opt(${SKILL}) r${r}: <defect summary>"` + `git tag -f "skill-opt/${SKILL}/round-${r}-best"` |
-| Gate exit `0` with cosmetic-only churn (`0` defect delta) | **flat** | `git reset --hard "skill-opt/${SKILL}/round-${r}-before"` (`noop_streak += 1`; avoid history noise) |
+| Gate exit `!= 0`, new advisory/CLI drift, or rule castration detected | **reject** | `git reset --hard "skill-opt/${SKILL}/round-${r}-before" && git clean -fd` (`regression_streak += 1`) |
+| Gate exit `0` AND resolves a verified `SKILL_DEFECT` (or improves `uptake_rate` / shrinks drift) without regressions | **accept_new_best** | Stage verified `${CHANGED_FILES}` only, `git commit -m "skill-opt(${SKILL}) r${r}: <defect summary>"` + `git tag -f "skill-opt/${SKILL}/round-${r}-best"` |
+| Gate exit `0` with cosmetic-only churn (`0` defect delta) | **flat** | `git reset --hard "skill-opt/${SKILL}/round-${r}-before" && git clean -fd` (`noop_streak += 1`; avoid history noise & remove untracked drafts) |
+
+Rollback command (used identically for `reject`, `flat`, and `abort` so newly created untracked `.md` drawers never leak into later rounds):
+```bash
+ROUND_BEFORE_TAG="${ROUND_BEFORE_TAG:-skill-opt/${SKILL}/round-${r}-before}"
+git reset --hard "${ROUND_BEFORE_TAG}" && git clean -fd
+```
+
+Accept command (stage only the allowlist-verified `${CHANGED_FILES}` from step 3 — never blind wildcards):
+```bash
+printf '%s\n' "${CHANGED_FILES}" | grep -v '^$' | while IFS= read -r f; do
+  git add -- "$f"
+done
+git commit -m "skill-opt(${SKILL}) r${r}: <defect summary>"
+git tag -f "skill-opt/${SKILL}/round-${r}-best"
+```
 
 ### 6. One-Row Progress Stream
 ```
@@ -140,11 +157,11 @@ r=<r>  defects=<D>  lapses_held=<L>  diff=±<N>L  audit=<ok|fail>  eval=<ok|fail
 
 ## Stopping Conditions & Post-Loop Cleanup
 
-Stop when `${input:rounds:3}` rounds finish, `regression_streak >= 3`, `noop_streak >= 3`, zero `SKILL_DEFECT` clusters remain, or the user cancels.
+Stop when `${input:rounds:3}` rounds finish, `regression_streak >= 3`, `noop_streak >= 3`, zero `SKILL_DEFECT` clusters remain, or the user cancels (on cancel/abort, run `git reset --hard "${BEST_TAG}" && git clean -fd`).
 
 1. **Restore best round & run repository gate**:
    ```bash
-   git reset --hard "${BEST_TAG}"
+   git reset --hard "${BEST_TAG}" && git clean -fd
    ./scripts/verify
    ```
    (If `./scripts/verify` or release hygiene requires bumping `skills/${SKILL}/.claude-plugin/plugin.json` patch semver after all prose rounds settle, perform that single manifest version bump in a dedicated post-loop finalize commit.)

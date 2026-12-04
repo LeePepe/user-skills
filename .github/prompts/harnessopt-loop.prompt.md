@@ -27,24 +27,24 @@ for r in 1..R:
     git tag round-${r}-before   — harness-opt/<skill>/round-${r}-before
     pick residual surface       — cli-surface | parser-regex | latency-cache | test-twin
     surgical .py + test patch   — allowlist only (+ positive & counter-case assertions)
-    hard diff guard             — auto-reject & git reset --hard if denylist touched
+    hard diff guard             — auto-reject, git reset --hard & git clean -fd if denylist touched
     smoke unittest              — fast fail before full repo suite
     full gate                   — ./scripts/verify + skill_contract.py audit --strict + eval
-    decide: accept_new_best | accept | reject | flat  (git reset --hard on reject/flat)
+    decide: accept_new_best | accept | reject | flat  (git reset --hard + git clean -fd on reject/flat)
     one-row progress stream
 
 final:
-    restore best tag -> ./scripts/verify -> delete local harness-opt/<skill>/* scratch tags
+    restore best tag (git reset --hard + git clean -fd) -> ./scripts/verify -> delete local harness-opt/<skill>/* scratch tags
 ```
 
 ## Critical Invariants (Enforced Every Round)
 
 | Invariant | Enforcement |
 |---|---|
-| **Allowlist only** | `git diff --name-only` + untracked files `⊆ {skills/<skill>/scripts/**/*.py, skills/<skill>/tests/test_*.py, scripts/test_<skill>*.py, tests/test_<skill>*.py}` |
-| **Skill Prose & Eval Denylist** | Auto-reject & `git reset --hard` if `skills/<skill>/SKILL.md`, `skills/<skill>/references/*.md`, `skills/<skill>/references/eval-cases.json`, or `skills/skill-contract/**` (unless `<skill>` is `skill-contract`) moves |
+| **Allowlist only** | `git diff --no-renames --name-only` + `git diff --cached --no-renames --name-only` + untracked files `⊆ {skills/<skill>/scripts/**/*.py, skills/<skill>/tests/test_*.py, scripts/test_<skill>*.py, tests/test_<skill>*.py}` |
+| **Skill Prose & Eval Denylist** | Auto-reject, `git reset --hard`, & `git clean -fd` if `skills/<skill>/SKILL.md`, `skills/<skill>/references/*.md`, `skills/<skill>/references/eval-cases.json`, or `skills/skill-contract/**` (unless `<skill>` is `skill-contract`) moves or is renamed |
 | **Round-0 User Briefing Gate** | Cluster 3–5 concrete harness defects, synthesize `<=3` explicit code decisions, and pause for Owner approval when interactive before writing any patch |
-| **Smoke Before Full Gate** | Targeted `python3 -m unittest` must pass before running `./scripts/verify` + `skill_contract.py audit --strict` |
+| **Smoke Before Full Gate** | Targeted `python3 -m unittest` loop propagates first failure (`SMOKE_RC != 0`) before running `./scripts/verify` + `skill_contract.py audit --strict` |
 | **Script Size & Hygiene** | Keep `.py` scripts `<= 800` soft / `<= 1,000` hard lines, stdout `<= 20KB` (`--summary`), `<= 3`-line stderr on `exit=2`, and zero `ast-namespace-pollution` |
 
 - **Allowlist** (editable):
@@ -114,11 +114,11 @@ Handle the Owner's reply:
 - `approve with edits` -> incorporate edits, restate the `<=3` decisions in one line each, then proceed to 0.5.
 - `skip <decision>` -> drop that decision, keep remaining approved decisions, and proceed to 0.5.
 - `redesign` -> re-run 0.3 synthesis with Owner's direction (without re-running expensive scans) and re-present 0.4.
-- `abort` -> run `git reset --hard "harness-opt/${SKILL}/baseline"`, confirm clean rollback, and stop.
+- `abort` -> run `git reset --hard "harness-opt/${SKILL}/baseline" && git clean -fd`, confirm clean rollback (`test -z "$(git status --porcelain)"`), and stop.
 *(Non-interactive M1 autonomous subagent note: only proceed past 0.4 without pausing when a locked `spec.md` / `briefs/*.md` `Mandate` already pre-approved the exact code decisions.)*
 
 ### 0.5 Apply Bootstrap Patch + Hard Diff Guard + Smoke Test
-Apply the approved decisions across allowlist `.py` files, run the **Hard Diff Guard** (step 3 below, rolling back to `harness-opt/${SKILL}/baseline` on any violation), run targeted smoke tests (`python3 -m unittest` on `scripts/test_${SKILL//-/_}*.py` / `skills/${SKILL}/tests/test_*.py`), then commit + tag `harness-opt/${SKILL}/round-0-best` citing the approved decisions.
+Apply the approved decisions across allowlist `.py` files, run the **Hard Diff Guard** (step 3 below with `r=0` / `ROUND_BEFORE_TAG="harness-opt/${SKILL}/baseline"`, rolling back and running `git clean -fd` on any violation), run the **Fast Smoke Gate** (step 4.1 below; on failure, `git reset --hard "harness-opt/${SKILL}/baseline" && git clean -fd`), then stage verified `${CHANGED_FILES}`, commit, and tag `harness-opt/${SKILL}/round-0-best` citing the approved decisions.
 
 ## Per-Round Procedure (`r` in `1..${input:rounds:2}`)
 
@@ -131,8 +131,14 @@ git tag -f "harness-opt/${SKILL}/round-${r}-before"
 Pick one surface from `{cli-surface, parser-regex, latency-cache, test-twin}` addressing the top remaining `cluster_residuals` item (if the prior round was `flat` or `reject`, switch surfaces; if the cluster is prose-only, log `route -> /skillopt-loop` and pick the next code cluster). Include focused positive + counter-case unit tests for every behavior change.
 
 ### 3. Hard Diff Guard (Auto-Reject & Rollback on Violation)
+Pass `--no-renames` on both unstaged and staged diffs so `git mv` from a denylisted file (`SKILL.md` / `references/*.md`) into `scripts/` cannot hide deletion of the denylisted source:
 ```bash
-CHANGED_FILES="$( { git diff --name-only; git diff --cached --name-only; git ls-files --others --exclude-standard; } | sort -u )"
+if [ "${r:-0}" = "0" ]; then
+  ROUND_BEFORE_TAG="${ROUND_BEFORE_TAG:-harness-opt/${SKILL}/baseline}"
+else
+  ROUND_BEFORE_TAG="${ROUND_BEFORE_TAG:-harness-opt/${SKILL}/round-${r}-before}"
+fi
+CHANGED_FILES="$( { git diff --no-renames --name-only; git diff --cached --no-renames --name-only; git ls-files --others --exclude-standard; } | sort -u )"
 SKILL_US="${SKILL//-/_}"
 ALLOWED_RE="^(skills/${SKILL}/scripts/.+\.py|skills/${SKILL}/tests/test_[^/]+\.py|scripts/test_(${SKILL}|${SKILL_US})[^/]*\.py|tests/test_(${SKILL}|${SKILL_US})[^/]*\.py)$"
 if [ "${SKILL}" = "skill-contract" ]; then
@@ -140,26 +146,34 @@ if [ "${SKILL}" = "skill-contract" ]; then
 else
   DENY_RE="^skills/[^/]+/(SKILL\.md|references/)|^skills/skill-contract/"
 fi
-
 DENY_HIT="$(printf '%s\n' "${CHANGED_FILES}" | grep -E "${DENY_RE}" || true)"
 ALLOW_VIOLATION="$(printf '%s\n' "${CHANGED_FILES}" | grep -v '^$' | grep -v -E "${ALLOWED_RE}" || true)"
-
 if [ -n "${DENY_HIT}" ] || [ -n "${ALLOW_VIOLATION}" ]; then
   echo "HARD DIFF GUARD REJECT: deny=[${DENY_HIT}] outside_allowlist=[${ALLOW_VIOLATION}]" >&2
-  git reset --hard "harness-opt/${SKILL}/round-${r}-before"
+  git reset --hard "${ROUND_BEFORE_TAG}"
   git clean -fd
+  exit 1
 fi
 ```
 
 ### 4. Smoke Unittest -> Full Verification Gate
-1. **Fast Smoke Gate** (fail fast on `ImportError`, `SyntaxError`, or unit test regressions):
+1. **Fast Smoke Gate** (fail fast on the first `ImportError`, `SyntaxError`, or unit test failure; exits `0` cleanly when no test file exists yet):
    ```bash
    SKILL_US="${SKILL//-/_}"
+   SMOKE_RC=0
+   RAN_ANY=0
+   SEEN_TESTS=" "
    for tf in scripts/test_${SKILL}*.py scripts/test_${SKILL_US}*.py tests/test_${SKILL}*.py tests/test_${SKILL_US}*.py "skills/${SKILL}"/tests/test_*.py; do
-     [ -f "$tf" ] && python3 -m unittest "$tf"
+     if [ -f "$tf" ]; then
+       case "${SEEN_TESTS}" in *" ${tf} "*) continue ;; esac
+       SEEN_TESTS="${SEEN_TESTS}${tf} "
+       RAN_ANY=1
+       python3 -m unittest "$tf" || { SMOKE_RC=$?; break; }
+     fi
    done
+   [ "${SMOKE_RC}" -eq 0 ]
    ```
-   On non-zero exit: `git reset --hard "harness-opt/${SKILL}/round-${r}-before"`, `regression_streak += 1`, continue to next round.
+   On non-zero exit: run `git reset --hard "${ROUND_BEFORE_TAG}" && git clean -fd`, increment `regression_streak += 1`, and continue to next round.
 2. **Full Repository & Contract Gate**:
    ```bash
    ./scripts/verify && \
@@ -169,12 +183,20 @@ fi
 
 ### 5. Gate Decision, Rollback & One-Row Progress
 
-- **Pass + measurable defect fix / latency or roadblock reduction** -> `accept_new_best`: commit allowlist files and `git tag -f "harness-opt/${SKILL}/round-${r}-best"`.
-- **Any gate failure, new `script-lines` / `ast-namespace-pollution` / `internal_doc_cli_drift` regression, or no-op churn** -> `reject` / `flat`: `git reset --hard "harness-opt/${SKILL}/round-${r}-before"`.
+- **Pass + measurable defect fix / latency or roadblock reduction** -> `accept_new_best`: stage verified `${CHANGED_FILES}` only (`printf '%s\n' "${CHANGED_FILES}" | grep -v '^$' | while IFS= read -r f; do git add -- "$f"; done`), commit, and `git tag -f "harness-opt/${SKILL}/round-${r}-best"`.
+- **Any gate failure, new `script-lines` / `ast-namespace-pollution` / `internal_doc_cli_drift` regression, or no-op churn** -> `reject` / `flat` (removes both tracked edits and round-created untracked `.py` files):
+  ```bash
+  ROUND_BEFORE_TAG="${ROUND_BEFORE_TAG:-harness-opt/${SKILL}/round-${r}-before}"
+  git reset --hard "${ROUND_BEFORE_TAG}" && git clean -fd
+  ```
 - Stream progress row: `r=<r> surface=<pick> diff=±<N>L/<F>f smoke=<ok|fail> verify=<ok|fail> audit=<ok|fail> action=<accept_new_best|reject|flat> best=<best_tag>`.
 
 ## Stopping Conditions & Post-Loop Cleanup
 
-Stop after `${input:rounds:2}` rounds, `regression_streak >= 3`, `noop_streak >= 3`, empty `cluster_residuals`, or user cancel.
-1. Restore best state (`git reset --hard "${BEST_TAG}"`) and run final `./scripts/verify && python3 skills/skill-contract/scripts/skill_contract.py audit --strict`.
+Stop after `${input:rounds:2}` rounds, `regression_streak >= 3`, `noop_streak >= 3`, empty `cluster_residuals`, or user cancel (on cancel/abort, run `git reset --hard "${BEST_TAG}" && git clean -fd`).
+1. Restore best state (`git reset --hard "${BEST_TAG}" && git clean -fd`) and run final `./scripts/verify && python3 skills/skill-contract/scripts/skill_contract.py audit --strict`:
+   ```bash
+   git reset --hard "${BEST_TAG}" && git clean -fd
+   ./scripts/verify && python3 skills/skill-contract/scripts/skill_contract.py audit --strict
+   ```
 2. Delete local scratch tags (`git tag -l "harness-opt/${SKILL}/*" | while IFS= read -r t; do [ -n "$t" ] && git tag -d "$t"; done`) before pushing, and list any `Skill-content residuals` routed to [`/skillopt-loop`](./skillopt-loop.prompt.md).

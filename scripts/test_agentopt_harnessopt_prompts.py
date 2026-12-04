@@ -5,9 +5,12 @@ from __future__ import annotations
 
 import ast
 import json
+import os
 from pathlib import Path
 import re
+import subprocess
 import sys
+import tempfile
 import unittest
 
 
@@ -59,6 +62,56 @@ def _iter_markdown_links(markdown_text: str) -> list[str]:
 def _extract_shell_var(text: str, var_name: str) -> list[str]:
     pattern = re.compile(rf'^\s*{re.escape(var_name)}="([^"]+)"\s*$', re.MULTILINE)
     return [m.group(1) for m in pattern.finditer(text)]
+
+
+def _extract_fenced_bash_block(text: str, needle: str) -> str:
+    matches = [
+        m.group(1)
+        for m in re.finditer(r"```bash\n(.*?)```", text, re.DOTALL)
+        if needle in m.group(1)
+    ]
+    if len(matches) != 1:
+        raise AssertionError(f"Expected exactly 1 bash block containing {needle!r}, found {len(matches)}")
+    return matches[0]
+
+
+def _clean_git_env(extra: dict[str, str] | None = None) -> dict[str, str]:
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    if extra:
+        env.update(extra)
+    return env
+
+
+def _git(repo: Path, *args: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        ["git", "-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false", *args],
+        cwd=repo,
+        env=_clean_git_env(),
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+
+
+def _init_demo_repo(repo: Path, skill: str = "demo-skill") -> None:
+    _git(repo, "init", "-q")
+    for rel, content in (
+        (f"skills/{skill}/SKILL.md", f"---\nname: {skill}\ndescription: Demo\n---\n# {skill}\n"),
+        (f"skills/{skill}/references/eval-cases.json", '{"active_cases": []}\n'),
+        (f"skills/{skill}/scripts/original.py", "VALUE = 1\n"),
+        ("skills/skill-contract/SKILL.md", "---\nname: skill-contract\ndescription: Contract\n---\n"),
+    ):
+        fpath = repo / rel
+        fpath.parent.mkdir(parents=True, exist_ok=True)
+        fpath.write_text(content, encoding="utf-8")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-q", "-m", "baseline")
+    _git(repo, "tag", f"skill-opt/{skill}/baseline")
+    _git(repo, "tag", f"skill-opt/{skill}/round-0-best")
+    _git(repo, "tag", f"skill-opt/{skill}/round-1-before")
+    _git(repo, "tag", f"harness-opt/{skill}/baseline")
+    _git(repo, "tag", f"harness-opt/{skill}/round-0-best")
+    _git(repo, "tag", f"harness-opt/{skill}/round-1-before")
 
 
 class AgentOptHarnessOptPromptTests(unittest.TestCase):
@@ -254,6 +307,13 @@ class AgentOptHarnessOptPromptTests(unittest.TestCase):
 
         for block in FENCED_CODE_RE.findall(pb_text):
             self.assertLessEqual(len(block.splitlines()), 25, "Fenced code block in L1 playbook exceeds 25 lines")
+        for prompt_path in (SKILLOPT_PROMPT, HARNESSOPT_PROMPT):
+            for block in FENCED_CODE_RE.findall(prompt_path.read_text(encoding="utf-8")):
+                self.assertLessEqual(
+                    len(block.splitlines()),
+                    25,
+                    f"Fenced code block in {prompt_path.name} exceeds 25 lines",
+                )
 
         for required_doc_item in (
             "~/.local/bin/skillopt-sleep",
@@ -335,6 +395,315 @@ class AgentOptHarnessOptPromptTests(unittest.TestCase):
                 if hit is not None:
                     violations.append(f"{rel}: {label} matched {hit.group(0)!r}")
         self.assertEqual(violations, [], "Public hygiene violation(s):\n" + "\n".join(violations))
+
+    def test_executable_hard_diff_guard_blocks_git_mv_renames_and_cleans_untracked(self) -> None:
+        so_guard = _extract_fenced_bash_block(SKILLOPT_PROMPT.read_text(encoding="utf-8"), "HARD DIFF GUARD REJECT")
+        ho_guard = _extract_fenced_bash_block(HARNESSOPT_PROMPT.read_text(encoding="utf-8"), "HARD DIFF GUARD REJECT")
+        self.assertIn("--no-renames", so_guard)
+        self.assertIn("--no-renames", ho_guard)
+
+        # (a) SkillOpt counter-case: `git mv` from denylisted scripts/original.py -> allowlisted references/moved.md
+        with tempfile.TemporaryDirectory() as raw:
+            repo = Path(raw)
+            _init_demo_repo(repo)
+            _git(repo, "mv", "skills/demo-skill/scripts/original.py", "skills/demo-skill/references/moved.md")
+            (repo / "stray_root_note.txt").write_text("untracked noise\n", encoding="utf-8")
+
+            proc = subprocess.run(
+                ["bash", "-c", so_guard],
+                cwd=repo,
+                env=_clean_git_env({"SKILL": "demo-skill", "r": "1"}),
+                capture_output=True,
+                text=True,
+            )
+            self.assertNotEqual(proc.returncode, 0, "SkillOpt guard must exit non-zero on denylist rename")
+            self.assertIn("HARD DIFF GUARD REJECT", proc.stderr)
+            self.assertTrue((repo / "skills/demo-skill/scripts/original.py").is_file(), "Denylisted script must be restored")
+            self.assertFalse((repo / "skills/demo-skill/references/moved.md").exists(), "Renamed target must be removed")
+            self.assertFalse((repo / "stray_root_note.txt").exists(), "Untracked root file must be cleaned")
+            self.assertEqual(_git(repo, "status", "--porcelain").stdout.strip(), "")
+
+            # SkillOpt positive twin: editing SKILL.md + adding a new references/*.md drawer passes
+            (repo / "skills/demo-skill/SKILL.md").write_text("---\nname: demo-skill\ndescription: Updated\n---\n", encoding="utf-8")
+            (repo / "skills/demo-skill/references/guide.md").write_text("# Guide\n", encoding="utf-8")
+            ok_proc = subprocess.run(
+                ["bash", "-c", so_guard],
+                cwd=repo,
+                env=_clean_git_env({"SKILL": "demo-skill", "r": "1"}),
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(ok_proc.returncode, 0, ok_proc.stderr)
+            self.assertTrue((repo / "skills/demo-skill/references/guide.md").is_file())
+
+        # (b) HarnessOpt counter-case: `git mv` from denylisted SKILL.md -> allowlisted scripts/moved.py + Round-0 baseline tag
+        with tempfile.TemporaryDirectory() as raw:
+            repo = Path(raw)
+            _init_demo_repo(repo)
+            _git(repo, "mv", "skills/demo-skill/SKILL.md", "skills/demo-skill/scripts/moved.py")
+
+            proc = subprocess.run(
+                ["bash", "-c", ho_guard],
+                cwd=repo,
+                env=_clean_git_env({"SKILL": "demo-skill", "r": "1"}),
+                capture_output=True,
+                text=True,
+            )
+            self.assertNotEqual(proc.returncode, 0, "HarnessOpt guard must exit non-zero on SKILL.md rename")
+            self.assertIn("HARD DIFF GUARD REJECT", proc.stderr)
+            self.assertTrue((repo / "skills/demo-skill/SKILL.md").is_file(), "SKILL.md must be restored")
+            self.assertFalse((repo / "skills/demo-skill/scripts/moved.py").exists(), "Moved script must be removed")
+            self.assertEqual(_git(repo, "status", "--porcelain").stdout.strip(), "")
+
+            # Round-0 (`r=0`) fallback when `round-0-before` tag does NOT exist -> rolls back to `baseline`
+            (repo / "skills/demo-skill/SKILL.md").write_text("mutated prose\n", encoding="utf-8")
+            (repo / "skills/demo-skill/references/untracked.md").write_text("bad prose\n", encoding="utf-8")
+            r0_proc = subprocess.run(
+                ["bash", "-c", ho_guard],
+                cwd=repo,
+                env=_clean_git_env({"SKILL": "demo-skill", "r": "0"}),
+                capture_output=True,
+                text=True,
+            )
+            self.assertNotEqual(r0_proc.returncode, 0)
+            self.assertEqual(_git(repo, "status", "--porcelain").stdout.strip(), "")
+
+            # HarnessOpt positive twin: allowlist script + unit test pass cleanly
+            (repo / "skills/demo-skill/scripts/original.py").write_text("VALUE = 2\n", encoding="utf-8")
+            (repo / "scripts").mkdir(exist_ok=True)
+            (repo / "scripts/test_demo_skill.py").write_text("pass\n", encoding="utf-8")
+            ok_proc = subprocess.run(
+                ["bash", "-c", ho_guard],
+                cwd=repo,
+                env=_clean_git_env({"SKILL": "demo-skill", "r": "1"}),
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(ok_proc.returncode, 0, ok_proc.stderr)
+            self.assertTrue((repo / "scripts/test_demo_skill.py").is_file())
+
+    def test_executable_rollback_and_best_restore_remove_untracked_candidates(self) -> None:
+        so_text = SKILLOPT_PROMPT.read_text(encoding="utf-8")
+        ho_text = HARNESSOPT_PROMPT.read_text(encoding="utf-8")
+
+        so_rollback = _extract_fenced_bash_block(so_text, 'git reset --hard "${ROUND_BEFORE_TAG}" && git clean -fd')
+        so_accept = _extract_fenced_bash_block(so_text, 'git commit -m "skill-opt(${SKILL})').replace(
+            "<defect summary>", "add guide"
+        )
+        so_best_restore = _extract_fenced_bash_block(so_text, 'git reset --hard "${BEST_TAG}" && git clean -fd')
+
+        ho_rollback = _extract_fenced_bash_block(ho_text, 'git reset --hard "${ROUND_BEFORE_TAG}" && git clean -fd')
+        ho_best_restore = _extract_fenced_bash_block(ho_text, 'git reset --hard "${BEST_TAG}" && git clean -fd')
+
+        with tempfile.TemporaryDirectory() as raw:
+            repo = Path(raw)
+            _init_demo_repo(repo)
+            (repo / "scripts").mkdir(exist_ok=True)
+            verify_stub = repo / "scripts/verify"
+            verify_stub.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+            verify_stub.chmod(0o755)
+            _git(repo, "add", "scripts/verify")
+            _git(repo, "commit", "-q", "-m", "add verify stub")
+            _git(repo, "tag", "-f", "skill-opt/demo-skill/round-0-best")
+            _git(repo, "tag", "-f", "skill-opt/demo-skill/round-1-before")
+
+            # Reject/flat rollback must delete newly created allowed untracked drawer `new.md`
+            new_md = repo / "skills/demo-skill/references/new.md"
+            new_md.write_text("# Rejected candidate drawer\n", encoding="utf-8")
+            (repo / "skills/demo-skill/SKILL.md").write_text("rejected edit\n", encoding="utf-8")
+
+            rb_proc = subprocess.run(
+                ["bash", "-e", "-c", so_rollback],
+                cwd=repo,
+                env=_clean_git_env({"SKILL": "demo-skill", "r": "1"}),
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(rb_proc.returncode, 0, rb_proc.stderr)
+            self.assertFalse(new_md.exists(), "Rejected untracked .md drawer must be removed on rollback")
+            self.assertEqual(_git(repo, "status", "--porcelain").stdout.strip(), "")
+
+            # Subsequent accept round stages ONLY verified CHANGED_FILES (never resurrected rejected files)
+            accepted_md = repo / "skills/demo-skill/references/accepted.md"
+            accepted_md.write_text("# Accepted drawer\n", encoding="utf-8")
+            acc_proc = subprocess.run(
+                ["bash", "-e", "-c", so_accept],
+                cwd=repo,
+                env=_clean_git_env(
+                    {
+                        "SKILL": "demo-skill",
+                        "r": "2",
+                        "CHANGED_FILES": "skills/demo-skill/references/accepted.md",
+                        "GIT_AUTHOR_NAME": "Test",
+                        "GIT_AUTHOR_EMAIL": "test@example.com",
+                        "GIT_COMMITTER_NAME": "Test",
+                        "GIT_COMMITTER_EMAIL": "test@example.com",
+                    }
+                ),
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(acc_proc.returncode, 0, acc_proc.stderr)
+            self.assertTrue(accepted_md.is_file())
+            self.assertFalse(new_md.exists())
+
+            # Final BEST_TAG restore also cleans any leftover untracked candidate file
+            leftover_md = repo / "skills/demo-skill/references/leftover.md"
+            leftover_md.write_text("# Leftover\n", encoding="utf-8")
+            best_proc = subprocess.run(
+                ["bash", "-e", "-c", so_best_restore],
+                cwd=repo,
+                env=_clean_git_env({"BEST_TAG": "skill-opt/demo-skill/round-0-best"}),
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(best_proc.returncode, 0, best_proc.stderr)
+            self.assertFalse(leftover_md.exists())
+            self.assertFalse(accepted_md.exists())
+            self.assertEqual(_git(repo, "status", "--porcelain").stdout.strip(), "")
+
+        with tempfile.TemporaryDirectory() as raw:
+            repo = Path(raw)
+            _init_demo_repo(repo)
+            (repo / "scripts").mkdir(exist_ok=True)
+            verify_stub = repo / "scripts/verify"
+            verify_stub.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+            verify_stub.chmod(0o755)
+            contract_stub = repo / "skills/skill-contract/scripts/skill_contract.py"
+            contract_stub.parent.mkdir(parents=True, exist_ok=True)
+            contract_stub.write_text("import sys\nsys.exit(0)\n", encoding="utf-8")
+            _git(repo, "add", ".")
+            _git(repo, "commit", "-q", "-m", "add stubs")
+            _git(repo, "tag", "-f", "harness-opt/demo-skill/round-0-best")
+            _git(repo, "tag", "-f", "harness-opt/demo-skill/round-1-before")
+
+            new_py = repo / "skills/demo-skill/scripts/new.py"
+            new_test = repo / "scripts/test_demo_skill_new.py"
+            new_py.write_text("X = 1\n", encoding="utf-8")
+            new_test.write_text("pass\n", encoding="utf-8")
+
+            rb_proc = subprocess.run(
+                ["bash", "-e", "-c", ho_rollback],
+                cwd=repo,
+                env=_clean_git_env({"SKILL": "demo-skill", "r": "1"}),
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(rb_proc.returncode, 0, rb_proc.stderr)
+            self.assertFalse(new_py.exists(), "Rejected untracked script must be removed on rollback")
+            self.assertFalse(new_test.exists(), "Rejected untracked test must be removed on rollback")
+            self.assertEqual(_git(repo, "status", "--porcelain").stdout.strip(), "")
+
+            leftover_py = repo / "skills/demo-skill/scripts/leftover.py"
+            leftover_py.write_text("Y = 2\n", encoding="utf-8")
+            best_proc = subprocess.run(
+                ["bash", "-e", "-c", ho_best_restore],
+                cwd=repo,
+                env=_clean_git_env({"BEST_TAG": "harness-opt/demo-skill/round-0-best"}),
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(best_proc.returncode, 0, best_proc.stderr)
+            self.assertFalse(leftover_py.exists())
+            self.assertEqual(_git(repo, "status", "--porcelain").stdout.strip(), "")
+
+    def test_executable_harnessopt_smoke_gate_propagates_first_failure(self) -> None:
+        smoke_block = _extract_fenced_bash_block(HARNESSOPT_PROMPT.read_text(encoding="utf-8"), "SMOKE_RC=0")
+
+        # (a) F3 counter-case: failing `scripts/test_demo_skill_fail.py` followed by passing `skills/demo-skill/tests/test_pass.py`
+        with tempfile.TemporaryDirectory() as raw:
+            repo = Path(raw)
+            (repo / "scripts").mkdir(parents=True)
+            (repo / "skills/demo-skill/tests").mkdir(parents=True)
+            sentinel = repo / "second_suite_ran.marker"
+            (repo / "scripts/test_demo_skill_fail.py").write_text(
+                "import unittest\n"
+                "class FailTest(unittest.TestCase):\n"
+                "    def test_boom(self):\n"
+                "        self.fail('smoke failure in first file')\n"
+                "if __name__ == '__main__':\n"
+                "    unittest.main()\n",
+                encoding="utf-8",
+            )
+            (repo / "skills/demo-skill/tests/test_pass.py").write_text(
+                "import pathlib, unittest\n"
+                "class PassTest(unittest.TestCase):\n"
+                "    def test_ok(self):\n"
+                f"        pathlib.Path({str(sentinel)!r}).write_text('ran', encoding='utf-8')\n"
+                "        self.assertTrue(True)\n"
+                "if __name__ == '__main__':\n"
+                "    unittest.main()\n",
+                encoding="utf-8",
+            )
+            proc = subprocess.run(
+                ["bash", "-c", smoke_block],
+                cwd=repo,
+                env=_clean_git_env({"SKILL": "demo-skill"}),
+                capture_output=True,
+                text=True,
+            )
+            self.assertNotEqual(proc.returncode, 0, "Smoke gate must exit non-zero when an earlier test file fails")
+            self.assertFalse(sentinel.exists(), "Smoke gate must fail fast on the first failing test file")
+
+        # (b) Reverse order: first passes, second fails -> still exits non-zero
+        with tempfile.TemporaryDirectory() as raw:
+            repo = Path(raw)
+            (repo / "scripts").mkdir(parents=True)
+            (repo / "skills/demo-skill/tests").mkdir(parents=True)
+            (repo / "scripts/test_demo_skill_pass.py").write_text(
+                "import unittest\n"
+                "class PassFirst(unittest.TestCase):\n"
+                "    def test_ok(self):\n"
+                "        self.assertEqual(1, 1)\n",
+                encoding="utf-8",
+            )
+            (repo / "skills/demo-skill/tests/test_fail_second.py").write_text(
+                "import unittest\n"
+                "class FailSecond(unittest.TestCase):\n"
+                "    def test_bad(self):\n"
+                "        self.assertEqual(1, 2)\n",
+                encoding="utf-8",
+            )
+            proc = subprocess.run(
+                ["bash", "-c", smoke_block],
+                cwd=repo,
+                env=_clean_git_env({"SKILL": "demo-skill"}),
+                capture_output=True,
+                text=True,
+            )
+            self.assertNotEqual(proc.returncode, 0)
+
+        # (c) Single-word skill (`SKILL == SKILL_US`) runs passing test once and zero-test skill exits 0
+        with tempfile.TemporaryDirectory() as raw:
+            repo = Path(raw)
+            (repo / "scripts").mkdir(parents=True)
+            counter_file = repo / "runs.log"
+            (repo / "scripts/test_demo.py").write_text(
+                "import pathlib, unittest\n"
+                "class SingleRunTest(unittest.TestCase):\n"
+                "    def test_count(self):\n"
+                f"        p = pathlib.Path({str(counter_file)!r})\n"
+                "        p.write_text((p.read_text() if p.exists() else '') + '1\\n', encoding='utf-8')\n",
+                encoding="utf-8",
+            )
+            ok_proc = subprocess.run(
+                ["bash", "-c", smoke_block],
+                cwd=repo,
+                env=_clean_git_env({"SKILL": "demo"}),
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(ok_proc.returncode, 0, ok_proc.stderr)
+            self.assertEqual(len(counter_file.read_text(encoding="utf-8").splitlines()), 1)
+
+            empty_proc = subprocess.run(
+                ["bash", "-c", smoke_block],
+                cwd=repo,
+                env=_clean_git_env({"SKILL": "untested-skill"}),
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(empty_proc.returncode, 0, empty_proc.stderr)
 
 
 if __name__ == "__main__":
