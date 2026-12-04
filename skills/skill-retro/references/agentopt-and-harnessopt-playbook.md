@@ -43,10 +43,11 @@ SKILLOPT_SLEEP_HANDOFF_DIR=./handoff-stage ~/.local/bin/skillopt-sleep dry-run \
   --project "$HOME/Development/user-skills" \
   --skill-root "$HOME/Development/user-skills/skills" \
   --tasks-file ./harvest-copilot.json \
+  --preferences "Zero-PII anti-overfitting: NEVER emit personal names, corporate aliases, or non-example emails harvested from traces; express rules via semantic roles (current_user, manager, skip_manager, 1:1_direct) backed by ~/.local/state/wat-context/private-relations.json and synthetic RFC fixtures (alice, bob, mgr@example.com)." \
   --backend handoff --max-tasks 4 --progress --json
 ```
 
-Use `--backend mock` first to sanity-check `harvest -> mine -> replay -> consolidate -> gate` at zero token cost, then `--backend copilot` or `--backend handoff` (`PROMPTS.md` + `pending.json` inside `SKILLOPT_SLEEP_HANDOFF_DIR`; exits `3` while awaiting external completion) for bounded proposals. Always pass canonical `--skill-root "$HOME/Development/user-skills/skills"` (never symlinked `~/.agents/skills`, which `realpath` containment rejects).
+Use `--backend mock` first to sanity-check `harvest -> mine -> replay -> consolidate -> gate` at zero token cost, then `--backend copilot` or `--backend handoff` (`PROMPTS.md` + `pending.json` inside `SKILLOPT_SLEEP_HANDOFF_DIR`; exits `3` while awaiting external completion) for bounded proposals. Always pass canonical `--skill-root "$HOME/Development/user-skills/skills"` (never symlinked `~/.agents/skills`, which `realpath` containment rejects) and pass the Zero-PII `--preferences` guard on `dry-run` / `run` so candidate diffs never overfit trace-harvested PII; reject and auto-rollback any proposal failing `python3 skills/skill-contract/scripts/skill_contract.py audit --strict --no-cache`.
 
 ## 3. Empirical Harvest Gotchas (Worktrees & Cindy `pi-agent-home`)
 
@@ -75,6 +76,6 @@ Never co-mutate skill prose and executable scripts in the same optimization roun
 | **Hard Denylist** | `skills/<skill>/scripts/**`, `skills/<skill>/references/eval-cases.json`, `skills/skill-contract/**` | `skills/<skill>/SKILL.md`, `skills/<skill>/references/*.md`, `skills/<skill>/references/eval-cases.json`, `skills/skill-contract/**` (unless `<skill>=skill-contract`) |
 | **Core Guardrail** | **EmbodiSkill Anti-Castration**: `SKILL_DEFECT` (absent/wrong rule -> surgical edit) vs `EXECUTION_LAPSE` (rule exists -> forbid deleting/rewriting body rules) | **Round-0 User Briefing Gate**: cluster 3–5 concrete script defects, synthesize `<=3` explicit code decisions, pause for Owner `approve \| approve with edits \| skip <decision> \| redesign \| abort` |
 | **Residual Handoff** | Route recurring `EXECUTION_LAPSE` / deterministic checks to `/harnessopt-loop` | Flag prose/trigger gaps as `Skill-content residuals` for `/skillopt-loop` |
-| **Gate & Rollback** | `python3 skills/skill-contract/scripts/skill_contract.py audit --skill <skill> --strict`, `eval --skill <skill> --strict`, `uptake-eval --skill <skill> --strict`; `git reset --hard skill-opt/<skill>/round-${r}-before && git clean -fd` | Fast smoke `unittest` -> `./scripts/verify` + `python3 skills/skill-contract/scripts/skill_contract.py audit --strict` + `eval --skill <skill> --strict`; `git reset --hard harness-opt/<skill>/round-${r}-before && git clean -fd` |
+| **Gate & Rollback** | `python3 skills/skill-contract/scripts/skill_contract.py audit --skill <skill> --strict --no-cache`, `audit --strict --no-cache` (Zero-PII lock), `eval --skill <skill> --strict`, `uptake-eval --skill <skill> --strict`; `git reset --hard skill-opt/<skill>/round-${r}-before && git clean -fd` | Fast smoke `unittest` -> `./scripts/verify` + `python3 skills/skill-contract/scripts/skill_contract.py audit --strict --no-cache` (Zero-PII lock) + `eval --skill <skill> --strict`; `git reset --hard harness-opt/<skill>/round-${r}-before && git clean -fd` |
 
 Delete local `skill-opt/<skill>/*` and `harness-opt/<skill>/*` scratch tags (`git tag -d`) before pushing any branch or opening a PR.

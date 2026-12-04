@@ -25,6 +25,22 @@ When sinking a lesson (`sink-rule` / "落实到skill"), enforce strict role and 
 - Route compiler flags, Xcode build settings, project manifests, and concrete source-code implementation rules strictly to Worker skills (`xcode-cli`, `ios-*`, `team-lead`).
 - Never pollute a design skill with code or build mechanics, and never store skill-boundary rules in ephemeral chat memory instead of the skill/doc files themselves.
 
+<a id="zero-pii-role-abstraction-contract"></a>
+## Zero-PII Role-Abstraction Contract
+
+Skills (`SKILL.md`, `references/**`, `scripts/**`, `tests/**`) must never hardcode real human names, corporate/account aliases, or real-looking personal/colleague emails (`@microsoft.com`, `@gmail.com`, `@qq.com`, `@163.com`). Use synthetic RFC fixtures (`alice`, `bob`, `alice_corp`, `bob_mgr`, `alice@corp.test`, `mgr@example.com`) and express routing via semantic role/state predicates (`sender.role == "manager"` / `"skip_manager"`, `chat_type == "1:1_direct"`, `@current_user`, `auth_token_expired`, `ci_gate_blocked`).
+
+`audit [--strict]` loads optional local terms (`>=3` chars) from git-ignored `0600` `~/.local/state/wat-context/private-relations.json` (`0700` dir; env override `SKILL_CONTRACT_PRIVATE_RELATIONS_PATH`), skipping local-term checks with `0` crash when absent in CI while always enforcing non-example email hygiene (`private-relation-term`, `non-example-email`):
+
+```json
+{
+  "schema_version": 1,
+  "current_user": {"aliases": [], "emails": [], "display_names": []},
+  "roles": {"manager": [], "skip_manager": [], "direct_reports": [], "vip_stakeholders": []},
+  "layer0_rules": {"vip_roles": ["manager", "skip_manager"], "urgent_chat_types": ["1:1_direct"]}
+}
+```
+
 ## Self-disclosing audit findings
 
 Audit/eval JSON includes `guidance_drawer`, `reference`, and `hint`; stderr points to this drawer. Parser failures use at most three lines and end with `Reference:`. `hygiene-facts` is `soft_advisory_exit_0` unless `--strict`; repeated audit/version reads use a 60-second watermark cache.

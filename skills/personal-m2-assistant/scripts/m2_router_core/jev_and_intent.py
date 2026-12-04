@@ -28,6 +28,86 @@ def _target_session(
         return quiescent[0] if quiescent else candidates[0]
     return None
 
+JEV_MAX_STATE_BYTES = 16_384
+JEV_MAX_SESSIONS = 16
+
+ROUTE_MODE_CRITERIA: dict[str, str] = {
+    "CREATE_NEW_M2": "The request introduces a business topic (including design/architecture discussion without code edits) that has no matching active Space; open a dedicated M2 Space.",
+    "ROUTE_SINGLE": "The request matches one existing active Space or is a meta/status query handled in one target.",
+    "ROUTE_CROSS_SESSION": "The request explicitly spans two or more distinct business Spaces/repositories that require separate M2 waves.",
+}
+
+HAS_UNMAPPED_DOMAIN_CRITERIA: dict[str, str] = {
+    "true": "The requested target business domain or repository has no matching entry in domain_spaces and is not aimed at evolving an existing mapped domain or Skill.",
+    "false": "The request maps to an existing domain_spaces topic, OR studies external articles, talks, videos, or authors in order to critique, design, or evolve an existing mapped domain or Skill.",
+}
+
+
+def _compact_session_for_jev(session: dict[str, Any]) -> dict[str, Any]:
+    item: dict[str, Any] = {
+        "session_id": _text(session.get("session_id")),
+        "topic_id": _text(session.get("topic_id")),
+        "target_repo": _text(session.get("target_repo")),
+        "title": _text(session.get("title"))[:160],
+        "status": _text(session.get("status"), "idle"),
+        "workspace_label": _text(session.get("workspace_label") or session.get("space"))[:80],
+        "source": _text(session.get("source")),
+    }
+    summary = _text(session.get("summary"))
+    recent = session.get("recent_session_context")
+    if isinstance(recent, dict):
+        latest = _text(recent.get("latest_user_message") or recent.get("summary"))
+        if latest and not summary:
+            summary = latest
+    if summary:
+        item["summary"] = summary[:200]
+    return {k: v for k, v in item.items() if v != ""}
+
+
+def _compact_jev_state(message: str, sessions: list[dict[str, Any]], domain_map: dict[str, Any]) -> dict[str, Any]:
+    compact_sessions = [
+        _compact_session_for_jev(s)
+        for s in sessions[:JEV_MAX_SESSIONS]
+        if isinstance(s, dict) and _text(s.get("session_id"))
+    ]
+    space_profiles = [
+        {
+            "topic_id": _text(topic.get("topic_id")),
+            "title": _text(topic.get("title"))[:80],
+            "space": _text(topic.get("space"))[:60],
+            "target_repo": _text(topic.get("target_repo"))[:60],
+            "keywords": [_text(k)[:40] for k in (topic.get("keywords") or [])[:6] if _text(k)],
+            "aliases": [_text(a)[:40] for a in (topic.get("aliases") or [])[:4] if _text(a)],
+        }
+        for topic in domain_map.get("topics", [])
+        if isinstance(topic, dict) and _text(topic.get("topic_id"))
+    ]
+    state: dict[str, Any] = {
+        "user_message": _text(message)[:2400],
+        "active_m2_sessions": compact_sessions,
+        "domain_spaces": space_profiles,
+    }
+    if len(json.dumps(state, ensure_ascii=False).encode("utf-8")) > JEV_MAX_STATE_BYTES:
+        for item in compact_sessions:
+            item.pop("summary", None)
+        state["user_message"] = _text(message)[:1200]
+    while len(json.dumps(state, ensure_ascii=False).encode("utf-8")) > JEV_MAX_STATE_BYTES and state["active_m2_sessions"]:
+        state["active_m2_sessions"].pop()
+    if len(json.dumps(state, ensure_ascii=False).encode("utf-8")) > JEV_MAX_STATE_BYTES:
+        for topic_item in state["domain_spaces"]:
+            topic_item.pop("aliases", None)
+            topic_item["keywords"] = topic_item.get("keywords", [])[:3]
+    return state
+
+
+def _topic_criterion_desc(topic: dict[str, Any]) -> str:
+    title = _text(topic.get("title") or topic.get("topic_id"))
+    repo = _text(topic.get("target_repo"))
+    kws = ", ".join(_text(k) for k in (topic.get("keywords") or [])[:5] if _text(k))
+    parts = [p for p in (title, f"repo={repo}" if repo else "", f"keywords={kws}" if kws else "") if p]
+    return " · ".join(parts)[:180]
+
+
 def _jev_decision(message: str, sessions: list[dict[str, Any]], domain_map: dict[str, Any], *, mock: Any = None, goal_id: str = "") -> dict[str, Any] | None:
     if mock is not None and not (isinstance(mock, dict) and ("targets" in mock or "m2_targets" in mock)):
         return mock if isinstance(mock, dict) else None
@@ -37,31 +117,45 @@ def _jev_decision(message: str, sessions: list[dict[str, Any]], domain_map: dict
         module = importlib.util.module_from_spec(spec)
         assert spec and spec.loader
         spec.loader.exec_module(module)
-        topic_ids = [topic["topic_id"] for topic in domain_map.get("topics", [])] + [NEW_UNMAPPED_DOMAIN]
-        space_profiles = [
-            {key: topic.get(key) for key in ("topic_id", "space", "target_repo", "keywords", "space_aliases")}
+        topic_criteria = {
+            topic["topic_id"]: _topic_criterion_desc(topic)
             for topic in domain_map.get("topics", [])
-        ]
-        state = {
-            "user_message": message,
-            "active_m2_sessions": sessions,
-            "domain_spaces": space_profiles,
-            "domain_map": domain_map.get("topics", []),
-            "routing_contract": {
-                "target_fields": [
-                    "topic_id", "space", "domain_status", "proposed_domain", "target_repo",
-                    "sub_prompt", "wave_order", "rag_context_hint", "m2_disposition",
-                    "matched_session_id",
-                ],
-                "m2_dispositions": [
-                    "NEW_M2_EXPLICIT", "NEW_M2_TOPIC_SHIFT",
-                    "REUSE_EXISTING_M2", "REPLACE_STALE_M2",
-                ],
-            },
+            if isinstance(topic, dict) and _text(topic.get("topic_id"))
         }
-        questions = {
-            "route_mode": {"type": "choice", "instructions": "Choose the route mode.", "criteria": {route: route for route in sorted(ROUTES)}},
-            "primary_topic": {"type": "choice", "instructions": "Choose the primary business topic, or NEW_UNMAPPED_DOMAIN.", "criteria": {topic_id: topic_id for topic_id in topic_ids}},
+        topic_criteria[NEW_UNMAPPED_DOMAIN] = (
+            "Genuinely new business topic or repository with no destination in domain_spaces "
+            "(do NOT select when studying external talks/articles/authors to evolve an existing mapped Skill or domain)."
+        )
+        session_criteria = {
+            **{
+                _text(session.get("session_id")): f"{_text(session.get('topic_id') or session.get('target_repo'))}: {_text(session.get('title'))[:80]}".strip(": ") or _text(session.get("session_id"))
+                for session in sessions
+                if isinstance(session, dict) and _text(session.get("session_id"))
+            },
+            "NONE_NEW_SPACE": "No active session matches this topic or request; open or route to a separate Space.",
+        }
+        state = _compact_jev_state(message, sessions, domain_map)
+        questions: dict[str, dict[str, Any]] = {
+            "route_mode": {
+                "type": "choice",
+                "instructions": (
+                    "Select how this request routes across M2 Spaces. If the user introduces a business topic "
+                    "(including exploratory or Phase-0 design/architecture discussion without code edits) that has no "
+                    "matching active session in active_m2_sessions, choose CREATE_NEW_M2."
+                ),
+                "criteria": dict(ROUTE_MODE_CRITERIA),
+            },
+            "primary_topic": {
+                "type": "choice",
+                "instructions": (
+                    "Choose the destination business topic from domain_spaces, or NEW_UNMAPPED_DOMAIN. "
+                    "When the user studies external articles, videos, talks, or authors in order to critique, grill, "
+                    "or upgrade an existing mapped domain or Skill (e.g., studying external iOS design talks with "
+                    "/grill-me to evolve my-designer / design workflow), classify by the destination target domain "
+                    "(e.g., skills-design) rather than learning-and-blog or NEW_UNMAPPED_DOMAIN."
+                ),
+                "criteria": topic_criteria,
+            },
             "m2_disposition": {
                 "type": "choice",
                 "instructions": "Choose the single Space/session disposition for this request.",
@@ -72,15 +166,43 @@ def _jev_decision(message: str, sessions: list[dict[str, Any]], domain_map: dict
                     "REPLACE_STALE_M2": "The same Space is stale and completed; close it and open a fresh Space.",
                 },
             },
-            "matched_session_id": {
-                "type": "choice",
-                "instructions": "Choose the exact matching session, or NONE_NEW_SPACE.",
-                "criteria": {**{_text(session.get("session_id")): _text(session.get("session_id")) for session in sessions if _text(session.get("session_id"))}, "NONE_NEW_SPACE": "NONE_NEW_SPACE"},
+            "has_unmapped_domain": {
+                "type": "noul",
+                "instructions": (
+                    "Is the destination business domain genuinely missing from domain_spaces? "
+                    "Score false (<0.30) when the request targets an existing mapped topic or studies external "
+                    "articles/videos/authors to evolve or critique an existing mapped domain or Skill."
+                ),
+                "criteria": dict(HAS_UNMAPPED_DOMAIN_CRITERIA),
             },
-            "has_unmapped_domain": {"type": "noul", "instructions": "Is any requested business topic missing from the domain map?"},
         }
+        local_matched_session_id: str | None = None
+        if len(session_criteria) >= 2:
+            questions["matched_session_id"] = {
+                "type": "choice",
+                "instructions": "Choose the exact matching active session for the destination topic, or NONE_NEW_SPACE.",
+                "criteria": session_criteria,
+            }
+        elif session_criteria:
+            local_matched_session_id = str(next(iter(session_criteria.keys())))
         result = module.jev_decide(state, questions, agent_role="personal-m2-assistant", goal_id=goal_id, mock_response=None if mock is None else mock)
-        return result if isinstance(result, dict) else None
+        if not isinstance(result, dict):
+            return None
+        if local_matched_session_id is not None:
+            result = dict(result)
+            answers = dict(result.get("answers")) if isinstance(result.get("answers"), dict) else {}
+            answers.setdefault(
+                "matched_session_id",
+                {
+                    "type": "choice",
+                    "choice": local_matched_session_id,
+                    "confidence": 1.0,
+                    "margin": 1.0,
+                    "probabilities": {local_matched_session_id: 1.0},
+                },
+            )
+            result["answers"] = answers
+        return result
     except (OSError, ImportError, TypeError, AssertionError):
         return None
 
@@ -273,10 +395,23 @@ def _extract_jev_plan(
     jev_primary = jev_answers.get("primary_topic")
     if isinstance(jev_primary, dict):
         jev_primary = jev_primary.get("choice")
-    jev_unmapped = jev_answers.get("has_unmapped_domain")
-    if isinstance(jev_unmapped, dict):
-        jev_unmapped = jev_unmapped.get("noul", jev_unmapped.get("choice"))
-    jev_unmapped = bool(jev_unmapped) or _text(jev_primary) == NEW_UNMAPPED_DOMAIN
+    raw_unmapped = jev_answers.get("has_unmapped_domain")
+    if isinstance(raw_unmapped, dict):
+        raw_unmapped = raw_unmapped.get("noul", raw_unmapped.get("choice"))
+    if isinstance(raw_unmapped, bool):
+        unmapped_flag = raw_unmapped
+    elif isinstance(raw_unmapped, (int, float)):
+        unmapped_flag = float(raw_unmapped) >= 0.70
+    elif _text(raw_unmapped).casefold() in {"true", "yes"}:
+        unmapped_flag = True
+    elif _text(raw_unmapped).casefold() in {"false", "no", ""}:
+        unmapped_flag = False
+    else:
+        try:
+            unmapped_flag = float(_text(raw_unmapped)) >= 0.70
+        except ValueError:
+            unmapped_flag = False
+    jev_unmapped = unmapped_flag or _text(jev_primary) == NEW_UNMAPPED_DOMAIN
 
     jev_disposition = _answer_choice(jev_answers.get("m2_disposition"))
     if jev_disposition not in {"NEW_M2_EXPLICIT", "NEW_M2_TOPIC_SHIFT", "REUSE_EXISTING_M2", "REPLACE_STALE_M2"}:
@@ -396,6 +531,12 @@ def _extract_jev_plan(
 
     if len(targets) > 1:
         route = "ROUTE_CROSS_SESSION"
+    elif (
+        len(targets) == 1
+        and targets[0].get("m2_status") == "NEW_M2"
+        and route == "ROUTE_SINGLE"
+    ):
+        route = "CREATE_NEW_M2"
     if route == "ROUTE_CROSS_SESSION" and not targets:
         ranked = sorted(sessions, key=lambda item: _score(message, item), reverse=True)
         targets = [{"session_id": item["session_id"], "target_repo": item["target_repo"], "sub_prompt": message, "wave_order": index + 1, "rag_context_hint": None, "m2_status": "EXISTING_M2", "source": item["source"], "transport": item["source"], "herdr_target": item["herdr_target"], "cwd": item["cwd"], "pane_id": item["pane_id"], "workspace_id": item["workspace_id"], "title": item["title"], "topic_id": _new_topic_id({}, message), "domain_status": NEW_DOMAIN_CANDIDATE, "proposed_domain": _proposed_domain({}, message, domain_map)} for index, item in enumerate(ranked[:3])]

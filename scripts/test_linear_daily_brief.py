@@ -122,7 +122,7 @@ class DailyBriefTests(unittest.TestCase):
         self.assertIn("[Personal project] https://linear.app/test/TIA-2", todos[1]["text"])
         self.assertIn("[TIA-5](https://linear.app/test/TIA-5) | Needs Decision |", markdown)
         self.assertEqual([row["group"] for row in original], ["needs", "active", "planned", "planned"])
-        self.assertEqual(todos[-1]["group"], "recommended")
+        self.assertEqual(todos, original)
         self.assertIn("- [ ] **[2] Implement**", markdown)
         self.assertIn("- [ ] **[3] Ship**", markdown)
         self.assertEqual(sum(line.startswith("### ") for line in markdown.splitlines()), 4)
@@ -302,8 +302,8 @@ class DailyBriefTests(unittest.TestCase):
                 issue("TIA-3", "Plan work", priority=1),
                 issue("TIA-4", "Demo gallery", "Done", "completed", completedAt="2026-11-14", project={"name": "VoxPocket"}),
                 issue("TIA-5", "Story card", "Done", "completed", completedAt="2026-11-14", project={"name": "Knowledge"})]
-        commits = [{"repo": "user-skills", "sha": "abc", "subject": "Validate workflow"}]
-        prs = [{"repo": "Other/shared-ci", "number": 8, "title": "Quality gates", "url": "https://github.com/Other/shared-ci/pull/8"}]
+        commits = [{"repo": "user-skills", "sha": "abc", "subject": "Scheduled job cutover completed"}]
+        prs = [{"repo": "Other/shared-ci", "number": 8, "title": "Quality gates", "description": "Remaining: downstream adoption verification", "url": "https://github.com/Other/shared-ci/pull/8"}]
         markdown, todos = daily_brief.render_brief(TODAY, data, commits, [], [], prs)
         self.assertEqual([row["number"] for row in todos], [1, 2, 3, 4, 5, 6])
         self.assertEqual([row["group"] for row in todos], ["needs", "active", "planned"] + ["recommended"] * 3)
@@ -320,27 +320,40 @@ class DailyBriefTests(unittest.TestCase):
         checked = bridge.brief_selection({"title": TITLE, "description": markdown.replace("- [ ] **[6]", "- [x] **[6]")})
         self.assertIn("[6]", checked); self.assertNotIn("[1]", checked)
 
-    def test_next_hop_layer_defaults_and_distinct_multi_item_milestones(self):
-        for project, title, expected in (("VoxPocket", "Feature done", "验证 VoxPocket 本地安装/构建读回"),
-                                         ("shared-design-system", "Tokens done", "验证 shared-design-system 下游接入与门禁"),
-                                         ("linear-board", "Bridge done", "实测 linear-board 首轮端到端链路"),
-                                         ("Knowledge", "Optics card", "提炼 Knowledge 复盘/技术博客")):
+    def test_clean_completions_never_manufacture_layer_or_multi_item_followups(self):
+        offline = mock.Mock(return_value={"fallback_reason": "offline"})
+        for project, title in (("VoxPocket", "Feature done"), ("shared-design-system", "Tokens done"),
+                               ("linear-board", "Bridge done"), ("Knowledge", "Optics card")):
             with self.subTest(project=project):
                 completed = issue("TIA-10", title, "Done", "completed", completedAt="2026-11-14", project={"name": project})
-                _, todos = daily_brief.render_brief(TODAY, [completed], [], [], [])
-                self.assertEqual(len(todos), 1)
-                self.assertEqual(daily_brief._plain(todos[0]["summary"]), expected[:25])
-        completed = issue("TIA-10", "Tokens done", "Done", "completed", completedAt="2026-11-14", project={"name": "shared-ci"})
-        duplicate = {"goal": "shared-ci-release", "identifier": "TIA-10", "ref": "https://github.com/LeePepe/shared-ci/pull/8", "note": "Delivered"}
-        _, todos = daily_brief.render_brief(TODAY, [completed], [], [duplicate], [])
-        self.assertEqual(len(todos), 1)
-        self.assertTrue(todos[0]["summary"].startswith("验证 shared-ci"))
+                _, todos = daily_brief.render_brief(TODAY, [completed], [], [], [], jev_runner=offline)
+                self.assertEqual(todos, [])
         commits = [{"repo": "shared-ci", "sha": "first", "subject": "Gate one"}, {"repo": "shared-ci", "sha": "second", "subject": "Gate two"}]
-        _, todos = daily_brief.render_brief(TODAY, [], commits, [], [])
-        self.assertEqual(len(todos), 1); self.assertEqual(todos[0]["summary"], "提炼 shared-ci 复盘/技术博客")
-        self.assertIn("/commit/first", todos[0]["action"])
-        _, reversed_todos = daily_brief.render_brief(TODAY, [], list(reversed(commits)), [], [])
+        _, todos = daily_brief.render_brief(TODAY, [], commits, [], [], jev_runner=offline)
+        self.assertEqual(todos, [])
+        commits[1]["subject"] += "\nDeferred: write the technical blog"
+        _, todos = daily_brief.render_brief(TODAY, [], commits, [], [], jev_runner=offline)
+        self.assertEqual(len(todos), 1)
+        self.assertEqual(todos[0]["next_hop_kind"], "story_or_retro")
+        _, reversed_todos = daily_brief.render_brief(TODAY, [], list(reversed(commits)), [], [], jev_runner=offline)
         self.assertEqual(reversed_todos[0]["action"], todos[0]["action"])
+
+    def test_live_distribution_and_explicit_deferred_scope_survive_offline(self):
+        for title, description, expected in (
+            ("TestFlight uploaded", "", "live_e2e_verify"),
+            ("Scheduled job cutover completed", "", "live_e2e_verify"),
+            ("Shared library merged", "Remaining: downstream adoption verification", "downstream_adopt"),
+            ("Shared library merged", "- [ ] Verify downstream adoption", "downstream_adopt"),
+            ("Skill merged", "Deferred: write a retro for the open discussion branch", "story_or_retro"),
+        ):
+            with self.subTest(title=title):
+                completed = issue("TIA-10", title, "Done", "completed", completedAt="2026-11-14", description=description)
+                _, todos = daily_brief.render_brief(TODAY, [completed], [], [], [], jev_runner=lambda **kwargs: None)
+                self.assertEqual([row["next_hop_kind"] for row in todos], [expected])
+        for description in ("Remaining: none", "- [x] downstream adoption verified", ""):
+            completed = issue("TIA-10", "Library merged", "Done", "completed", completedAt="2026-11-14", description=description)
+            _, todos = daily_brief.render_brief(TODAY, [completed], [], [], [], jev_runner=lambda **kwargs: None)
+            self.assertEqual(todos, [])
 
     def test_recommendations_exclude_covered_issues_topics_non_yesterday_and_unusable_sources(self):
         data = [issue("TIA-1", "Active app", "In Progress", "started", project={"name": "VoxPocket"}),
@@ -359,7 +372,7 @@ class DailyBriefTests(unittest.TestCase):
         self.assertNotIn("**💡 昨日完结顺推（Recommended Next-Hop）**", markdown)
         self.assertNotIn("**🚨 待你拍板（Needs Decision）**", markdown)
 
-    def test_jev_drops_terminal_low_actionability_and_null_case_uses_layer_mapping(self):
+    def test_jev_drops_terminal_low_actionability_and_has_no_layer_padding(self):
         completed = issue("TIA-10", "清理归档过期单据", "Done", "completed", completedAt="2026-11-14", project={"name": "user-skills"})
         runner = mock.Mock(return_value={"has_actionable_next_hop": {"noul": 0.49}})
         markdown, todos = daily_brief.render_brief(TODAY, [completed], [], [], [], jev_runner=runner)
@@ -367,14 +380,38 @@ class DailyBriefTests(unittest.TestCase):
         completed = issue("TIA-11", "Library shipped", "Done", "completed", completedAt="2026-11-14", project={"name": "shared-ci"})
         runner.return_value = {"has_actionable_next_hop": {"noul": 0.50}, "next_hop_kind": {"choice": "gallery_pick"}, "next_hop_kind_match": {"noul": 0.49}, "next_hop_priority": {"score": 0.8}}
         _, todos = daily_brief.render_brief(TODAY, [completed], [], [], [], jev_runner=runner)
-        self.assertEqual(todos[0]["summary"], "验证 shared-ci 下游接入与门禁")
-        self.assertEqual(todos[0]["decision_source"], "jev_truth_table")
+        self.assertEqual(todos, [])
         kwargs = runner.call_args.kwargs
         self.assertEqual(kwargs["agent_role"], "linear_board"); self.assertEqual(kwargs["timeout_sec"], 1.5)
         self.assertTrue(kwargs["falcon_only"])
         self.assertEqual(kwargs["questions"]["next_hop_kind"]["type"], "choice")
         self.assertEqual(kwargs["questions"]["next_hop_kind_match"]["type"], "noul")
         self.assertEqual(set(kwargs["questions"]), {"has_actionable_next_hop", "next_hop_kind", "next_hop_kind_match", "next_hop_priority"})
+
+    def test_next_hop_requires_both_evidence_probabilities_at_point_fifty_five(self):
+        completed = issue("TIA-10", "Library merged", "Done", "completed", completedAt="2026-11-14")
+        for actionable, matched, accepted in ((0.55, 0.55, True), (0.549, 0.9, False), (0.9, 0.549, False), (None, 0.9, False)):
+            with self.subTest(actionable=actionable, matched=matched):
+                answers = {"has_actionable_next_hop": {"noul": actionable}, "next_hop_kind_match": {"noul": matched}, "next_hop_kind": "downstream_adopt"}
+                judge = mock.Mock(return_value=answers)
+                _, todos = daily_brief.render_brief(TODAY, [completed], [], [], [], jev_runner=judge)
+                self.assertEqual(bool(todos), accepted)
+                self.assertIn("false", judge.call_args.kwargs["questions"]["has_actionable_next_hop"]["criteria"])
+        for title in ("TestFlight upload support merged", "Scheduled job cutover design", "TestFlight uploaded; live readback verified"):
+            completed["title"] = title
+            _, todos = daily_brief.render_brief(TODAY, [completed], [], [], [], jev_runner=lambda **kwargs: None)
+            self.assertEqual(todos, [])
+
+    def test_handoff_deferred_scope_is_supplied_to_next_hop_judgment(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            path = ledger(root, "shared-ci-release", "# Goal: Delivery\n- Repo: shared-ci\n## Events\n- 2026-11-14 | EVT=GOAL_DONE | note=Library merged\n")
+            path.with_name("spec.md").write_text("# Deferred scope\n- Verify downstream adoption\n- [x] Library merged\n# Completed\n- Old story archived\n", encoding="utf-8")
+            events, active, warnings = daily_brief.collect_handoff(root, TODAY)
+            judge = mock.Mock(return_value=None)
+            _, todos = daily_brief.render_brief(TODAY, [], [], events, warnings, ledger_active=active, jev_runner=judge)
+            self.assertEqual([row["next_hop_kind"] for row in todos], ["downstream_adopt"])
+            self.assertEqual(judge.call_args.kwargs["state"]["unfinished_scope"], ["- Verify downstream adoption"])
 
     def test_jev_truth_table_maps_all_kinds_and_ranks_before_top_three_cap(self):
         completed = issue("TIA-10", "Evidence ready", "Done", "completed", completedAt="2026-11-14", project={"name": "linear-board"})
@@ -401,13 +438,13 @@ class DailyBriefTests(unittest.TestCase):
             with self.subTest(response=response):
                 _, todos = daily_brief.render_brief(TODAY, data, [], [], [], jev_runner=mock.Mock(return_value=response))
                 self.assertEqual(len(todos), 1); self.assertEqual(todos[0]["summary"], "拍板 VoxPocket 画廊并进实现")
-                self.assertEqual(todos[0]["decision_source"], "deterministic_fallback")
+                self.assertEqual(todos[0]["decision_source"], "deterministic_evidence")
         _, todos = daily_brief.render_brief(TODAY, data, [], [], [], jev_runner=mock.Mock(side_effect=TimeoutError("offline")))
         self.assertEqual(len(todos), 1)
-        # Mixed useful delivery and archival noise in one area still has a concrete fallback.
+        # A generic merged bridge is not proof of an unverified live deployment.
         commits = [{"repo": "user-skills", "sha": "a", "subject": "Cleanup stale tickets"}, {"repo": "user-skills", "sha": "b", "subject": "Ship bridge"}]
         _, todos = daily_brief.render_brief(TODAY, [], commits, [], [], jev_runner=mock.Mock(return_value={"fallback_reason": "offline"}))
-        self.assertEqual(len(todos), 1)
+        self.assertEqual(todos, [])
 
     def test_resolved_event_without_task_does_not_resurrect_blocked_snapshot(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -532,7 +569,7 @@ class DailyBriefTests(unittest.TestCase):
         self.assertIn("ledger.md", todos[0]["text"])
         self.assertIn("beta", todos[1]["text"])
         self.assertNotIn("finished", str(original)); self.assertNotIn("Later", str(todos)); self.assertNotIn("Complete", str(todos))
-        self.assertEqual(todos[-1]["group"], "recommended")
+        self.assertEqual(todos, original)
         self.assertIn("| **finished** |", markdown.split("## 📊 昨日完成")[1])
         self.assertNotIn("| **Handoff** |", markdown)
         self.assertIn("T2: in_review/Reviewer", markdown)
@@ -2131,7 +2168,8 @@ class BuddiesSecretaryTests(unittest.TestCase):
         self.assertNotIn("learning-and-blog: TK1", sec_md)
         self.assertIn("👉 在 Herdr `wKJ:p1` 窗格继续跟进", sec_md)
         self.assertIn("👉 在 Herdr `wM5:p1` 窗格继续跟进", sec_md)
-        self.assertIn("👉 回复 `@bot ", sec_md)
+        self.assertNotIn("👉 回复 `@bot ", sec_md)
+        self.assertFalse(any(row["group"] == "recommended" for row in todos))
 
     def test_c4_workflow_hub_radar_staleness_backlog_matching_and_section_order(self):
         env = {

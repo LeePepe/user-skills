@@ -73,6 +73,11 @@ BARE_REPO_DIR_ROOTS = KNOWN_PATH_ROOTS | frozenset({
 })
 
 
+def _is_test_source(path: str) -> bool:
+    parts = Path(path.replace("\\", "/")).parts
+    return any(part.casefold() in {"tests", "uitests", "fixtures", "test", "specs"} for part in parts) or bool(parts and parts[-1].casefold().endswith(("tests.swift", "spec.swift")))
+
+
 class _SelfDisclosingParser(argparse.ArgumentParser):
     def error(self, message: str) -> None:
         sys.stderr.write(
@@ -910,7 +915,7 @@ def _scan_repo(
             if not re.search(r"geometry|screenshot|pixel|design[_ -]?contract|clipping", test_text, re.I):
                 line = next((idx for idx, raw in enumerate(lines, 1) if re.search(r"geometry|screenshot|pixel|design[_ -]?contract|clipping", raw, re.I)), 1)
                 compliance.append(_finding(repo_name, "code_compliance", "missing_ui_geometry_contract", f"规格 `{path.name}` 第 {line} 行声明的几何/截图门禁在主线测试中缺失", file=str(path), line=line, evidence=lines[line - 1].strip(), remediation="Add a deterministic geometry/screenshot contract check and keep it in the main test tree.", action_type="FIX_CODE_BUG"))
-    swift_files = {name: text for name, text in tracked.items() if name.endswith(".swift")}
+    swift_files = {name: text for name, text in tracked.items() if name.endswith(".swift") and not _is_test_source(name)}
     if swift_files and any(re.search(r"macOS|iOS|Navigation|bottom.?dock|root.?shell|AT-011", str(d["text"]), re.I) for d in docs_to_scan):
         if ARCH_AUDIT_PATH.is_file():
             try:
@@ -1088,6 +1093,9 @@ def triage_findings(findings: Sequence[Mapping[str, Any]], *, mock_jev_json: Any
     decisions: list[dict[str, Any]] = []
     actionable: list[dict[str, Any]] = []
     for index, finding in enumerate(findings):
+        if finding.get("code") == "AT-011" and _is_test_source(str(finding.get("file") or "")):
+            decisions.append({"finding_id": finding.get("id"), "classification": "BENIGN_NOISE", "confidence": 1.0, "action_type": "NONE", "actionable": False, "decision_source": "layer0_test_stub"})
+            continue
         fallback_actionable, fallback_class, fallback_action = _fallback_for(finding)
         source = "deterministic_fallback_unavailable"
         choice = fallback_class

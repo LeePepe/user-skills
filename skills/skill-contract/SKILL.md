@@ -17,6 +17,8 @@ Use this meta-skill to keep skill packages small, navigable, executable, and sel
 
 The shared `scripts/skill_runtime/` package provides filesystem guards, bounded CLI output/redaction, Copilot trace pairing, and Git version grounding. Sibling skills may link it with a relative directory symlink; never fork its implementation.
 
+**Zero-PII Role-Abstraction Contract:** Skills (`SKILL.md`, `references/**`, `scripts/**`, `tests/**`) must never hardcode real human names, corporate aliases, or non-example personal/colleague emails (`private-relation-term`, `non-example-email`). Express routing via semantic roles (`current_user`, `manager`, `skip_manager`, `1:1_direct`) resolved at runtime from git-ignored `0600` `~/.local/state/wat-context/private-relations.json` (`current_user`, `roles`, `layer0_rules`, graceful empty-set fallback when absent; env override `SKILL_CONTRACT_PRIVATE_RELATIONS_PATH`).
+
 ## CLI
 
 ```bash

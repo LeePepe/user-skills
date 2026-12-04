@@ -48,6 +48,14 @@ VALVE_FINDING_GUIDANCE: dict[str, tuple[str, str]] = {
         f"{VALVE_REFERENCE_BASE}#valve-1--sink-deterministic-checks",
         "Remove project-private symbols from global skills or scope via --repo (see Valve 1).",
     ),
+    "private-relation-term": (
+        f"{VALVE_REFERENCE_BASE}#zero-pii-role-abstraction-contract",
+        "Replace hardcoded personal/colleague names, aliases, or emails with semantic roles (`current_user`, `manager`, `1:1_direct`) backed at runtime by ~/.local/state/wat-context/private-relations.json.",
+    ),
+    "non-example-email": (
+        f"{VALVE_REFERENCE_BASE}#zero-pii-role-abstraction-contract",
+        "Replace real corporate/personal emails with synthetic RFC fixtures (`mgr@example.com`, `alice@corp.test`) and resolve live emails at runtime from ~/.local/state/wat-context/private-relations.json.",
+    ),
     "raw-regex-gates-in-markdown": (
         f"{VALVE_REFERENCE_BASE}#valve-1--sink-deterministic-checks",
         "Sink deterministic regex gates into executable scripts or JSON drawers instead of Markdown.",
@@ -293,7 +301,8 @@ def _watermark_fingerprint(repo: str | Path | None, mode: str, args_key: Mapping
                 path.name != "SKILL.md"
                 and path.name != "plugin.json"
                 and not (path.parent.name == "references" and path.suffix in REFERENCE_SUFFIXES)
-                and not ("scripts" in path.parts and path.suffix in SCRIPT_SUFFIXES)
+                and not ("scripts" in path.parts and (path.suffix in SCRIPT_SUFFIXES or path.suffix in {".json", ".md"}))
+                and not ("tests" in path.parts and path.suffix in {".py", ".sh", ".ts", ".md", ".json", ".yaml", ".yml", ".csv", ".txt"})
             ):
                 continue
             try:
@@ -319,7 +328,24 @@ def _watermark_fingerprint(repo: str | Path | None, mode: str, args_key: Mapping
     script_sha = hashlib.sha256(
         b"".join(p.read_bytes() for p in sorted([*Path(__file__).parent.glob("*.py"), *Path(__file__).parent.parent.glob("*.py")]) if p.is_file())
     ).hexdigest()
-    payload = {"script_sha256": script_sha, "mode": mode, "args": dict(args_key), "records": records, "git_head": _git_head_sha(base)}
+    relations_env_path = ""
+    for _ek, _ev in os.environ.items():
+        if _ek.upper() == "SKILL_CONTRACT_PRIVATE_RELATIONS_PATH" and str(_ev or "").strip():
+            relations_env_path = str(Path(str(_ev).strip()).expanduser())
+            break
+    relations_file = Path(relations_env_path) if relations_env_path else (Path.home() / ".local" / "state" / "wat-context" / "private-relations.json")
+    try:
+        relations_sha = hashlib.sha256(relations_file.read_bytes()).hexdigest() if relations_file.is_file() else "absent"
+    except OSError:
+        relations_sha = "unreadable"
+    payload = {
+        "script_sha256": script_sha,
+        "relations_sha256": relations_sha,
+        "mode": mode,
+        "args": dict(args_key),
+        "records": records,
+        "git_head": _git_head_sha(base),
+    }
     return hashlib.sha256(json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
 
 

@@ -69,6 +69,11 @@ This file is the concise (`<50` lines) global routing & taste entry point for al
   - `knowledge/`: Concept/craft cards & `topic-ledger.json` (`knowledge-digest` `digest_vault.py search`, symlinked at `knowledge-vault`).
   - `tools/`: Saved tool notes & `repos-manifest.json` (`save-tool` `tool_vault_search.py search`, symlinked at `collected-tools`; cloned repos cached in `~/Development/vendor-cache/collected-tools-repos/`; Mac mini: `bootstrap_hub.py` auto-links `vendor-cache` to the external disk).
   - `archive/`: Lightweight text-only Goal archives (`<project>/<goal-id>/`) maintained by `scripts/archive_handoffs.py`.
+
+## 4. Zero-PII & Role-Abstraction Iron Law
+- **Never hardcode PII**: Skills (`user-skills` & local job skills), prompts, scripts, and tests must NEVER hardcode real human names, account aliases, personal/colleague emails, or org-specific whitelists (use synthetic `alice`, `bob`, `mgr@example.com` in fixtures).
+- **Semantic Role Signals**: Express routing and priority strictly via role/state signals (`sender.role == "manager"` / `"skip_manager"`, `chat_type == "1:1_direct"`, `@current_user`, `auth_token_expired`, `ci_gate_blocked`).
+- **Local Relation Table**: Resolve live identities only at runtime from git-ignored `0600` `~/.local/state/wat-context/private-relations.json` (`0700` dir, graceful empty-set fallback when absent), enforced by `skill_contract.py audit --strict`.
 """
 
 

@@ -4,6 +4,7 @@ from .core_common import *
 from .core_eval import *
 from .core_hygiene import *
 from .core_swift_theme import *
+from .core_zero_pii import *
 
 def _diff_facts(repo_root: Path) -> list[str]:
     issues: list[str] = []
@@ -575,6 +576,7 @@ def audit_package(path: Path, design: bool = False, repo_bound: bool = False, si
     data_defect = path / "scripts" / "data" / "defect-cases" / "index.json"
     if data_defect.is_file():
         _audit_drawer(skill, data_defect, findings, pkg_dir=path)
+    findings.extend(scan_package_zero_pii(path))
     return [_enrich_finding(item) for item in findings]
 
 
@@ -631,11 +633,15 @@ def audit(args: argparse.Namespace, discover_packages=None) -> int:
     result: dict[str, Any] = {"ok": not findings, "skills": len(selected), "findings": findings, "advisories": advisories}
     if findings:
         result["guidance_drawer"] = VALVE_REFERENCE_BASE
-        refs = sorted({str(item["reference"]) for item in findings if item.get("reference")})
-        sys.stderr.write(
-            f"[skill-contract] {len(findings)} valve finding(s) detected. "
-            f"Read {', '.join(refs[:3])} for remediation rules.\n"
-        )
+        pii_stderr = format_zero_pii_stderr(findings, valve_reference=VALVE_REFERENCE_BASE)
+        if pii_stderr:
+            sys.stderr.write(pii_stderr)
+        else:
+            refs = sorted({str(item["reference"]) for item in findings if item.get("reference")})
+            sys.stderr.write(
+                f"[skill-contract] {len(findings)} valve finding(s) detected. "
+                f"Read {', '.join(refs[:3])} for remediation rules.\n"
+            )
     _cache_write("audit", repo_arg, args_key, result)
     _emit_json(result, args)
     return 1 if findings and args.strict else 0

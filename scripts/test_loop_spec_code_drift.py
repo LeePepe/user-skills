@@ -132,6 +132,33 @@ class SpecCodeDriftPatrolTests(unittest.TestCase):
         self.assertEqual(report["spec_stale_findings"], [])
         self.assertTrue(any(item["kind"] == "unassociated_handoff" for item in report["unsupported"]))
 
+    def test_navigation_test_stubs_are_exempt_before_architecture_audit(self):
+        holder, dev, handoff = self.fixture(clean=True)
+        self.addCleanup(holder.cleanup)
+        repo = dev / "Financial"
+        stub = "struct FinAppRootShell: View { var body: some View { NavigationStack { Content() }.overlay(alignment: .bottom) { floatingDock } } }\n"
+        names = ("Tests/Root.swift", "UITests/Root.swift", "Fixtures/Root.swift", "Sources/RootTests.swift", "Sources/RootSpec.swift")
+        for name in names:
+            path = repo / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(stub, encoding="utf-8")
+        git("add", ".", cwd=repo)
+        git("commit", "-qm", "add navigation test stubs", cwd=repo)
+        (handoff / "goal-a" / "spec.md").write_text("Repository: Financial\nmacOS and iOS navigation contract\n", encoding="utf-8")
+        report = patrol.scan(dev_root=dev, handoff_root=handoff, repos=("Financial",))
+        self.assertNotIn("AT-011", {row["code"] for row in report["code_compliance_findings"]})
+        findings = [{"id": str(index), "code": "AT-011", "file": name} for index, name in enumerate(names)]
+        calls = []
+        triage = patrol.triage_findings(findings, jev_fn=lambda **kwargs: calls.append(kwargs))
+        self.assertFalse(triage["actionable"])
+        self.assertEqual(calls, [])
+        self.assertTrue(all(row["classification"] == "BENIGN_NOISE" for row in triage["decisions"]))
+
+    def test_test_contract_failures_are_not_exempted_with_navigation_stubs(self):
+        finding = {"id": "missing", "code": "missing_negative_assertion", "file": "Tests/RootTests.swift", "action_type": "FIX_CODE_BUG"}
+        verdict = patrol.triage_findings([finding], jev_fn=lambda **kwargs: None)
+        self.assertTrue(verdict["actionable"])
+
     def test_at011_and_runner_repeat_scan(self):
         holder, dev, handoff = self.fixture(clean=True)
         self.addCleanup(holder.cleanup)

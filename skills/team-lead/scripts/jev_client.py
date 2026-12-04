@@ -222,6 +222,29 @@ def _unittest_active() -> bool:
     return False
 
 
+def _split_deterministic_choices(
+    questions: dict[str, dict[str, Any]],
+) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]]]:
+    """Resolve 1-option choice questions locally so Falcon never sees HTTP 400."""
+    pending: dict[str, dict[str, Any]] = {}
+    resolved: dict[str, dict[str, Any]] = {}
+    for name, question in _native_questions(questions).items():
+        criteria = question.get("criteria") if isinstance(question, dict) else None
+        if question.get("type") == "choice" and isinstance(criteria, dict) and len(criteria) < 2:
+            if len(criteria) == 1:
+                only = str(next(iter(criteria.keys())))
+                resolved[name] = {
+                    "type": "choice",
+                    "choice": only,
+                    "confidence": 1.0,
+                    "margin": 1.0,
+                    "probabilities": {only: 1.0},
+                }
+            continue
+        pending[name] = question
+    return pending, resolved
+
+
 def jev_decide(
     state: str | dict[str, Any] | list[Any],
     questions: dict[str, dict[str, Any]],
@@ -241,9 +264,12 @@ def jev_decide(
             return result if isinstance(result, dict) else None
     except (OSError, ValueError, TypeError):
         return None
+    pending_questions, local_answers = _split_deterministic_choices(questions)
+    if local_answers and not pending_questions:
+        return {"model": "deterministic-single-choice", "answers": local_answers}
     if _unittest_active() and os.environ.get("GTT_JEV_LIVE") != "1":
         return None
-    payload = {"model": model, "state": state, "questions": _native_questions(questions)}
+    payload = {"model": model, "state": state, "questions": pending_questions}
     if source_key:
         payload["source_key"] = source_key
     headers = {
@@ -274,6 +300,13 @@ def jev_decide(
             )
             with urllib.request.urlopen(request, timeout=timeout_sec) as response:
                 result = json.loads(response.read().decode("utf-8"))
+            if isinstance(result, dict) and local_answers:
+                merged = dict(result)
+                answers = dict(merged.get("answers")) if isinstance(merged.get("answers"), dict) else {}
+                for key, val in local_answers.items():
+                    answers.setdefault(key, val)
+                merged["answers"] = answers
+                return merged
             return result if isinstance(result, dict) else None
         except (OSError, ValueError, TypeError):
             continue

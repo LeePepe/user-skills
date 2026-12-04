@@ -17,6 +17,7 @@ CONTRACT_SCRIPTS_DIR = SKILLS_ROOT / "skill-contract" / "scripts"
 if str(CONTRACT_SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(CONTRACT_SCRIPTS_DIR))
 from skill_runtime.cli_contract import redact_obj, redact_text  # noqa: E402
+from howto_sink_scope import SINK_TIER_VALID_CRITERIA, is_cross_app_mechanism as _is_cross_app_mechanism
 
 JEV_CLIENT_PATH = SKILLS_ROOT / "team-lead" / "scripts" / "jev_client.py"
 DEFAULT_MAP_OUTPUT = Path("/tmp/howto-flow-map.html")
@@ -83,14 +84,15 @@ SINK_TRIAGE_QUESTIONS: dict[str, dict[str, Any]] = {
         "instructions": "Select the most appropriate crystallization sink tier to prevent recurrence without rule bloat.",
         "criteria": {
             "tier_0_none": "One-off typo or transient issue requiring only the local fix",
-            "tier_1_repo_test": "Repository-specific domain state edge best covered by 1 to 3 repository unit tests",
+            "tier_1_repo_test": "Single-app or single-repository domain state machine edge (e.g., workout heart-rate .unreachable or timer transition in one app) best covered by 1 to 3 repository unit tests",
             "tier_2_skill_rule": "Cross-task static pattern or workflow rule belonging in an existing Skill reference drawer or script gate",
-            "tier_3_qa_or_shared": "Runtime UI geometry or performance probe in apple-qa-explorer or pure mechanism in shared packages",
+            "tier_3_qa_or_shared": "Runtime UI geometry/performance probe in apple-qa-explorer, or zero-business-policy framework/connectivity mechanism explicitly shared across >=2 apps in shared-swift-kits",
         },
     },
     "sink_tier_valid": {
         "type": "noul",
-        "instructions": "Does the anomaly match one of the four crystallization sink tiers?",
+        "instructions": "Is this a concrete engineering anomaly or defect that maps to one of the four recurrence-prevention sink tiers (tier_0_none, tier_1_repo_test, tier_2_skill_rule, or tier_3_qa_or_shared)?",
+        "criteria": SINK_TIER_VALID_CRITERIA,
     },
     "reusability_score": {
         "type": "score",
@@ -208,6 +210,7 @@ def _recommend_target_and_reason(
                 "收口至 shared-ci / shared-* 唯一共用脚本 + repo_gate_auditor.py sync-all（repo-kit sync-all）自动同步，严禁逐仓复制粘贴修补",
                 "跨仓库（>=2 仓）共性脚本/门禁/Hook 缺失或漂移，必须收归 shared-ci 唯一事实源并一键全仓同步，禁止逐仓手改复制",
             )
+        if _is_cross_app_mechanism(combined): return ("shared-swift-kits（跨 App Apple 框架/连接纯机制）或 apple-qa-explorer（连接状态运行态探针）", "框架可达性与断连不是同一状态；>=2 App 共性机制应共享，业务策略仍留单仓")
         if any(tok in combined for tok in ("shared-", ">=2", "跨 app", "跨仓", "纯机制")):
             return (
                 "shared-design-system / shared-swift-kits（仅下沉 >=2 App 复用且零业务语义的纯机制 Mechanism）",
@@ -240,6 +243,8 @@ def _deterministic_heuristic(anomaly_text: str, file_hint: str = "") -> tuple[st
     combined = f"{anomaly_text} {file_hint}".strip()
     if _is_cross_repo_shared_drift(combined):
         return "cross_repo_shared_drift", "tier_3_qa_or_shared", 1.0
+    if _is_cross_app_mechanism(combined):
+        return "domain_state_edge", "tier_3_qa_or_shared", 1.0
     if _TYPO_RE.search(combined) and not _STATIC_ANTIPATTERN_RE.search(combined) and not _RUNTIME_UI_PERF_RE.search(combined):
         return "spec_gap", "tier_0_none", 0.0
     if _STATIC_ANTIPATTERN_RE.search(combined):
@@ -337,7 +342,7 @@ def triage_anomaly_sink(
                     sink_tier = "tier_2_skill_rule"
                 elif root_cause == "domain_state_edge":
                     sink_tier = "tier_1_repo_test" if reusability_score < 0.75 else "tier_2_skill_rule"
-    if h_cause == "cross_repo_shared_drift":
+    if h_cause == "cross_repo_shared_drift" or _is_cross_app_mechanism(f"{anomaly_text} {file_hint}"):
         root_cause = h_cause
         sink_tier = h_tier
         reusability_score = h_score
