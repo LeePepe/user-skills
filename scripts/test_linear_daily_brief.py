@@ -2273,6 +2273,46 @@ class BuddiesSecretaryTests(unittest.TestCase):
         radar_hits = [r["id"] for r in payload["workflow_hub_radar"] if "TIA-1199" in r["next_step"]]
         self.assertEqual(len(radar_hits), 1)
 
+    def test_truncate_markdown_safe_preserves_links_code_bold_and_strips_dangling_words(self):
+        # 1) Never cut inside [label](url); drop link if label doesn't fit
+        with_link = "处理 [TIA-435](https://linear.app/tianpeili/issue/TIA-435) 的后续回归验收任务"
+        cut_link = secretary.truncate_markdown_safe(with_link, 12)
+        self.assertIn("[TIA-435](https://linear.app/tianpeili/issue/TIA-435)", cut_link)
+        self.assertNotIn("https:…", cut_link)
+
+        tight_link = "先核对再推进 [TIA-435](https://linear.app/tianpeili/issue/TIA-435)"
+        cut_tight = secretary.truncate_markdown_safe(tight_link, 8)
+        self.assertNotIn("[TIA-435](https:", cut_tight)
+        self.assertEqual(cut_tight.count("["), cut_tight.count("]"))
+
+        # 2) Never leave unclosed inline backticks or ** or parentheses
+        unclosed_code = "清理 `otter-workspace.temp 临时目录与残留构建缓存"
+        cut_code = secretary.truncate_markdown_safe(unclosed_code, 16)
+        self.assertEqual(cut_code.count("`") % 2, 0)
+        self.assertNotIn("`otter-workspace.temp", cut_code)
+
+        mid_code = "修复模块 `buddies_secretary_text_base.py` 的边界截断逻辑"
+        cut_mid = secretary.truncate_markdown_safe(mid_code, 12)
+        self.assertEqual(cut_mid.count("`") % 2, 0)
+
+        # 3) Strip trailing dangling particles/conjunctions
+        dangling = "将 workflow-hub 与"
+        self.assertEqual(secretary.truncate_markdown_safe(dangling, 20), "将 workflow-hub")
+
+        # 4) Narrowed humanize regex preserves concrete module/app names
+        self.assertIn("VoxPocket.app", secretary._humanize_summary("/Applications/VoxPocket.app rebuilt & reinstalled"))
+        self.assertIn("agent-retro", secretary._humanize_summary("cap agent-retro output <=16KB and add lock"))
+
+        # 5) render_dual_zone_brief does not repeat summary[:16] in why and preserves script basename in backticks
+        plan_a, todos = daily_brief.render_brief(TODAY, [issue("TIA-1", "推进核心网关重构与全链路压测验收", priority=1)], [], [], [])
+        dz_md = daily_brief.render_dual_zone_brief(TODAY, plan_a, todos, rollup_counts={"dedup": 0})
+        upper = dz_md.split("<details>", 1)[0]
+        self.assertNotIn("（推进核心网关重构", upper)
+        cleaned_cmd = daily_brief._sanitize_human_zone_text("运行 `python3 skills/team-lead/scripts/goal-supervisor.py --bad` 报错")
+        self.assertIn("`goal-supervisor.py`", cleaned_cmd)
+        self.assertNotIn("该高频探针模式", cleaned_cmd)
+        self.assertNotIn("脚本入口", cleaned_cmd)
+
 
 
 if __name__ == "__main__":

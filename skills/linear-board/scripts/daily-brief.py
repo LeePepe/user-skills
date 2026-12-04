@@ -11,7 +11,7 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 from cli_output import bounded_json
-from daily_brief_core.buddies_secretary import _extract_m3_board_in_flight, _goal_objectives, _humanize_summary, _is_superseded_or_noise, _objective_for, _truncate_boundary, build_secretary_markdown, collect_and_render_buddies_secretary, collect_git_parallel, collect_prs_parallel, collect_sources_parallel, list_issues_fast, prefetch_handoff_scopes, publish_buddy_brief
+from daily_brief_core.buddies_secretary import _extract_m3_board_in_flight, _goal_objectives, _humanize_summary, _is_superseded_or_noise, _objective_for, _truncate_boundary, build_secretary_markdown, collect_and_render_buddies_secretary, collect_git_parallel, collect_prs_parallel, collect_sources_parallel, list_issues_fast, prefetch_handoff_scopes, publish_buddy_brief, truncate_markdown_safe
 CST = timezone(timedelta(hours=8))
 OWNER_ID = "0680d5e4-720a-4724-a1d4-b9660c0d1495"
 MULTICA_DEFAULT_SERVER_URL = "http://192.168.31.17:18080"
@@ -1030,13 +1030,20 @@ def _load_issue_brief_module() -> Any:
     finally: sys.dont_write_bytecode = old_flag
     return module
 
+def _command_script_token(match: re.Match[str]) -> str:
+    raw = match.group(0).strip("`")
+    script_m = re.search(r"([A-Za-z0-9_.-]+\.(?:py|sh|ts))\b", raw)
+    if script_m: return f"`{script_m.group(1)}`"
+    tool_m = re.match(r"^\s*([A-Za-z0-9_./-]+)", raw)
+    return f"`{Path(tool_m.group(1)).name}`" if tool_m else ""
+
 def _sanitize_human_zone_text(text: str) -> str:
     cleaned = re.sub(r"\[Skill Retro\s+L[0-3]\]\s*", "", str(text or ""), flags=re.I)
-    cleaned = re.sub(r"(?<![A-Za-z0-9_-])(?:S(?:1[0-2]|[1-9])|M[1-5]|EV-\d{1,4}|DC-\d{1,4}|H[1-5]|R10|V[1-5])(?![A-Za-z0-9_-])", "", cleaned)
+    cleaned = re.sub(r"(?<![A-Za-z0-9_-])(?:S(?:1[0-2]|[1-9])|M[1-5](?!\s*(?:Max|Pro|Ultra|芯片|机型|Mac|iPad)\b)|EV-\d{1,4}|DC-\d{1,4}|H[1-5]|R10|V[1-5])(?![A-Za-z0-9_-])", "", cleaned)
     cleaned = re.sub(r"\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b", "", cleaned)
     cleaned = re.sub(r"(?<![A-Za-z0-9_-])[0-9a-f]{7,40}(?![A-Za-z0-9_-])", "", cleaned)
-    cleaned = re.sub(r"`[^`\n]*(?:python3?|pytest|bash|sh|curl|gh|multica|git|\.\/scripts\/|skills\/[A-Za-z0-9_-]+\/scripts\/)[^`\n]*`", "该高频探针模式", cleaned)
-    cleaned = re.sub(r"(?:(?<![A-Za-z0-9_/-])(?:python3?|pytest|bash|sh|curl|gh|multica|git)\s+\S+(?:\s+--?[A-Za-z0-9_-]+|\s+\S+\.py\b)(?:\s+--?[A-Za-z0-9_=.-]+)*)|(?:\./scripts/[A-Za-z0-9_./-]+)|(?:\bskills/[A-Za-z0-9_-]+/scripts/[A-Za-z0-9_.-]+\.py\b)", "脚本入口", cleaned)
+    cleaned = re.sub(r"`[^`\n]*(?:(?<![A-Za-z0-9_/-])(?:python3?|pytest|bash|sh|curl|gh|multica|git)\s+\S+|\./scripts/\S+)[^`\n]*`", _command_script_token, cleaned)
+    cleaned = re.sub(r"(?:(?<![A-Za-z0-9_/-])(?:python3?|pytest|bash|sh|curl|gh|multica|git)\s+\S+(?:\s+--?[A-Za-z0-9_-]+|\s+\S+\.py\b)(?:\s+--?[A-Za-z0-9_=.-]+)*)|(?:\./scripts/[A-Za-z0-9_./-]+(?:\s+--?[A-Za-z0-9_=.-]+)*)", _command_script_token, cleaned)
     return re.sub(r"\s+", " ", cleaned).strip(" ·—-：:")
 
 def _extract_skill_retro_digest_proposals(patrol_digest: dict[str, dict[str, Any]]) -> tuple[dict[str, Any], list[dict[str, Any]]]:
@@ -1081,27 +1088,29 @@ def render_dual_zone_brief(target: date, plan_a_markdown: str, todos: list[dict[
     seen_human_what: set[str] = set()
     for idx, row in enumerate(display_rows, 1):
         is_groomed = bool(row.get("groomed_top3")) and row.get("group") not in {"needs", "active"}
-        summary = _sanitize_human_zone_text(str(row.get("summary") or "待办事项")) or "待办事项"
-        if is_groomed and not summary.startswith("Top3"): summary = _sanitize_human_zone_text(f"Top3 {summary}") or "Top3 顺推待办"
+        raw_sum = str(row.get("full_summary") or row.get("summary") or "待办事项")
+        if is_groomed and not raw_sum.startswith(("顺推", "Top3")): raw_sum = f"顺推 {raw_sum}"
+        summary = truncate_markdown_safe(_sanitize_human_zone_text(raw_sum) or "待办事项", 64)
+        if is_groomed and not summary.startswith("Top3"): summary = truncate_markdown_safe(_sanitize_human_zone_text(f"Top3 {summary}") or "Top3 顺推待办", 64)
         link_tokens = [tok for tok in (str(row.get("action") or "").strip(), str(row.get("ref") or "").strip()) if tok and "](" in tok]
         what = f"{summary}（{link_tokens[0]}）" if (link_tokens and "](" not in summary) else summary
         number = int(row.get("number") or idx)
         bucket_desc = bucket_label_map.get(str(row.get("group") or ""), "今日重点跟进事项")
-        why = f"Top3 顺推 #{number}（{summary[:18]}）：依赖已就绪，勾选或按编号派发" if is_groomed else f"#{number} {bucket_desc}（{summary[:16]}）"
+        why = f"Top3 顺推 #{number}：依赖已就绪，勾选或按编号派发" if is_groomed else f"#{number} {bucket_desc}"
         seen_human_what.add(_plain(what).casefold()); items.append(f"- [ ] **[{number}] {what}** — {why}")
     next_num = len(items) + 1
     for prop in skill_retro_proposals[:2]:
         if len(items) >= 10: break
-        p_what = _sanitize_human_zone_text(str(prop.get("human_what") or prop.get("title") or "").strip())[:42]
-        p_why = _sanitize_human_zone_text(str(prop.get("human_why") or prop.get("plain_reason") or prop.get("action") or "").strip())[:52] or "技能四层自演进高信号防呆项"
+        p_what = truncate_markdown_safe(_sanitize_human_zone_text(str(prop.get("human_what") or prop.get("title") or "").strip()), 64)
+        p_why = truncate_markdown_safe(_sanitize_human_zone_text(str(prop.get("human_why") or prop.get("plain_reason") or prop.get("action") or "").strip()), 80) or "技能四层自演进高信号防呆项"
         if p_what and _plain(p_what).casefold() not in seen_human_what:
             seen_human_what.add(_plain(p_what).casefold()); items.append(f"- [ ] **[{next_num}] {p_what}** — {p_why}"); next_num += 1
     for lid, entry in actionable_patrols[:3]:
         if len(items) >= 11: break
         if lid in {"skills-roi-diagnostic", "skill-retro-diagnostic"} and skill_retro_proposals: continue
         for cand in [it for it in (entry.get("items") or [])[:1] if isinstance(it, dict)]:
-            p_what = _sanitize_human_zone_text(str(cand.get("what") or lid))[:42]
-            p_why = _sanitize_human_zone_text(str(cand.get("why") or entry.get("summary") or "巡检聚合跟进"))[:48]
+            p_what = truncate_markdown_safe(_sanitize_human_zone_text(str(cand.get("what") or lid)), 64)
+            p_why = truncate_markdown_safe(_sanitize_human_zone_text(str(cand.get("why") or entry.get("summary") or "巡检聚合跟进")), 80)
             if p_what and _plain(p_what).casefold() not in seen_human_what:
                 seen_human_what.add(_plain(p_what).casefold()); items.append(f"- [ ] **[{next_num}] {p_what}** — {p_why}"); next_num += 1; break
     if not items: items.append({"what": "保持常规巡检与节奏", "why": "当前无阻塞或高优待办事项"})
