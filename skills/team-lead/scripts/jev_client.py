@@ -6,6 +6,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import secrets
 import shlex
 import sqlite3
@@ -476,6 +477,222 @@ def sync_falcon_source_keys(
     }
 
 
+DEFAULT_RUNTIME_PROFILES = (
+    Path(__file__).resolve().parents[1] / "references" / "runtime-profiles.yaml"
+    if "__file__" in globals()
+    else Path("skills/team-lead/references/runtime-profiles.yaml")
+)
+COPILOT_MODEL_METADATA: dict[str, tuple[str, int | None, int | None, int | None]] = {
+    "gemini-4-neon": ("Gemini 4 Neon · raven-local", 1048576, 65536, 983040),
+    "gpt-6.2-sol": ("GPT-6.2 Sol · raven-local", 1050000, 128000, 1050000),
+    "microsoft-decision-1-1": ("Microsoft-Decision-1.1 · raven-local", None, None, None),
+}
+
+
+def _parse_inline_list(text: str, key: str) -> list[str]:
+    m = re.search(rf"{re.escape(key)}:\s*\[([^\]]*)\]", text)
+    if not m:
+        return []
+    return [item.strip().strip("\"'") for item in m.group(1).split(",") if item.strip()]
+
+
+def parse_gateway_spec_from_profiles(profiles_path: str | Path | None = None) -> dict[str, Any]:
+    """Extract canonical gateway groups and Raven default chain from runtime-profiles.yaml."""
+    path = Path(profiles_path or DEFAULT_RUNTIME_PROFILES).expanduser()
+    text = path.read_text(encoding="utf-8")
+    raven_chain = _parse_inline_list(text, "raven_default_chain") or [
+        "gpt-6-luna",
+        "gpt-5.6-luna",
+        "gpt-6.2-sol",
+        "gpt-6.1-sol",
+    ]
+    groups_section = text.split("\n  groups:\n", 1)[1].split("\ntiers:\n", 1)[0] if "\n  groups:\n" in text else text
+
+    def group_models(block_key: str, default: list[str]) -> list[str]:
+        m = re.search(rf"(?ms)^    {re.escape(block_key)}:\s*(?:\{{([^\n]*)\}}|\n((?:      [^\n]+\n)+))", groups_section)
+        return (_parse_inline_list(m.group(1) or m.group(2) or "", "primary_models") if m else []) or default
+
+    jevs_models = group_models("jevs", ["microsoft-decision-1-1", "microsoft-decision-1"])
+    steering_models = group_models("steering", ["gpt-6-luna", "gpt-5.6-luna", "gemini-4-carbon", "gemini-4-argon", "gpt-6.2-sol", "gpt-6.1-sol"])
+    reviewing_models = group_models("reviewing", ["gemini-4-argon", "gpt-6-luna", "gpt-5.6-luna", "gpt-6.1-terra", "gpt-6.2-sol", "gpt-6.1-sol"])
+    reviewing_openai_models = group_models("reviewing_openai", ["gpt-6-luna", "gpt-5.6-luna", "gpt-6.2-sol", "gpt-6.1-sol", "gpt-6.1-terra"])
+    coding_models = group_models("coding", ["gpt-5.6-luna", "gpt-6-luna", "mai-code-2", "mai-code-2-flash"])
+    coding_escalated_models = group_models("coding_escalated", ["gpt-6-luna", "gpt-6.2-sol", "gpt-6.1-sol"])
+    designer_models = group_models("designer", ["gemini-4-argon", "gemini-4-neon"])
+    magpie_groups = [
+        {"id": "jevs", "name": "jevs", "members": [f"raven-local/{m}" for m in jevs_models], "routing": "order"},
+        {"id": "steering", "name": "steering", "members": [f"raven-local/{m}:high" for m in steering_models], "affinity": "session", "classifier": "group/jevs", "effort": "auto"},
+        {"id": "reviewing", "name": "reviewing", "members": [f"raven-local/{m}:high" for m in reviewing_models], "routing": "order", "affinity": "turn"},
+        {"id": "reviewing-openai", "name": "reviewing-openai", "members": [f"raven-local/{m}:high" for m in reviewing_openai_models], "routing": "order", "affinity": "turn"},
+        {"id": "coding", "name": "coding", "members": [f"raven-local/{m}" for m in coding_models], "rules": [{"use": "raven-local/mai-code-2-flash", "useEffort": "low", "intent": "a quick lookup"}], "classifier": "group/jevs", "effort": "auto"},
+        {"id": "coding-escalated", "name": "coding-escalated", "members": [f"raven-local/{m}:high" for m in coding_escalated_models], "routing": "order", "affinity": "session"},
+        {"id": "designer", "name": "designer", "members": [f"raven-local/{m}:high" for m in designer_models], "routing": "order", "affinity": "session"},
+    ]
+    all_referenced = list(dict.fromkeys([*raven_chain, *jevs_models, *steering_models, *reviewing_models, *reviewing_openai_models, *coding_models, *coding_escalated_models, *designer_models]))
+    return {"profiles_path": str(path), "raven_default_chain": raven_chain, "jevs_models": jevs_models, "magpie_groups": magpie_groups, "all_referenced_models": all_referenced}
+
+
+def sync_gateway_config(
+    *,
+    profiles_path: str | Path | None = None,
+    magpie_dir: str | Path | None = None,
+    copilot_providers_path: str | Path | None = None,
+    raven_db: str | Path | None = None,
+    falcon_db: str | Path | None = None,
+    check_only: bool = False,
+) -> dict[str, Any]:
+    """Synchronize runtime-profiles.yaml into local Magpie, Copilot, Raven, and Falcon runtime state.
+
+    Secret keys in providers.json and SQLite tables are strictly preserved in-place and never returned.
+    """
+    spec = parse_gateway_spec_from_profiles(profiles_path)
+    resolved_magpie_dir = Path(magpie_dir or (Path.home() / ".config" / "magpie")).expanduser()
+    resolved_copilot_path = Path(
+        copilot_providers_path or (Path.home() / ".copilot" / "providers.json")
+    ).expanduser()
+    resolved_raven_db = Path(
+        raven_db or (Path.home() / "Library" / "Application Support" / "raven" / "raven.db")
+    ).expanduser()
+    resolved_falcon_db = Path(
+        falcon_db or (Path.home() / "Library" / "Application Support" / "Falcon" / "falcon.sqlite")
+    ).expanduser()
+
+    drift: list[str] = []
+    updated_targets: list[str] = []
+
+    magpie_prov_path = resolved_magpie_dir / "providers.json"
+    if magpie_prov_path.is_file():
+        pdata = json.loads(magpie_prov_path.read_text(encoding="utf-8"))
+        current_groups = pdata.get("groups") or []
+        if current_groups != spec["magpie_groups"]:
+            drift.append("magpie.groups")
+        for p in pdata.get("providers") or []:
+            if isinstance(p, dict) and p.get("id") == "raven-local":
+                models = list(p.get("models") or [])
+                picked = list(p.get("pickedFrom") or [])
+                missing = [m for m in spec["all_referenced_models"] if m not in models]
+                if missing:
+                    drift.append(f"magpie.raven-local.models:{','.join(missing)}")
+                if not check_only:
+                    for m in spec["all_referenced_models"]:
+                        if m not in models:
+                            models.append(m)
+                        if m not in picked:
+                            picked.append(m)
+                    p["models"] = models
+                    p["pickedFrom"] = picked
+            elif isinstance(p, dict) and p.get("id") == "raven-decide":
+                if p.get("models") != spec["jevs_models"]:
+                    drift.append("magpie.raven-decide.models")
+                if not check_only:
+                    p["models"] = list(spec["jevs_models"])
+                    p["pickedFrom"] = list(spec["jevs_models"])
+        if not check_only and any(d.startswith("magpie.") for d in drift):
+            pdata["groups"] = spec["magpie_groups"]
+            magpie_prov_path.write_text(
+                json.dumps(pdata, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
+            )
+            aff_path = resolved_magpie_dir / "affinity.json"
+            if aff_path.is_file():
+                aff_path.write_text("{}\n", encoding="utf-8")
+            updated_targets.append("magpie")
+
+    if resolved_copilot_path.is_file():
+        cdata = json.loads(resolved_copilot_path.read_text(encoding="utf-8"))
+        cmodels = cdata.get("models") or []
+        by_id = {m.get("id"): m for m in cmodels if isinstance(m, dict)}
+        copilot_changed = False
+        if isinstance(by_id.get("group/designer"), dict):
+            if by_id["group/designer"].get("maxContextWindowTokens") != 1048576:
+                drift.append("copilot.group/designer.context")
+                if not check_only:
+                    by_id["group/designer"]["maxContextWindowTokens"] = 1048576
+                    by_id["group/designer"]["maxOutputTokens"] = 65536
+                    by_id["group/designer"]["maxPromptTokens"] = 983040
+                    copilot_changed = True
+        if isinstance(by_id.get("raven-local/auto"), dict):
+            if by_id["raven-local/auto"].get("maxContextWindowTokens") != 1050000:
+                drift.append("copilot.raven-local/auto.context")
+                if not check_only:
+                    by_id["raven-local/auto"]["maxContextWindowTokens"] = 1050000
+                    by_id["raven-local/auto"]["maxOutputTokens"] = 128000
+                    by_id["raven-local/auto"]["maxPromptTokens"] = 922000
+                    copilot_changed = True
+        for mid, (label, ctx_win, max_out, max_prm) in COPILOT_MODEL_METADATA.items():
+            full_id = f"raven-local/{mid}"
+            if full_id not in by_id:
+                drift.append(f"copilot.missing:{full_id}")
+                if not check_only:
+                    entry: dict[str, Any] = {"id": full_id, "name": label, "provider": "magpie"}
+                    if ctx_win is not None:
+                        entry["maxContextWindowTokens"] = ctx_win
+                    if max_out is not None:
+                        entry["maxOutputTokens"] = max_out
+                    if max_prm is not None:
+                        entry["maxPromptTokens"] = max_prm
+                    cmodels.append(entry)
+                    copilot_changed = True
+        if not check_only and copilot_changed:
+            cdata["models"] = cmodels
+            resolved_copilot_path.write_text(
+                json.dumps(cdata, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
+            )
+            updated_targets.append("copilot")
+
+    expected_chain = [{"upstream_id": "builtin:copilot", "model": m} for m in spec["raven_default_chain"]]
+    if resolved_raven_db.is_file():
+        rconn = sqlite3.connect(resolved_raven_db)
+        try:
+            row = rconn.execute(
+                "SELECT default_chain FROM routing_rules WHERE id = 'builtin:copilot'"
+            ).fetchone()
+            current_chain = json.loads(row[0]) if row and row[0] else []
+            if current_chain != expected_chain:
+                drift.append("raven.builtin:copilot.default_chain")
+                if not check_only:
+                    with rconn:
+                        rconn.execute(
+                            "UPDATE routing_rules SET default_chain = ? WHERE id = 'builtin:copilot'",
+                            (json.dumps(expected_chain),),
+                        )
+                    updated_targets.append("raven")
+        finally:
+            rconn.close()
+
+    expected_jev_model = spec["jevs_models"][0]
+    if resolved_falcon_db.is_file():
+        fconn = sqlite3.connect(resolved_falcon_db)
+        try:
+            tables = {
+                str(r[0])
+                for r in fconn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+            }
+            if "upstream_profiles" in tables:
+                rows = fconn.execute("SELECT default_model FROM upstream_profiles").fetchall()
+                if any(str(r[0]) != expected_jev_model for r in rows):
+                    drift.append("falcon.upstream_profiles.default_model")
+                    if not check_only:
+                        with fconn:
+                            fconn.execute(
+                                "UPDATE upstream_profiles SET default_model = ?",
+                                (expected_jev_model,),
+                            )
+                        updated_targets.append("falcon")
+        finally:
+            fconn.close()
+
+    return {
+        "ok": len(drift) == 0 if check_only else True,
+        "in_sync": len(drift) == 0,
+        "check_only": check_only,
+        "drift": drift,
+        "updated_targets": updated_targets,
+        "raven_default_chain": spec["raven_default_chain"],
+        "jevs_default_model": expected_jev_model,
+        "group_ids": [g["id"] for g in spec["magpie_groups"]],
+    }
+
+
 def main() -> None:
     import argparse
 
@@ -485,14 +702,33 @@ def main() -> None:
     parser.add_argument("--mock-jev-json")
     parser.add_argument("--json", action="store_true")
     parser.add_argument("--sync-source-keys", action="store_true")
+    parser.add_argument("--sync-gateway-config", action="store_true")
+    parser.add_argument("--check-gateway-config", action="store_true")
+    parser.add_argument("--profiles-file")
+    parser.add_argument("--magpie-dir")
+    parser.add_argument("--copilot-providers-file")
+    parser.add_argument("--raven-db")
     parser.add_argument("--falcon-db")
     parser.add_argument("--falcon-config-dir")
     args = parser.parse_args()
     if args.sync_source_keys:
         result = sync_falcon_source_keys(args.falcon_db, args.falcon_config_dir)
+    elif args.sync_gateway_config or args.check_gateway_config:
+        result = sync_gateway_config(
+            profiles_path=args.profiles_file,
+            magpie_dir=args.magpie_dir,
+            copilot_providers_path=args.copilot_providers_file,
+            raven_db=args.raven_db,
+            falcon_db=args.falcon_db,
+            check_only=bool(args.check_gateway_config and not args.sync_gateway_config),
+        )
+        print(json.dumps(result, sort_keys=True))
+        if not result.get("ok", True):
+            sys.exit(1)
+        return
     else:
         if not args.state or not args.questions:
-            parser.error("--state and --questions are required unless --sync-source-keys is used")
+            parser.error("--state and --questions are required unless --sync-source-keys or --sync-gateway-config is used")
         result = jev_decide(args.state, _json_value(args.questions), mock_response=args.mock_jev_json)
     print(json.dumps(result, sort_keys=True))
 

@@ -1119,7 +1119,8 @@ class VerifySkillsTests(unittest.TestCase):
         self.assertIn("primary_models: [gemini-4-argon, gemini-4-neon]", profiles_text)
         self.assertIn("gemini-4-neon: google", profiles_text)
         self.assertIn("gpt-6-astra: openai", profiles_text)
-        self.assertEqual(profiles_text.count("fresh_eyes: {cli: codex, model: gpt-6-astra"), 2)
+        self.assertEqual(profiles_text.count("fresh_eyes: {cli: codex, model: gpt-6-astra"), 1)
+        self.assertIn("machine_only: mac-mini", profiles_text)
         self.assertLess(profiles_path.stat().st_size, 34500)
         self.assertNotIn("quota_precheck:", profiles_text)
 

@@ -561,7 +561,11 @@ class M2RouterTests(unittest.TestCase):
             "Nas",
         }
         dev_root = Path("~/Development").expanduser()
-        has_local_dev_workspace = (dev_root / "user-skills").is_dir() and (dev_root / "AIDash").is_dir()
+        has_local_dev_workspace = (
+            (dev_root / "user-skills").is_dir()
+            and (dev_root / "AIDash").is_dir()
+            and (dev_root / "shared-design-system").is_dir()
+        )
         for topic_id, topic in topics.items():
             raw_cwd = topic["cwd"]
             self.assertTrue(raw_cwd.startswith("~/Development"), f"{topic_id}: unexpected cwd {raw_cwd}")

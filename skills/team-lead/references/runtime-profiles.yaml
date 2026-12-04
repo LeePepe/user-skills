@@ -1,6 +1,6 @@
 # GTT runtime profiles — role to model, CLI, and launch parameters.
 version: 2
-updated: 2026-12-03
+updated: 2026-12-04
 
 gateway:
   enabled: true
@@ -10,13 +10,16 @@ gateway:
   raven_base_url: "http://127.0.0.1:7024/v1"
   falcon_systemone_url: "http://127.0.0.1:19823/v1/systemone"
   healthcheck_timeout_ms: 200
+  raven_default_chain: [gpt-6-luna, gpt-5.6-luna, gpt-6.2-sol, gpt-6.1-sol]
   groups:
+    jevs: {id: "group/jevs", routing: order, primary_models: [microsoft-decision-1-1, microsoft-decision-1]}
     steering:
       id: "group/steering"
       roles: [team_lead, arbitration, planner, research_arbiter]
       routing: pace
       stays: session
       claude_mode: direct_quota_gated
+      primary_models: [gpt-6-luna, gpt-5.6-luna, gemini-4-carbon, gemini-4-argon, gpt-6.2-sol, gpt-6.1-sol]
       fallback_models: {claude: "opus", copilot: "gemini-4-carbon", codex: "gpt-6.1-sol"}
     reviewing:
       id: "group/reviewing"
@@ -25,13 +28,16 @@ gateway:
       stays: turn
       default_vendor_family: [google, openai]
       alt_by_excluded_vendor: {google: "group/reviewing-openai", openai: "group/reviewing", microsoft: "group/reviewing"}
+      primary_models: [gemini-4-argon, gpt-6-luna, gpt-5.6-luna, gpt-6.1-terra, gpt-6.2-sol, gpt-6.1-sol]
       fallback_models: {copilot: "gemini-4-argon", codex: "gpt-6.1-sol"}
+    reviewing_openai: {id: "group/reviewing-openai", routing: order, stays: turn, default_vendor_family: [openai], primary_models: [gpt-6-luna, gpt-5.6-luna, gpt-6.2-sol, gpt-6.1-sol, gpt-6.1-terra], fallback_models: {copilot: "gpt-6.1-sol", codex: "gpt-6.1-sol"}}
     coding:
       id: "group/coding"
       roles: [writer, explorer, pr_monitor, mechanical]
       routing: smart
       stays: auto
       default_vendor_family: [openai, microsoft]
+      primary_models: [gpt-5.6-luna, gpt-6-luna, mai-code-2, mai-code-2-flash]
       fallback_models: {copilot: "gpt-5.6-luna", codex: "gpt-5.6-luna"}
       role_fallback_overrides: {pr_monitor: "mai-code-2-flash"}
     coding_escalated:
@@ -40,8 +46,9 @@ gateway:
       routing: order
       stays: session
       default_vendor_family: [openai]
+      primary_models: [gpt-6-luna, gpt-6.2-sol, gpt-6.1-sol]
       fallback_models: {codex: "gpt-6.1-sol"}
-    design_reviewing: {id: "group/design-reviewing", roles: [fresh_eyes], routing: direct, default_vendor_family: [openai, google], fallback_models: {codex: "gpt-6-astra", copilot: "gemini-4-carbon"}}
+    design_reviewing: {id: "group/design-reviewing", roles: [fresh_eyes], routing: direct, machine_only: mac-mini, default_vendor_family: [openai, google], fallback_models: {codex: "gpt-6-astra", copilot: "gemini-4-carbon"}}
     designer:
       id: "group/designer"
       roles: [designer]
@@ -59,10 +66,15 @@ tiers:
 
 vendors:
   opus: anthropic
+  gpt-6-luna: openai
+  gpt-6.2-sol: openai
   gpt-6.1-sol: openai
+  gpt-6.1-terra: openai
   gpt-5.6-luna: openai
   mai-code-2: microsoft
   mai-code-2-flash: microsoft
+  microsoft-decision-1-1: microsoft
+  microsoft-decision-1: microsoft
   gemini-4-neon: google
   gpt-6-astra: openai
   gemini-4-argon: google
@@ -165,7 +177,6 @@ machines:
       code_reviewer:
         - {cli: copilot, model: gemini-4-argon, vendor: google, effort: high, context: long_context, context_window: 983k, flags: "--model gemini-4-argon --reasoning-effort high --context long_context --allow-all --deny-tool 'shell(git commit:*)' --deny-tool 'shell(git push:*)' --deny-tool 'shell(git merge:*)' --deny-tool 'shell(git rebase:*)' --deny-tool 'shell(git reset:*)' --deny-tool 'shell(git checkout:*)' --deny-tool 'shell(rm -rf /:*)' --deny-tool 'shell(herdr server stop:*)' --add-dir ~/Development --add-dir ~/.copilot --add-dir ~/.agents --add-dir ~/.codex --add-dir ~/orca --add-dir /Volumes/SSD --add-dir /tmp --add-dir /private/tmp --add-dir /var/folders --add-dir /private/var/folders --no-ask-user"}
         - {cli: codex, model: gpt-6.1-sol, vendor: openai, effort: high, context: long_context, context_window: 1000000, flags: "exec -m gpt-6.1-sol -c model_reasoning_effort=\"high\" -c model_context_window=1000000 -s read-only"}
-      fresh_eyes: {cli: codex, model: gpt-6-astra, vendor: openai, effort: high, context: long_context, flags: "-m gpt-6-astra -c model_reasoning_effort=\"high\" -c model_context_window=1000000 -s read-only", fallback: {cli: copilot, model: gemini-4-carbon, vendor: google, effort: high, context: long_context, flags: *readonly_receipt_flags}}
       designer:
         - {cli: copilot, model: gemini-4-argon, vendor: google, effort: high, context: long_context, context_window: 983k, flags: "--model gemini-4-argon --reasoning-effort high --context long_context --allow-all --deny-tool 'shell(rm -rf /:*)' --deny-tool 'shell(herdr server stop:*)' --add-dir ~/Development --add-dir ~/.copilot --add-dir ~/.agents --add-dir ~/.codex --add-dir ~/orca --add-dir /Volumes/SSD --add-dir /tmp --add-dir /private/tmp --add-dir /var/folders --add-dir /private/var/folders --no-ask-user"}
         - {cli: copilot, model: gemini-4-neon, vendor: google, effort: high, context: long_context, flags: "--model gemini-4-neon --reasoning-effort high --context long_context --allow-all --deny-tool 'shell(rm -rf /:*)' --deny-tool 'shell(herdr server stop:*)' --add-dir ~/Development --add-dir ~/.copilot --add-dir ~/.agents --add-dir ~/.codex --add-dir ~/orca --add-dir /Volumes/SSD --add-dir /tmp --add-dir /private/tmp --add-dir /var/folders --add-dir /private/var/folders --no-ask-user"}
@@ -196,19 +207,13 @@ notes:
     profile entry is claude/opus, run quota_precheck (weekly_remaining_pct < 20 or unreadable
     → start on copilot/gemini-4-carbon). See bots-and-agents.md Measurement.
   model_assignment: >
-    strong uses opus with claude and gemini-4-carbon with copilot (group/steering: gemini-4-carbon, gemini-4-argon, gpt-6.1-sol);
-    mid uses gpt-6.1-sol with codex, gemini-4-argon with copilot for reviewing, and gemini-4-argon + gemini-4-neon for designer; Fresh Eyes uses codex/gpt-6-astra, copilot/gemini-4-carbon on unavailability (or gpt-6.1-sol when Google is excluded);
-    worker (writer, explorer, pr_monitor, mechanical) uses copilot with gpt-5.6-luna, mai-code-2, and mai-code-2-flash; writer and explorer prioritize gpt-5.6-luna -> mai-code-2 -> mai-code-2-flash;
-    writer_escalated (codex gpt-6.1-sol) is strictly reserved for V3 Round 2 fix escalation and never used for Round 1 (r1) writer dispatches;
-    pr_monitor explicitly uses mai-code-2-flash -> gpt-5.6-luna so TL delegates PR/CI status watching instead of polling inline;
-    all Copilot/Codex entries enforce effort: high and long_context on every model supporting long_context;
-    research uses gemini-4-argon with copilot and gpt-6.1-sol with codex; cursor-agent remains available only for explicit user selection.
+    strong uses opus with claude and gemini-4-carbon with copilot (group/steering prioritizes luna: gpt-6-luna, gpt-5.6-luna, gemini-4-carbon, gemini-4-argon, gpt-6.2-sol, gpt-6.1-sol);
+    mid uses gpt-6.1-sol with codex, gemini-4-argon with copilot for reviewing, and gemini-4-argon + gemini-4-neon for designer; Fresh Eyes (mac-mini only) uses codex/gpt-6-astra, copilot/gemini-4-carbon on unavailability;
+    worker (writer, explorer, pr_monitor, mechanical) uses copilot with gpt-5.6-luna, mai-code-2, and mai-code-2-flash; writer/explorer prioritize gpt-5.6-luna -> mai-code-2 -> mai-code-2-flash;
+    writer_escalated (codex gpt-6-luna / gpt-6.2-sol / gpt-6.1-sol) is reserved for V3 Round 2 fix escalation (never Round 1);
+    pr_monitor uses mai-code-2-flash -> gpt-5.6-luna; jevs uses microsoft-decision-1-1 -> microsoft-decision-1 on /v1/systemone;
+    all Copilot/Codex entries enforce effort: high and long_context; research uses gemini-4-argon (copilot) and gpt-6.1-sol (codex).
   diagnostic_goal_tl: >
-    Owner 2026-10-26 (Joy → Hotty → flower). Diagnostic Goals only — root cause
-    of CLI / team-lead / TL slowness, effectiveness, or which skill was used:
-    TL is copilot/gemini-4-carbon on MacBook and on Mac mini. Do not use the
-    mac-mini strong tier (claude/opus) to brute-force that research, and do not
-    run quota_precheck for it. This does not replace day-to-day implementation
-    TL (MacBook team_lead stays gemini-4-carbon; mac-mini strong stays claude/opus,
-    weekly_remaining_pct < 20 or unreadable → copilot/gemini-4-carbon).
-    See bots-and-agents.md.
+    Diagnostic Goals only (CLI / team-lead / TL slowness, effectiveness, or skill routing):
+    TL is copilot/gemini-4-carbon on MacBook and Mac mini (skip claude/opus and quota_precheck).
+    Day-to-day TL stays gemini-4-carbon on MacBook and claude/opus on Mac mini. See bots-and-agents.md.

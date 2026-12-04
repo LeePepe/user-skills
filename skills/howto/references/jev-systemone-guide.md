@@ -5,8 +5,9 @@
 ## §1 网关链路与 Source Key 鉴权
 
 1. **标准调用链路**：
-   - `Agent / Script` → `Falcon (127.0.0.1:19823/v1/systemone)` → `Local Raven (127.0.0.1:7024/v1/systemone, microsoft-decision-1)`。
+   - `Agent / Script` → `Falcon (127.0.0.1:19823/v1/systemone)` → `Local Raven (127.0.0.1:7024/v1/systemone, microsoft-decision-1-1)`。
    - **禁止直接绕过 `:19823` 裸调 `:7024`**：所有本机 Jev 请求必须经过 Falcon，以便留存 7 天概率分布并在 Falcon UI 中审阅加星（Star 永久保留为回归样本）。
+   - **网关配置一键同步**：修改 `runtime-profiles.yaml` 后，运行 `python3 skills/team-lead/scripts/jev_client.py --sync-gateway-config` 即可幂等同步 `~/.config/magpie/providers.json`、`~/.copilot/providers.json`、Raven `raven.db` 与 Falcon `falcon.sqlite`（支持 `--check-gateway-config` 漂移检测）。
 2. **Source Key（`FALCON_SOURCE_KEY`）机制**：
    - Falcon 为每个本地来源签发独立令牌（形如 `falcon_...`），数据库中存 SHA-256 摘要与 4 位尾号，明文保存在 `~/.config/falcon/source-keys.json`（权限 `0600`）。
    - `skills/team-lead/scripts/jev_client.py` 按 `agent_role` 自动查找 `source-keys.json` 并内置角色别名回退：

@@ -277,9 +277,10 @@ fi
 if [[ "$DIRECTION" != "right" && "$DIRECTION" != "down" ]]; then
   die_usage "--direction must be 'right' or 'down' (got '$DIRECTION')"
 fi
-if [[ "$KIND" == "cursor-agent" ]]; then
-  KIND="cursor"
-fi
+  # Normalize cursor-agent alias
+  if [[ "$KIND" == "cursor-agent" ]]; then
+    KIND="cursor"
+  fi
 if [[ ${#AGENT_ARGS[@]} -gt 0 ]]; then
   case "${AGENT_ARGS[0]}" in
     codex|copilot|claude|cursor|cursor-agent)
@@ -319,6 +320,8 @@ case "$ROLE" in
   writer_escalated) LOGICAL_GROUP="group/coding-escalated" ;;
   designer) LOGICAL_GROUP="group/designer" ;;
   fresh_eyes)
+    DETECTED_MACHINE="${HERDR_MACHINE_PROFILE:-$(sysctl -n hw.model 2>/dev/null || hostname 2>/dev/null || true)}"
+    case "$(printf '%s' "$DETECTED_MACHINE" | tr '[:upper:]' '[:lower:]')" in *macbook*) die_usage "fresh_eyes is supported on mac-mini only (got '$DETECTED_MACHINE')" ;; esac
     LOGICAL_GROUP="group/design-reviewing"; GATEWAY_MODE="direct"
     case "$KIND" in codex) REVIEW_VENDOR="openai"; REVIEW_MODEL="gpt-6-astra" ;; copilot) REVIEW_VENDOR="google"; REVIEW_MODEL="gemini-4-carbon"; if [[ "$EXCLUDE_VENDOR" == "google" ]]; then REVIEW_VENDOR="openai"; REVIEW_MODEL="gpt-6.1-sol"; fi ;; *) die_usage "fresh_eyes requires codex (Astra) or copilot (raven-local fallback)" ;; esac; if [[ "$REQUESTED_MODEL" == "grok-4.7" ]]; then [[ "$KIND" == "copilot" ]] || die_usage "fresh_eyes grok-4.7 requires --kind copilot"; REVIEW_VENDOR="xai"; REVIEW_MODEL="grok-4.7"; elif [[ "$KIND" == "copilot" && "$REQUESTED_MODEL" == "gpt-6.1-sol" ]]; then REVIEW_VENDOR="openai"; REVIEW_MODEL="gpt-6.1-sol"; elif [[ "$KIND" == "copilot" && "$REQUESTED_MODEL" == "gemini-4-carbon" ]]; then REVIEW_VENDOR="google"; REVIEW_MODEL="gemini-4-carbon"; fi
     [[ "$EXCLUDE_VENDOR" != "$REVIEW_VENDOR" ]] || die_usage "fresh_eyes vendor $REVIEW_VENDOR is excluded; choose an independent reviewer"
@@ -567,8 +570,7 @@ magpie_health_online() {
 
 if [[ -n "$LOGICAL_GROUP" ]]; then
   ROLE_ROUTE=1
-  if [[ "$ROLE" == "fresh_eyes" || ( "$KIND" == "claude" && "$GATEWAY_MODE" != "magpie" ) ]]; then
-    # Claude runs direct against Anthropic so it never switches models mid-session and preserves native Subagent/Teammate support.
+  if [[ "$ROLE" == "fresh_eyes" || "$ROLE" == "pr_monitor" || "$KIND" == "cursor" || ( "$KIND" == "claude" && "$GATEWAY_MODE" != "magpie" ) ]]; then
     GATEWAY_ONLINE=0
   elif [[ "$GATEWAY_MODE" == "magpie" || "${HERDR_MOCK_MAGPIE_ONLINE:-}" == "1" ]]; then
     GATEWAY_ONLINE=1
@@ -577,39 +579,21 @@ if [[ -n "$LOGICAL_GROUP" ]]; then
   else
     GATEWAY_ONLINE=0
     for _probe_attempt in 1 2 3 4; do
-      if magpie_health_online; then
-        GATEWAY_ONLINE=1
-        break
-      fi
+      if magpie_health_online; then GATEWAY_ONLINE=1; break; fi
       [[ "$_probe_attempt" -lt 4 ]] && sleep 0.1
     done
   fi
-
   FALLBACK_MODEL=""
   case "$LOGICAL_GROUP" in
-    group/steering)
-      case "$KIND" in claude) FALLBACK_MODEL="opus" ;; copilot) FALLBACK_MODEL="gemini-4-carbon" ;; codex) FALLBACK_MODEL="gpt-6.1-sol" ;; esac ;;
-    group/reviewing-openai)
-      case "$KIND" in copilot|codex) FALLBACK_MODEL="gpt-6.1-sol" ;; esac ;;
-    group/reviewing)
-      case "$KIND" in copilot) FALLBACK_MODEL="gemini-4-argon" ;; codex) FALLBACK_MODEL="gpt-6.1-sol" ;; esac ;;
-    group/coding)
-      if [[ "$ROLE" == "pr_monitor" ]]; then
-        [[ "$KIND" == "copilot" ]] && FALLBACK_MODEL="mai-code-2-flash"
-      else
-        case "$KIND" in copilot|codex) FALLBACK_MODEL="gpt-5.6-luna" ;; esac
-      fi
-      ;;
-    group/coding-escalated)
-      [[ "$KIND" == "codex" ]] && FALLBACK_MODEL="gpt-6.1-sol"
-      ;;
+    group/steering) case "$KIND" in claude) FALLBACK_MODEL="opus" ;; copilot) FALLBACK_MODEL="gemini-4-carbon" ;; codex) FALLBACK_MODEL="gpt-6.1-sol" ;; esac ;;
+    group/reviewing-openai) case "$KIND" in copilot|codex) FALLBACK_MODEL="gpt-6.1-sol" ;; esac ;;
+    group/reviewing) case "$KIND" in copilot) FALLBACK_MODEL="gemini-4-argon" ;; codex) FALLBACK_MODEL="gpt-6.1-sol" ;; esac ;;
+    group/coding) if [[ "$ROLE" == "pr_monitor" ]]; then [[ "$KIND" == "copilot" ]] && FALLBACK_MODEL="mai-code-2-flash"; else case "$KIND" in copilot|codex) FALLBACK_MODEL="gpt-5.6-luna" ;; esac; fi ;;
+    group/coding-escalated) [[ "$KIND" == "codex" ]] && FALLBACK_MODEL="gpt-6.1-sol" ;;
     group/design-reviewing) FALLBACK_MODEL="$REVIEW_MODEL" ;;
-    group/designer)
-      case "$KIND" in copilot) FALLBACK_MODEL="gemini-4-argon" ;; codex) FALLBACK_MODEL="gpt-6.1-sol" ;; esac
-      ;;
+    group/designer) case "$KIND" in copilot) FALLBACK_MODEL="gemini-4-argon" ;; codex) FALLBACK_MODEL="gpt-6.1-sol" ;; esac ;;
   esac
   [[ -n "$FALLBACK_MODEL" ]] || FALLBACK_MODEL="$REQUESTED_MODEL"
-
   if [[ "$MODEL_INDEX" -ge 0 ]]; then
     if [[ "$REQUESTED_MODEL" == group/* || "$REQUESTED_MODEL" == magpie/group/* ]]; then
       if [[ "$GATEWAY_ONLINE" -eq 1 && "$KIND" == "copilot" ]]; then
@@ -632,8 +616,12 @@ if [[ -n "$LOGICAL_GROUP" ]]; then
     fi
   elif [[ "$GATEWAY_ONLINE" -eq 1 ]]; then
     case "$KIND" in
-      codex) AGENT_ARGS+=(-c 'model_provider="magpie"' -m "$LOGICAL_GROUP") ;;
-      claude) AGENT_ARGS+=(--model "$LOGICAL_GROUP") ;;
+      codex)
+        AGENT_ARGS+=(-c 'model_provider="magpie"' -m "$LOGICAL_GROUP")
+        ;;
+      claude)
+        AGENT_ARGS+=(--model "$LOGICAL_GROUP")
+        ;;
       copilot)
         if [[ -f "$HOME/.copilot/providers.json" || "${HERDR_COPILOT_MAGPIE_BYOK:-0}" == "1" || "${HERDR_MOCK_MAGPIE_ONLINE:-}" == "1" ]]; then
           AGENT_ARGS+=(--model "magpie/$LOGICAL_GROUP")
@@ -642,9 +630,17 @@ if [[ -n "$LOGICAL_GROUP" ]]; then
           GATEWAY_ONLINE=0
         fi
         ;;
+      cursor)
+        [[ -z "$FALLBACK_MODEL" ]] || AGENT_ARGS+=(--model "$FALLBACK_MODEL")
+        GATEWAY_ONLINE=0
+        ;;
     esac
   else
-    case "$KIND" in copilot|codex|claude|cursor) [[ -z "$FALLBACK_MODEL" ]] || AGENT_ARGS+=(--model "$FALLBACK_MODEL") ;; esac
+    case "$KIND" in
+      copilot|codex|claude|cursor)
+        [[ -z "$FALLBACK_MODEL" ]] || AGENT_ARGS+=(--model "$FALLBACK_MODEL")
+        ;;
+    esac
   fi
   RESOLVED_MODEL="$FALLBACK_MODEL"
   if [[ "$MODEL_INDEX" -ge 0 && "$REQUESTED_MODEL" != group/* && "$REQUESTED_MODEL" != magpie/group/* ]]; then
@@ -652,24 +648,28 @@ if [[ -n "$LOGICAL_GROUP" ]]; then
   fi
   [[ "$GATEWAY_ONLINE" -eq 1 && "$KIND" != "copilot" ]] && RESOLVED_MODEL="$LOGICAL_GROUP"
   [[ "$GATEWAY_ONLINE" -eq 1 && "$KIND" == "copilot" && "${AGENT_ARGS[*]}" == *"magpie/$LOGICAL_GROUP"* ]] && RESOLVED_MODEL="magpie/$LOGICAL_GROUP"
-  if [[ "$GATEWAY_ONLINE" -eq 0 && "$KIND" == "copilot" && ( "$RESOLVED_MODEL" == "$FALLBACK_MODEL" || "$RESOLVED_MODEL" == "grok-4.7" ) && -n "$RESOLVED_MODEL" ]]; then
-    HAS_REASONING_EFFORT=0
-    HAS_CONTEXT_TIER=0
-    for arg in "${AGENT_ARGS[@]+"${AGENT_ARGS[@]}"}"; do
-      case "$arg" in
-        --reasoning-effort|--reasoning-effort=*) HAS_REASONING_EFFORT=1 ;;
-        --context|--context=*) HAS_CONTEXT_TIER=1 ;;
-      esac
-    done
-    [[ "$HAS_REASONING_EFFORT" -eq 0 ]] && AGENT_ARGS+=(--reasoning-effort high)
-    case "$RESOLVED_MODEL" in
-      gemini-4-carbon|gemini-4-argon|gemini-4-neon|gpt-6-astra|gpt-6.1-sol|gpt-5.6-luna|grok-4.7)
-        [[ "$HAS_CONTEXT_TIER" -eq 0 ]] && AGENT_ARGS+=(--context long_context)
-        ;;
-    esac
-  fi
 else
   RESOLVED_MODEL="$REQUESTED_MODEL"
+fi
+if [[ "$KIND" == "copilot" && "$GATEWAY_ONLINE" -eq 0 && -n "$RESOLVED_MODEL" && "$RESOLVED_MODEL" != group/* && "$RESOLVED_MODEL" != magpie/group/* ]]; then
+  HAS_REASONING_EFFORT=0
+  HAS_CONTEXT_TIER=0
+  for arg in "${AGENT_ARGS[@]+"${AGENT_ARGS[@]}"}"; do
+    case "$arg" in
+      --reasoning-effort|--reasoning-effort=*)
+        HAS_REASONING_EFFORT=1
+        ;;
+      --context|--context=*)
+        HAS_CONTEXT_TIER=1
+        ;;
+    esac
+  done
+  [[ "$HAS_REASONING_EFFORT" -eq 0 ]] && AGENT_ARGS+=(--reasoning-effort high)
+  case "$RESOLVED_MODEL" in
+    gemini-3.8-flash|gemini-4-carbon|gemini-4-argon|gemini-4-hydrogen|gemini-4-neon|gpt-6-astra|gpt-6.2-sol|gpt-6.1-sol|gpt-6.1-terra|gpt-6-sol|gpt-6-luna|gpt-5.6-luna|gpt-5.6-sol|gpt-5.6-sol-fast|grok-4.6|grok-4.7)
+      [[ "$HAS_CONTEXT_TIER" -eq 0 ]] && AGENT_ARGS+=(--context long_context)
+      ;;
+  esac
 fi
 
 # Resolve the main checkout for worktrees so trust and session allowlists cover both roots.

@@ -217,7 +217,8 @@ elif args[:2] == ["agent", "prompt"]:
             for line in block.splitlines():
                 self.assertIn("effort: high, context: long_context", line)
                 self.assertIn("--reasoning-effort high --context long_context", line)
-        self.assertEqual(text.count("fresh_eyes: {cli: codex, model: gpt-6-astra, vendor: openai"), 2)
+        self.assertEqual(text.count("fresh_eyes: {cli: codex, model: gpt-6-astra, vendor: openai"), 1)
+        self.assertIn("machine_only: mac-mini", text)
         self.assertIn('fallback_models: {codex: "gpt-6-astra", copilot: "gemini-4-carbon"}', text)
         readonly = re.search(r'readonly_receipt_flags: &(\w+) ("[^\n]+")', text)
         self.assertIsNotNone(readonly)
@@ -280,6 +281,111 @@ elif args[:2] == ["agent", "prompt"]:
             result = self.run_dispatch("fresh_eyes", kind=kind, agent_args=args)
             self.assertEqual(result.returncode, 2)
             self.assertEqual(result.mock_log, "")
+        with tempfile.TemporaryDirectory() as tmp:
+            env = {**os.environ, "HERDR_ENV": "1", "HERDR_PANE_ID": "p1", "HERDR_MACHINE_PROFILE": "macbook"}
+            macbook_res = subprocess.run(
+                [str(DISPATCH), "--name", "goal-eyes-r1", "--cwd", tmp, "--prompt", "test", "--role", "fresh_eyes"],
+                env=env, capture_output=True, text=True,
+            )
+            self.assertEqual(macbook_res.returncode, 2)
+            self.assertIn("mac-mini only", macbook_res.stderr)
+
+    def test_sync_gateway_config_compiles_profiles_to_magpie_copilot_raven_and_falcon(self):
+        import importlib.util
+        import sqlite3
+
+        spec_mod = importlib.util.spec_from_file_location(
+            "jev_client_sync_test", ROOT / "skills" / "team-lead" / "scripts" / "jev_client.py"
+        )
+        mod = importlib.util.module_from_spec(spec_mod)
+        spec_mod.loader.exec_module(mod)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            magpie_dir = tmp_path / "magpie"
+            magpie_dir.mkdir()
+            (magpie_dir / "providers.json").write_text(
+                json.dumps(
+                    {
+                        "providers": [
+                            {"id": "raven-local", "key": "secret-1", "models": ["gpt-5.6-luna"], "pickedFrom": ["gpt-5.6-luna"]},
+                            {"id": "raven-decide", "key": "secret-2", "models": ["microsoft-decision-1"], "pickedFrom": ["microsoft-decision-1"]},
+                        ],
+                        "groups": [],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            (magpie_dir / "affinity.json").write_text('{"stale": true}\n', encoding="utf-8")
+            cop_file = tmp_path / "copilot-providers.json"
+            cop_file.write_text(
+                json.dumps(
+                    {
+                        "models": [
+                            {"id": "group/designer", "maxContextWindowTokens": 500000, "provider": "magpie"},
+                            {"id": "raven-local/auto", "maxContextWindowTokens": 128000, "provider": "magpie"},
+                        ],
+                        "providers": [{"name": "magpie", "apiKey": "secret-3"}],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            raven_db = tmp_path / "raven.db"
+            rconn = sqlite3.connect(raven_db)
+            with rconn:
+                rconn.execute("CREATE TABLE routing_rules (id TEXT PRIMARY KEY, default_chain TEXT)")
+                rconn.execute(
+                    "INSERT INTO routing_rules VALUES ('builtin:copilot', ?)",
+                    (json.dumps([{"upstream_id": "builtin:copilot", "model": "gpt-5.6-sol"}]),),
+                )
+            rconn.close()
+            falcon_db = tmp_path / "falcon.sqlite"
+            fconn = sqlite3.connect(falcon_db)
+            with fconn:
+                fconn.execute("CREATE TABLE upstream_profiles (id TEXT PRIMARY KEY, default_model TEXT)")
+                fconn.execute("INSERT INTO upstream_profiles VALUES ('P1', 'microsoft-decision-1')")
+            fconn.close()
+
+            check1 = mod.sync_gateway_config(
+                magpie_dir=magpie_dir,
+                copilot_providers_path=cop_file,
+                raven_db=raven_db,
+                falcon_db=falcon_db,
+                check_only=True,
+            )
+            self.assertFalse(check1["ok"])
+            self.assertFalse(check1["in_sync"])
+            self.assertGreaterEqual(len(check1["drift"]), 4)
+
+            applied = mod.sync_gateway_config(
+                magpie_dir=magpie_dir,
+                copilot_providers_path=cop_file,
+                raven_db=raven_db,
+                falcon_db=falcon_db,
+                check_only=False,
+            )
+            self.assertTrue(applied["ok"])
+            self.assertEqual(set(applied["updated_targets"]), {"magpie", "copilot", "raven", "falcon"})
+            self.assertEqual(applied["jevs_default_model"], "microsoft-decision-1-1")
+            self.assertEqual(applied["raven_default_chain"][0], "gpt-6-luna")
+            self.assertEqual((magpie_dir / "affinity.json").read_text(encoding="utf-8").strip(), "{}")
+
+            # Verify secrets are preserved and idempotent second check passes
+            magpie_after = json.loads((magpie_dir / "providers.json").read_text(encoding="utf-8"))
+            self.assertEqual(magpie_after["providers"][0]["key"], "secret-1")
+            steering = next(g for g in magpie_after["groups"] if g["id"] == "steering")
+            self.assertEqual(steering["members"][0], "raven-local/gpt-6-luna:high")
+
+            check2 = mod.sync_gateway_config(
+                magpie_dir=magpie_dir,
+                copilot_providers_path=cop_file,
+                raven_db=raven_db,
+                falcon_db=falcon_db,
+                check_only=True,
+            )
+            self.assertTrue(check2["ok"])
+            self.assertTrue(check2["in_sync"])
+            self.assertEqual(check2["drift"], [])
 
     def test_research_co_defaults_to_raven_local_and_preserves_explicit_cursor(self):
         default = self.run_dispatch("research_co", kind=None, online="0")
@@ -311,11 +417,13 @@ elif args[:2] == ["agent", "prompt"]:
         self.assertIn('"shell(herdr server stop:*)"', offline.mock_log)
 
     def test_pr_monitor_fallback(self):
-        result = self.run_dispatch("pr_monitor")
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(json.loads(result.stdout)["resolved_model"], "mai-code-2-flash")
-        self.assertIn('"--reasoning-effort", "high"', result.mock_log)
-        self.assertNotIn('"--context", "long_context"', result.mock_log)
+        for online in ("0", "1"):
+            with self.subTest(online=online):
+                result = self.run_dispatch("pr_monitor", online=online)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(json.loads(result.stdout)["resolved_model"], "mai-code-2-flash")
+                self.assertIn('"--reasoning-effort", "high"', result.mock_log)
+                self.assertNotIn('"--context", "long_context"', result.mock_log)
 
     def test_reviewer_exclusion(self):
         google = self.run_dispatch("code_reviewer", extra=("--exclude-vendor", "openai"))
