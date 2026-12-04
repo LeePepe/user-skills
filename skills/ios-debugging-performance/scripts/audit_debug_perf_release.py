@@ -211,6 +211,17 @@ def audit_source(
                 "Process working-directory assumption breaks double-clicked macOS `.app` bundles",
                 "Resolve packaged resources through `Bundle.main` / `Bundle.module` or `URL.applicationSupportDirectory`.",
             )
+        if re.search(r"\b(?:class\s+\w+\s*:\s*NSPanel\b|NSPanel\s*\(\s*contentRect\s*:)", stripped) and not (
+            ".nonactivatingPanel" in source and ".canJoinAllSpaces" in source and ".fullScreenAuxiliary" in source
+        ):
+            add(
+                "DP-006",
+                "macos-swiftpm-menubar-packaging",
+                "high",
+                idx,
+                "MenuBar custom `NSPanel` missing `.nonactivatingPanel`, `.canJoinAllSpaces`, or `.fullScreenAuxiliary` fails to overlay full-screen Spaces",
+                "Include `.nonactivatingPanel` in `styleMask` and both `.canJoinAllSpaces` and `.fullScreenAuxiliary` in `collectionBehavior`.",
+            )
         if not has_privacy_manifest:
             for category, pattern in REQUIRED_REASON_API_PATTERNS:
                 if pattern.search(stripped):
@@ -297,6 +308,12 @@ def verify_bundle_spec(spec: dict[str, Any]) -> dict[str, Any]:
                 fail("DP-006", "macos-swiftpm-menubar-packaging", "unnotarized_bundle", "Notarization + `xcrun stapler staple` is required for Gatekeeper launch.")
         if not spec.get("launch_smoke_tested", False):
             fail("DP-006", "macos-swiftpm-menubar-packaging", "missing_launch_smoke_test", "Run a non-repo-cwd `.app` launch smoke test before release.")
+        panel_cfg = spec.get("menubar_panel") if isinstance(spec.get("menubar_panel"), dict) else None
+        if panel_cfg is not None:
+            styles = {str(s).lstrip(".") for s in (panel_cfg.get("style_mask") or [])}
+            behaviors = {str(b).lstrip(".") for b in (panel_cfg.get("collection_behavior") or [])}
+            if "nonactivatingPanel" not in styles or not {"canJoinAllSpaces", "fullScreenAuxiliary"}.issubset(behaviors):
+                fail("DP-006", "macos-swiftpm-menubar-packaging", "menubar_panel_fullscreen_contract_incomplete", "MenuBar `NSPanel` requires `.nonactivatingPanel` and `[.canJoinAllSpaces, .fullScreenAuxiliary]`.")
 
     if mode in {"app_store", "both"}:
         if str(spec.get("build_configuration", "")).lower() != "release":

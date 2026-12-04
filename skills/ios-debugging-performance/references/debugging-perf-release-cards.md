@@ -38,15 +38,15 @@ Keep product repositories limited to signposts, runtime snapshots, and command l
 
 ## Card 8: `knowledge-vault/concepts/macos-swiftpm-menubar-packaging.md`
 - **Source Lineage**: `dimillian-skills/macos-spm-app-packaging`, `macos-menubar-tuist-app`.
-- **Essence**: Shipping a macOS MenuBar `.app` without `.xcodeproj` requires a deterministic pipeline: `swift build` -> `.app` bundle structure & resource copy -> `Info.plist` (`LSUIElement`) -> Developer ID signing + notarization + stapling -> launch smoke test.
+- **Essence**: Shipping a `.xcodeproj`-less macOS MenuBar `.app`: `swift build` -> `.app` bundle & resources -> `Info.plist` (`LSUIElement`) -> custom `NSPanel` fullscreen contract (`.nonactivatingPanel` + `.canJoinAllSpaces` + `.fullScreenAuxiliary`) -> Developer ID signing + notarization + stapling -> smoke test.
 - **Pain-Point FAQs**:
-  - *Why does double-click fail but `swift run` work?* Missing `Bundle.module` / resources / `Info.plist`, wrong arch, or `currentDirectoryPath` assuming the repo cwd.
-  - *Common omissions?* `LSUIElement = true`, status-item retention, keyboard/quit handling, and `Store / Client / View` separation.
+  - *Why does double-click fail when `swift run` works?* Missing `Bundle.module` / resources / `Info.plist`, wrong arch, or `currentDirectoryPath` assuming repo cwd.
+  - *Why does clicking the MenuBar icon in a full-screen Space fail or switch desktops (`DP-006`)?* Custom `NSPanel` without `.nonactivatingPanel` in `styleMask` and `[.canJoinAllSpaces, .fullScreenAuxiliary]` in `collectionBehavior` steals activation instead of overlaying the full-screen app.
   - *When to sign/notarize?* In the packaging script immediately after assembly, not release day.
 - **Immediate Checklist**:
-  1. Automate `swift build -c release` -> bundle assembly -> non-repo-directory launch smoke test in one script.
-  2. Verify `CFBundleIdentifier`, `CFBundleShortVersionString`, `LSUIElement`, copied resource bundles, and `lipo -archs`.
-  3. Inject signing identity / notarization profile via environment variables so CI and local builds run identical gates.
+  1. Automate `swift build -c release` -> bundle assembly -> non-repo-cwd launch smoke test.
+  2. Verify `CFBundleIdentifier`, `CFBundleShortVersionString`, `LSUIElement`, resource bundles, and `lipo -archs`.
+  3. Configure MenuBar `NSPanel` with `.nonactivatingPanel` and `[.canJoinAllSpaces, .fullScreenAuxiliary]` (`DP-006`), and inject signing/notarization via env vars.
 
 ---
 

@@ -341,12 +341,14 @@ def _upsert_linear_daily_issue(
     existing_issue: dict[str, Any] | None = None,
     dual_zone: bool = False,
 ) -> dict[str, Any]:
-    title = f"[Daily Learn {day}] 今日 3 个推荐学习主题"
+    topic_count = len(topics) or 3
+    title = f"[Daily Learn {day}] 今日 {topic_count} 个推荐学习主题"
+    legacy_title = f"[Daily Learn {day}] 今日 3 个推荐学习主题"
     marker = f"GTT-LINEAR-DEDUP:daily-learn-{day}"
     issue = existing_issue
     if issue is None:
-        issues = client.list_issues("TIA", query=title, limit=50)
-        issue = next((x for x in issues if marker in str(x.get("description") or "") or x.get("title") == title), None)
+        issues = client.list_issues("TIA", query=f"[Daily Learn {day}]", limit=50)
+        issue = next((x for x in issues if marker in str(x.get("description") or "") or str(x.get("title") or "").startswith(f"[Daily Learn {day}]") or x.get("title") in {title, legacy_title}), None)
     description = _daily_digest_markdown(day, topics, dual_zone=dual_zone)
     if issue:
         existing = str(issue.get("description") or "")

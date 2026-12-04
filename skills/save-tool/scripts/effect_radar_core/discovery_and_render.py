@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import base64
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta, timezone
 import hashlib
 import json
@@ -32,10 +33,12 @@ STATIC_SEED_REPOS = frozenset({
     "kzhrknt/awesome-design-md-jp",
 })
 NOISY_REPO_RE = re.compile(
-    r"(?i)(?:^awesome-|-awesome$|leetcode|interview|cheatsheet|dotfiles|homework|bootcamp|tutorial-only)"
+    r"(?i)(?:^awesome-|-awesome$|awesome[-_]|leetcode|interview|cheatsheet|dotfiles|homework|bootcamp|tutorial-only|"
+    r"agent[-_]?skills|claude[-_]?skills|cursor[-_]?rules|skill[-_]?library|colecciones|recursos)"
 )
 OFF_TOPIC_DESC_RE = re.compile(
-    r"(?i)\b(?:status\s+monitoring|system\s+monitor|cpu\s+monitor|usb[- ]c\s+cable|vpn\s+client|ad[- ]?blocker|godot|mcp\s+server|devtools)\b"
+    r"(?i)\b(?:status\s+monitoring|system\s+monitor|cpu\s+monitor|usb[- ]c\s+cable|vpn\s+client|ad[- ]?blocker|godot|"
+    r"mcp\s+server|devtools|agent\s+skills?|skill\s+library|curated\s+list|colecci(?:o|ó)n|colecciones|recursos|awesome\s+list)\b"
 )
 
 BUCKET_SPECS: tuple[dict[str, Any], ...] = (
@@ -46,9 +49,9 @@ BUCKET_SPECS: tuple[dict[str, Any], ...] = (
             '"SwiftUI" "shader" in:name,description,topics language:Swift stars:>=2 fork:false archived:false',
             '"SwiftUI" "Metal" in:name,description,topics language:Swift stars:>=2 fork:false archived:false',
             '"SwiftUI" ("animation" OR "transition") in:name,description language:Swift stars:>=2 fork:false archived:false',
-            '"liquid glass" SwiftUI in:name,description,readme stars:>=2 fork:false archived:false',
-            '"mesh gradient" SwiftUI in:name,description,readme stars:>=2 fork:false archived:false',
-            '("border beam" OR "interactive card") SwiftUI stars:>=2 fork:false archived:false',
+            '"liquid glass" SwiftUI in:name,description,topics language:Swift stars:>=2 fork:false archived:false',
+            '"mesh gradient" SwiftUI in:name,description,topics language:Swift stars:>=2 fork:false archived:false',
+            '("border beam" OR "interactive card") SwiftUI in:name,description,topics language:Swift stars:>=2 fork:false archived:false',
         ),
     },
     {
@@ -214,7 +217,12 @@ def discover_daily_repos(
             if slug_low in seen_slugs:
                 continue
             repo_name = full_name.split("/", 1)[1]
-            if NOISY_REPO_RE.search(repo_name) or int(item.get("stargazers_count", 0) or 0) < 2:
+            desc_str = str(item.get("description") or "")
+            b_id = str(item.get("bucket_id") or BUCKET_SPECS[0]["id"])
+            lang_str = str(item.get("language") or "").strip()
+            if (NOISY_REPO_RE.search(repo_name) or OFF_TOPIC_DESC_RE.search(desc_str)
+                    or int(item.get("stargazers_count", 0) or 0) < 2
+                    or (b_id == "apple_native_motion" and lang_str and lang_str.casefold() not in {"swift", "metal", "objective-c"})):
                 rejected_count += 1
                 continue
             scanned_count += 1
@@ -258,6 +266,7 @@ def discover_daily_repos(
                     p1_url = api_url.rsplit("&page=", 1)[0] + "&page=1"
                     search_res = _github_api_get_json(p1_url, token=token, timeout=10.0)
                     items = (search_res or {}).get("items") if isinstance(search_res, dict) else None
+                filtered_candidates: list[dict[str, Any]] = []
                 for raw_repo in items or []:
                     if not isinstance(raw_repo, dict):
                         continue
@@ -266,22 +275,33 @@ def discover_daily_repos(
                         continue
                     repo_name = full_name.split("/", 1)[1]
                     desc_str = str(raw_repo.get("description") or "")
+                    lang_str = str(raw_repo.get("language") or "").strip()
                     if (raw_repo.get("fork") or raw_repo.get("archived") or int(raw_repo.get("stargazers_count", 0) or 0) < 2
-                            or NOISY_REPO_RE.search(repo_name) or OFF_TOPIC_DESC_RE.search(desc_str)):
+                            or NOISY_REPO_RE.search(repo_name) or OFF_TOPIC_DESC_RE.search(desc_str)
+                            or (bucket["id"] == "apple_native_motion" and lang_str.casefold() not in {"swift", "metal", "objective-c"})):
                         continue
                     seen_slugs.add(full_name.casefold())
-                    scanned_count += 1
+                    filtered_candidates.append(raw_repo)
+
+                def _eval_candidate(raw_repo: dict[str, Any]) -> dict[str, Any] | None:
+                    full_name = str(raw_repo.get("full_name") or "").strip()
                     readme_text, readme_dir = _fetch_repo_readme(full_name, token=token)
                     if not readme_text.strip():
-                        rejected_count += 1
-                        continue
+                        return None
                     media = verify_visual_media_gate(raw_repo, readme_text, readme_dir=readme_dir, check_http=True, probe_fn=probe_fn)
                     if not media["passed"]:
-                        rejected_count += 1
-                        continue
-                    bucket_accepted[bucket["id"]].append(_format_selected_repo(raw_repo, bucket["id"], bucket["tag"], media))
-                    if len(bucket_accepted[bucket["id"]]) >= 3:
-                        break
+                        return None
+                    return _format_selected_repo(raw_repo, bucket["id"], bucket["tag"], media)
+
+                if filtered_candidates:
+                    scanned_count += len(filtered_candidates)
+                    with ThreadPoolExecutor(max_workers=min(5, len(filtered_candidates))) as ex:
+                        evaluated = list(ex.map(_eval_candidate, filtered_candidates))
+                    for res in evaluated:
+                        if res is None:
+                            rejected_count += 1
+                        elif len(bucket_accepted[bucket["id"]]) < 3:
+                            bucket_accepted[bucket["id"]].append(res)
             bucket_accepted[bucket["id"]].sort(
                 key=lambda r: (
                     0 if r["media"]["primary_kind"] in {"gif", "video"} else 1,

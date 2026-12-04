@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Render and optionally publish the personal Linear daily brief."""
 from __future__ import annotations
-import argparse, importlib.util, json, math, os, re, subprocess, sys, time
+import argparse, contextlib, importlib.util, json, math, os, re, subprocess, sys, time
 from contextlib import contextmanager
 from functools import lru_cache
 from datetime import date, datetime, timedelta, timezone
@@ -11,7 +11,7 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 from cli_output import bounded_json
-from daily_brief_core.buddies_secretary import _extract_m3_board_in_flight, _goal_objectives, _humanize_summary, _is_superseded_or_noise, _objective_for, _truncate_boundary, build_secretary_markdown, collect_and_render_buddies_secretary, publish_buddy_brief
+from daily_brief_core.buddies_secretary import _extract_m3_board_in_flight, _goal_objectives, _humanize_summary, _is_superseded_or_noise, _objective_for, _truncate_boundary, build_secretary_markdown, collect_and_render_buddies_secretary, collect_git_parallel, collect_prs_parallel, collect_sources_parallel, list_issues_fast, prefetch_handoff_scopes, publish_buddy_brief
 CST = timezone(timedelta(hours=8))
 OWNER_ID = "0680d5e4-720a-4724-a1d4-b9660c0d1495"
 MULTICA_DEFAULT_SERVER_URL = "http://192.168.31.17:18080"
@@ -128,10 +128,11 @@ def _call_with_retry(fn: Callable[[], Any], *, enabled: bool) -> Any:
         except Exception:
             if attempt >= len(delays): raise
             time.sleep(delays[attempt])
-def collect_linear(client: Any, target: date, *, scope_cache: dict[str, Any] | None = None) -> tuple[list[dict[str, Any]], list[str]]:
+def collect_linear(client: Any, target: date, *, scope_cache: dict[str, Any] | None = None, raw_out: list[dict[str, Any]] | None = None) -> tuple[list[dict[str, Any]], list[str]]:
     if client is None: return [], ["Linear source unavailable; no issue data was fabricated"]
-    try: issues = _call_with_retry(lambda: client.list_issues("TIA", limit=None), enabled=type(client).__name__ == "GraphQLClient")
+    try: issues = _call_with_retry(lambda: list_issues_fast(client, "TIA", limit=None, include_comments=False), enabled=type(client).__name__ == "GraphQLClient")
     except Exception: return [], ["Linear source unavailable; no issue data was fabricated"]
+    if raw_out is not None: raw_out[:] = [i for i in issues if isinstance(i, dict)]
     cache, warnings = (scope_cache if scope_cache is not None else {}), []
     for issue in issues:
         if _scope_complete(issue):
@@ -141,49 +142,12 @@ def collect_linear(client: Any, target: date, *, scope_cache: dict[str, Any] | N
 def _run(command: list[str], *, timeout: int = 15, runner: Callable[..., Any] = subprocess.check_output) -> str:
     return str(runner(command, text=True, stderr=subprocess.DEVNULL, timeout=timeout))
 def collect_git(dev_root: Path, target: date, *, runner: Callable[..., Any] = subprocess.check_output) -> tuple[list[dict[str, str]], list[str]]:
-    rows, warnings = [], []
-    start, end = f"{target} 00:00 +0800", f"{target + timedelta(days=1)} 00:00 +0800"
-    for name in PERSONAL_REPOS:
-        repo = dev_root / name
-        if not (repo / ".git").exists(): warnings.append(f"Git source unavailable: {name}"); continue
-        try: out = _run(["git", "-C", str(repo), "log", "--all", "--since-as-filter", start, "--until", end, "--format=%H%x09%h%x09%s%x09%cI"], runner=runner)
-        except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired): warnings.append(f"Git source unavailable: {name}"); continue
-        for line in out.splitlines():
-            parts = line.split("\t", 3)
-            if len(parts) == 4 and _date_in(parts[3], target) and not _is_superseded_or_noise(parts[2]): rows.append({"repo": name, "sha": parts[1], "subject": parts[2], "timestamp": parts[3]})
-    return rows, warnings
+    return collect_git_parallel(PERSONAL_REPOS, dev_root, target, run_fn=lambda cmd: _run(cmd, runner=runner), date_in_fn=_date_in, noise_fn=_is_superseded_or_noise, use_threads=(runner is subprocess.check_output))
 def _repo_name(repo: str) -> str:
     return re.split(r"\s+", str(repo or "").strip(), maxsplit=1)[0].rstrip("/").rsplit("/", 1)[-1]
 def collect_prs(repos: tuple[str, ...], target: date, *, runner: Callable[..., Any] | None = None) -> tuple[list[dict[str, Any]], list[str]]:
-    live, active_runner, rows, warnings = (runner is None or runner is subprocess.check_output), (subprocess.check_output if runner is None else runner), [], []
-    for repo in repos:
-        try:
-            if live:
-                data, page = [], 1
-                while True:
-                    page_items = json.loads(_call_with_retry(lambda p=page: _run(["gh", "api", f"repos/{repo}/pulls?state=closed&sort=updated&direction=desc&per_page=100&page={p}"], timeout=20, runner=active_runner), enabled=True))
-                    if not isinstance(page_items, list) or any(not isinstance(pr, dict) for pr in page_items): raise ValueError("Invalid PR pages")
-                    data.extend(page_items)
-                    if len(page_items) < 100 or ((last_upd := _timestamp(page_items[-1].get("updated_at"))) is not None and last_upd.date() < target): break
-                    if page >= _LIVE_PR_MAX_PAGES: warnings.append(f"PR pagination cap reached (incomplete): {repo}"); break
-                    page += 1
-            else:
-                data = json.loads(_run(["gh", "api", "--paginate", "--slurp", f"repos/{repo}/pulls?state=closed&per_page=100"], runner=active_runner))
-                if isinstance(data, list) and data and all(isinstance(page, list) for page in data): data = [item for page in data for item in page]
-                if not isinstance(data, list) or any(not isinstance(pr, dict) for pr in data): raise ValueError("Invalid PR pages")
-        except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired, ValueError): warnings.append(f"PR source unavailable: {repo}"); continue
-        seen = set()
-        for pr in data:
-            if not _date_in(pr.get("merged_at"), target) or (number := pr.get("number")) in seen: continue
-            seen.add(number); detail = {}
-            try:
-                if not isinstance(number, int): raise ValueError("Missing PR number")
-                detail = json.loads(_call_with_retry(lambda n=number: _run(["gh", "api", f"repos/{repo}/pulls/{n}"], timeout=20 if live else 15, runner=active_runner), enabled=live))
-                if not isinstance(detail, dict) or any(detail.get(k) is None for k in ("additions", "deletions", "changed_files")): raise ValueError("Missing PR metrics")
-            except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired, ValueError):
-                warnings.append(f"PR metrics unavailable: {repo}"); detail = {"_metrics_unavailable": True}
-            rows.append({"repo": repo, "number": number, "title": pr.get("title", ""), "url": pr.get("html_url", ""), "_metrics_unavailable": bool(detail.get("_metrics_unavailable")), **{k: detail.get(k) for k in ("additions", "deletions", "changed_files")}})
-    return rows, warnings
+    live, active_runner = (runner is None or runner is subprocess.check_output), (subprocess.check_output if runner is None else runner)
+    return collect_prs_parallel(repos, target, live=live, run_fn=lambda cmd, timeout=15: _run(cmd, timeout=timeout, runner=active_runner), retry_fn=_call_with_retry, ts_fn=_timestamp, date_in_fn=_date_in, max_pages=_LIVE_PR_MAX_PAGES)
 
 def _ledger_header(lines: list[str]) -> dict[str, str]:
     header = {}
@@ -280,6 +244,7 @@ def collect_handoff(handoff_root: Path, target: date, *, client: Any = None, sco
     rollup, active, warnings = [], [], []
     cache = {} if scope_cache is None else scope_cache
     if not handoff_root.exists(): return [], [], ["Handoff ledger source unavailable"]
+    prefetch_handoff_scopes(handoff_root, target, client, cache)
     stage_events = {"TASK_STARTED": "in_progress", "IN_PROGRESS": "in_progress", "REVIEW_STARTED": "in_review",
                     "IN_REVIEW": "in_review", "TASK_BLOCKED": "blocked", "REVIEW_FAIL": "blocked",
                     "TASK_PLANNED": "planned", "TASK_READY": "ready", "TASK_DONE": "done",
@@ -1000,7 +965,7 @@ def _prior_daily_brief_date(issue: dict[str, Any], current_date: str) -> bool:
     match = re.search(r"<!--\s*GTT-LINEAR-DEDUP:daily-brief-(\d{4}-\d{2}-\d{2})\s*-->", text) or re.search(r"\[Daily Brief\s+(\d{4}-\d{2}-\d{2})\]", text, re.I)
     return bool(match and match.group(1) < current_date)
 
-def propose(client: Any, title: str, markdown: str, parent: str | None = DEFAULT_PARENT, dedup_key: str | None = None) -> dict[str, Any] | None:
+def propose(client: Any, title: str, markdown: str, parent: str | None = DEFAULT_PARENT, dedup_key: str | None = None, *, issues_override: list[dict[str, Any]] | None = None) -> dict[str, Any] | None:
     if client is None: return None
     team = client.team_metadata("TIA")
     match = re.search(r"\d{4}-\d{2}-\d{2}", title)
@@ -1010,7 +975,7 @@ def propose(client: Any, title: str, markdown: str, parent: str | None = DEFAULT
     if not current_date: current_date = marker.removeprefix("daily-brief-")
     exact_comment = f"<!-- GTT-LINEAR-DEDUP:{marker} -->"
     # Enumeration includes closed issues; narrower marker helpers can create duplicates.
-    issues = client.list_issues("TIA", limit=None)
+    issues = list(issues_override) if issues_override is not None else list_issues_fast(client, "TIA", limit=None, include_comments=False)
     marker_matches = [issue for issue in issues if exact_comment in str(issue.get("description") or "")]
     candidates = marker_matches or [issue for issue in issues if issue.get("title") == title]
     existing = min(candidates, key=_canceled_issue) if candidates else None
@@ -1177,47 +1142,53 @@ def publish_multica_brief(target: date, *, title: str, dual_zone_markdown: str, 
     return loop_mod.upsert_multica_dual_zone_issue(**kwargs)
 
 def generate(target: date, *, dev_root: Path, handoff_root: Path, client: Any = None, propose_linear: bool = False, publish_multica: bool = False, publish_buddy: bool = False, force_buddy: bool = False, buddy_space: str = "buddies-daily", buddy_agent: str = "m2-buddies-daily-r1", dry_run: bool = False, parent: str | None = DEFAULT_PARENT, dual_zone: bool = False, multica_server_url: str = MULTICA_DEFAULT_SERVER_URL, multica_workspace_id: str = MULTICA_DEFAULT_WORKSPACE_ID, multica_assignee_id: str = MULTICA_OWNER_ID, multica_status: str = "todo", multica_runner: Callable[..., subprocess.CompletedProcess[str]] | None = None, buddy_runner: Callable[..., subprocess.CompletedProcess[str]] | None = None, runner: Callable[..., Any] = subprocess.check_output, jev_runner: Callable[..., Any] | None = None, groomed_top3: list[dict[str, Any]] | None = None, groom_backlog_on_generate: bool = False, patrol_digest: dict[str, dict[str, Any]] | None = None, aidash_jobs_root: Path | None = None, digest_buffer_path: Path | None = None) -> dict[str, Any]:
-    yesterday = target - timedelta(days=1); scope_cache: dict[str, Any] = {}
-    linear, w1 = collect_linear(client, target, scope_cache=scope_cache)
-    commits, w2 = collect_git(dev_root, yesterday, runner=runner)
+    yesterday = target - timedelta(days=1); scope_cache: dict[str, Any] = {}; raw_issues: list[dict[str, Any]] = []
     available_repos = tuple(f"LeePepe/{r}" for r in PERSONAL_REPOS if (dev_root / r).exists())
-    prs, w4 = collect_prs(available_repos, yesterday, runner=runner)
-    events, ledger_active, w3 = collect_handoff(handoff_root, target, client=client, scope_cache=scope_cache)
-    resolved_groomed_top3 = groomed_top3
-    groom_warnings: list[str] = []
-    if resolved_groomed_top3 is None and groom_backlog_on_generate:
-        groomer_mod = _load_backlog_groomer_module()
-        if groomer_mod is not None:
-            resolved_groomed_top3 = groomer_mod.load_groomed_top3_state(target_date=target)
-            if not resolved_groomed_top3:
-                collected, groom_warnings = groomer_mod.collect_backlog_issues(linear_rows=linear, linear_client=client, linear_scope_cache=scope_cache, include_multica=True,
-                    multica_server_url=multica_server_url, multica_workspace_id=multica_workspace_id, runner=multica_runner or groomer_mod._default_runner, dry_run=dry_run)
-                groom_warnings = list(groom_warnings)
-                groom_res = groomer_mod.groom_backlog(collected, target_date=target, top_k=3, jev_fn=jev_runner, write_state=not dry_run)
-                resolved_groomed_top3 = list(groom_res.get("top3_push_candidates") or [])
-    issue_urls = _reference_urls([*linear, *commits, *events, *(prs or []), *(ledger_active or [])]); buddies_section, buddies_daily = collect_and_render_buddies_secretary(target, linear, commits, events, prs, ledger_active, dev_root=dev_root, aidash_jobs_root=aidash_jobs_root, digest_buffer_path=digest_buffer_path, patrol_digest=patrol_digest, issue_urls=issue_urls)
-    plan_a_markdown, todos = render_brief(target, linear, commits, events, w1 + w2 + w3 + w4, prs, ledger_active, jev_runner=jev_runner, groomed_top3=resolved_groomed_top3, buddies_section=buddies_section, dev_root=dev_root)
-    completed_rows_count = sum(1 for ln in plan_a_markdown.splitlines() if ln.startswith("| **"))
-    rollup_counts = {"linear": sum(_issue_is_completed(i, yesterday) and not _brief_issue(i) for i in linear), "commits": len(commits), "prs": len(prs), "events": len(events), "dedup_total": completed_rows_count}
-    use_dual_zone = bool(dual_zone or (publish_multica and not propose_linear))
-    dual_zone_markdown = render_dual_zone_brief(target, plan_a_markdown, todos, rollup_counts={"dedup": completed_rows_count}, patrol_digest=patrol_digest) if (use_dual_zone or publish_multica) else ""
-    markdown = dual_zone_markdown if use_dual_zone else plan_a_markdown
-    issue = None; multica_result = None; ok = True; warnings = w1 + w2 + w3 + w4 + groom_warnings; archive_result = None
-    if propose_linear and not dry_run:
-        try:
-            if client is None: raise ValueError("Linear client unavailable")
-            with _proposal_lock(): issue = propose(client, _brief_title(target), markdown, parent, f"daily-brief-{target.isoformat()}")
-            if not isinstance(issue, dict) or not issue.get("id"): raise ValueError("Publication not confirmed")
-        except Exception:
-            ok = False; warning = "Linear publication failed; brief was not published"
-            warnings.append(warning); markdown += f"\n**Publication warning:** {warning}\n"
-        else:
+    with (_proposal_lock() if (propose_linear and not dry_run) else contextlib.nullcontext()):
+        (linear, w1), (commits, w2), (prs, w4), (events, ledger_active, w3) = collect_sources_parallel(
+            target, yesterday, dev_root, handoff_root, available_repos,
+            linear_fn=lambda: collect_linear(client, target, scope_cache=scope_cache, raw_out=raw_issues) if "raw_out" in getattr(collect_linear, "__code__", None).co_varnames else collect_linear(client, target, scope_cache=scope_cache),
+            git_fn=lambda: collect_git(dev_root, yesterday, runner=runner),
+            prs_fn=lambda: collect_prs(available_repos, yesterday, runner=runner),
+            handoff_fn=lambda: collect_handoff(handoff_root, target, client=client, scope_cache=scope_cache),
+            parallel=(runner is subprocess.check_output and type(client).__name__ == "GraphQLClient"),
+        )
+        resolved_groomed_top3 = groomed_top3
+        groom_warnings: list[str] = []
+        if resolved_groomed_top3 is None and groom_backlog_on_generate:
+            groomer_mod = _load_backlog_groomer_module()
+            if groomer_mod is not None:
+                resolved_groomed_top3 = groomer_mod.load_groomed_top3_state(target_date=target)
+                if not resolved_groomed_top3:
+                    collected, groom_warnings = groomer_mod.collect_backlog_issues(linear_rows=linear, linear_client=client, linear_scope_cache=scope_cache, include_multica=True,
+                        multica_server_url=multica_server_url, multica_workspace_id=multica_workspace_id, runner=multica_runner or groomer_mod._default_runner, dry_run=dry_run)
+                    groom_warnings = list(groom_warnings)
+                    groom_res = groomer_mod.groom_backlog(collected, target_date=target, top_k=3, jev_fn=jev_runner, write_state=not dry_run)
+                    resolved_groomed_top3 = list(groom_res.get("top3_push_candidates") or [])
+        issue_urls = _reference_urls([*linear, *commits, *events, *(prs or []), *(ledger_active or [])]); buddies_section, buddies_daily = collect_and_render_buddies_secretary(target, linear, commits, events, prs, ledger_active, dev_root=dev_root, aidash_jobs_root=aidash_jobs_root, digest_buffer_path=digest_buffer_path, patrol_digest=patrol_digest, issue_urls=issue_urls)
+        plan_a_markdown, todos = render_brief(target, linear, commits, events, w1 + w2 + w3 + w4, prs, ledger_active, jev_runner=jev_runner, groomed_top3=resolved_groomed_top3, buddies_section=buddies_section, dev_root=dev_root)
+        completed_rows_count = sum(1 for ln in plan_a_markdown.splitlines() if ln.startswith("| **"))
+        rollup_counts = {"linear": sum(_issue_is_completed(i, yesterday) and not _brief_issue(i) for i in linear), "commits": len(commits), "prs": len(prs), "events": len(events), "dedup_total": completed_rows_count}
+        use_dual_zone = bool(dual_zone or (publish_multica and not propose_linear))
+        dual_zone_markdown = render_dual_zone_brief(target, plan_a_markdown, todos, rollup_counts={"dedup": completed_rows_count}, patrol_digest=patrol_digest) if (use_dual_zone or publish_multica) else ""
+        markdown = dual_zone_markdown if use_dual_zone else plan_a_markdown
+        issue = None; multica_result = None; ok = True; warnings = w1 + w2 + w3 + w4 + groom_warnings; archive_result = None
+        if propose_linear and not dry_run:
             try:
-                if hasattr(client, "archive_issue"):
-                    sync_mod = _load_linear_module(dry_run=False)
-                    if sync_mod is not None and hasattr(sync_mod, "archive_completed_issues"):
-                        archive_result = sync_mod.archive_completed_issues(client, team_key="TIA", retention_days=2, max_active_issues=150, mode="auto")
-            except Exception: pass
+                if client is None: raise ValueError("Linear client unavailable")
+                issue = propose(client, _brief_title(target), markdown, parent, f"daily-brief-{target.isoformat()}", issues_override=raw_issues or linear)
+                if not isinstance(issue, dict) or not issue.get("id"): raise ValueError("Publication not confirmed")
+            except Exception:
+                ok = False; warning = "Linear publication failed; brief was not published"
+                warnings.append(warning); markdown += f"\n**Publication warning:** {warning}\n"
+            else:
+                try:
+                    if hasattr(client, "archive_issue"):
+                        sync_mod = _load_linear_module(dry_run=False)
+                        if sync_mod is not None and hasattr(sync_mod, "archive_completed_issues"):
+                            arch_kw = {"issues_override": raw_issues or linear} if (raw_issues or linear) else {}
+                            archive_result = sync_mod.archive_completed_issues(client, team_key="TIA", retention_days=2, max_active_issues=150, mode="auto", **arch_kw)
+                except Exception: pass
     if publish_multica:
         try:
             with _proposal_lock():

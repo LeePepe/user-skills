@@ -48,3 +48,16 @@ Pairwise comparison across active holdings emits three deterministic collision c
 | **`HOLD_KEEP_DCA`** | Retain shares and maintain current disciplined DCA | `A_CORE` / `B_SATELLITE` asset with zero overlap conflict and right-sized DCA |
 | **`HOLD_WAIT_REBOUND`** | Monthly DCA is already `¥0`; hold existing underwater shares for cyclical rebound | Underwater `C_WATCH` / `D_AVOID` / satellite position in `hold_underwater_stop_dca` mode with `current_dca == 0` |
 | **`ADD_NEW_DCA`** | Allocate freed monthly cashflow into missing `A_CORE` sleeve candidates | Underweight `defensive_ballast` (Gold / Dividend Low-Vol / 7-10Y Policy Bond) or `trunk_broad_beta` |
+
+## 5. Four Operational Exit / DCA Iron Rules & First-Screen Contract
+
+1. **First-Screen Macro Overview Before Drill-Down (首屏先给三大类总盘与 2–3 条核心结论、明细按需下钻)**:
+   - Always render the 3-sleeve Barbell total allocation (`offensive_growth`, `trunk_broad_beta`, `defensive_ballast`) and 2–3 headline action conclusions first; expose per-fund FIFO lots and overlap pairs on demand.
+2. **Incremental Rebalancing First, Zero Underwater Capitulation (增量调仓优先、存量浮亏绝不割肉)**:
+   - Default to `hold_underwater_stop_dca`: freeze/cut DCA (`STOP_DCA` / `REDUCE_DCA`) on overweight or low-score holdings and route incremental cashflow (`ADD_NEW_DCA`) into underweight sleeves instead of realizing deep drawdowns at cycle bottoms.
+3. **Never Call Tops Prematurely on Uptrend Winners (上涨趋势盈利标的不猜顶早卖)**:
+   - For profitable holdings in an intact uptrend (`A_CORE` / `B_SATELLITE`), do not recommend early profit-taking solely on unrealized gain percentage; gate any trim on **both** FIFO `0%`-fee unlocked shares (`>=30d/180d/365d`) **and** trailing stop / sleeve overweight breach (`> 55%` offensive cap or Leland 5/25 band breach).
+4. **Always Specify Exit Triggers Before Buying (买前必讲卖点)**:
+   - Every `ADD_NEW_DCA` or position-increase proposal must pair the buy sizing with explicit exit/trim conditions: (a) target sleeve weight ceiling, (b) valuation/ERP overheat or trailing drawdown line, and (c) `asset-screener` tier downgrade (`-> D_AVOID`) after FIFO zero-fee unlock.
+5. **Mandatory Off-Exchange QDII / Feeder Daily Purchase Limit Verification (场外 QDII/联接基金定投前必核验实时单日申购限额/停购状态)**:
+   - Off-exchange QDII and cross-border ETF feeders frequently enforce strict daily subscription caps (e.g., `¥10/day`, `¥50/day`, `¥100/day`, or `暂停申购`). Before recommending a monthly DCA amount `M`, verify `M <= daily_limit_cny * trading_days_or_schedule` and active subscription status; if capped below target DCA, split across alternative uncapped feeders or flag on-exchange ETF execution.

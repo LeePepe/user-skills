@@ -365,30 +365,36 @@ class GraphQLClient:
     def list_issues(
         self, team_key: str, *, state: str = "", project: str = "",
         query: str = "", limit: int | None = 25, updated_after: str = "",
+        include_comments: bool = True,
     ) -> list[dict[str, Any]]:
         issue_filter: dict[str, Any] = {"team": {"key": {"eq": team_key}}}
         if updated_after:
             issue_filter["updatedAt"] = {"gte": updated_after}
+        comments_field = (
+            "comments(first: 100) { nodes { id body createdAt updatedAt parent { id } "
+            "user { id name displayName app } botActor { id name type } } "
+            "pageInfo { hasNextPage endCursor } }"
+            if include_comments
+            else ""
+        )
         issues: list[dict[str, Any]] = []
         after = None
         cursors: set[str] = set()
         while limit is None or len(issues) < limit:
             data = self.execute(
-                """query ListIssues($filter: IssueFilter!, $first: Int!, $after: String) {
-                  issues(filter: $filter, first: $first, after: $after, orderBy: updatedAt) {
-                    nodes {
+                f"""query ListIssues($filter: IssueFilter!, $first: Int!, $after: String) {{
+                  issues(filter: $filter, first: $first, after: $after, orderBy: updatedAt) {{
+                    nodes {{
                       id identifier title url description priority createdAt updatedAt completedAt archivedAt
-                      assignee { id name displayName } delegate { id name displayName }
-                      state { id name type } project { id name } team { id key name }
-                      parent { id identifier title project { id name } team { id key name } parent { id } }
-                      comments(first: 100) { nodes { id body createdAt updatedAt parent { id }
-                        user { id name displayName app } botActor { id name type } }
-                        pageInfo { hasNextPage endCursor } }
-                      labels { nodes { id name } }
-                    }
-                    pageInfo { hasNextPage endCursor }
-                  }
-                }""",
+                      assignee {{ id name displayName }} delegate {{ id name displayName }}
+                      state {{ id name type }} project {{ id name }} team {{ id key name }}
+                      parent {{ id identifier title project {{ id name }} team {{ id key name }} parent {{ id }} }}
+                      {comments_field}
+                      labels {{ nodes {{ id name }} }}
+                    }}
+                    pageInfo {{ hasNextPage endCursor }}
+                  }}
+                }}""",
                 {"filter": issue_filter, "first": 100 if limit is None else min(limit - len(issues), 100), "after": after},
             )
             block = data.get("issues") or {}
@@ -400,7 +406,10 @@ class GraphQLClient:
                 raise LinearSyncError("Linear issue pagination did not advance")
             cursors.add(after)
         for issue in issues:
-            self._paginate_comments(issue)
+            if include_comments:
+                self._paginate_comments(issue)
+            elif "comments" not in issue:
+                issue["comments"] = {"nodes": [], "pageInfo": {"hasNextPage": False}}
         def matches(issue: dict[str, Any]) -> bool:
             state_value = issue.get("state") or {}
             project_value = issue.get("project") or {}
