@@ -185,13 +185,14 @@ class DispatchTrustIsolationTests(unittest.TestCase):
                     original = "// preserved comment\n" + json.dumps({"trustedFolders": stale, "trusted_folders": [str(alias)], "token": "fixture-only"})
                 path.write_text(original)
                 path.chmod(0o600)
+                temp_handoff_goal = Path("/tmp/tmpfixture-handoff/handoff/ephemeral-goal")
                 subprocess.run(
-                    [os.sys.executable, "-c", code, kind, str(scratch), str(stable), "", "", "", ""],
+                    [os.sys.executable, "-c", code, kind, str(temp_handoff_goal), str(stable), "", "", "", ""],
                     env={**os.environ, "HOME": str(home), "HERDR_EXTRA_ADD_DIRS": str(alias)},
                     check=True, capture_output=True, text=True,
                 )
                 text = path.read_text()
-                for item in stale + [str(alias)]:
+                for item in stale + [str(alias), str(temp_handoff_goal), str(temp_handoff_goal.parent)]:
                     self.assertNotIn(item, text)
                 self.assertIn(str(stable), text)
                 self.assertIn('"fixture-only"', text)

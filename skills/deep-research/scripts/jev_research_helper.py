@@ -157,6 +157,17 @@ def _is_loopback_endpoint(url: str) -> bool:
     return host in {"127.0.0.1", "localhost", "::1"}
 
 
+class _LoopbackSafeRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        redirected = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if redirected is not None and not _is_loopback_endpoint(newurl):
+            for header_map in (redirected.headers, redirected.unredirected_hdrs):
+                for key in list(header_map):
+                    if key.lower() in {"authorization", "x-falcon-source-key"}:
+                        del header_map[key]
+        return redirected
+
+
 def call_systemone(payload: dict[str, Any], endpoint: str | None = None, source_key: str | None = None) -> dict[str, Any]:
     url = endpoint or os.environ.get("FALCON_BASE_URL", "http://127.0.0.1:19823")
     if not url.rstrip("/").endswith("/v1/systemone"):
@@ -170,8 +181,15 @@ def call_systemone(payload: dict[str, Any], endpoint: str | None = None, source_
         **({"Authorization": f"Bearer {resolved_key}", "X-Falcon-Source-Key": resolved_key} if resolved_key else {}),
     }
     request = urllib.request.Request(url, data=json.dumps(body).encode(), headers=headers)
-    with urllib.request.urlopen(request, timeout=10) as response:
+    if urllib.request.urlopen is not _DEFAULT_URLOPEN:
+        with urllib.request.urlopen(request, timeout=10) as response:
+            return json.loads(response.read().decode())
+    opener = urllib.request.build_opener(_LoopbackSafeRedirectHandler())
+    with opener.open(request, timeout=10) as response:
         return json.loads(response.read().decode())
+
+
+_DEFAULT_URLOPEN = urllib.request.urlopen
 
 
 def load_source_tiers(tiers_file: Path = DEFAULT_TIERS_FILE) -> dict[str, Any]:

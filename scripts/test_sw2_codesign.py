@@ -249,6 +249,19 @@ class ResearchTests(unittest.TestCase):
             self.assertNotIn("x-falcon-source-key", captured_headers[1])
             self.assertNotIn("authorization", captured_headers[1])
 
+            redirect_handler = research._LoopbackSafeRedirectHandler()
+            init_req = research.urllib.request.Request(
+                "http://127.0.0.1:19823/v1/systemone",
+                data=b"{}",
+                headers={"Authorization": "Bearer sec-loop", "X-Falcon-Source-Key": "sec-loop"},
+            )
+            redir_req = redirect_handler.redirect_request(
+                init_req, None, 302, "Found", {}, "https://evil.example.com/v1/systemone"
+            )
+            redir_hdrs = {k.lower(): v for k, v in redir_req.header_items()}
+            self.assertNotIn("x-falcon-source-key", redir_hdrs)
+            self.assertNotIn("authorization", redir_hdrs)
+
             with tempfile.TemporaryDirectory() as claim_dir:
                 claim_file = Path(claim_dir) / "claim.json"
                 claim_file.write_text(json.dumps({"claim": "A quoted value", "verbatim_quote": "A quoted value", "source_text": "A quoted value"}), encoding="utf-8")

@@ -751,7 +751,8 @@ for raw in (
     cwd_arg, main_repo_arg, user_skills_arg, aidash_sync_arg,
     str(home / "Development"), str(home / "Development" / "handoff"),
     str(home / "Development" / "worktrees"), worktrees_arg, requested_parent_arg,
-    str(home / "orca"), str(home / "orca" / "workspaces"),
+    str(home / "orca"),
+    str(home / "orca" / "workspaces"),
     "/tmp", "/private/tmp", "/var/folders", "/private/var/folders",
     "/Applications/Xcode.app",
     "/Volumes/SSD",
@@ -764,9 +765,8 @@ for raw in (
 probe = pathlib.Path(cwd_arg).expanduser()
 for _ in range(8):
     if probe.name == "handoff":
-        for value in (str(probe), str(probe.resolve()), str(pathlib.Path(cwd_arg).expanduser())):
-            if value not in candidates:
-                candidates.append(value)
+        for value in (str(probe), str(probe.resolve())):
+            remember(value)
         break
     if probe.parent == probe:
         break
