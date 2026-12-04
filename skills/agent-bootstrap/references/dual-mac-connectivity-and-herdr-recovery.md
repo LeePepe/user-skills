@@ -17,10 +17,11 @@ Run locally on the Mac that cannot reach the peer:
 
 ```bash
 peer='<peer-host>'
-ping -c 1 -W 1 "$peer"
+ping -c 1 -W 1000 "$peer"
 route -n get "$peer" 2>&1 | sed -n '1,12p'
 ssh -o ConnectTimeout=2 -o ControlMaster=no "$peer" true
-herdr status --json
+# Keep the client-side status probe bounded on macOS.
+python3 -c 'import subprocess,sys; p=subprocess.run(sys.argv[1:], timeout=2); sys.exit(p.returncode)' herdr status --json
 ```
 
 Interpretation:
