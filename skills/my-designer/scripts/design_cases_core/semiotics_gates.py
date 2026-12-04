@@ -145,7 +145,7 @@ UI_SCROLL_PROMPT_CLUTTER_FIX_RULE = (
 )
 
 UI_CJK_FONT_DESIGN_MISUSE_RE = re.compile(
-    r"\b(?:Text|Label)\s*\(\s*(?:LocalizedStringKey\s*\(\s*)?\"([^\n\"]*[\u4e00-\u9fff][^\n\"]*)\""
+    r"\b(?:Text|Label)\s*\(\s*(?:verbatim\s*:\s*|LocalizedStringKey\s*\(\s*)?\"([^\n\"]*[\u4e00-\u9fff][^\n\"]*)\""
     r"(?:\s*\))?(?:\s*,\s*[^\n()]+)?\s*\)"
     r"(?:\s*\.\s*(?!font\b|fontDesign\b)[A-Za-z_]\w*\s*\([^\n;{}]*\)){0,3}"
     r"\s*\.\s*(?:font\s*\([^\n;{}]*\bdesign\s*:\s*\.(monospaced|rounded)\b[^\n;{}]*\)(?:\s*\.\s*monospacedDigit\s*\(\s*\))?"
@@ -645,7 +645,7 @@ def _audit_cjk_font_design_misuse(
             continue
         arg_end = _balanced_delim_end_local(no_prev_text, cursor, "(", ")")
         arg_slice = no_prev_text[cursor + 1 : max(cursor + 1, arg_end - 1)]
-        m_str = re.match(r'\s*(?:LocalizedStringKey\s*\(\s*)?"([^"\n\\]*(?:\\.[^"\n\\]*)*)"', arg_slice)
+        m_str = re.match(r'\s*(?:verbatim\s*:\s*|LocalizedStringKey\s*\(\s*)?"([^"\n\\]*(?:\\.[^"\n\\]*)*)"', arg_slice)
         if not m_str or not re.search(r"[\u4e00-\u9fff]", m_str.group(1)):
             continue
         cursor = arg_end

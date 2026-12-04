@@ -1403,7 +1403,7 @@
       "hig_routes": [
         "typography.md",
         "writing.md",
-        "VoiceOver.md",
+        "voiceover.md",
         "accessibility.md"
       ],
       "desktop_macos_implementation": "macOS Native (Font.largeTitle, Font.title, Font.headline): pointer/hover feedback, keyboard shortcut support, and standard window/popover materials per typography.md, writing.md.",
@@ -1436,16 +1436,16 @@
       ],
       "hig_routes": [
         "layout.md",
-        "spatial-layout.md",
+        "windows.md",
         "split-views.md",
         "sidebars.md",
         "tab-bars.md",
-        "navigation-bars.md",
+        "tab-views.md",
         "toolbars.md",
         "scroll-views.md"
       ],
-      "desktop_macos_implementation": "macOS Native (NavigationSplitView, NavigationStack, TabView): pointer/hover feedback, keyboard shortcut support, and standard window/popover materials per layout.md, spatial-layout.md.",
-      "mobile_ios_implementation": "iOS/iPadOS Native (NavigationSplitView, NavigationStack, TabView): >=44x44pt touch targets, Size Class adaptive layout, and Dynamic Type scaling per layout.md, spatial-layout.md.",
+      "desktop_macos_implementation": "macOS Native (NavigationSplitView, NavigationStack, TabView): pointer/hover feedback, keyboard shortcut support, and standard window/popover materials per layout.md, windows.md.",
+      "mobile_ios_implementation": "iOS/iPadOS Native (NavigationSplitView, NavigationStack, TabView): >=44x44pt touch targets, Size Class adaptive layout, and Dynamic Type scaling per layout.md, windows.md.",
       "native_guardrails": "Apple HIG baseline: semantic Light/Dark colors (>=4.5:1 contrast), Liquid Glass restricted to floating functional chrome, Reduce Motion & Reduce Transparency respected.",
       "route_stage": "stage2_llm_fallback",
       "usage_count": 0,

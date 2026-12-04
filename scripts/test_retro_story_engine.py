@@ -977,6 +977,101 @@ class RetroStoryEngineTests(unittest.TestCase):
                 for ev in sk_item["eval_cases"]:
                     self.assertNotEqual(ev["title"], ev["id"])
 
+    def test_discover_named_sql_params_and_agent_efficiency_none_ttft_plus_trace_export(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            wh = root / "warehouse.db"
+            q_dir = root / "queries"
+            q_dir.mkdir(parents=True)
+            trace_path = root / "trace.jsonl"
+            usage_path = root / "usage.jsonl"
+
+            with contextlib.closing(sqlite3.connect(wh)) as conn:
+                conn.execute(
+                    """
+                    CREATE TABLE fact_gtt_event (
+                        goal_id TEXT,
+                        evt_type TEXT,
+                        ts TEXT,
+                        cst_day TEXT GENERATED ALWAYS AS (substr(ts, 1, 10)) STORED
+                    )
+                    """
+                )
+                conn.executemany(
+                    "INSERT INTO fact_gtt_event (goal_id, evt_type, ts) VALUES (?, 'TASK_BLOCKED', datetime('now'))",
+                    [("g1",), ("g2",), ("g3",), ("g4",)],
+                )
+                conn.commit()
+
+            for q_name in (
+                "agent_horizon_waste",
+                "agent_retro_six_layer",
+                "daily_agent_efficiency",
+                "goal_session_work_stream",
+            ):
+                (q_dir / f"{q_name}.sql").write_text(
+                    "WITH anchor AS (\n"
+                    "  SELECT COALESCE(:until_day, date('now', '+8 hours')) AS end_day,\n"
+                    "         MAX(1, CAST(COALESCE(:days, 14) AS INTEGER)) AS win_days\n"
+                    ")\n"
+                    "SELECT COALESCE(:since_day, date(end_day, '-' || (win_days - 1) || ' days')) AS start_day,\n"
+                    "       win_days FROM anchor;\n",
+                    encoding="utf-8",
+                )
+
+            disc = ENGINE.discover_aidata_signals(
+                warehouse_db=wh,
+                queries_dir=q_dir,
+                auto_propose=False,
+                days=7,
+            )
+            self.assertTrue(disc["ok"])
+            self.assertEqual(len(disc["findings"]), 4)
+            for f_item in disc["findings"]:
+                self.assertEqual(f_item["sample"][0]["win_days"], 7)
+
+            # Usage without ttft_ms (p90_ttft_ms is None) + handoff trace export proposal (retro-handoff_instruction_drop)
+            usage_path.write_text(
+                json.dumps(
+                    {
+                        "ts": datetime.now(timezone.utc).isoformat(),
+                        "req": "group/coding",
+                        "status": 429,
+                        "in": 1000,
+                        "out": 200,
+                        "cache_read": 4000,
+                        "tries": 2,
+                    }
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            trace_events = [
+                {"type": "session.start", "sessionId": "m2-x", "data": {"role": "m2-dispatcher"}},
+                {"type": "user.message", "sessionId": "m2-x", "data": {"content": "将 5 类 UI Bug 确定性拦截规则落实到设计技能"}},
+                {
+                    "type": "tool.execution_complete",
+                    "sessionId": "m2-x",
+                    "data": {"toolName": "bash", "arguments": {"command": 'grep "5 类 UI Bug" skills'}},
+                },
+            ]
+            trace_path.write_text("\n".join(json.dumps(e, ensure_ascii=False) for e in trace_events) + "\n", encoding="utf-8")
+
+            eff = ENGINE.compute_agent_efficiency(
+                warehouse_db=wh,
+                magpie_usage=usage_path,
+                copilot_db=root / "missing-copilot.db",
+                trace_export_path=trace_path,
+            )
+            self.assertIsNone(eff["metrics"]["M3_flow_and_blockers"]["p90_ttft_ms"])
+            rec_by_id = {r["id"]: r for r in eff["recommendations"]}
+            self.assertIn("retro-handoff_instruction_drop", rec_by_id)
+            self.assertIn("improve-m3-automated-share", rec_by_id)
+            m3_rec = rec_by_id["improve-m3-automated-share"]
+            self.assertIn("P90 TTFT N/A", m3_rec["title"])
+            self.assertIn("P90 TTFT=N/A", m3_rec["detail"])
+            self.assertNotIn("Nonems", m3_rec["title"] + m3_rec["detail"])
+
 
 if __name__ == "__main__":
     unittest.main()

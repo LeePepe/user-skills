@@ -257,9 +257,9 @@ def load_handoff_corpus(handoff_root: Path, *, max_docs: int = 120) -> list[RagD
     return docs
 
 
-def load_markdown_vault_corpus(root_dir: Path, *, corpus_scope: str, max_docs: int = 200) -> list[RagDoc]:
+def load_markdown_vault_corpus(root_dir: Path, *, corpus_scope: str, max_docs: int = 200, allow_external_volume: bool = False) -> list[RagDoc]:
     if (scope := _norm_scope(corpus_scope)) in {"design-studio", "design-vault"}: raise VaultIsolationError("use load_design_vault_corpus for design-studio scope")
-    if (root := _safe_root(root_dir)) is None: return []
+    if (root := _safe_root(root_dir, allow_external_volume=allow_external_volume)) is None: return []
     files: list[tuple[float, Path]] = []
     for cur_root, dirnames, filenames in os.walk(root, followlinks=False):
         dirnames[:] = [d for d in dirnames if not d.startswith(".") and d not in {"__pycache__", "node_modules"} and not (Path(cur_root) / d).is_symlink()]
@@ -268,7 +268,7 @@ def load_markdown_vault_corpus(root_dir: Path, *, corpus_scope: str, max_docs: i
             if not fname.startswith(".") and p.suffix.lower() in {".md", ".json"} and not p.is_symlink():
                 try: files.append((p.stat().st_mtime, p))
                 except OSError: pass
-    files.sort(key=lambda x: (-x[0], str(x[1])))
+    files.sort(key=lambda x: (0 if x[1].parent == root and x[1].stem.lower() in {"readme", "skill", "index"} else 1 if x[1].parent == root else 2, -x[0], str(x[1])))
     docs: list[RagDoc] = []
     for mtime, path in files[: max(0, max_docs)]:
         if not (raw := _read_bounded(path, root)).strip(): continue

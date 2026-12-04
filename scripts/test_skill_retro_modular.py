@@ -5,6 +5,7 @@ import io
 import importlib.util
 import json
 from pathlib import Path
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -358,6 +359,121 @@ class SkillRetroModularTests(unittest.TestCase):
             err_lines = [line for line in bad.stderr.splitlines() if line.strip()]
             self.assertLessEqual(len(err_lines), 3)
             self.assertIn("skills/skill-retro/references/progressive-evolution-playbook.md", err_lines[-1])
+
+    def test_extract_script_targets_compound_verbs_and_same_named_scripts(self):
+        known = {"design-studio", "my-designer", "team-lead"}
+        bmap = {
+            "design_catalog.py": [
+                ("design-studio", "scripts/design_catalog.py"),
+                ("my-designer", "scripts/design_catalog.py"),
+            ],
+            "goal-queue.py": [("team-lead", "scripts/goal-queue.py")],
+        }
+        # Non-executing verbs (git add / commit / push, grep, sed, ls, cp, rm, etc.) must NOT attribute argument paths
+        git_cmd = (
+            "cd /repo && git status -sb "
+            "&& git add skills/design-studio/scripts/design_catalog.py scripts/test_design_studio_rag.py "
+            '&& git commit -m "chore: update design_catalog.py" && git push origin main'
+        )
+        self.assertEqual(
+            self.mod._extract_script_targets(git_cmd, known_skills=known, basename_to_targets=bmap, active_skills={"design-studio"}),
+            [],
+        )
+        read_cmd = "grep -n foo skills/team-lead/scripts/goal-queue.py | head -n 5; sed -n '1,10p' goal-queue.py"
+        self.assertEqual(
+            self.mod._extract_script_targets(read_cmd, known_skills=known, basename_to_targets=bmap, active_skills={"team-lead"}),
+            [],
+        )
+        # Compound command with same-named script in a second segment is NOT shadowed by the first segment's explicit path
+        compound_same_name = (
+            "python3 skills/my-designer/scripts/design_catalog.py --help "
+            "&& python3 design_catalog.py vault-search --top 3"
+        )
+        self.assertEqual(
+            self.mod._extract_script_targets(
+                compound_same_name,
+                known_skills=known,
+                basename_to_targets=bmap,
+                active_skills={"design-studio"},
+            ),
+            [
+                ("my-designer", "scripts/design_catalog.py"),
+                ("design-studio", "scripts/design_catalog.py"),
+            ],
+        )
+
+    def test_roi_diagnostics_generated_cst_day_and_line_suffix_stripping(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            wh = root / "warehouse.db"
+            skills_root = root / "skills"
+            dev_root = root / "dev"
+            dev_root.mkdir(parents=True)
+            sk_tl = skills_root / "team-lead"
+            (sk_tl / "scripts").mkdir(parents=True)
+            (sk_tl / "references").mkdir(parents=True)
+            (sk_tl / "SKILL.md").write_text("---\nname: team-lead\ndescription: x\n---\n# TL\n", encoding="utf-8")
+            (sk_tl / "references" / "dispatch-recipes.json").write_text("{}\n", encoding="utf-8")
+            (sk_tl / "scripts" / "feedback_guard.py").write_text("#!/usr/bin/env python3\n", encoding="utf-8")
+
+            today_iso = self.mod.datetime.now(self.mod.CST).replace(microsecond=0).isoformat()
+            with contextlib.closing(sqlite3.connect(wh)) as conn:
+                conn.execute(
+                    """
+                    CREATE TABLE fact_turn (
+                        session_id TEXT,
+                        ts TEXT,
+                        skill_names TEXT,
+                        cst_day TEXT GENERATED ALWAYS AS (substr(ts, 1, 10)) VIRTUAL
+                    )
+                    """
+                )
+                conn.execute(
+                    """
+                    CREATE TABLE fact_gtt_task_run (
+                        goal_id TEXT,
+                        task_id TEXT,
+                        role_name TEXT,
+                        round_no INTEGER,
+                        v5_verdict TEXT,
+                        status TEXT,
+                        completed_at TEXT,
+                        skills_used TEXT
+                    )
+                    """
+                )
+                conn.execute("CREATE TABLE reference_hits (session_id TEXT, skill TEXT, reference_path TEXT, byte_len INTEGER, ts TEXT)")
+                conn.execute("CREATE TABLE script_call (session_id TEXT, skill TEXT, script_path TEXT, exit_code INTEGER, duration_ms INTEGER, ts TEXT)")
+                conn.execute("INSERT INTO fact_turn (session_id, ts, skill_names) VALUES ('s1', ?, '[\"team-lead\"]')", (today_iso,))
+                conn.execute(
+                    "INSERT INTO fact_gtt_task_run VALUES ('g1', 'T1', 'reviewer', 1, 'PASS', 'done', ?, '[\"team-lead\"]')",
+                    (today_iso,),
+                )
+                conn.execute(
+                    "INSERT INTO reference_hits VALUES ('s1', 'team-lead', 'skills/team-lead/references/dispatch-recipes.json:43', 120, ?)",
+                    (today_iso,),
+                )
+                conn.execute(
+                    "INSERT INTO script_call VALUES ('s1', 'team-lead', 'skills/team-lead/scripts/feedback_guard.py:282-287', 0, 50, ?)",
+                    (today_iso,),
+                )
+                conn.commit()
+
+            rep = self.mod.compute_skill_roi_diagnostics(
+                warehouse_db=wh,
+                copilot_db=root / "missing.db",
+                skills_root=skills_root,
+                dev_root=dev_root,
+                mirror_icloud_roi=False,
+            )
+            self.assertEqual(rep["window_anchor"]["coverage_status"], "fresh")
+            self.assertEqual(rep["window_anchor"]["source_as_of"], today_iso[:10])
+            tl_detail = next(d for d in rep["skill_details"] if d["skill"] == "team-lead")
+            ref_by_path = {r["rel_path"]: r for r in tl_detail["references"]}
+            sc_by_path = {s["rel_path"]: s for s in tl_detail["scripts"]}
+            self.assertNotIn("references/dispatch-recipes.json:43", ref_by_path)
+            self.assertEqual(ref_by_path["references/dispatch-recipes.json"]["hits_30d"], 1)
+            self.assertEqual(sc_by_path["scripts/feedback_guard.py"]["calls_30d"], 1)
 
 
 if __name__ == "__main__":

@@ -1460,13 +1460,23 @@ def cmd_steer(args: argparse.Namespace) -> dict[str, Any]:
         _sync_ledger(handoff_dir, queue_data["tasks"], [event])
         sync_to_sqlite(handoff_dir, queue_data, [event])
         _enqueue_herdr_delivery(handoff_dir, target, trigger_id, args.message, action)
-        if args.deliver_herdr and target.get("owner"):
-            subprocess.run(
-                ["herdr", "agent", "prompt", str(target["owner"]), f"[STEER trigger={trigger_id}] {args.message}"],
-                check=False,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-            )
+        delivered, delivery_status = False, "not_delivered"
+        warning = "Steering saved only; no automatic effects consumer delivers it. Use --deliver-herdr to prompt the owner."
+        if not target.get("owner") or str(target["owner"]).strip() in {"", "—"}:
+            delivery_status, warning = "no_owner", "Steering saved but not delivered: task has no active owner."
+        elif args.deliver_herdr:
+            try:
+                proc = subprocess.run(
+                    ["herdr", "agent", "prompt", str(target["owner"]), f"[STEER trigger={trigger_id}] {args.message}"],
+                    check=False, capture_output=True, text=True, timeout=10,
+                )
+                delivered = proc.returncode == 0
+                delivery_status = "delivered" if delivered else "failed"
+                warning = "" if delivered else f"Herdr delivery failed (exit {proc.returncode}); steering saved only."
+            except (OSError, subprocess.TimeoutExpired) as error:
+                delivery_status, warning = "failed", f"Herdr delivery failed ({type(error).__name__}); steering saved only."
+        if warning:
+            print(f"WARNING: {warning}", file=sys.stderr)
         return {
             "ok": True,
             "trigger_id": trigger_id,
@@ -1474,7 +1484,9 @@ def cmd_steer(args: argparse.Namespace) -> dict[str, Any]:
             "target_task_id": str(target["task_id"]),
             "target_agent": target.get("owner"),
             "recipient_action": action,
-            "delivered_herdr": bool(args.deliver_herdr),
+            "delivered_herdr": delivered,
+            "delivery_status": delivery_status,
+            **({"delivery_warning": warning} if warning else {}),
             "mandate_valid": _revalidate_mandate(handoff_dir, target)[0],
         }
 
@@ -1975,7 +1987,7 @@ def build_parser() -> argparse.ArgumentParser:
     steer_parser.add_argument("--paths", "--path", dest="paths", default="")
     steer_parser.add_argument("--trigger-id", default="")
     steer_parser.add_argument("--action", choices=("auto", "steer", "after_run", "restart"), default="auto")
-    steer_parser.add_argument("--deliver-herdr", action="store_true")
+    steer_parser.add_argument("--deliver-herdr", action="store_true", help="Deliver this input now; otherwise warn that it was saved only (no effects replay).")
 
     init_parser = subparsers.add_parser("init-goal", aliases=["init"], help="Initialize goal intent and budget.")
     _add_handoff_dir_arg(init_parser)

@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 CANONICAL_RUNTIME = (ROOT / "skills" / "skill-contract" / "scripts" / "skill_runtime").resolve()
@@ -265,6 +266,20 @@ class KnowledgeAndToolsRagTests(unittest.TestCase):
             design_dir.mkdir()
             with self.assertRaises(TOOL_SEARCH.VaultIsolationError):
                 TOOL_SEARCH.search_tool_vault(query="hallmark", vault_dir=design_dir)
+
+            ext_repos = base / "external-vendor-repos"
+            (ext_repos / "shipswift").mkdir(parents=True)
+            (ext_repos / "shipswift" / "README.md").write_text(
+                "# ShipSwift\nSWPackage self-contained SwiftUI components and charts.\n",
+                encoding="utf-8",
+            )
+            empty_tools_dir = base / "empty-tools-vault"
+            empty_tools_dir.mkdir()
+            (empty_tools_dir / "README.md").write_text("# Tools Index\n", encoding="utf-8")
+            with unittest.mock.patch.dict("os.environ", {"VENDOR_REPOS_DIR": str(ext_repos)}):
+                ext_res = TOOL_SEARCH.search_tool_vault(query="ShipSwift SWPackage", vault_dir=empty_tools_dir, top_k=3)
+            self.assertTrue(ext_res["ok"])
+            self.assertEqual(ext_res["hits"][0]["doc_id"], "collected-tools:repos/shipswift/README.md")
 
 
 if __name__ == "__main__":

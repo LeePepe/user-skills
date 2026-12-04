@@ -16,7 +16,7 @@ def _slot_is_remote(slot: dict[str, Any], local_hostname: str | None = None) -> 
 
 
 def _slot_is_ghost(slot: dict[str, Any]) -> bool:
-    return not _text(slot.get("pane_id")) and _text(slot.get("transport")).casefold() not in {"stdout", "dsh", "cindy"}
+    return not _text(slot.get("pane_id")) and not slot.get("retained") and _text(slot.get("transport")).casefold() not in {"dsh", "cindy"}
 
 
 def _has_active_visible_tail(visible_text: str, *, max_lines: int = 8) -> bool:

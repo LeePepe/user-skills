@@ -2343,14 +2343,15 @@ try {
 
     def test_copilot_ssd_baseline_covers_handoff_sibling_realpath(self) -> None:
         helper = SKILLS_DIR / "team-lead" / "scripts" / "herdr-dispatch.sh"
-        with tempfile.TemporaryDirectory() as tmp_dir_str:
+        with tempfile.TemporaryDirectory() as tmp_dir_str, tempfile.TemporaryDirectory(dir=REPO_ROOT) as repo_tmp_str:
             tmp_dir = Path(tmp_dir_str)
+            repo_tmp = Path(repo_tmp_str)
             home = tmp_dir / "home"
             copilot_dir = home / ".copilot"
             copilot_dir.mkdir(parents=True)
             config_path = copilot_dir / "config.json"
             config_path.write_text('{"trustedFolders": []}\n', encoding="utf-8")
-            goal_dir = tmp_dir / "handoff" / "good-designer"
+            goal_dir = repo_tmp / "handoff" / "good-designer"
             goal_dir.mkdir(parents=True)
             bin_dir = tmp_dir / "bin"
             bin_dir.mkdir()

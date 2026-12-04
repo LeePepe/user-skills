@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import re
 import sys
+from urllib.parse import urlsplit
 import urllib.request
 from typing import Any
 
@@ -148,11 +149,30 @@ def _resolve_falcon_source_key(source_key: str | None = None, role: str = "deep-
     return None
 
 
+def _is_loopback_endpoint(url: str) -> bool:
+    try:
+        host = (urlsplit(url).hostname or "").strip("[]").lower()
+    except ValueError:
+        return False
+    return host in {"127.0.0.1", "localhost", "::1"}
+
+
+class _LoopbackSafeRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        redirected = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if redirected is not None and not _is_loopback_endpoint(newurl):
+            for header_map in (redirected.headers, redirected.unredirected_hdrs):
+                for key in list(header_map):
+                    if key.lower() in {"authorization", "x-falcon-source-key"}:
+                        del header_map[key]
+        return redirected
+
+
 def call_systemone(payload: dict[str, Any], endpoint: str | None = None, source_key: str | None = None) -> dict[str, Any]:
     url = endpoint or os.environ.get("FALCON_BASE_URL", "http://127.0.0.1:19823")
     if not url.rstrip("/").endswith("/v1/systemone"):
         url = url.rstrip("/") + "/v1/systemone"
-    resolved_key = _resolve_falcon_source_key(source_key, role="deep-research")
+    resolved_key = _resolve_falcon_source_key(source_key, role="deep-research") if _is_loopback_endpoint(url) else None
     body = dict(payload)
     body.setdefault("model", "microsoft-decision-1")
     headers = {
@@ -161,8 +181,15 @@ def call_systemone(payload: dict[str, Any], endpoint: str | None = None, source_
         **({"Authorization": f"Bearer {resolved_key}", "X-Falcon-Source-Key": resolved_key} if resolved_key else {}),
     }
     request = urllib.request.Request(url, data=json.dumps(body).encode(), headers=headers)
-    with urllib.request.urlopen(request, timeout=10) as response:
+    if urllib.request.urlopen is not _DEFAULT_URLOPEN:
+        with urllib.request.urlopen(request, timeout=10) as response:
+            return json.loads(response.read().decode())
+    opener = urllib.request.build_opener(_LoopbackSafeRedirectHandler())
+    with opener.open(request, timeout=10) as response:
         return json.loads(response.read().decode())
+
+
+_DEFAULT_URLOPEN = urllib.request.urlopen
 
 
 def load_source_tiers(tiers_file: Path = DEFAULT_TIERS_FILE) -> dict[str, Any]:
@@ -266,8 +293,17 @@ def main(argv: list[str] | None = None) -> int:
         response = call_systemone(payload, args.endpoint, os.environ.get("FALCON_SOURCE_KEY"))
         print(json.dumps(evaluate_r09_truth_table(response.get("answers", {}), data["candidates"])))
     else:
-        step1 = check_citation_step1(data.get("verbatim_quote"), data.get("source_text"))
-        result = evaluate_r06_truth_table(step1, data.get("answers"))
+        if "answers" in data and data.get("answers") is not None:
+            step1 = check_citation_step1(data.get("verbatim_quote"), data.get("source_text"))
+            result = evaluate_r06_truth_table(step1, data.get("answers"))
+        else:
+            result = check_citation(
+                str(data.get("claim", "")),
+                data.get("verbatim_quote"),
+                data.get("source_text"),
+                source_section=data.get("source_section"),
+                endpoint=args.endpoint,
+            )
         print(json.dumps(result))
     return 0
 

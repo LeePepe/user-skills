@@ -501,32 +501,36 @@ def publish_blog(
         site_mod.VAULT_THOUGHTS_DIR = vault_dir / "thoughts"
 
         if folder != "thoughts":
-            existing_idx = next(
-                (
-                    i
-                    for i, art in enumerate(site_mod.LEARN_ARTICLES)
-                    if art.get("slug") == clean_slug or rel_source in art.get("sources", [])
-                ),
-                None,
-            )
+            manifest_path = blog_repo / "learn" / "articles-manifest.json"
+            try:
+                raw_m = json.loads(manifest_path.read_text(encoding="utf-8")) if manifest_path.is_file() else []
+            except (OSError, ValueError):
+                raw_m = []
+            m_list = [dict(x) for x in raw_m if isinstance(x, Mapping)] if isinstance(raw_m, list) else []
+            pool = list(site_mod.LEARN_ARTICLES) + [m for m in m_list if all(m.get("slug") != a.get("slug") for a in site_mod.LEARN_ARTICLES)]
+            hit = next((a for a in pool if a.get("slug") == clean_slug or rel_source in a.get("sources", [])), None)
             article_entry = {
-                "num": f"{len(site_mod.LEARN_ARTICLES) + 1:02d}" if existing_idx is None else site_mod.LEARN_ARTICLES[existing_idx]["num"],
-                "slug": clean_slug if existing_idx is None else site_mod.LEARN_ARTICLES[existing_idx]["slug"],
-                "aliases": [] if existing_idx is None else site_mod.LEARN_ARTICLES[existing_idx].get("aliases", []),
-                "category": category,
-                "title": title,
-                "short_title": title[:28],
+                "num": f"{len(pool) + 1:02d}" if hit is None else hit["num"],
+                "slug": clean_slug if hit is None else hit["slug"],
+                "aliases": [] if hit is None else hit.get("aliases", []),
+                "category": category, "title": title, "short_title": title[:28],
                 "reading_time": str(meta.get("reading_time") or "阅读约 6 分钟"),
-                "updated": updated_date,
-                "teaser": teaser,
-                "sources": [rel_source],
-                "tags": tags[:3] or ["求知"],
+                "updated": updated_date, "teaser": teaser, "sources": [rel_source], "tags": tags[:3] or ["求知"],
             }
-            if existing_idx is None:
+            clean_slug = str(article_entry["slug"])
+            idx = next((i for i, a in enumerate(site_mod.LEARN_ARTICLES) if a.get("slug") == clean_slug or rel_source in a.get("sources", [])), None)
+            if idx is None:
                 site_mod.LEARN_ARTICLES.append(article_entry)
             else:
-                site_mod.LEARN_ARTICLES[existing_idx] = article_entry
-                clean_slug = article_entry["slug"]
+                site_mod.LEARN_ARTICLES[idx] = article_entry
+            m_out = m_list if m_list else [dict(a) for a in site_mod.LEARN_ARTICLES]
+            m_idx = next((i for i, a in enumerate(m_out) if a.get("slug") == clean_slug or rel_source in a.get("sources", [])), None)
+            if m_idx is None:
+                m_out.append(article_entry)
+            else:
+                m_out[m_idx] = article_entry
+            manifest_path.parent.mkdir(parents=True, exist_ok=True)
+            manifest_path.write_text(json.dumps(m_out, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
         site_mod.main()
         out_section = "thoughts" if folder == "thoughts" else "learn"

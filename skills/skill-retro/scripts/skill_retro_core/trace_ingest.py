@@ -213,29 +213,118 @@ def _normalize_ref_rel(raw_path: str) -> tuple[str, str] | None:
         return (_norm_skill(m.group('skill')), f"references/{m.group('ref').lstrip('/')}")
     return None
 
+_NON_EXEC_SHELL_VERBS = frozenset({'git', 'ls', 'cat', 'head', 'tail', 'grep', 'rg', 'cp', 'mv', 'rm', 'sed', 'wc', 'nl', 'shasum', 'sha256sum', 'find', 'chmod', 'touch', 'mkdir', 'ln', 'echo', 'printf', 'gh', 'diff', 'stat', 'cd', 'herdr', 'awk', 'cut', 'sort', 'uniq', 'test', '[', '[[', 'true', 'false', 'date', 'sleep', 'export', 'unset', 'set', 'for', 'if', 'fi', 'done'})
+_SHELL_EXEC_WRAPPERS = frozenset({'sudo', 'env', 'nohup', 'nice', 'time', 'command'})
+_SHELL_CLAUSE_PREFIXES = frozenset({'then', 'else', 'elif', 'do'})
+
+def _split_shell_segments(command: str) -> list[str]:
+    lines = str(command or '').splitlines()
+    kept_lines: list[str] = []
+    idx = 0
+    while idx < len(lines):
+        line = lines[idx]
+        while line.endswith('\\') and idx + 1 < len(lines):
+            idx += 1
+            line = f'{line[:-1]} {lines[idx]}'
+        m_hd = re.search(r"<<-?\s*([\"']?)([A-Za-z_][A-Za-z0-9_]*)\1", line)
+        kept_lines.append(line)
+        if m_hd:
+            delim = m_hd.group(2)
+            idx += 1
+            while idx < len(lines) and lines[idx].strip() != delim:
+                idx += 1
+        idx += 1
+    text = '\n'.join(kept_lines)
+    segments: list[str] = []
+    buf: list[str] = []
+    quote: str | None = None
+    escaped = False
+    pos, total = (0, len(text))
+    while pos < total:
+        ch = text[pos]
+        if escaped:
+            buf.append(ch)
+            escaped = False
+            pos += 1
+        elif ch == '\\' and quote != "'":
+            buf.append(ch)
+            escaped = True
+            pos += 1
+        elif quote is not None:
+            buf.append(ch)
+            if ch == quote:
+                quote = None
+            pos += 1
+        elif ch in ('"', "'"):
+            quote = ch
+            buf.append(ch)
+            pos += 1
+        elif text[pos:pos + 2] in ('&&', '||'):
+            segments.append(''.join(buf))
+            buf = []
+            pos += 2
+        elif ch in (';', '|', '\n'):
+            segments.append(''.join(buf))
+            buf = []
+            pos += 1
+        else:
+            buf.append(ch)
+            pos += 1
+    if buf:
+        segments.append(''.join(buf))
+    return [seg.strip() for seg in segments if seg.strip()]
+
+def _segment_leading_verb(segment: str) -> str:
+    s = segment.lstrip('({ \t')
+    m_assign_sub = re.match(r"^[A-Za-z_][A-Za-z0-9_]*=[\"']?\$\(\s*(.*)$", s, re.DOTALL)
+    if m_assign_sub:
+        s = m_assign_sub.group(1)
+    tokens, idx = (s.split(), 0)
+    while idx < len(tokens):
+        tok = tokens[idx]
+        if tok in _SHELL_CLAUSE_PREFIXES or re.match(r'^[A-Za-z_][A-Za-z0-9_]*=', tok):
+            idx += 1
+            continue
+        base = Path(tok.strip("\"'`")).name.lower()
+        if base in _SHELL_EXEC_WRAPPERS:
+            idx += 1
+            continue
+        if base in {'timeout', 'gtimeout'}:
+            idx += 1
+            while idx < len(tokens) and (tokens[idx].startswith('-') or re.match(r'^\d+(?:\.\d+)?[smhd]?$', tokens[idx])):
+                idx += 2 if tokens[idx] in {'-k', '-s', '--kill-after', '--signal'} else 1
+            continue
+        return base
+    return ''
+
 def _extract_script_targets(command: str, *, known_skills: set[str], basename_to_targets: Mapping[str, list[tuple[str, str]]], active_skills: set[str]) -> list[tuple[str, str]]:
     targets: list[tuple[str, str]] = []
     seen: set[tuple[str, str]] = set()
-    for m in _SKILL_SCRIPT_RE.finditer(command):
-        sk = _norm_skill(m.group('skill'))
-        rel = f"scripts/{m.group('script').lstrip('/')}"
-        if (sk, rel) not in seen:
-            seen.add((sk, rel))
-            targets.append((sk, rel))
-    for m_ver in _REPO_VERIFY_SCRIPT_RE.finditer(command):
-        sc_token = m_ver.group('script').split()[0]
-        rel_ver = f'scripts/{sc_token}'
-        if ('repo-gate', rel_ver) not in seen:
-            seen.add(('repo-gate', rel_ver))
-            targets.append(('repo-gate', rel_ver))
-    for bname, candidates in basename_to_targets.items():
-        if bname in command and (not any((rel.endswith(f'/{bname}') for _, rel in targets))):
-            if re.search(f'(?<![A-Za-z0-9_.-]){re.escape(bname)}(?![A-Za-z0-9_.-])', command):
-                chosen = [c for c in candidates if c[0] in active_skills] or (candidates if len(candidates) == 1 else [])
-                for item in chosen:
-                    if item[0] in known_skills and item not in seen:
-                        seen.add(item)
-                        targets.append(item)
+    for seg in _split_shell_segments(command):
+        verb = _segment_leading_verb(seg)
+        if not verb or verb.startswith('#') or verb in _NON_EXEC_SHELL_VERBS:
+            continue
+        seg_targets: list[tuple[str, str]] = []
+        for m in _SKILL_SCRIPT_RE.finditer(seg):
+            sk = _norm_skill(m.group('skill'))
+            rel = f"scripts/{m.group('script').lstrip('/')}"
+            seg_targets.append((sk, rel))
+        for m_ver in _REPO_VERIFY_SCRIPT_RE.finditer(seg):
+            sc_token = m_ver.group('script').split()[0]
+            rel_ver = f'scripts/{sc_token}'
+            seg_targets.append(('repo-gate', rel_ver))
+        for item in seg_targets:
+            if item not in seen:
+                seen.add(item)
+                targets.append(item)
+        for bname, candidates in basename_to_targets.items():
+            if bname in seg and (not any((rel.endswith(f'/{bname}') for _, rel in seg_targets))):
+                if re.search(f'(?<![A-Za-z0-9_.-]){re.escape(bname)}(?![A-Za-z0-9_.-])', seg):
+                    chosen = [c for c in candidates if c[0] in active_skills] or (candidates if len(candidates) == 1 else [])
+                    for item in chosen:
+                        if item[0] in known_skills and item not in seen:
+                            seen.add(item)
+                            targets.append(item)
     return targets
 
 def _extract_wild_manual_signature(raw_command: str, *, skills_root: Path | None=None, dev_root: Path | None=None) -> tuple[str, str] | None:

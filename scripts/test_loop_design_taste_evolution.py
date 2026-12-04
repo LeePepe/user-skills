@@ -101,6 +101,18 @@ class TasteHarvestTests(unittest.TestCase):
         self.assertTrue(any(row["kind"] == "starred" and row["text"] == "quiet hierarchy" for row in result["positive_preferences"]))
         self.assertEqual(result["rejections"], [])
 
+        # Round-N filename + positive-only fallback when variants/manifest.json is absent
+        round_n = root / "three" / "receipts"
+        round_n.mkdir(parents=True)
+        (round_n / "preview-selection.round-1.json").write_text(
+            json.dumps({"selectedVariantID": "", "starredVariantIDs": ["tab1-v03", "tab1-v04"], "rejectedVariantIDs": ["tab1-v99"]}),
+            encoding="utf-8",
+        )
+        result_round_n = loop.harvest(root)
+        starred_ids = {row["variant_id"] for row in result_round_n["positive_preferences"] if row["kind"] == "starred"}
+        self.assertTrue({"tab1-v03", "tab1-v04"}.issubset(starred_ids))
+        self.assertEqual(result_round_n["rejections"], [])
+
     def test_scoped_visual_harvest_ignores_self_and_boilerplate(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)

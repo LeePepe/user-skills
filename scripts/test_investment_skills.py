@@ -372,11 +372,22 @@ class InvestmentSkillsTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             fin_root = Path(tmp) / "Financial"
             cli_dir = fin_root / "cli"
+            data_dir = fin_root / "data"
             cli_dir.mkdir(parents=True)
+            data_dir.mkdir(parents=True)
+            import contextlib, sqlite3
+            with contextlib.closing(sqlite3.connect(data_dir / "finance.db")) as conn:
+                conn.execute("CREATE TABLE probe (id INTEGER PRIMARY KEY, label TEXT)")
+                conn.execute("INSERT INTO probe (label) VALUES ('live')")
+                conn.commit()
             mock_cli = cli_dir / "finance"
             mock_cli.write_text(
                 "#!/usr/bin/env python3\n"
-                "import json, sys\n"
+                "import json, os, stat, sys\n"
+                "db_url = os.environ.get('DATABASE_URL', '')\n"
+                "assert db_url.startswith('sqlite+aiosqlite:///') and 'finance-snapshot.db' in db_url, db_url\n"
+                "snap_path = db_url.removeprefix('sqlite+aiosqlite:///')\n"
+                "assert not (os.stat(snap_path).st_mode & stat.S_IWUSR), 'snapshot must be read-only'\n"
                 "cmd = sys.argv[1]\n"
                 "if cmd == 'funds':\n"
                 "    print(json.dumps({\n"

@@ -1,0 +1,131 @@
+{
+  "schema": "skill-eval-cases/v2",
+  "skill": "deep-research",
+  "updated": "2026-12-04",
+  "trigger_evals": [
+    {
+      "query": "conduct deep multi-source research with citations, adversarial verification, and R09/R06 Jev checks",
+      "should_trigger": true,
+      "near_miss_skill": ""
+    },
+    {
+      "query": "break a technical comparison into sub-questions, cross-check primary sources, and grade confidence",
+      "should_trigger": true,
+      "near_miss_skill": ""
+    },
+    {
+      "query": "帮我讲懂热泵 COP 原理并沉淀一张求知卡片到 knowledge-vault",
+      "should_trigger": false,
+      "near_miss_skill": "knowledge-digest"
+    },
+    {
+      "query": "evaluate dividend ETFs and gold funds with Morningstar MRAR and Graham ERP",
+      "should_trigger": false,
+      "near_miss_skill": "asset-screener"
+    }
+  ],
+  "active_cases": [
+    {
+      "id": "EV-001",
+      "title": "flow-map verifies 3-tier drawer inventory and L1 reference line budgets",
+      "tags": [
+        "contract",
+        "flow-map"
+      ],
+      "cmd": "python3 skills/deep-research/scripts/jev_research_helper.py flow-map",
+      "expect_exit": 0,
+      "expect_json_subset": {
+        "ok": true,
+        "skill": "deep-research",
+        "anti_explosion_valves.all_l1_docs_within_budget": true
+      },
+      "registered_at": "2026-12-04"
+    },
+    {
+      "id": "EV-002",
+      "title": "route slices quick tooling research to web/github and skips phase2 adversarial pass",
+      "tags": [
+        "cli",
+        "routing"
+      ],
+      "cmd": "python3 skills/deep-research/scripts/jev_research_helper.py route --topic-type tooling --depth quick",
+      "expect_exit": 0,
+      "expect_json_subset": {
+        "ok": true,
+        "topic_type": "tooling",
+        "depth": "quick",
+        "skip_phase2_adversarial": true
+      },
+      "expect_stdout_contains": [
+        "github",
+        "matched_source_tiers"
+      ],
+      "registered_at": "2026-12-04"
+    },
+    {
+      "id": "EV-003",
+      "title": "route standard scientific topic preserves academic channel and phase2 adversarial verification",
+      "tags": [
+        "cli",
+        "routing"
+      ],
+      "cmd": "python3 skills/deep-research/scripts/jev_research_helper.py route --topic-type scientific --depth standard",
+      "expect_exit": 0,
+      "expect_json_subset": {
+        "ok": true,
+        "topic_type": "scientific",
+        "depth": "standard",
+        "skip_phase2_adversarial": false
+      },
+      "expect_stdout_contains": [
+        "academic"
+      ],
+      "registered_at": "2026-12-04"
+    },
+    {
+      "id": "EV-004",
+      "title": "check-citations detects fabricated verbatim quote with zero-token step1 gate",
+      "tags": [
+        "r06",
+        "citation-gate"
+      ],
+      "cmd": "python3 -c \"import subprocess, sys; p = subprocess.run([sys.executable, 'skills/deep-research/scripts/jev_research_helper.py', 'check-citations'], input='{\\\"claim\\\":\\\"x\\\",\\\"verbatim_quote\\\":\\\"nonexistent quote\\\",\\\"source_text\\\":\\\"actual source text\\\"}', text=True, capture_output=True); sys.stdout.write(p.stdout); raise SystemExit(p.returncode)\"",
+      "expect_exit": 0,
+      "expect_json_subset": {
+        "verdict": "FABRICATED_QUOTE",
+        "confidence_cap": "REFUTED"
+      },
+      "registered_at": "2026-12-04"
+    },
+    {
+      "id": "EV-005",
+      "title": "jev_research_helper.py rejects unknown topic-type with exit 2",
+      "tags": [
+        "counter-case",
+        "negative",
+        "cli"
+      ],
+      "negative_cmd": "python3 skills/deep-research/scripts/jev_research_helper.py route --topic-type invalid-topic",
+      "expect_fail_exit": 2,
+      "negative_stderr_contains": [
+        "invalid choice"
+      ],
+      "registered_at": "2026-12-04"
+    },
+    {
+      "id": "EV-006",
+      "title": "jev_research_helper.py rejects unknown subcommand with exit 2",
+      "tags": [
+        "counter-case",
+        "negative",
+        "cli"
+      ],
+      "negative_cmd": "python3 skills/deep-research/scripts/jev_research_helper.py invalid-subcommand",
+      "expect_fail_exit": 2,
+      "negative_stderr_contains": [
+        "invalid choice"
+      ],
+      "registered_at": "2026-12-04"
+    }
+  ]
+}
