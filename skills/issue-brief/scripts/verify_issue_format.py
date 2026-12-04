@@ -42,7 +42,7 @@ CHECKBOX_ITEM_RE = re.compile(r"^\s*[-*+]\s*\[[ xX]\]\s+\S+")
 
 INTERNAL_CODE_RE = re.compile(
     r"(?<![A-Za-z0-9_-])"
-    r"(?:S(?:1[0-2]|[1-9])|M[1-5]|EV-\d{1,4}|DC-\d{1,4}|H[1-5]|R10|V[1-5])"
+    r"(?:S(?:1[0-2]|[1-9])|(?<![Aa]pple\s)(?<![Mm]ac\s)(?<![Mm]ac[Bb]ook\s)(?<![Pp]ro\s)(?<![Aa]ir\s)(?<![Mm]ini\s)(?<![Ss]tudio\s)(?<!i[Pp]ad\s)M[1-5](?!\s*(?:Max|Pro|Ultra|Mac|iPad)\b|\s*(?:芯片|机型|平台|设备|算力))|EV-\d{1,4}|DC-\d{1,4}|H[1-5]|R10|V[1-5])"
     r"(?![A-Za-z0-9_-])"
 )
 UUID_RE = re.compile(
@@ -53,7 +53,6 @@ FENCE_RE = re.compile(r"^\s*(?:```|~~~)")
 CLI_COMMAND_RE = re.compile(
     r"(?:(?<![A-Za-z0-9_/-])(?:python3?|pytest|bash|sh|curl|gh|multica|git)\s+\S+(?:\s+--?[A-Za-z0-9_-]+|\s+\S+\.py\b))"
     r"|(?:\./scripts/[A-Za-z0-9_./-]+)"
-    r"|(?:\bskills/[A-Za-z0-9_-]+/scripts/[A-Za-z0-9_.-]+\.py\b)"
 )
 MARKDOWN_TABLE_ROW_RE = re.compile(r"^\s*\|.*\|.*$")
 

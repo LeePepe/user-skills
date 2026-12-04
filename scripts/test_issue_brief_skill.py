@@ -340,6 +340,44 @@ class IssueBriefSkillTests(unittest.TestCase):
             self.assertEqual(rc, 0)
             self.assertIn("Markdown verification passed", out.getvalue())
 
+    def test_verify_allows_static_skill_script_paths_and_apple_m_series_chips(self) -> None:
+        md = ISSUE_BRIEF.render_dual_zone_issue(
+            tldr="在 MacBook Pro M3 Max 与 Mac mini M4 环境下收敛 `skills/team-lead/scripts/goal-supervisor.py` 静态路径引用。",
+            items=[
+                {
+                    "what": "对齐 `skills/linear-board/scripts/daily-brief.py` 与 M1 Max / M2 Ultra 硬件兼容说明",
+                    "why": "允许静态脚本路径引用与 Apple M1..M4 芯片名，同时继续拦截带参长命令与裸阶段代号",
+                }
+            ],
+            cursor="static-script-and-apple-m-2026-12-04",
+            ai_context_md="- `verified`: `true`",
+        )
+        report = ISSUE_BRIEF.verify_dual_zone_issue(md)
+        self.assertTrue(report["ok"], report)
+
+        # Bare stage code M2 and real CLI invocation with flags must still be rejected
+        bad_md = md.replace("Mac mini M4", "M2 阶段与 S10").replace(
+            "`skills/linear-board/scripts/daily-brief.py`",
+            "python3 skills/linear-board/scripts/daily-brief.py --dry-run",
+        )
+        bad_report = ISSUE_BRIEF.verify_dual_zone_issue(bad_md)
+        self.assertFalse(bad_report["ok"])
+        codes = {v["code"] for v in bad_report["violations"]}
+        self.assertIn("human-zone-internal-code", codes)
+        self.assertIn("human-zone-cli-command", codes)
+        internal_tokens = {tok for v in bad_report["violations"] if v["code"] == "human-zone-internal-code" for tok in v.get("tokens", [])}
+        self.assertIn("M2", internal_tokens)
+        self.assertIn("S10", internal_tokens)
+        self.assertNotIn("M3", internal_tokens)
+
+        # Autopilot sanitizer keeps script basename in backticks instead of ghost words
+        cleaned = AUTOPILOT._sanitize_human_zone_label(
+            "运行 `python3 skills/team-lead/scripts/goal-supervisor.py --bad` 触发报错"
+        )
+        self.assertIn("`goal-supervisor.py`", cleaned)
+        self.assertNotIn("该高频探针模式", cleaned)
+        self.assertNotIn("脚本入口", cleaned)
+
 
 if __name__ == "__main__":
     unittest.main()

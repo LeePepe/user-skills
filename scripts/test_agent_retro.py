@@ -735,6 +735,40 @@ class AgentRetroTests(unittest.TestCase):
         self.assertEqual(snap["date"], "2026-11-25")
         self.assertEqual(snap["cursor"], "agent-retro-autopilot-2026-11-25")
 
+    def test_rollup_correlates_receipts_and_sync_linear_forwards_non_empty_description(self):
+        AR.command_record_receipt(self.ns(
+            skill="m2-dispatcher", goal_id="agent-retro-m2-dispatcher",
+            status="FIXED_AND_MERGED", merge_sha="1234567", pr="#350",
+            summary="Fixed M2 boundary gate.",
+        ))
+        roll = AR.command_rollup(self.ns(issue_brief=True, date="2026-11-26"))
+        self.assertTrue(roll["issue_verified"]["ok"], roll["issue_verified"])
+        md = roll["issue_markdown"]
+        self.assertIn("[x]", md)
+        self.assertIn("[已修复] `m2-dispatcher`", md)
+        self.assertNotIn("核对技能 m2-dispatcher 的首错证据", md)
+
+        # Verify Linear sync forwards non-empty Dual-Zone description
+        linear_mutations = []
+        class MockLinearClient:
+            def team_metadata(self, key):
+                return {"id": "team-tia", "states": {"nodes": [{"id": "st-todo", "name": "Todo"}]}}
+            def list_issues(self, key, limit=None):
+                return []
+            def create_issue(self, **kwargs):
+                linear_mutations.append(kwargs)
+                return {"id": "lin-1", "identifier": "TIA-999", **kwargs}
+
+        synced = AR._sync_linear_agent_retro(
+            title="[Agent Retro 2026-11-26]",
+            description=md,
+            day="2026-11-26",
+            client=MockLinearClient(),
+        )
+        self.assertEqual(len(linear_mutations), 1)
+        self.assertTrue(linear_mutations[0]["description"].strip())
+        self.assertIn("<!-- multica-cursor:agent-retro-autopilot-2026-11-26 -->", synced["description"])
+
 
 if __name__ == "__main__":
     unittest.main()

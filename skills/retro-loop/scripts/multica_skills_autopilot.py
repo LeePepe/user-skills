@@ -129,36 +129,29 @@ def _save_skill_retro_watermark(state: dict[str, Any], path: Path | None = None)
         pass
 
 
+def _command_script_token(match: re.Match[str]) -> str:
+    raw = match.group(0).strip("`")
+    m = re.search(r"([A-Za-z0-9_.-]+\.(?:py|sh|ts))\b", raw) or re.match(r"^\s*([A-Za-z0-9_./-]+)", raw)
+    return f"`{Path(m.group(1)).name}`" if m else ""
+
+
+def _safe_human_cut(text: str, limit: int) -> str:
+    raw = re.sub(r"\s+", " ", str(text or "")).strip()
+    if len(raw) <= limit: return raw
+    p = raw[:max(1, limit - 1)].rstrip()
+    if p.count("`") % 2 == 1: p = (p[:p.rfind("`")].rstrip() or p.replace("`", ""))
+    p = re.sub(r"\[[^\]]*\]\([^)]*$|\[[^\]]*$", "", p).rstrip(" ，。；：、,.!?！？/()（）[]{}·—-")
+    return (p + "…") if p else raw[:limit]
+
+
 def _sanitize_human_zone_label(text: str) -> str:
-    cleaned = re.sub(
-        r"\[Skill Retro\s+L[0-3]\]\s*",
-        "",
-        str(text or ""),
-        flags=re.IGNORECASE,
-    )
-    cleaned = re.sub(
-        r"(?<![A-Za-z0-9_-])(?:S(?:1[0-2]|[1-9])|M[1-5]|EV-\d{1,4}|DC-\d{1,4}|H[1-5]|R10|V[1-5])(?![A-Za-z0-9_-])",
-        "",
-        cleaned,
-    )
+    cleaned = re.sub(r"\[Skill Retro\s+L[0-3]\]\s*", "", str(text or ""), flags=re.IGNORECASE)
+    cleaned = re.sub(r"(?<![A-Za-z0-9_-])(?:S(?:1[0-2]|[1-9])|M[1-5](?!\s*(?:Max|Pro|Ultra|芯片|机型|Mac|iPad)\b)|EV-\d{1,4}|DC-\d{1,4}|H[1-5]|R10|V[1-5])(?![A-Za-z0-9_-])", "", cleaned)
     cleaned = re.sub(r"\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b", "", cleaned)
     cleaned = re.sub(r"(?<![A-Za-z0-9_-])[0-9a-f]{7,40}(?![A-Za-z0-9_-])", "", cleaned)
-    # Neutralize embedded shell/CLI command snippets so Human Zone never trips CLI_COMMAND_RE;
-    # exact command strings remain preserved in `title`, `plain_reason`, `action`, and `<details>`.
-    cleaned = re.sub(
-        r"`[^`\n]*(?:python3?|pytest|bash|sh|curl|gh|multica|git|\.\/scripts\/|skills\/[A-Za-z0-9_-]+\/scripts\/)[^`\n]*`",
-        "该高频探针模式",
-        cleaned,
-    )
-    cleaned = re.sub(
-        r"(?:(?<![A-Za-z0-9_/-])(?:python3?|pytest|bash|sh|curl|gh|multica|git)\s+\S+(?:\s+--?[A-Za-z0-9_-]+|\s+\S+\.py\b)(?:\s+--?[A-Za-z0-9_=.-]+)*)"
-        r"|(?:\./scripts/[A-Za-z0-9_./-]+)"
-        r"|(?:\bskills/[A-Za-z0-9_-]+/scripts/[A-Za-z0-9_.-]+\.py\b)",
-        "脚本入口",
-        cleaned,
-    )
-    cleaned = re.sub(r"\s+", " ", cleaned).strip(" ·—-：:")
-    return cleaned
+    cleaned = re.sub(r"`[^`\n]*(?:(?<![A-Za-z0-9_/-])(?:python3?|pytest|bash|sh|curl|gh|multica|git)\s+\S+|\./scripts/\S+)[^`\n]*`", _command_script_token, cleaned)
+    cleaned = re.sub(r"(?:(?<![A-Za-z0-9_/-])(?:python3?|pytest|bash|sh|curl|gh|multica|git)\s+\S+(?:\s+--?[A-Za-z0-9_-]+|\s+\S+\.py\b)(?:\s+--?[A-Za-z0-9_=.-]+)*)|(?:\./scripts/[A-Za-z0-9_./-]+(?:\s+--?[A-Za-z0-9_=.-]+)*)", _command_script_token, cleaned)
+    return re.sub(r"\s+", " ", cleaned).strip(" ·—-：:")
 
 
 _PSEUDO_SKILLS = frozenset({"skills", "skill", "scripts", "references", "tests", "main", "*"})
@@ -243,8 +236,6 @@ def _summarize_skill_retro_report(raw_retro: Mapping[str, Any] | None) -> dict[s
         )
         raw_reason = str(prop.get("plain_reason") or raw_act).strip()
         human_what = _sanitize_human_zone_label(raw_title) or f"治理 `{sk}` ({rule_id or cat or layer})"
-        if "该高频探针模式" in human_what and cat == "wild_pattern_crystallization":
-            human_what = f"为 `{sk}` 柔性沉淀高频手工探针脚本"
         human_why = _sanitize_human_zone_label(raw_reason).rstrip("。") or f"`{sk}` 观测到高信号摩擦或漏检样本"
         proposals.append(
             {
@@ -261,8 +252,8 @@ def _summarize_skill_retro_report(raw_retro: Mapping[str, Any] | None) -> dict[s
                 "action": raw_act,
                 "detail": prop.get("detail"),
                 "scope_triage": dict(prop.get("scope_triage")) if isinstance(prop.get("scope_triage"), Mapping) else {},
-                "human_what": human_what[:46],
-                "human_why": human_why[:64],
+                "human_what": _safe_human_cut(human_what, 64),
+                "human_why": _safe_human_cut(human_why, 80),
                 "remediation_commands": _remediation_commands_for_proposal({**prop, "skill": sk}),
             }
         )
@@ -815,8 +806,8 @@ def build_issue_markdown(snapshot: Mapping[str, Any], *, agent_analysis: str | N
     for prop in retro_proposals[:5]:
         if not isinstance(prop, Mapping):
             continue
-        what_txt = _sanitize_human_zone_label(str(prop.get("human_what") or prop.get("title") or "")).strip()[:46]
-        why_txt = _sanitize_human_zone_label(str(prop.get("human_why") or prop.get("plain_reason") or prop.get("action") or "")).rstrip("。").strip()[:64]
+        what_txt = _safe_human_cut(_sanitize_human_zone_label(str(prop.get("human_what") or prop.get("title") or "")).strip(), 64)
+        why_txt = _safe_human_cut(_sanitize_human_zone_label(str(prop.get("human_why") or prop.get("plain_reason") or prop.get("action") or "")).rstrip("。").strip(), 80)
         if not what_txt or what_txt.casefold() in seen_targets:
             continue
         seen_targets.add(what_txt.casefold())
