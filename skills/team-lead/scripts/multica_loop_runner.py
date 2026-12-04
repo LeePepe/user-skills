@@ -1355,7 +1355,7 @@ def _probe_readable_dir(path: Path | None) -> bool:
 def _default_loop_collector(spec: LoopSpec, *, target_date: date, dry_run: bool = False, mock_jev_json: Any = None) -> dict[str, Any]:
     date_str = target_date.isoformat()
     if spec.loop_id == "local-herdr-worktree-gc":
-        if not dry_run and os.environ.get("MULTICA_SKIP_ICLOUD_SYNC") != "1":
+        if not dry_run and os.environ.get("MULTICA_ENABLE_ICLOUD_SYNC") == "1":
             icloud_script = TEAM_LEAD_SCRIPTS_DIR / "icloud_skills_sync.py"
             if icloud_script.is_file():
                 with contextlib.suppress(Exception):
@@ -1490,7 +1490,7 @@ def _default_loop_collector(spec: LoopSpec, *, target_date: date, dry_run: bool 
         }
 
     if spec.loop_id == "skills-roi-diagnostic":
-        if not dry_run and os.environ.get("MULTICA_SKIP_ICLOUD_SYNC") != "1":
+        if not dry_run and os.environ.get("MULTICA_ENABLE_ICLOUD_SYNC") == "1":
             icloud_script = TEAM_LEAD_SCRIPTS_DIR / "icloud_skills_sync.py"
             if icloud_script.is_file():
                 with contextlib.suppress(Exception):
