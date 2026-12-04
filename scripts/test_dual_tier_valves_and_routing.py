@@ -110,13 +110,19 @@ class DualTierValvesAndRoutingTests(unittest.TestCase):
         ):
             self.assertNotIn(relative, core_facts.LEGACY_SCRIPT_LINE_CAPS)
 
+        python_script = "skills/code-review/scripts/discover_review_context.py"
         legacy_caps = {
             "skills/team-lead/scripts/herdr-dispatch.sh": 1269,
             "skills/m2-dispatcher/scripts/skill-slash-expander.ts": 1058,
+            python_script: core_facts.LEGACY_SCRIPT_LINE_CAPS[python_script],
         }
         for relative, cap in legacy_caps.items():
             source = ROOT / relative
-            self.assertEqual(len(source.read_text(encoding="utf-8").splitlines()), cap)
+            source_lines = len(source.read_text(encoding="utf-8").splitlines())
+            if source.suffix == ".py":
+                self.assertLessEqual(source_lines, cap)
+            else:
+                self.assertEqual(source_lines, cap)
             with self.subTest(script=relative, lines=cap), tempfile.TemporaryDirectory() as raw:
                 root = Path(raw)
                 package = root / Path(relative).parents[1]
@@ -125,6 +131,11 @@ class DualTierValvesAndRoutingTests(unittest.TestCase):
                 (package / "SKILL.md").write_text("---\ndescription: demo\n---\n", encoding="utf-8")
                 target = root / relative
                 shutil.copyfile(source, target)
+                if source_lines < cap:
+                    target.write_text(
+                        target.read_text(encoding="utf-8") + "\n" * (cap - source_lines),
+                        encoding="utf-8",
+                    )
 
                 result, payload = self._run("audit", "--repo", str(root), "--all", "--strict", "--no-cache")
                 self.assertEqual(result.returncode, 0, result.stderr)

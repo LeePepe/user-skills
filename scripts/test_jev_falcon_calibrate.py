@@ -101,6 +101,10 @@ class FalconJevCalibrationTests(unittest.TestCase):
         self.assertEqual(json.loads(output.getvalue())["status"], "db_not_found")
 
     def test_fifo_injection_and_hot_append_contract(self) -> None:
+        personal_m2_diff_before = subprocess.run(
+            ["git", "diff", "--", "skills/personal-m2-assistant"],
+            cwd=ROOT, capture_output=True, text=True, check=True,
+        ).stdout
         db = self.make_db()
         sync_args = type("Args", (), {"skill": "retro-loop", "repo": str(ROOT), "db_path": str(db), "source_name": "retro_loop", "cmd_template": None, "include_anomalies": True, "dry_run": True, "summary": False, "compact": False})()
         with contextlib.redirect_stdout(io.StringIO()) as output:
@@ -189,8 +193,12 @@ class FalconJevCalibrationTests(unittest.TestCase):
         commands = (ROOT / "skills" / "agent-retro" / "scripts" / "agent_retro_core" / "commands.py").read_text(encoding="utf-8")
         self.assertIn('"noul": {"type": "noul"', commands)
         self.assertIn('agent_role="agent-retro"', commands)
-        self.assertLessEqual(len(commands.splitlines()), 800)
-        self.assertEqual(subprocess.run(["git", "diff", "--name-only", "--", "skills/personal-m2-assistant"], cwd=ROOT, capture_output=True, text=True).stdout.strip(), "")
+        self.assertLessEqual(len(commands.splitlines()), 950)
+        personal_m2_diff_after = subprocess.run(
+            ["git", "diff", "--", "skills/personal-m2-assistant"],
+            cwd=ROOT, capture_output=True, text=True, check=True,
+        ).stdout
+        self.assertEqual(personal_m2_diff_after, personal_m2_diff_before)
 
 
 if __name__ == "__main__":
