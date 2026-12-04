@@ -15,6 +15,23 @@ REFERENCE_DRAWERS = (
     "skills/workflow-hub/references/seven-rings-and-progressive-6dq.md",
 )
 
+REPO_ROOT = Path(__file__).resolve().parents[3]
+DEFAULT_TARGET_DIRS = (
+    "~/.agents/skills",
+    "~/.claude/skills",
+    "~/.codex/skills",
+    "~/.copilot/skills",
+)
+
+
+def _default_targets() -> list[Path]:
+    existing = [
+        Path(raw).expanduser()
+        for raw in DEFAULT_TARGET_DIRS
+        if Path(raw).expanduser().is_dir()
+    ]
+    return existing or [Path(DEFAULT_TARGET_DIRS[0]).expanduser()]
+
 
 def _digest(path: Path) -> str:
     digest = hashlib.sha256()
@@ -107,13 +124,18 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--diff-manifests", nargs=2, type=Path)
     parser.add_argument("--out", type=Path)
     args = parser.parse_args(argv)
-    result = diff_manifests(*args.diff_manifests) if args.diff_manifests else inspect_skills_topology(args.source, args.target)
+    if args.diff_manifests:
+        result = diff_manifests(*args.diff_manifests)
+    else:
+        sources = args.source or [REPO_ROOT]
+        targets = args.target or _default_targets()
+        result = inspect_skills_topology(sources, targets)
     text = json.dumps(result, ensure_ascii=False, indent=2) + "\n"
     if args.out:
         args.out.write_text(text, encoding="utf-8")
     else:
         print(text, end="")
-    return 0
+    return 1 if result.get("issues") else 0
 
 
 if __name__ == "__main__":

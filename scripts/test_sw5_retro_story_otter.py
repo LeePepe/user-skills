@@ -79,6 +79,25 @@ class Sw5Tests(unittest.TestCase):
             (target / "demo").symlink_to(source, target_is_directory=True)
             result = DRIFT.inspect_skills_topology([root / "repo"], [target])
             self.assertEqual([], result["issues"])
+            out_clean = root / "clean.json"
+            with mock.patch.object(DRIFT, "REPO_ROOT", root / "repo"), mock.patch.object(
+                DRIFT, "_default_targets", return_value=[target]
+            ):
+                rc_clean = DRIFT.main(["--out", str(out_clean)])
+            self.assertEqual(0, rc_clean)
+            clean_payload = json.loads(out_clean.read_text(encoding="utf-8"))
+            self.assertIn("demo", clean_payload["skills"])
+            self.assertEqual([], clean_payload["issues"])
+            missing_target = root / "missing-target"
+            missing_target.mkdir()
+            out_drift = root / "drift.json"
+            with mock.patch.object(DRIFT, "REPO_ROOT", root / "repo"), mock.patch.object(
+                DRIFT, "_default_targets", return_value=[missing_target]
+            ):
+                rc_drift = DRIFT.main(["--out", str(out_drift)])
+            self.assertEqual(1, rc_drift)
+            drift_payload = json.loads(out_drift.read_text(encoding="utf-8"))
+            self.assertEqual("MISSING_TARGET_LINK", drift_payload["issues"][0]["code"])
 
     def test_agent_efficiency_and_watermarked_daily_cleanup(self):
         gc_mod = load("skills/team-lead/scripts/git-gc.py")

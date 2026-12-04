@@ -8,7 +8,9 @@
 当前挂载 `linear-board`、Phase 0 Co-Design、Autonomous Build, Review & Merge、
 Product Delivery/Release，以及 `retro-loop` + `story-craft` 等能力节点。节点按
 证据和状态任意直连，不要求固定顺序；它用 4-layer Product/Output Matrix 串起应用、
-共享底座、研发工作流和知识叙事，并把复盘结论回流到 TIA。
+共享底座、研发工作流和知识叙事，并把复盘结论回流到 TIA。[`howto`](./skills/howto/SKILL.md)
+提供个人与工作 How-To 流程梳理、细化、复盘与串联的统一入口，复用 `workflow-hub` 节点图谱，
+保持 M2 五元组视角并将 Jev/Falcon 判断、Skill 评测与 M1 细节实现按需路由。
 
 自治调度采用 [`workflow-hub`](./skills/workflow-hub/SKILL.md) 的 Cron / `launchd`
 **Precheck-First, Wake-on-Actionable** 心跳：先做零 Token 预检，只有存在可执行
@@ -47,6 +49,8 @@ Product Delivery/Release，以及 `retro-loop` + `story-craft` 等能力节点�
 
 [`ios-architecture-testing`](./skills/ios-architecture-testing/SKILL.md) 负责状态驱动导航与系统迁移、SwiftData `VersionedSchema` 持久化演进、行为契约与重构回归门禁、非重叠工作包拆解、CloudKit/推送协议接缝及 Apple Intelligence/跨端降级矩阵。
 
+[`apple-qa-explorer`](./skills/apple-qa-explorer/SKILL.md) 通过 `AXUIElement`、`ScreenCaptureKit`、`simctl` 与运行态内省非侵入式驱动 macOS 应用与 iOS 模拟器，检测跨表面、性能、行为状态、交互闭环、3 秒免导览可发现性及 UI 缺陷（`QA-001..QA-009`）。
+
 [`deep-research`](./skills/deep-research/SKILL.md) 对主题进行多来源调研与交叉核查，输出带引用、按置信度分级的报告。
 
 [`asset-screener`](./skills/asset-screener/SKILL.md) 提供纯客观投资标的评价与筛选（零个人账本耦合）：基于「1 个通用底座 + 4 套分类评估插件」（红利价值、宽基国运 ERP、科技周期成长与风格漂移检测、黄金纯债宏观对冲）输出晨星、WGC、格雷厄姆 ERP、AkShare `f-fund-screener` 与复利时光多源共识与分歧评分卡。
@@ -57,7 +61,7 @@ Product Delivery/Release，以及 `retro-loop` + `story-craft` 等能力节点�
 
 [`layered-data-warehouse`](./skills/layered-data-warehouse/SKILL.md) 基于真实数据模型（ORM/DDL/DB）与既有派生服务产出 ODS/DWD/DIM/DWS/ADS（含 Medallion / dbt 映射）分层数仓蓝图、指标口径登记、SCD/幂等策略、SSOT 红线与分阶段演进计划。
 
-[`agent-bootstrap`](./skills/agent-bootstrap/SKILL.md) 提供 `~/.agents/`（`AGENT_PROFILE.md`、`skills/`、`shared/`、`vault/`）唯一跨 Agent 标准中枢自挂载指南与三层资产（L1 公共引擎、L2 随仓项目品味、L3 个人五分类私有 Vault）路由规则；[`save-tool`](./skills/save-tool/SKILL.md) 与 [`knowledge-digest`](./skills/knowledge-digest/SKILL.md) 分别管理 `~/.agents/vault/tools/` 与 `~/.agents/vault/knowledge/` 的沉淀与 Hybrid RAG 检索；[`grilling`](./skills/grilling/SKILL.md)（及 [`grill-me`](./skills/grill-me/SKILL.md)）提供基于决策树前沿（frontier）的多轮方案深挖访谈。
+[`agent-bootstrap`](./skills/agent-bootstrap/SKILL.md) 提供 `~/.agents/`（`AGENT_PROFILE.md`、`skills/`、`shared/`、`vault/`）唯一跨 Agent 标准中枢自挂载指南与三层资产（L1 公共引擎、L2 随仓项目品味、L3 个人五分类私有 Vault）路由规则；[`skill-contract`](./skills/skill-contract/SKILL.md) 审计并演进渐进式披露技能包（`SKILL.md`、`eval-cases.json`、`plugin.json`、`references/*.md`、共享 `skill_runtime` 与四道防爆阀门）；[`save-tool`](./skills/save-tool/SKILL.md) 与 [`knowledge-digest`](./skills/knowledge-digest/SKILL.md) 分别管理 `~/.agents/vault/tools/` 与 `~/.agents/vault/knowledge/` 的沉淀与 Hybrid RAG 检索；[`grilling`](./skills/grilling/SKILL.md)（及 [`grill-me`](./skills/grill-me/SKILL.md)）提供基于决策树前沿（frontier）的多轮方案深挖访谈。
 
 [`my-designer`](./skills/my-designer/SKILL.md) 是双入口设计流的 **Entry B（Product Design, Modernization & Post-Impl Visual Traceback）**：采用渐进式披露（`L0 -> L1 -> L2`）、三端平台防火墙、Plan A 五大透镜、6 维存量界面现代化改版（`No Code Demo`）与 Plan C 缺陷演进机制，产出 `design.md`/`spec.md` 并在实现后结合真实截图执行 `[IMPL_BUG]` vs `[SPEC_GAP]` 视觉回溯；底层 `references/` 与 `scripts/` 与 `design-studio` 100% 软链互通。
 
@@ -101,6 +105,9 @@ Claude Code 使用 plugin marketplace：
 /plugin install skill-retro@user-skills
 /plugin install agent-retro@user-skills
 /plugin install story-craft@user-skills
+/plugin install howto@user-skills
+/plugin install apple-qa-explorer@user-skills
+/plugin install skill-contract@user-skills
 ```
 
 Codex 使用内置 `skill-installer`，在会话中输入：
@@ -128,6 +135,9 @@ Codex 使用内置 `skill-installer`，在会话中输入：
 请用 skill-installer 从 https://github.com/LeePepe/user-skills/tree/main/skills/skill-retro 安装 skill-retro。
 请用 skill-installer 从 https://github.com/LeePepe/user-skills/tree/main/skills/agent-retro 安装 agent-retro。
 请用 skill-installer 从 https://github.com/LeePepe/user-skills/tree/main/skills/story-craft 安装 story-craft。
+请用 skill-installer 从 https://github.com/LeePepe/user-skills/tree/main/skills/howto 安装 howto。
+请用 skill-installer 从 https://github.com/LeePepe/user-skills/tree/main/skills/apple-qa-explorer 安装 apple-qa-explorer。
+请用 skill-installer 从 https://github.com/LeePepe/user-skills/tree/main/skills/skill-contract 安装 skill-contract。
 ```
 
 安装后重启 Codex，使新 skill 可被发现；规划或执行开发工作前只加载 `team-lead`。旧目录名 `goal-target-task` 已删除，不再保留兼容安装路径。
