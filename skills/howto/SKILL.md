@@ -74,9 +74,9 @@ description: How-To 流程梳理/细化/复盘入口：fix bug / bug list、chec
 
 | Canonical Vault | 唯一写入技能 / 本地事实源 | Blog 挂载 | 适合内容 |
 |---|---|---|---|
-| Design & Motion Vault | `design-studio` / `scripts/data/vault/` | `/vault/` | 设计灵感、动效、测量卡 |
-| Collected Tools Vault | `save-tool` / `~/Development/Personal/collected-tools/` | `/vault/` | 工具、Repo、使用入口 |
-| Personal Knowledge Vault | `knowledge-digest` / `~/Development/Personal/knowledge-vault/` | `/learn/` | 知识卡、文章/视频拆解 |
+| Design & Motion Vault | `design-studio` / `~/.agents/vault/materials/ui-vault/` | `/vault/` | 设计灵感、动效、测量卡 |
+| Collected Tools Vault | `save-tool` / `~/.agents/vault/tools/`（兼容 `collected-tools`） | `/vault/` | 工具、Repo、使用入口 |
+| Personal Knowledge Vault | `knowledge-digest` / `~/.agents/vault/knowledge/`（兼容 `knowledge-vault`） | `/learn/` | 知识卡、文章/视频拆解 |
 | Retro & Story Vault | `retro-loop` → `story-craft` / 已验收叙事 handoff | `/thoughts/` | 复盘、技术叙事、公开素材 |
 
 红线：`knowledge-vault` 永不自动同步 `design-studio`；AIDash `Star` 永不自动发布；`save-tool` 只收藏与索引，**零执行**。

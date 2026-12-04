@@ -197,7 +197,7 @@
           "group": "work-business",
           "title": "Work Information Teams",
           "target_repo": "dsh-personal-plugins",
-          "cwd": "~/Development/Personal/teams-cli",
+          "cwd": "~/Development/dsh-personal-plugins",
           "keywords": [
             "teams-cli",
             "Teams 消息汇总",
@@ -452,7 +452,7 @@
           "group": "personal-core-gateways",
           "title": "Pew CLI Telemetry",
           "target_repo": "pew",
-          "cwd": "~/Development/handoff/pew-copilot-hermes-fix",
+          "cwd": "~/Development/AIDash",
           "space": "pew",
           "space_aliases": [
             "pew 修复"
@@ -526,6 +526,45 @@
             "design system",
             "shared design"
           ]
+        },
+        {
+          "topic_id": "shared-swift-kits",
+          "group": "personal-core-gateways",
+          "title": "Shared Swift Kits",
+          "target_repo": "shared-swift-kits",
+          "cwd": "~/Development/shared-swift-kits",
+          "space": "shared-swift-kits",
+          "keywords": [
+            "shared-swift-kits",
+            "PreviewHostKit",
+            "DynamicIslandKit",
+            "VoxPocketKit",
+            "VoxNotificationKit"
+          ],
+          "aliases": [
+            "swift kits",
+            "shared swift kits",
+            "preview host kit"
+          ]
+        },
+        {
+          "topic_id": "shared-telemetry",
+          "group": "personal-core-gateways",
+          "title": "Shared Telemetry",
+          "target_repo": "shared-telemetry",
+          "cwd": "~/Development/shared-telemetry",
+          "space": "shared-telemetry",
+          "keywords": [
+            "shared-telemetry",
+            "LokiKit",
+            "loki-web",
+            "lokikit",
+            "TelemetryDeck"
+          ],
+          "aliases": [
+            "shared telemetry",
+            "loki kit"
+          ]
         }
       ]
     },
@@ -566,6 +605,25 @@
             "fitness"
           ],
           "space": "VitalStride"
+        },
+        {
+          "topic_id": "cyclingapp",
+          "group": "personal-products-home",
+          "title": "CyclingApp",
+          "target_repo": "CyclingApp",
+          "cwd": "~/Development/CyclingApp",
+          "keywords": [
+            "CyclingApp",
+            "CyclingDemoKit",
+            "骑行",
+            "Readiness"
+          ],
+          "aliases": [
+            "cycling",
+            "cycling app",
+            "cycling-app"
+          ],
+          "space": "CyclingApp"
         },
         {
           "topic_id": "helix",
@@ -633,14 +691,16 @@
             "save-tool",
             "knowledge-vault",
             "collected-tools",
-            "技术博客"
+            "技术博客",
+            "leepepe.github.io"
           ],
           "aliases": [
             "learning",
             "blog writing",
             "knowledge vault",
             "technical blog",
-            "daily digest"
+            "daily digest",
+            "leepepe.github.io"
           ],
           "space": "学习与写博客",
           "space_aliases": [

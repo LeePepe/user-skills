@@ -615,6 +615,19 @@ class VerifySkillsTests(unittest.TestCase):
             self.assertTrue(isinstance(category, str) and category)
             skill_dir = (REPO_ROOT / source).resolve()
             self.assertTrue((skill_dir / "SKILL.md").is_file(), f"Missing SKILL.md for {name}")
+            skill_manifest_path = skill_dir / ".claude-plugin" / "plugin.json"
+            self.assertTrue(skill_manifest_path.is_file(), f"Missing plugin.json for {name}")
+            skill_manifest = json.loads(skill_manifest_path.read_text(encoding="utf-8"))
+            self.assertEqual(
+                description,
+                skill_manifest.get("description"),
+                f"marketplace.json description for {name} drifted from {skill_manifest_path.relative_to(REPO_ROOT)}",
+            )
+            self.assertEqual(
+                category,
+                skill_manifest.get("category"),
+                f"marketplace.json category for {name} drifted from {skill_manifest_path.relative_to(REPO_ROOT)}",
+            )
 
         plugin_manifests = sorted(SKILLS_DIR.glob("*/.claude-plugin/plugin.json"))
         skill_dirs = sorted(p for p in SKILLS_DIR.iterdir() if p.is_dir() and (p / "SKILL.md").is_file())
@@ -624,6 +637,32 @@ class VerifySkillsTests(unittest.TestCase):
             [p.name for p in skill_dirs],
             "Every skill directory under skills/* must have .claude-plugin/plugin.json",
         )
+        agents_text = (REPO_ROOT / "AGENTS.md").read_text(encoding="utf-8")
+        readme_text = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
+        for skill_dir_path in skill_dirs:
+            self.assertIn(
+                f"`{skill_dir_path.name}`",
+                agents_text,
+                f"AGENTS.md top-level skill index is missing {skill_dir_path.name}",
+            )
+            self.assertIn(
+                skill_dir_path.name,
+                readme_text,
+                f"README.md top-level skill index is missing {skill_dir_path.name}",
+            )
+        howto_skill_text = (SKILLS_DIR / "howto" / "SKILL.md").read_text(encoding="utf-8")
+        for canonical_vault_path in (
+            "~/.agents/vault/materials/ui-vault/",
+            "~/.agents/vault/tools/",
+            "~/.agents/vault/knowledge/",
+        ):
+            self.assertIn(canonical_vault_path, howto_skill_text)
+        for legacy_vault_path in (
+            "scripts/data/vault/",
+            "~/Development/Personal/collected-tools/",
+            "~/Development/Personal/knowledge-vault/",
+        ):
+            self.assertNotIn(legacy_vault_path, howto_skill_text)
         semver_re = re.compile(r"^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$")
         for manifest_path in plugin_manifests:
             skill_dir_name = manifest_path.parent.parent.name

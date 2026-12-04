@@ -519,16 +519,72 @@ class M2RouterTests(unittest.TestCase):
     def test_domain_map_has_four_groups_and_26_topics(self):
         domain_map = self.router.load_domain_map()
         self.assertEqual(len(domain_map["groups"]), 4)
-        self.assertEqual(len(domain_map["topics"]), 29)
-        self.assertEqual({topic["topic_id"] for topic in domain_map["topics"]} & {"financial", "shared-design-system", "work-recruitment"}, {"financial", "shared-design-system", "work-recruitment"})
+        self.assertEqual(len(domain_map["topics"]), 32)
+        self.assertEqual(
+            {topic["topic_id"] for topic in domain_map["topics"]}
+            & {"financial", "shared-design-system", "shared-swift-kits", "shared-telemetry", "cyclingapp", "work-recruitment"},
+            {"financial", "shared-design-system", "shared-swift-kits", "shared-telemetry", "cyclingapp", "work-recruitment"},
+        )
         self.assertEqual(next(topic for topic in domain_map["topics"] if topic["topic_id"] == "financial")["space"], "Financial")
         self.assertEqual(next(topic for topic in domain_map["topics"] if topic["topic_id"] == "shared-design-system")["space"], "shared-design-system")
+        self.assertEqual(next(topic for topic in domain_map["topics"] if topic["topic_id"] == "shared-swift-kits")["space"], "shared-swift-kits")
+        self.assertEqual(next(topic for topic in domain_map["topics"] if topic["topic_id"] == "shared-telemetry")["space"], "shared-telemetry")
+        self.assertEqual(next(topic for topic in domain_map["topics"] if topic["topic_id"] == "cyclingapp")["space"], "CyclingApp")
+        learning_topic = next(topic for topic in domain_map["topics"] if topic["topic_id"] == "learning-and-blog")
+        self.assertIn("leepepe.github.io", learning_topic["keywords"])
+        self.assertIn("leepepe.github.io", learning_topic["aliases"])
         self.assertTrue(all(topic.get("space") for topic in domain_map["topics"]))
         self.assertEqual(len({topic["space"].casefold() for topic in domain_map["topics"]}), len(domain_map["topics"]))
         self.assertNotIn("app-ios", {topic["topic_id"] for topic in domain_map["topics"]})
         self.assertEqual(domain_map["topics"][0]["topic_id"], "sapphire-notification")
         skills_debug = next(topic for topic in domain_map["topics"] if topic["topic_id"] == "skills-debug")
         self.assertEqual(skills_debug["keywords"], ["apple-qa-explorer", "qa-runtime-state", "simulator debug", "vision-audit", "visual occlusion", "QA-001", "QA-005", "QA-008"])
+
+    def test_domain_map_local_non_cross_device_cwds_exist_and_avoid_handoff(self):
+        raw_map = json.loads(self.router.DEFAULT_DOMAIN_MAP_PATH.read_text(encoding="utf-8"))
+        topics = {topic["topic_id"]: topic for group in raw_map["groups"] for topic in group["topics"]}
+        self.assertEqual(topics["info-teams"]["target_repo"], "dsh-personal-plugins")
+        self.assertEqual(topics["info-teams"]["cwd"], "~/Development/dsh-personal-plugins")
+        self.assertEqual(topics["pew-telemetry"]["cwd"], "~/Development/AIDash")
+        self.assertEqual(topics["cyclingapp"]["group"], "personal-products-home")
+        self.assertEqual(topics["cyclingapp"]["cwd"], "~/Development/CyclingApp")
+        self.assertEqual(topics["shared-swift-kits"]["group"], "personal-core-gateways")
+        self.assertEqual(topics["shared-swift-kits"]["cwd"], "~/Development/shared-swift-kits")
+        self.assertEqual(topics["shared-telemetry"]["group"], "personal-core-gateways")
+        self.assertEqual(topics["shared-telemetry"]["cwd"], "~/Development/shared-telemetry")
+        cross_device_repos = {
+            "bing-growth-sapphire-app",
+            "WebIQSearch",
+            "FlightBook",
+            "Helix",
+            "Davici",
+            "Nas",
+        }
+        dev_root = Path("~/Development").expanduser()
+        has_local_dev_workspace = (dev_root / "user-skills").is_dir() and (dev_root / "AIDash").is_dir()
+        for topic_id, topic in topics.items():
+            raw_cwd = topic["cwd"]
+            self.assertTrue(raw_cwd.startswith("~/Development"), f"{topic_id}: unexpected cwd {raw_cwd}")
+            self.assertFalse(
+                raw_cwd.startswith("~/Development/handoff"),
+                f"{topic_id}: cwd must not point to transient handoff directory ({raw_cwd})",
+            )
+            self.assertNotEqual(
+                raw_cwd,
+                "~/Development/Personal/teams-cli",
+                f"{topic_id}: cwd points to removed Personal/teams-cli directory",
+            )
+            if has_local_dev_workspace and topic["target_repo"] not in cross_device_repos:
+                expanded = Path(raw_cwd).expanduser()
+                self.assertTrue(
+                    expanded.is_dir(),
+                    f"Local non-cross-device topic {topic_id} cwd does not exist: {raw_cwd}",
+                )
+                if raw_cwd != "~/Development":
+                    self.assertTrue(
+                        (expanded / ".git").exists(),
+                        f"Local non-cross-device topic {topic_id} cwd is not a git repo: {raw_cwd}",
+                    )
 
     def test_legacy_domain_map_matches_canonical_domain_map(self):
         legacy_path = ROOT / "skills" / "m2-dispatcher" / "references" / "m2-domain-map.json"
@@ -546,7 +602,7 @@ class M2RouterTests(unittest.TestCase):
         self.assertEqual(pew["group"], "personal-core-gateways")
         self.assertEqual(pew["title"], "Pew CLI Telemetry")
         self.assertEqual(pew["target_repo"], "pew")
-        self.assertEqual(pew["cwd"], "~/Development/handoff/pew-copilot-hermes-fix")
+        self.assertEqual(pew["cwd"], "~/Development/AIDash")
         self.assertEqual(pew["space"], "pew")
         self.assertEqual(pew["keywords"], ["pew", "pew sync", "token upload", "accounting-queue"])
         self.assertNotIn("pew", topics["aidash-aidata"]["keywords"])
@@ -616,7 +672,7 @@ class M2RouterTests(unittest.TestCase):
             self.assertEqual(result["registered_new_domains"], [plan["targets"][0]["topic_id"]])
             registered = self.router.load_domain_map(map_path)
             new_domain_map = json.loads(map_path.read_text(encoding="utf-8"))
-            self.assertEqual(len(registered["topics"]), 30)
+            self.assertEqual(len(registered["topics"]), 33)
             new_topic = next(topic for topic in registered["topics"] if topic["topic_id"] == plan["targets"][0]["topic_id"])
             self.assertTrue(len(new_topic["keywords"]) > 0)
             self.assertEqual(len(new_domain_map["groups"]), 5)
