@@ -675,7 +675,7 @@
         "web"
       ],
       "track": "web-active",
-      "platform_rationale": "Hallmark (~/Development/Personal/collected-tools/repos/hallmark) is Together AI's Web anti-AI-slop design skill combining 50 material themes (theme.mjs deal: 50 pick 3) with multi-breakpoint headless Chromium sloplint.mjs --render that rejects decorative eyebrow labels, oversized tracked-capital labels, single colored headline words, and fake submit forms.",
+      "platform_rationale": "Hallmark (~/Development/vendor-cache/collected-tools-repos/hallmark) is Together AI's Web anti-AI-slop design skill combining 50 material themes (theme.mjs deal: 50 pick 3) with multi-breakpoint headless Chromium sloplint.mjs --render that rejects decorative eyebrow labels, oversized tracked-capital labels, single colored headline words, and fake submit forms.",
       "primary_dimension": "visual-style",
       "secondary_dimensions": [
         "layout-navigation",

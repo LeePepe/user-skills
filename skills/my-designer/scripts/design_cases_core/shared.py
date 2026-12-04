@@ -10,7 +10,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from skill_runtime import compact_json_dumps, redact_payload, safe_read_text
+from skill_runtime import compact_json_dumps, format_logical_vendor_repos_root, redact_payload, safe_read_text
 from skill_runtime.fs_guard import _SF_DATALESS as RUNTIME_SF_DATALESS
 
 SF_DATALESS = RUNTIME_SF_DATALESS
@@ -28,7 +28,7 @@ EVIDENCE = _load_gate_module('design_evidence')
 JEV = _load_gate_module('design_jev')
 DEFAULT_CASES = ROOT / "scripts" / "data" / "defect-cases" / "index.json"
 DEFAULT_TAXONOMY = ROOT.parent / "design-studio" / "scripts" / "data" / "taxonomy-v2.json"
-EXT_REPOS_ROOT = "~/Development/Personal/collected-tools/repos"
+EXT_REPOS_ROOT = format_logical_vendor_repos_root()
 
 def _balanced_brace_end(text: str, open_brace_index: int) -> int:
     depth = 1

@@ -279,6 +279,119 @@ def jev_decide(
     return None
 
 
+def _migrate_uppercase_uuids(connection: sqlite3.Connection) -> tuple[int, int]:
+    """Normalize any lowercase source or source_key UUIDs to uppercase in-place."""
+    tables = {
+        str(row[0])
+        for row in connection.execute("SELECT name FROM sqlite_master WHERE type = 'table'").fetchall()
+    }
+    migrated_sources = 0
+    migrated_keys = 0
+    if "sources" not in tables:
+        return migrated_sources, migrated_keys
+
+    connection.execute("PRAGMA foreign_keys = OFF")
+    try:
+        with connection:
+            source_rows = connection.execute(
+                "SELECT id, name FROM sources ORDER BY created_at DESC, rowid DESC"
+            ).fetchall()
+            canonical_by_name: dict[str, str] = {}
+            for raw_id, raw_name in source_rows:
+                sid = str(raw_id)
+                name = str(raw_name)
+                if sid == sid.upper() and name not in canonical_by_name:
+                    canonical_by_name[name] = sid
+            for raw_id, raw_name in source_rows:
+                sid = str(raw_id)
+                name = str(raw_name)
+                if name not in canonical_by_name:
+                    canonical_by_name[name] = sid.upper()
+
+            for raw_id, raw_name in source_rows:
+                sid = str(raw_id)
+                name = str(raw_name)
+                target_id = canonical_by_name[name]
+                if sid == target_id:
+                    continue
+                target_exists = (
+                    connection.execute("SELECT 1 FROM sources WHERE id = ?", (target_id,)).fetchone()
+                    is not None
+                )
+                if target_exists and sid.upper() != target_id:
+                    if "source_keys" in tables:
+                        if target_exists:
+                            target_has_active = (
+                                connection.execute(
+                                    "SELECT 1 FROM source_keys WHERE source_id = ? AND revoked_at IS NULL LIMIT 1",
+                                    (target_id,),
+                                ).fetchone()
+                                is not None
+                            )
+                            if target_has_active:
+                                connection.execute(
+                                    "UPDATE source_keys SET revoked_at = COALESCE(revoked_at, ?) WHERE source_id = ?",
+                                    (time.time(), sid),
+                                )
+                        connection.execute(
+                            "UPDATE source_keys SET source_id = ? WHERE source_id = ?",
+                            (target_id, sid),
+                        )
+                    if "source_icons" in tables:
+                        connection.execute(
+                            "DELETE FROM source_icons WHERE source_id = ? AND EXISTS (SELECT 1 FROM source_icons WHERE source_id = ?)",
+                            (sid, target_id),
+                        )
+                        connection.execute(
+                            "UPDATE source_icons SET source_id = ? WHERE source_id = ?",
+                            (target_id, sid),
+                        )
+                    if "requests" in tables:
+                        connection.execute(
+                            "UPDATE requests SET source_id = ? WHERE source_id = ?",
+                            (target_id, sid),
+                        )
+                    connection.execute("DELETE FROM sources WHERE id = ?", (sid,))
+                else:
+                    if target_exists and sid != target_id:
+                        connection.execute("DELETE FROM sources WHERE id = ?", (sid,))
+                    else:
+                        connection.execute("UPDATE sources SET id = ? WHERE id = ?", (target_id, sid))
+                    if "source_keys" in tables:
+                        connection.execute(
+                            "UPDATE source_keys SET source_id = ? WHERE source_id = ?",
+                            (target_id, sid),
+                        )
+                    if "source_icons" in tables:
+                        connection.execute(
+                            "UPDATE source_icons SET source_id = ? WHERE source_id = ?",
+                            (target_id, sid),
+                        )
+                    if "requests" in tables:
+                        connection.execute(
+                            "UPDATE requests SET source_id = ? WHERE source_id = ?",
+                            (target_id, sid),
+                        )
+                migrated_sources += 1
+
+            if "source_keys" in tables:
+                key_rows = connection.execute("SELECT id, source_id FROM source_keys").fetchall()
+                for raw_kid, raw_sid in key_rows:
+                    kid = str(raw_kid)
+                    sid = str(raw_sid)
+                    upper_kid = kid.upper()
+                    upper_sid = sid.upper()
+                    if kid != upper_kid or sid != upper_sid:
+                        connection.execute(
+                            "UPDATE source_keys SET id = ?, source_id = ? WHERE id = ?",
+                            (upper_kid, upper_sid, kid),
+                        )
+                        migrated_keys += 1
+    finally:
+        connection.execute("PRAGMA foreign_keys = ON")
+    return migrated_sources, migrated_keys
+
+
 def sync_falcon_source_keys(
     falcon_db: str | Path | None = None,
     falcon_config_dir: str | Path | None = None,
@@ -301,6 +414,7 @@ def sync_falcon_source_keys(
     issued_keys = 0
     now = time.time()
     connection = sqlite3.connect(db_path)
+    migrated_sources, migrated_keys = _migrate_uppercase_uuids(connection)
     with connection:
         connection.execute("PRAGMA foreign_keys = ON")
         profile = connection.execute(
@@ -312,18 +426,18 @@ def sync_falcon_source_keys(
             ).fetchone()
         if profile is None:
             raise RuntimeError("Falcon has no enabled upstream profile for source registration")
-        profile_id = str(profile[0])
+        profile_id = str(profile[0]).upper()
         for name in FALCON_SKILL_SOURCES:
             row = connection.execute("SELECT id FROM sources WHERE name = ? LIMIT 1", (name,)).fetchone()
             if row is None:
-                source_id = str(uuid.uuid4())
+                source_id = str(uuid.uuid4()).upper()
                 connection.execute(
                     "INSERT INTO sources (id, name, profile_id, enabled, archived, created_at) VALUES (?, ?, ?, 1, 0, ?)",
                     (source_id, name, profile_id, now),
                 )
                 created_sources += 1
             else:
-                source_id = str(row[0])
+                source_id = str(row[0]).upper()
             token = source_keys.get(name)
             digest = hashlib.sha256(token.encode("utf-8")).digest() if isinstance(token, str) and token else None
             active = connection.execute(
@@ -338,7 +452,7 @@ def sync_falcon_source_keys(
                     connection.execute("UPDATE source_keys SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL", (now, key_id))
                 connection.execute(
                     "INSERT INTO source_keys (id, source_id, digest, suffix, created_at, revoked_at) VALUES (?, ?, ?, ?, ?, NULL)",
-                    (str(uuid.uuid4()), source_id, digest, token[-4:], now),
+                    (str(uuid.uuid4()).upper(), source_id, digest, token[-4:], now),
                 )
                 source_keys[name] = token
                 issued_keys += 1
@@ -356,6 +470,8 @@ def sync_falcon_source_keys(
         "source_count": len(FALCON_SKILL_SOURCES),
         "created_sources": created_sources,
         "issued_keys": issued_keys,
+        "migrated_sources": migrated_sources,
+        "migrated_keys": migrated_keys,
         "mode": oct(key_path.stat().st_mode & 0o777),
     }
 

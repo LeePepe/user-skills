@@ -81,6 +81,8 @@ class RetroHandoffDropTests(unittest.TestCase):
                 _event("owner-1", "tool.execution_complete", toolName="grep", arguments={"command": "grep UI"}),
             ]
             self.assertEqual(PROBE.detect_handoff_signals(events), [])
+        self.assertEqual(PROBE._base._text(None), "")
+        self.assertNotEqual(PROBE._base._text(None), "null")
 
 
 if __name__ == "__main__":

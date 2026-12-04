@@ -263,6 +263,7 @@ def triage_skills(*, probe_report: Mapping[str, Any] | None=None, skill: str | N
     live_jev_calls = 0
     all_probe_skills = list(probe.get('skills') or [])
     prefetched_live_jev: dict[str, Any] = {}
+    prefetched_live_jev_errors: dict[str, str] = {}
     if use_jev and parsed_mock is None and (jev_mod is not None):
         live_candidates: list[dict[str, Any]] = []
         for cand_item in all_probe_skills:
@@ -274,21 +275,30 @@ def triage_skills(*, probe_report: Mapping[str, Any] | None=None, skill: str | N
         if live_candidates:
             questions = {'route_mode': {'type': 'choice', 'instructions': 'Classify skill retro inspection scope from lightweight probe signals.', 'criteria': {'skip': 'Healthy or low-sample noise; keep skill asleep.', 'partial': 'Localized friction in 1-2 dimensions (e.g. L1/L2 script or drawer); run targeted partial check.', 'full': 'Multi-layer drift, creative homogenization, or >=3 dimensions triggered; run full 6-dimension check.'}}, 'noul': {'type': 'noul', 'instructions': 'Confidence that this skill warrants immediate Stage 3 retro evolution.'}}
 
-            def _call_live_jev(c_item: dict[str, Any]) -> tuple[str, Any]:
+            def _call_live_jev(c_item: dict[str, Any]) -> tuple[str, Any, str | None]:
                 c_sk = str(c_item.get('skill') or '')
                 try:
-                    c_res = jev_mod.jev_decide({'skill': c_sk, 'signals': c_item.get('signals'), 'triggered_aspects': list(c_item.get('triggered_aspects') or []), 'priority_score': float(c_item.get('priority_score') or 0.0)}, questions, agent_role='retro-loop', timeout_sec=0.35, falcon_only=True)
-                except TypeError:
-                    c_res = jev_mod.jev_decide({'skill': c_sk, 'signals': c_item.get('signals'), 'triggered_aspects': list(c_item.get('triggered_aspects') or []), 'priority_score': float(c_item.get('priority_score') or 0.0)}, questions, agent_role='retro-loop', timeout_sec=0.35)
-                return (c_sk, c_res)
+                    try:
+                        c_res = jev_mod.jev_decide({'skill': c_sk, 'signals': c_item.get('signals'), 'triggered_aspects': list(c_item.get('triggered_aspects') or []), 'priority_score': float(c_item.get('priority_score') or 0.0)}, questions, agent_role='retro-loop', timeout_sec=1.5, falcon_only=True)
+                    except TypeError:
+                        c_res = jev_mod.jev_decide({'skill': c_sk, 'signals': c_item.get('signals'), 'triggered_aspects': list(c_item.get('triggered_aspects') or []), 'priority_score': float(c_item.get('priority_score') or 0.0)}, questions, agent_role='retro-loop', timeout_sec=1.5)
+                    return (c_sk, c_res, None if c_res is not None else 'jev_unavailable_or_empty')
+                except Exception as exc:
+                    return (c_sk, None, f'exception:{type(exc).__name__}')
             with ThreadPoolExecutor(max_workers=min(6, len(live_candidates))) as pool:
                 futs = {pool.submit(_call_live_jev, c_item): str(c_item.get('skill') or '') for c_item in live_candidates}
-                t_deadline = time.monotonic() + 0.4
+                t_deadline = time.monotonic() + 2.0
                 for fut, c_sk in futs.items():
                     rem = max(0.01, t_deadline - time.monotonic())
-                    with contextlib.suppress(Exception):
-                        _, c_val = fut.result(timeout=rem)
+                    try:
+                        _, c_val, c_err = fut.result(timeout=rem)
                         prefetched_live_jev[c_sk] = c_val
+                        if c_err:
+                            prefetched_live_jev_errors[c_sk] = c_err
+                    except TimeoutError:
+                        prefetched_live_jev_errors[c_sk] = 'future_timeout'
+                    except Exception as exc:
+                        prefetched_live_jev_errors[c_sk] = f'exception:{type(exc).__name__}'
     for idx, item in enumerate(all_probe_skills, 1):
         sk_name = str(item.get('skill') or '')
         leased = bool(item.get('leased'))
@@ -316,6 +326,7 @@ def triage_skills(*, probe_report: Mapping[str, Any] | None=None, skill: str | N
         final_aspects = det_aspects
         final_noul = det_noul
         jev_raw: Any = None
+        jev_fallback_reason: str | None = None
         if isinstance(parsed_mock, Mapping):
             if sk_name in parsed_mock:
                 jev_raw = parsed_mock[sk_name]
@@ -323,11 +334,26 @@ def triage_skills(*, probe_report: Mapping[str, Any] | None=None, skill: str | N
                 jev_raw = parsed_mock[str(idx)]
             elif 'route_mode' in parsed_mock or 'choice' in parsed_mock or 'answers' in parsed_mock:
                 jev_raw = parsed_mock
-        elif isinstance(parsed_mock, list) and idx - 1 < len(parsed_mock):
-            jev_raw = parsed_mock[idx - 1]
-        elif use_jev and jev_mod is not None and (score > 0) and (not leased) and (live_jev_calls < live_jev_budget):
+            if jev_raw is None:
+                jev_fallback_reason = 'jev_unavailable_or_empty'
+        elif isinstance(parsed_mock, list):
+            if idx - 1 < len(parsed_mock):
+                jev_raw = parsed_mock[idx - 1]
+            if jev_raw is None:
+                jev_fallback_reason = 'jev_unavailable_or_empty'
+        elif not use_jev or jev_mod is None:
+            jev_fallback_reason = 'disabled'
+        elif leased:
+            jev_fallback_reason = 'leased'
+        elif score <= 0:
+            jev_fallback_reason = 'zero_priority_score'
+        elif live_jev_calls >= live_jev_budget:
+            jev_fallback_reason = 'live_budget_exhausted'
+        else:
             live_jev_calls += 1
             jev_raw = prefetched_live_jev.get(sk_name)
+            if jev_raw is None:
+                jev_fallback_reason = prefetched_live_jev_errors.get(sk_name) or 'jev_unavailable_or_empty'
         if jev_raw is not None:
             j_mode, j_aspects, j_noul = _parse_jev_triage_entry(jev_raw, default_aspects=det_aspects or ['l2'], default_score=det_noul)
             sig_map = item.get('signals') if isinstance(item.get('signals'), Mapping) else {}
@@ -337,17 +363,23 @@ def triage_skills(*, probe_report: Mapping[str, Any] | None=None, skill: str | N
                 final_aspects = det_aspects
                 final_noul = max(det_noul, float(j_noul or 0.0))
                 decision_source = 'jev_decide:telemetry_floor_preserved'
+                jev_fallback_reason = 'telemetry_floor_preserved'
             elif j_mode is not None:
                 final_mode = j_mode
                 final_aspects = list(CANONICAL_ASPECTS) if j_mode == 'full' else [] if j_mode == 'skip' else j_aspects or det_aspects or ['l2']
                 final_noul = j_noul if j_noul is not None else det_noul
                 decision_source = 'jev_mock' if parsed_mock is not None else 'jev_decide'
+                jev_fallback_reason = None
+            else:
+                jev_fallback_reason = jev_fallback_reason or 'jev_unavailable_or_empty'
         if leased and (not norm_sk):
             excluded_by_lease.append({'skill': sk_name, 'lease_reasons': lease_reasons, 'would_have_been': final_mode})
             final_mode = 'skip'
             final_aspects = []
             decision_source = f'{decision_source}:excluded_active_lease'
-        decisions.append({'skill': sk_name, 'decision': final_mode, 'mode': final_mode, 'aspects': final_aspects, 'noul': round(float(final_noul), 3), 'priority_score': score, 'decision_source': decision_source, 'leased': leased, 'lease_reasons': lease_reasons, 'owned_paths': [f'skills/{sk_name}/**', f"scripts/test_{sk_name.replace('-', '_')}_*.py"] if final_mode in {'partial', 'full'} else []})
+            if jev_fallback_reason is None:
+                jev_fallback_reason = 'leased'
+        decisions.append({'skill': sk_name, 'decision': final_mode, 'mode': final_mode, 'aspects': final_aspects, 'noul': round(float(final_noul), 3), 'priority_score': score, 'decision_source': decision_source, 'jev_fallback_reason': jev_fallback_reason, 'leased': leased, 'lease_reasons': lease_reasons, 'owned_paths': [f'skills/{sk_name}/**', f"scripts/test_{sk_name.replace('-', '_')}_*.py"] if final_mode in {'partial', 'full'} else []})
     actionable = [d for d in decisions if d['decision'] in {'partial', 'full'}]
     actionable.sort(key=lambda d: (-float(d['priority_score']), -float(d['noul']), d['skill']))
     if norm_sk:

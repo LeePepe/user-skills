@@ -67,7 +67,7 @@ This file is the concise (`<50` lines) global routing & taste entry point for al
   - `taste/`: Global aesthetic principles & selection inbox (`my-designer`).
   - `materials/`: Optional 8D UI inspiration cards in `materials/ui-vault/` (`design-studio` `design_catalog.py --rag-query`).
   - `knowledge/`: Concept/craft cards & `topic-ledger.json` (`knowledge-digest` `digest_vault.py search`, symlinked at `knowledge-vault`).
-  - `tools/`: Saved tool notes & `repos-manifest.json` (`save-tool` `tool_vault_search.py search`, symlinked at `collected-tools`; cloned repos cached in `/Volumes/SSD/Development/vendor-cache/collected-tools-repos/`).
+  - `tools/`: Saved tool notes & `repos-manifest.json` (`save-tool` `tool_vault_search.py search`, symlinked at `collected-tools`; cloned repos cached in `~/Development/vendor-cache/collected-tools-repos/`; Mac mini: `bootstrap_hub.py` auto-links `vendor-cache` to the external disk).
   - `archive/`: Lightweight text-only Goal archives (`<project>/<goal-id>/`) maintained by `scripts/archive_handoffs.py`.
 """
 
@@ -89,6 +89,7 @@ def mount_hub(
     user_skills_root: Path,
     personal_vault_root: Path,
     sync_clients: bool = True,
+    ssd_vendor_cache: Path | None = None,
 ) -> dict[str, Any]:
     agents_dir = home_dir / ".agents"
     agents_skills = agents_dir / "skills"
@@ -96,6 +97,13 @@ def mount_hub(
     agents_dir.mkdir(parents=True, exist_ok=True)
     agents_skills.mkdir(parents=True, exist_ok=True)
     agents_shared.mkdir(parents=True, exist_ok=True)
+
+    vendor_cache = dev_dir / "vendor-cache"
+    if ssd_vendor_cache is not None or dev_dir.resolve() == (home_dir / "Development").resolve():
+        ssd_cache = ssd_vendor_cache if ssd_vendor_cache is not None else Path("/Volumes/SSD/Development/vendor-cache")
+        if ssd_cache.is_dir() and not vendor_cache.exists() and not vendor_cache.is_symlink():
+            dev_dir.mkdir(parents=True, exist_ok=True)
+            vendor_cache.symlink_to(ssd_cache, target_is_directory=True)
 
     profile_path = agents_dir / "AGENT_PROFILE.md"
     if not profile_path.is_file():
@@ -236,6 +244,7 @@ def verify_hub(
         "non_canonical_skill_links": non_canonical_links,
         "shared_links": shared_links,
         "vault_linked": vault_linked,
+        "vendor_cache_ready": (dev_dir / "vendor-cache/collected-tools-repos").is_dir(),
         "vault_categories_present": vault_categories_present,
         "issues": issues,
     }

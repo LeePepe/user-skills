@@ -36,6 +36,7 @@ from skill_runtime import (
     redact_payload,
     redact_text,
     resolve_skill_version,
+    resolve_vendor_repos_root,
     safe_read_text,
 )
 from skill_runtime.fs_guard import _SF_DATALESS as RUNTIME_SF_DATALESS
@@ -75,7 +76,7 @@ def _resolve_default_collected_tools_dir() -> Path:
 
 DEFAULT_VAULT_DIR = _resolve_default_knowledge_vault_dir()
 DEFAULT_COLLECTED_TOOLS_DIR = _resolve_default_collected_tools_dir()
-DEFAULT_VENDOR_REPOS_DIR = Path("/Volumes/SSD/Development/vendor-cache/collected-tools-repos")
+DEFAULT_VENDOR_REPOS_DIR = resolve_vendor_repos_root()
 DEFAULT_BLOG_REPO = Path.home() / "Development" / "leepepe.github.io"
 DEFAULT_PROPOSALS_PATH = (
     Path.home() / "Development" / "AIDash" / "aidata" / "L5_apps" / "digest" / "state" / "proposals.jsonl"

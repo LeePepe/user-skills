@@ -450,6 +450,95 @@ class SkillContractRetroLocksTests(unittest.TestCase):
         finally:
             holder.cleanup()
 
+    def test_repo_audit_exempts_third_party_speckit_and_enforces_own_repo_skills(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="skill-contract-speckit-exempt-") as tmp:
+            repo = Path(tmp)
+            agents_skills = repo / ".agents" / "skills"
+            claude_skills = repo / ".claude" / "skills"
+            integrations = repo / ".specify" / "integrations"
+            agents_skills.mkdir(parents=True)
+            claude_skills.mkdir(parents=True)
+            integrations.mkdir(parents=True)
+
+            # 1) Third-party speckit-specify identified via nested metadata.author: "github-spec-kit" (>200 lines)
+            speckit_specify = claude_skills / "speckit-specify"
+            speckit_specify.mkdir(parents=True)
+            (speckit_specify / "SKILL.md").write_text(
+                '---\nname: "speckit-specify"\ndescription: "Spec Kit specify command template."\n'
+                'metadata:\n  author: "github-spec-kit"\n  source: "templates/commands/specify.md"\n---\n'
+                + "\n".join(f"Line {idx}" for idx in range(220))
+                + "\n",
+                encoding="utf-8",
+            )
+            (agents_skills / "speckit-specify").symlink_to("../../.claude/skills/speckit-specify")
+
+            # 2) Third-party speckit-analyze managed via .specify/integrations/claude.manifest.json (>200 lines, no author field)
+            speckit_analyze = claude_skills / "speckit-analyze"
+            speckit_analyze.mkdir(parents=True)
+            (speckit_analyze / "SKILL.md").write_text(
+                '---\nname: "speckit-analyze"\ndescription: "Spec Kit analyze command template."\n---\n'
+                + "\n".join(f"Analyze line {idx}" for idx in range(220))
+                + "\n",
+                encoding="utf-8",
+            )
+            (agents_skills / "speckit-analyze").symlink_to("../../.claude/skills/speckit-analyze")
+            (integrations / "claude.manifest.json").write_text(
+                json.dumps(
+                    {
+                        "integration": "claude",
+                        "version": "0.11.5",
+                        "files": {
+                            ".claude/skills/speckit-analyze/SKILL.md": "deadbeef",
+                            ".claude/skills/speckit-specify/SKILL.md": "cafebabe",
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            # 3) First-party repo-local skill my-repo-skill (compliant)
+            my_skill = repo / "skills" / "my-repo-skill"
+            my_skill.mkdir(parents=True)
+            (my_skill / "SKILL.md").write_text(
+                '---\nname: my-repo-skill\ndescription: "First-party repo skill under strict audit."\n---\n\n'
+                "# My Repo Skill\n\nConcise L0 entry point.\n",
+                encoding="utf-8",
+            )
+
+            compliant = run_cli("audit", "--repo", str(repo), "--strict", "--no-cache")
+            self.assertEqual(compliant.returncode, 0, compliant.stderr)
+            compliant_payload = json.loads(compliant.stdout)
+            self.assertTrue(compliant_payload["ok"])
+            self.assertEqual(compliant_payload["skills"], 1)
+            self.assertEqual(compliant_payload["findings"], [])
+
+            # Explicit _discover_packages(skill=..., repo=...) still returns the third-party speckit-* path for targeted debugging
+            sys.path.insert(0, str(ROOT / "skills/skill-contract/scripts"))
+            from contract_core import core_common as common_mod
+
+            explicit_pkgs = common_mod._discover_packages(skill="speckit-specify", repo=repo)
+            self.assertEqual([p.name for p in explicit_pkgs], ["speckit-specify"])
+            self.assertTrue(common_mod._is_third_party_managed_skill(explicit_pkgs[0], repo.resolve()))
+            scanned_pkgs = common_mod._discover_packages(skill=None, repo=repo)
+            self.assertEqual([p.name for p in scanned_pkgs], ["my-repo-skill"])
+
+            # Counter-case: when my-repo-skill violates L0 budget, audit --repo --strict catches my-repo-skill without leaking speckit-*
+            (my_skill / "SKILL.md").write_text(
+                '---\nname: my-repo-skill\ndescription: "First-party repo skill under strict audit."\n---\n'
+                + "\n".join(f"Violation line {idx}" for idx in range(205))
+                + "\n",
+                encoding="utf-8",
+            )
+            failing = run_cli("audit", "--repo", str(repo), "--strict", "--no-cache")
+            self.assertEqual(failing.returncode, 1)
+            failing_payload = json.loads(failing.stdout)
+            self.assertFalse(failing_payload["ok"])
+            self.assertEqual(failing_payload["skills"], 1)
+            self.assertEqual(
+                [(f["skill"], f["code"]) for f in failing_payload["findings"]],
+                [("my-repo-skill", "l0-lines")],
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

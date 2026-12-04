@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import contextlib
+import importlib.util
 from io import StringIO
 import json
 from pathlib import Path
@@ -41,6 +42,106 @@ import skill_contract
 
 
 class SharedSkillRuntimeTests(unittest.TestCase):
+    def test_vendor_repos_env_precedence_and_portable_format(self) -> None:
+        from skill_runtime import format_logical_vendor_repos_root, resolve_vendor_repos_root
+
+        with tempfile.TemporaryDirectory(dir=ROOT) as raw:
+            home = Path(raw)
+            primary = home / "custom/repos"
+            env = {"VENDOR_REPOS_DIR": str(primary), "EXT_REPOS_ROOT": "/secondary/repos"}
+            self.assertEqual(resolve_vendor_repos_root(home_dir=home, env=env), primary)
+            self.assertEqual(format_logical_vendor_repos_root(home_dir=home, env=env), "~/custom/repos")
+            env["VENDOR_REPOS_DIR"] = "  "
+            self.assertEqual(resolve_vendor_repos_root(home_dir=home, env=env), Path("/secondary/repos"))
+            self.assertEqual(format_logical_vendor_repos_root(home_dir=home, env=env), "/secondary/repos")
+            env["EXT_REPOS_ROOT"] = "~/custom/repos"
+            self.assertEqual(resolve_vendor_repos_root(home_dir=home, env=env), Path.home() / "custom/repos")
+
+    def test_vendor_repos_manifest_logical_ssd_and_legacy_precedence(self) -> None:
+        from skill_runtime import resolve_vendor_repos_root
+
+        with tempfile.TemporaryDirectory(dir=ROOT) as raw:
+            home = Path(raw)
+            logical = home / "Development/vendor-cache/collected-tools-repos"
+            manifest = home / ".agents/vault/tools/repos-manifest.json"
+            manifest.parent.mkdir(parents=True)
+            cached = home / "manifest-repos"
+            ssd = home / "external/collected-tools-repos"
+            legacy = home / "Development/Personal/collected-tools/repos"
+            for path in (cached, ssd, legacy):
+                path.mkdir(parents=True)
+            manifest.write_text(json.dumps({"vendor_cache_root": str(cached)}))
+            self.assertEqual(resolve_vendor_repos_root(home_dir=home, env={}, ssd_root=ssd), cached)
+            logical.parent.mkdir(parents=True)
+            logical.symlink_to(ssd, target_is_directory=True)
+            self.assertEqual(resolve_vendor_repos_root(home_dir=home, env={}, ssd_root=ssd), logical)
+            logical.unlink()
+            for data in ({"vendor_cache_root": str(home / "missing")}, {"vendor_cache_root": 42}, [], None):
+                with self.subTest(data=data):
+                    manifest.write_text(json.dumps(data))
+                    self.assertEqual(resolve_vendor_repos_root(home_dir=home, env={}, ssd_root=ssd), ssd)
+            manifest.write_text("{invalid")
+            self.assertEqual(resolve_vendor_repos_root(home_dir=home, env={}, ssd_root=ssd), ssd)
+            ssd.rmdir()
+            self.assertEqual(resolve_vendor_repos_root(home_dir=home, env={}, ssd_root=ssd), legacy)
+            legacy.rmdir()
+            self.assertEqual(resolve_vendor_repos_root(home_dir=home, env={}, ssd_root=ssd), logical)
+
+    def test_vendor_repos_fresh_mbp_never_defaults_to_unmounted_ssd(self) -> None:
+        from skill_runtime import format_logical_vendor_repos_root, resolve_vendor_repos_root
+
+        with tempfile.TemporaryDirectory(dir=ROOT) as raw:
+            home = Path(raw)
+            logical = home / "Development/vendor-cache/collected-tools-repos"
+            self.assertEqual(resolve_vendor_repos_root(home_dir=home, env={}), logical)
+            self.assertEqual(format_logical_vendor_repos_root(home_dir=home, env={}), "~/Development/vendor-cache/collected-tools-repos")
+            original_is_dir = Path.is_dir
+            def without_ssd(path):
+                return False if str(path).startswith("/Volumes/SSD") else original_is_dir(path)
+            with mock.patch("skill_runtime.fs_guard.Path.home", return_value=home), mock.patch.object(Path, "is_dir", without_ssd):
+                self.assertEqual(resolve_vendor_repos_root(env={}), logical)
+
+    def test_bootstrap_mounts_vendor_cache_without_replacing_existing_paths(self) -> None:
+        spec = importlib.util.spec_from_file_location("vendor_bootstrap", ROOT / "skills/agent-bootstrap/scripts/bootstrap_hub.py")
+        bootstrap = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(bootstrap)
+        with tempfile.TemporaryDirectory(dir=ROOT) as raw:
+            home = Path(raw)
+            dev = home / "custom-dev"
+            ssd = home / "external/vendor-cache"
+            (ssd / "collected-tools-repos").mkdir(parents=True)
+            skills_root = home / "user-skills"
+            skill = skills_root / "skills/example"
+            skill.mkdir(parents=True)
+            (skill / "SKILL.md").write_text("# Example\n")
+            vault = home / "vault"
+            vault.mkdir()
+            kwargs = dict(home_dir=home, dev_dir=dev, user_skills_root=skills_root, personal_vault_root=vault, sync_clients=False)
+            def host_path(value):
+                return ssd if str(value) == "/Volumes/SSD/Development/vendor-cache" else Path(value)
+            with mock.patch.object(bootstrap, "Path", side_effect=host_path) as paths:
+                bootstrap.mount_hub(**kwargs)
+                self.assertFalse((dev / "vendor-cache").is_symlink())
+                self.assertNotIn(mock.call("/Volumes/SSD/Development/vendor-cache"), paths.call_args_list)
+                canonical_dev = home / "Development"
+                bootstrap.mount_hub(**{**kwargs, "dev_dir": canonical_dev})
+                self.assertEqual((canonical_dev / "vendor-cache").readlink(), ssd)
+            for _ in range(2):
+                result = bootstrap.mount_hub(**kwargs, ssd_vendor_cache=ssd)
+                self.assertTrue(result["ok"])
+                self.assertTrue(result["vendor_cache_ready"])
+                self.assertEqual((dev / "vendor-cache").readlink(), ssd)
+                self.assertEqual((home / ".agents/skills/example").readlink(), skill)
+            (dev / "vendor-cache").unlink()
+            (dev / "vendor-cache").mkdir()
+            bootstrap.mount_hub(**kwargs, ssd_vendor_cache=ssd)
+            self.assertFalse((dev / "vendor-cache").is_symlink())
+            (dev / "vendor-cache").rmdir()
+            missing = home / "missing"
+            (dev / "vendor-cache").symlink_to(missing)
+            bootstrap.mount_hub(**kwargs, ssd_vendor_cache=ssd)
+            self.assertEqual((dev / "vendor-cache").readlink(), missing)
+
     def test_herdr_origin_contract_helpers_positive_and_counter_cases(self) -> None:
         self.assertEqual(HERDR_ORIGIN_SCHEMA, "herdr-origin:v1")
         self.assertEqual(HERDR_ORIGIN_KINDS, ("agent_dispatch", "human_routed"))
