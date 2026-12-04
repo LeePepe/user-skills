@@ -593,7 +593,9 @@ def extract_owned_paths_from_brief(brief_text: str) -> list[str]:
     return owned
 
 def _normalize_owned_token(raw: str) -> str:
-    token = raw.strip().strip("\"'").lstrip("./")
+    token = raw.strip().strip("\"'")
+    while token.startswith("./"):
+        token = token[2:]
     if not token or " " in token or token.startswith(("-", "http://", "https://", "~/")):
         return ""
     # Only known metadata owners are excluded; casing/hyphens also occur in project paths.
@@ -608,17 +610,17 @@ def _owned_paths_for_worktree(owned_paths: Sequence[str], worktree: Path) -> lis
     """Relativize absolute brief paths when the brief and worktree use different mounts."""
     normalized: list[str] = []
     for path in owned_paths:
-        match = re.search(r"(?:^|/)(skills|scripts)/", path)
+        match = re.search(r"(?:^|/)((?:\.agents/skills|skills|scripts)/)", path)
         if match:
-            path = path[match.start() + (1 if path[match.start()] == "/" else 0):]
+            path = path[match.start(1):]
         if path not in normalized:
             normalized.append(path)
     return normalized
 
 def _matches_owned_path(rel_path: str, owned_patterns: Sequence[str]) -> bool:
-    norm_file = PurePosixPath(rel_path.lstrip("./")).as_posix()
+    norm_file = PurePosixPath(rel_path.removeprefix("./")).as_posix()
     for raw_pat in owned_patterns:
-        pat = raw_pat.strip().lstrip("./")
+        pat = raw_pat.strip().removeprefix("./")
         if not pat:
             continue
         if pat.endswith("/**"):
@@ -818,9 +820,12 @@ def _command_argv(command: str) -> list[str]:
 def _command_was_successful(claim: str, executed: list[str]) -> bool:
     try:
         claimed = _command_argv(_normalize_shell_command(claim))
-        if not claimed:
-            return False
-        for command in executed:
+    except ValueError:
+        return False
+    if not claimed:
+        return False
+    for command in executed:
+        try:
             shlex.split(command, comments=True)
             # Keep quoted operators/data intact. Only a final command and its && predecessors
             # have inferable exit=0 status; OR branches, pipelines and earlier ; commands do not.
@@ -845,8 +850,8 @@ def _command_was_successful(claim: str, executed: list[str]) -> bool:
                     return True
                 if index == 0 or operators[index - 1] != "&&":
                     break
-    except ValueError:
-        return False
+        except ValueError:
+            continue
     return False
 
 def run_pre_review_check(

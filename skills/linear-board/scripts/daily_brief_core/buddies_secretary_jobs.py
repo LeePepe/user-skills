@@ -165,22 +165,31 @@ def _learning(target: date, dev_root: Path | None, aidash_jobs_root: Path | None
             if _is_blog_published(front, path.stem, dev_root):
                 url, category = _safe_url(front.get("published_url") or front.get("url")) or f"https://leepepe.github.io/learn/{path.stem}", "已发博客"
             else:
-                url = source_url or learn_url
-                links = [x for x in (_link("原文", source_url), _link(learn_id, learn_url)) if x]
+                url = source_url
+                links = [x for x in (_link("原文", source_url), _link(learn_id, learn_url) if source_url else "") if x]
                 category = "待发博客 · " + " / ".join(links) if links else "待发博客 · 本地卡片"
             rows.append({"title": _summary(title, 55), "url": url, "tldr": _summary(tldr, 55), "category": category, "refs": []})
     for issue in learn_issues:
         identifier = str(issue.get("identifier") or "")
         if any(row["title"].casefold() == _summary(issue.get("title"), 55).casefold() for row in rows): continue
-        description = str(issue.get("description") or "")
-        rows.append({"title": _summary(str(issue.get("title") or "Daily Learn").replace(f"[Daily Learn {target.isoformat()}]", "").strip(), 55), "url": _issue_url(issue, identifier), "tldr": _summary(description.splitlines()[0] if description else "Linear 学习事项", 55), "category": _link(identifier, _issue_url(issue, identifier)) if identifier else "Linear", "refs": []})
+        description = re.sub(r"\A(?:\s*<!--[^\n]*-->\s*\n?)+", "", str(issue.get("description") or "")).strip()
+        first_line = next((ln.strip() for ln in description.splitlines() if ln.strip() and not ln.strip().startswith("<!--")), "Linear 学习事项")
+        rows.append({"title": _summary(str(issue.get("title") or "Daily Learn").replace(f"[Daily Learn {target.isoformat()}]", "").strip(), 55), "url": _issue_url(issue, identifier), "tldr": _summary(first_line, 55), "category": _link(identifier, _issue_url(issue, identifier)) if identifier else "Linear", "refs": []})
     if use_host_sources and aidash_jobs_root and isinstance((state := _read_json(aidash_jobs_root / "daily-learning" / "state.json")), dict) and _state_on_date(state, target):
-        for item in (state.get("items") if isinstance(state.get("items"), list) else []):
+        state_items = list(state.get("items")) if isinstance(state.get("items"), list) else []
+        if not state_items and isinstance(state.get("overviewMd"), str):
+            raw_ov = re.sub(r"\A\s*#[^\n]*\n+", "", state["overviewMd"]).strip()
+            try: state_items = [t for t in (json.loads(raw_ov).get("topics") or []) if isinstance(t, dict)]
+            except (ValueError, AttributeError): state_items = []
+        for item in state_items:
             if not isinstance(item, dict): continue
+            title_s = _summary(item.get("title") or item.get("question") or "Daily Learning", 55)
+            if any(row["title"].casefold() == title_s.casefold() for row in rows): continue
             url = _safe_url(item.get("url"))
             if (match := re.fullmatch(r"https://leepepe\.github\.io/learn/([^/?#]+)", url)) and not (blog_root and blog_root.is_dir() and (blog_root / match.group(1) / "index.html").is_file()): url = ""
             url = url or _safe_url(item.get("source_uri") or item.get("source_url")) or learn_url or ("https://leepepe.github.io/learn/" if blog_root and (blog_root / "index.html").is_file() else "")
-            rows.append({"title": _summary(item.get("title") or "Daily Learning", 55), "url": url, "tldr": _summary(item.get("tldr") or item.get("summary") or "学习输出已生成", 55), "category": "Daily Learning", "refs": []})
+            tldr_raw = item.get("tldr") or item.get("summary") or ((item.get("learning_brief") or {}).get("why_now") if isinstance(item.get("learning_brief"), dict) else "") or item.get("why_now") or "学习输出已生成"
+            rows.append({"title": title_s, "url": url, "tldr": _summary(tldr_raw, 55), "category": "Daily Learning", "refs": []})
     return rows
 
 __all__ = [name for name in globals() if not name.startswith("__")]

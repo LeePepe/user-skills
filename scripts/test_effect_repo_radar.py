@@ -210,12 +210,21 @@ class EffectRepoRadarTests(unittest.TestCase):
         )
         self.assertFalse(dead_link["passed"])
 
+        wechat_qr = RADAR.verify_visual_media_gate(
+            {"full_name": "acme/qr-spam", "default_branch": "main"},
+            "![Follow WeChat](./assets/wechat-qr.jpg)\n![Banner](./assets/banner.png)\n",
+            check_http=True,
+            probe_fn=lambda _u: (True, "image/jpeg"),
+        )
+        self.assertFalse(wechat_qr["passed"])
+        self.assertEqual(wechat_qr["reason"], "no_verified_visual_media")
+
     def test_seen_repos_deduplication_and_trial_boundary_isolation(self) -> None:
         candidates = [
             {
                 "full_name": f"studio/effect-repo-{idx}",
                 "stargazers_count": 10 + idx,
-                "language": "Swift" if idx % 2 == 0 else "TypeScript",
+                "language": "Swift" if idx % 3 == 0 else "TypeScript",
                 "bucket_id": ("apple_native_motion", "web_3d_micro_interactions", "icon_font_libraries")[idx % 3],
                 "readme": f"![Demo](./preview-{idx}.gif)",
             }

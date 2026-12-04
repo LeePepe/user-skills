@@ -2178,12 +2178,12 @@ class BuddiesSecretaryTests(unittest.TestCase):
         self.assertEqual(radar_by_id["financial"]["status"], "❄️ 已停滞 10 天")
         self.assertIn("👉", radar_by_id["financial"]["next_step"])
 
-        # F3 + F4 + F5: Linear-only activation (no git repos), unprefixed Todo handles, and per-domain Linear updatedAt fallback alongside partial git checkout
+        # F3 + F4 + F5: Linear-only activation (no git repos), unprefixed Todo handles, and completedAt delivery evidence (label-only updatedAt ignored)
         linear_only_section, linear_only_payload = self.collect(
             dev_root=self.root / "empty-no-git-dev",
             use_host_sources=False,
             linear=[
-                issue("TIA-502", "VoxPocket EventKit 双向同步", "Todo", "unstarted", updatedAt="2026-11-29T04:00:00+08:00", project={"name": "Personal Products & Home"}),
+                issue("TIA-502", "VoxPocket EventKit 双向同步", "Todo", "unstarted", completedAt="2026-11-29T04:00:00+08:00", updatedAt="2026-11-29T04:00:00+08:00", project={"name": "Personal Products & Home"}),
             ],
         )
         self.assert_valid_section(linear_only_section)
@@ -2192,7 +2192,7 @@ class BuddiesSecretaryTests(unittest.TestCase):
         self.assertIn("🔥 推进中", lo_vox["status"])
         self.assertIn("[TIA-502](https://linear.app/test/TIA-502)", lo_vox["next_step"])
 
-        # Partial git checkout (only user-skills has .git, VoxPocket has no .git or older git, Linear updated today)
+        # Partial git checkout (only user-skills has .git, VoxPocket has no .git, label-only updatedAt without completedAt must NOT trigger 🔥 推进中)
         partial_dev = self.root / "partial-git-dev"
         (partial_dev / "user-skills").mkdir(parents=True, exist_ok=True)
         subprocess.run(["git", "init", "--quiet", str(partial_dev / "user-skills")], env=env, check=True, capture_output=True)
@@ -2211,7 +2211,7 @@ class BuddiesSecretaryTests(unittest.TestCase):
         )
         self.assert_valid_section(partial_sec)
         p_radar = {r["id"]: r for r in partial_payload["workflow_hub_radar"]}
-        self.assertIn("🔥 推进中", p_radar["voxpocket"]["status"])
+        self.assertEqual(p_radar["voxpocket"]["status"], "⏸️ 待盘点")
         self.assertIn("[TIA-503](https://linear.app/test/TIA-503)", p_radar["voxpocket"]["next_step"])
         self.assertEqual(p_radar["workflows-and-blog"]["status"], "❄️ 已停滞 19 天")
 
@@ -2222,6 +2222,57 @@ class BuddiesSecretaryTests(unittest.TestCase):
             "**📚 今日学习链接", "**🧭 /workflow-hub 全域推进与 Backlog 雷达**\n\n**📚 今日学习链接"
         ).replace("TEMP_RADAR", "")
         self.assertTrue(any("workflow-hub radar subsection" in err for err in daily_brief.validate_markdown(misplaced)))
+
+    def test_wave15_single_linear_fetch_strip_html_comments_overview_md_and_radar_dedup(self):
+        # 1) HTML comments in Daily Learn issue description and local cards without source_url
+        vault_dir = self.dev_root / "Personal" / "knowledge-vault" / "concepts"
+        vault_dir.mkdir(parents=True, exist_ok=True)
+        (vault_dir / "local-only-card.md").write_text(
+            f"---\ntitle: Local Card No Source\nupdated: {self.target.isoformat()}\n---\n## ⚡ 一句话本质（TL;DR）\n> 本地沉淀无外链\n",
+            encoding="utf-8",
+        )
+        learn_dir = self.jobs_root / "daily-learning"
+        learn_dir.mkdir(parents=True, exist_ok=True)
+        (learn_dir / "state.json").write_text(
+            json.dumps({
+                "lastRunAt": f"{self.target.isoformat()}T02:50:10Z",
+                "overviewMd": "## Daily Learning\n" + json.dumps({
+                    "ok": True,
+                    "topics": [{"title": "OverviewMd Parsed Topic", "source_uri": "https://github.com/vercel-labs/agent-skills", "why_now": "消除布尔 Props 爆炸"}]
+                }),
+            }),
+            encoding="utf-8",
+        )
+        learn_issue = issue(
+            "TIA-1195",
+            f"[Daily Learn {self.target.isoformat()}] 今日 1 个推荐学习主题",
+            description=f"<!-- GTT-LINEAR-DEDUP:daily-learn-{self.target.isoformat()} -->\n<!-- multica-cursor:daily-learn-{self.target.isoformat()} -->\n真正的首行摘要内容",
+        )
+        cross_cutting_backlog = issue(
+            "TIA-1199",
+            "[Backlog] user-skills workflow-hub 与 AIDash 遥测看板联动",
+            "Backlog",
+            "backlog",
+            description="涉及 user-skills workflow-hub skill-retro agent-retro 与 aidash",
+            project={"name": "user-skills"},
+        )
+        sec, payload = self.collect(
+            dev_root=self.dev_root,
+            aidash_jobs_root=self.jobs_root,
+            use_host_sources=True,
+            linear=[learn_issue, cross_cutting_backlog],
+        )
+        self.assertNotIn("GTT-LINEAR-DEDUP", sec)
+        self.assertNotIn("multica-cursor", sec)
+        self.assertIn("真正的首行摘要内容", sec)
+        self.assertIn("OverviewMd Parsed Topic", sec)
+        local_card_row = next(r for r in payload["learning"] if r["title"] == "Local Card No Source")
+        self.assertEqual(local_card_row["url"], "")
+        self.assertEqual(local_card_row["category"], "待发博客 · 本地卡片")
+        # Cross-cutting backlog issue TIA-1199 appears in at most 1 radar domain
+        radar_hits = [r["id"] for r in payload["workflow_hub_radar"] if "TIA-1199" in r["next_step"]]
+        self.assertEqual(len(radar_hits), 1)
+
 
 
 if __name__ == "__main__":

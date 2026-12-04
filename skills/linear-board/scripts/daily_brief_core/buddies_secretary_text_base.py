@@ -1,5 +1,6 @@
 from __future__ import annotations
 import contextlib, importlib.util, json, os, re, sqlite3, subprocess
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path; from typing import Any, Iterable; from urllib.parse import urlsplit
 CST = timezone(timedelta(hours=8))
@@ -22,7 +23,8 @@ def _on_date(value: Any, target: date) -> bool:
     parsed = _timestamp(value)
     return parsed is not None and parsed.date() == target
 def _plain(value: Any) -> str:
-    text = re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", str(value or ""))
+    text = re.sub(r"<!--[\s\S]*?-->", " ", str(value or ""))
+    text = re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", text)
     text = re.sub(r"<((?:https?://|file:///)[^>]+)>", r"\1", text)
     text = re.sub(r"</?[A-Za-z][^>]*>", "", text)
     text = re.sub(r"/(?:Users|home)/[A-Za-z0-9._-]+", "~", text)
@@ -167,5 +169,93 @@ def _jev_refine(text: str) -> str:
         result = module.jev_decide(state={"summary": text}, questions={"rewrite": {"type": "text", "instructions": "Rewrite as a concise natural Chinese work summary."}}, agent_role="linear_board", goal_id="buddies-secretary", timeout_sec=1.5, falcon_only=True); answer = result.get("answers", result) if isinstance(result, dict) else {}; value = answer.get("rewrite") if isinstance(answer, dict) else ""
         return _plain(value) if value else ""
     except Exception: return ""
+def list_issues_fast(client: Any, team_key: str = "TIA", *, limit: int | None = None, include_comments: bool = False) -> list[dict[str, Any]]:
+    try: return client.list_issues(team_key, limit=limit, include_comments=include_comments)
+    except TypeError: return client.list_issues(team_key, limit=limit)
+def collect_git_parallel(repos: tuple[str, ...], dev_root: Path, target: date, *, run_fn: Callable[..., str], date_in_fn: Callable[[str, date], bool], noise_fn: Callable[[str], bool], use_threads: bool = True) -> tuple[list[dict[str, str]], list[str]]:
+    start, end = f"{target} 00:00 +0800", f"{target + timedelta(days=1)} 00:00 +0800"
+    def _one(name: str) -> tuple[list[dict[str, str]], list[str]]:
+        repo = dev_root / name
+        if not (repo / ".git").exists(): return [], [f"Git source unavailable: {name}"]
+        try: out = run_fn(["git", "-C", str(repo), "log", "--all", "--since-as-filter", start, "--until", end, "--format=%H%x09%h%x09%s%x09%cI"])
+        except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired): return [], [f"Git source unavailable: {name}"]
+        return [{"repo": name, "sha": p[1], "subject": p[2], "timestamp": p[3]} for ln in out.splitlines() if len(p := ln.split("\t", 3)) == 4 and date_in_fn(p[3], target) and not noise_fn(p[2])], []
+    if use_threads and len(repos) > 1:
+        with ThreadPoolExecutor(max_workers=min(6, len(repos))) as ex: results = list(ex.map(_one, repos))
+    else: results = [_one(r) for r in repos]
+    return [row for r, _ in results for row in r], [w for _, ws in results for w in ws]
+def prefetch_handoff_scopes(handoff_root: Path, target: date, client: Any, cache: dict[str, Any]) -> None:
+    if client is None or type(client).__name__ != "GraphQLClient" or not handoff_root.exists(): return
+    missing: set[str] = set()
+    yday_str = (target - timedelta(days=1)).isoformat()
+    for p in handoff_root.glob("*/ledger.md"):
+        try: text = p.read_text(encoding="utf-8")
+        except OSError: continue
+        m = re.search(r"(?im)^\s*(?:[-*+]\s*)?linear(?: issue)?\s*:\s*.*?\b(TIA-\d+)\b", text)
+        if not m or (ident := m.group(1)) in cache: continue
+        inferred_done = bool(re.search(r"(?im)^\s*(?:[-*+]\s*)?(?:state|status)\s*:\s*(?:done|completed|canceled|cancelled)\b", "\n".join(text.splitlines()[:15])) or "EVT=GOAL_DONE" in text or re.search(r"EVT=GOAL_STATE\b.*\b(?:done|completed|canceled|cancelled)\b", text, re.I))
+        if inferred_done and yday_str not in text: continue
+        missing.add(ident)
+    if len(missing) > 1:
+        def _fetch(ident: str) -> None:
+            with contextlib.suppress(Exception):
+                sc = client.issue_scope(ident)
+                if isinstance(sc, dict):
+                    for k in (ident, sc.get("id"), sc.get("identifier")):
+                        if k: cache[str(k)] = sc
+        with ThreadPoolExecutor(max_workers=min(8, len(missing))) as ex: list(ex.map(_fetch, sorted(missing)))
+def collect_sources_parallel(target: date, yesterday: date, dev_root: Path, handoff_root: Path, repos: tuple[str, ...], *, linear_fn: Callable[[], Any], git_fn: Callable[[], Any], prs_fn: Callable[[], Any], handoff_fn: Callable[[], Any], parallel: bool = True) -> tuple[Any, Any, Any, Any]:
+    del target, yesterday, dev_root, handoff_root, repos
+    if not parallel:
+        return linear_fn(), git_fn(), prs_fn(), handoff_fn()
+    with ThreadPoolExecutor(max_workers=3) as ex:
+        fut_git = ex.submit(git_fn)
+        fut_prs = ex.submit(prs_fn)
+        lin = linear_fn()
+        hnd = handoff_fn()
+        return lin, fut_git.result(), fut_prs.result(), hnd
+def collect_prs_parallel(repos: tuple[str, ...], target: date, *, live: bool, run_fn: Callable[..., str], retry_fn: Callable[..., Any], ts_fn: Callable[[str], datetime | None], date_in_fn: Callable[[str, date], bool], max_pages: int = 50) -> tuple[list[dict[str, Any]], list[str]]:
+    def _one(repo: str) -> tuple[list[dict[str, Any]], list[str]]:
+        r_rows, r_warn = [], []
+        try:
+            if live:
+                data, page = [], 1
+                while True:
+                    page_items = json.loads(retry_fn(lambda p=page: run_fn(["gh", "api", f"repos/{repo}/pulls?state=closed&sort=updated&direction=desc&per_page=100&page={p}"], timeout=20), enabled=True))
+                    if not isinstance(page_items, list) or any(not isinstance(pr, dict) for pr in page_items): raise ValueError("Invalid PR pages")
+                    data.extend(page_items)
+                    if len(page_items) < 100 or ((last_upd := ts_fn(page_items[-1].get("updated_at"))) is not None and last_upd.date() < target): break
+                    if page >= max_pages: r_warn.append(f"PR pagination cap reached (incomplete): {repo}"); break
+                    page += 1
+            else:
+                data = json.loads(run_fn(["gh", "api", "--paginate", "--slurp", f"repos/{repo}/pulls?state=closed&per_page=100"]))
+                if isinstance(data, list) and data and all(isinstance(page, list) for page in data): data = [item for page in data for item in page]
+                if not isinstance(data, list) or any(not isinstance(pr, dict) for pr in data): raise ValueError("Invalid PR pages")
+        except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired, ValueError): return [], [f"PR source unavailable: {repo}"]
+        seen, matched = set(), []
+        for pr in data:
+            if not date_in_fn(pr.get("merged_at"), target) or (number := pr.get("number")) in seen: continue
+            seen.add(number); matched.append((pr, number))
+        def _fetch_detail(item: tuple[dict[str, Any], Any]) -> tuple[dict[str, Any], str | None]:
+            pr, number = item
+            try:
+                if not isinstance(number, int): raise ValueError("Missing PR number")
+                detail = json.loads(retry_fn(lambda n=number: run_fn(["gh", "api", f"repos/{repo}/pulls/{n}"], timeout=20 if live else 15), enabled=live))
+                if not isinstance(detail, dict) or any(detail.get(k) is None for k in ("additions", "deletions", "changed_files")): raise ValueError("Missing PR metrics")
+                return {**detail, "_pr": pr, "_number": number}, None
+            except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired, ValueError):
+                return {"_metrics_unavailable": True, "_pr": pr, "_number": number}, f"PR metrics unavailable: {repo}"
+        if live and len(matched) > 1:
+            with ThreadPoolExecutor(max_workers=min(10, len(matched))) as ex: details = list(ex.map(_fetch_detail, matched))
+        else: details = [_fetch_detail(m) for m in matched]
+        for detail, warn in details:
+            if warn: r_warn.append(warn)
+            pr, number = detail["_pr"], detail["_number"]
+            r_rows.append({"repo": repo, "number": number, "title": pr.get("title", ""), "url": pr.get("html_url", ""), "_metrics_unavailable": bool(detail.get("_metrics_unavailable")), **{k: detail.get(k) for k in ("additions", "deletions", "changed_files")}})
+        return r_rows, r_warn
+    if live and len(repos) > 1:
+        with ThreadPoolExecutor(max_workers=min(8, len(repos))) as ex: results = list(ex.map(_one, repos))
+    else: results = [_one(r) for r in repos]
+    return [row for r, _ in results for row in r], [w for _, ws in results for w in ws]
 
 __all__ = [name for name in globals() if not name.startswith("__")]

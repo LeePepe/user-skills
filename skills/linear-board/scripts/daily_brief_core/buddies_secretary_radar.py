@@ -55,6 +55,28 @@ def _workflow_hub_radar(target: date, linear_rows: list[dict[str, Any]], commits
     if not (use_host_sources or has_git_repos or has_domain_backlog):
         return []
     rows: list[dict[str, Any]] = []
+    claimed_backlog_ids: set[str] = set()
+    backlog_by_domain: dict[str, list[tuple[int, dict[str, Any]]]] = {d["id"]: [] for d in WORKFLOW_HUB_RADAR_DOMAINS}
+    for iss in backlog_pool:
+        ident = str(iss.get("identifier") or "").strip()
+        title_str = str(iss.get("title") or "")
+        title_proj = f"{title_str} {(iss.get('project') or {}).get('name') or ''}".casefold()
+        desc_text = str(iss.get("description") or "").casefold()
+        is_roadmap = bool(re.match(r"^\s*\[Roadmap\]", title_str, re.I))
+        best_domain_id = ""
+        best_score = (99, 0)
+        for domain in WORKFLOW_HUB_RADAR_DOMAINS:
+            title_hits = sum(1 for kw in domain["keywords"] if kw.casefold() in title_proj)
+            desc_hits = 0 if is_roadmap else sum(1 for kw in domain["keywords"] if len(kw) >= 5 and kw.casefold() in desc_text)
+            if not (title_hits or desc_hits): continue
+            rank = 0 if (title_hits and re.match(r"^\s*\[(?:Backlog|Epic)\]", title_str, re.I)) else (1 if title_hits else 2)
+            score = (rank, -(title_hits * 3 + desc_hits))
+            if score < best_score:
+                best_score = score
+                best_domain_id = domain["id"]
+        if best_domain_id and (not ident or ident not in claimed_backlog_ids):
+            if ident: claimed_backlog_ids.add(ident)
+            backlog_by_domain[best_domain_id].append((best_score[0], iss))
     for domain in WORKFLOW_HUB_RADAR_DOMAINS:
         latest_dt: datetime | None = None
         domain_has_git = False
@@ -71,24 +93,14 @@ def _workflow_hub_radar(target: date, linear_rows: list[dict[str, Any]], commits
         for p in prs:
             if _repo(p.get("repo")).casefold() in repo_set and (ts := _timestamp(p.get("merged_at"))) and (latest_dt is None or ts > latest_dt):
                 latest_dt = ts
-        matched_issues: list[tuple[int, dict[str, Any]]] = []
-        for iss in backlog_pool:
-            title_proj = f"{iss.get('title') or ''} {(iss.get('project') or {}).get('name') or ''}".casefold()
-            desc_text = str(iss.get("description") or "").casefold()
-            title_hit = any(kw.casefold() in title_proj for kw in domain["keywords"])
-            desc_hit = False if re.match(r"^\s*\[Roadmap\]", str(iss.get("title") or ""), re.I) else any(kw.casefold() in desc_text for kw in domain["keywords"] if len(kw) >= 5)
-            if title_hit or desc_hit:
-                title_str = str(iss.get("title") or "")
-                rank = 0 if (title_hit and re.match(r"^\s*\[(?:Backlog|Epic)\]", title_str, re.I)) else (1 if title_hit else 2)
-                matched_issues.append((rank, iss))
+        matched_issues = list(backlog_by_domain.get(domain["id"], []))
         for iss in linear_rows:
             if _is_brief_self_issue(iss) or _is_m3_hub_issue(iss): continue
             haystack = f"{iss.get('title') or ''} {(iss.get('project') or {}).get('name') or ''}".casefold()
             if any(kw.casefold() in haystack for kw in domain["keywords"]):
-                for key in ("completedAt", "updatedAt"):
-                    ts = _timestamp(iss.get(key))
-                    if ts and ts.date() <= target and (latest_dt is None or ts > latest_dt):
-                        latest_dt = ts
+                ts = _timestamp(iss.get("completedAt"))
+                if ts and ts.date() <= target and (latest_dt is None or ts > latest_dt):
+                    latest_dt = ts
         if latest_dt is None:
             days = None
             status_text = "⏸️ 待盘点"

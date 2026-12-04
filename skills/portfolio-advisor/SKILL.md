@@ -62,11 +62,14 @@ python3 skills/portfolio-advisor/scripts/portfolio_rebalancer.py fifo-window --p
 python3 skills/portfolio-advisor/scripts/portfolio_rebalancer.py overlap --portfolio-json path/to/portfolio.json
 ```
 
-## Hard Red Lines
+## Hard Red Lines & Four Operational Exit / DCA Iron Rules
 
-- **Never Re-Implement Asset Scoring**: Always obtain objective `total_score`, `tier`, `consensus`, and `divergence` by calling `skills/asset-screener/scripts/asset_evaluator.py` with personal keys stripped.
-- **Never Recommend Punitive `<7d` (`1.50%`) Redemptions**: Any redemption action must respect FIFO lot ages and disclose locked shares plus exact unlock dates.
-- **Zero Hardcoded Personal Paths or Secrets**: Resolve `--financial-root` dynamically or via `Path.home() / "Development" / "Financial"` only when requested at runtime.
+- **Summary-First Presentation**: Always open advisory output with the **3-Sleeve Barbell Macro Summary Table** (`offensive_growth`, `trunk_broad_beta`, `defensive_ballast`) and **2–3 executive conclusions** on the first screen; keep per-holding lot/overlap tables available as on-demand drill-down.
+- **Iron Rule 1 — Incremental Cashflow Rebalancing First, Zero Underwater Capitulation (增量调仓优先、存量浮亏绝不割肉)**: Rebalance sleeve drift via `STOP_DCA` / `REDUCE_DCA` + redirecting new monthly DCA (`ADD_NEW_DCA`); never recommend panic-selling underwater holdings (`HOLD_WAIT_REBOUND`).
+- **Iron Rule 2 — Let Uptrend Winners Run, Never Call Tops Prematurely (上涨趋势盈利标的不猜顶早卖)**: Do not prematurely liquidate trending profitable positions merely because of nominal gains; combine FIFO `0%`-fee unlock windows (`>=30d/180d/365d`) with trailing profit-protection thresholds before trimming.
+- **Iron Rule 3 — Define Exit Triggers Before Buying (买前必讲卖点)**: Every recommendation to initiate or increase a position (`ADD_NEW_DCA` / `HOLD_KEEP_DCA`) must explicitly state its quantitative exit/trim trigger (valuation percentile ceiling, Barbell sleeve cap breach, fundamental/score downgrade to `D_AVOID`, or trailing drawdown stop).
+- **Iron Rule 4 — Mandatory Off-Exchange QDII / Feeder Daily Subscription Cap Check (场外 QDII/联接基金定投前必核验实时单日申购限额/停购状态)**: Before assigning monthly DCA to any off-exchange QDII or overseas ETF feeder fund, verify its real-time daily subscription limit (`daily_purchase_limit_cny` / suspension status); never output invalid large monthly DCA plans on funds capped at `¥10–¥100/day` or suspended—route overflow to uncapped on-exchange ETFs or alternative broad-beta feeders.
+- **Never Re-Implement Asset Scoring or Recommend `<7d` (`1.50%`) Punitive Redemptions**: Delegate objective `total_score`/`tier` to `skills/asset-screener/scripts/asset_evaluator.py` with personal keys stripped, respect FIFO lot ages, and never hardcode personal paths or secrets.
 ## When-to-Read L1 抽屉 + 必跑 L2 CLI 路由表
 
 | Trigger | Single L1 drawer | Single L2 CLI |

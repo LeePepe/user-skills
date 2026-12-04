@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 import html
 import posixpath
 import re
@@ -18,7 +19,8 @@ BADGE_NOISE_RE = re.compile(
     r"api\.star-history\.com|star-history\.com|contrib\.rocks|opencollective\.com|"
     r"buymeacoffee\.com|ko-fi\.com|patreon\.com|liberapay\.com|"
     r"avatars\.githubusercontent\.com|gravatar\.com|opengraph\.githubassets\.com|"
-    r"(?:^|[/_.-])(?:badge|sponsor|sponsors|contributors|avatar|favicon|logo-small)(?:[/_.-]|$)"
+    r"(?:^|[/_.-])(?:badge|sponsor|sponsors|contributors|avatar|favicon|logo-small|"
+    r"qr[-_]?code|qr|wechat|weixin|wx[-_]?qr|alipay|donate|banner|cover|header|social[-_]?preview)(?:[/_.-]|\.[a-z0-9]+$|$)"
     r")"
 )
 USER_ATTACHMENT_ASSET_RE = re.compile(
@@ -114,6 +116,15 @@ def is_badge_or_noise_url(url: str, alt_text: str = "") -> bool:
             "contributors",
             "buy me a coffee",
             "sponsor",
+            "wechat",
+            "weixin",
+            "qrcode",
+            "qr code",
+            "二维码",
+            "微信",
+            "赞赏",
+            "打赏",
+            "公众号",
         )
     ):
         return True
@@ -279,20 +290,34 @@ def verify_visual_media_gate(
     gifs: list[str] = []
     videos: list[str] = []
     screenshots: list[str] = []
-    probed_count = 0
 
+    eligible: list[tuple[str, str]] = []
     for url, label, src_kind in raw_candidates:
         if is_badge_or_noise_url(url, label):
             continue
         prelim_kind = _classify_media_url(url, src_kind)
         if not prelim_kind:
             continue
+        eligible.append((url, src_kind))
+        if len(eligible) >= 6:
+            break
+
+    probe_results: dict[str, tuple[bool, str]] = {}
+    if check_http and eligible:
+        urls_to_probe = [u for u, _ in eligible]
+        if probe_fn is None and len(urls_to_probe) > 1:
+            with ThreadPoolExecutor(max_workers=min(6, len(urls_to_probe))) as ex:
+                for u, res in zip(urls_to_probe, ex.map(probe, urls_to_probe)):
+                    probe_results[u] = res
+        else:
+            for u in urls_to_probe:
+                probe_results[u] = probe(u)
+
+    for url, src_kind in eligible:
+        prelim_kind = _classify_media_url(url, src_kind)
         ctype = ""
         if check_http:
-            if probed_count >= 6 and (gifs or videos or screenshots):
-                continue
-            probed_count += 1
-            ok, ctype = probe(url)
+            ok, ctype = probe_results.get(url, (False, ""))
             if not ok:
                 continue
             if ctype.startswith("text/html") and not USER_ATTACHMENT_ASSET_RE.match(url):
