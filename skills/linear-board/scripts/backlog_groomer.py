@@ -140,6 +140,7 @@ HIGH_ROI_RE = re.compile(
 
 Runner = Callable[..., subprocess.CompletedProcess[str]]; SCRIPT_DIR = Path(__file__).resolve().parent; sys.path.insert(0, str(SCRIPT_DIR)) if str(SCRIPT_DIR) not in sys.path else None
 from cli_output import bounded_json
+from daily_brief_core.buddies_secretary_text_base import truncate_markdown_safe
 
 
 def _default_state_path() -> Path:
@@ -1063,7 +1064,7 @@ def score_candidate_with_jev(
     }
 
 
-def _sanitize_human_summary(text: str, *, limit: int = 25) -> str:
+def _sanitize_human_summary(text: str, *, limit: int = 48) -> str:
     cleaned = BRACKET_TAG_RE.sub("", str(text or ""))
     cleaned = ISSUE_ID_RE.sub("", cleaned)
     cleaned = PR_REF_RE.sub("", cleaned)
@@ -1080,8 +1081,8 @@ def _sanitize_human_summary(text: str, *, limit: int = 25) -> str:
         cleaned = "推进待办事项"
     prefix = "顺推 "
     budget = max(4, limit - len(prefix))
-    short = cleaned[:budget].strip()
-    return f"{prefix}{short}"[:limit].strip()
+    short = truncate_markdown_safe(cleaned, budget).strip()
+    return truncate_markdown_safe(f"{prefix}{short}", limit).strip()
 
 
 def groom_backlog(
@@ -1110,7 +1111,7 @@ def groom_backlog(
             mock_jev_json=mock_jev_json,
             jev_fn=jev_fn,
         )
-        summary_25 = _sanitize_human_summary(cand["title"], limit=25)
+        summary_48 = _sanitize_human_summary(cand["title"])
         identifier = str(cand.get("identifier") or cand.get("id") or f"ITEM-{idx}")
         url = str(cand.get("url") or "").strip()
         if not url and re.fullmatch(r"TIA-\d+", identifier):
@@ -1123,7 +1124,7 @@ def groom_backlog(
             "source": cand["source"],
             "merged_sources": cand.get("merged_sources", [cand["source"]]),
             "title": cand["title"],
-            "summary": summary_25,
+            "summary": summary_48,
             "priority": cand["priority"],
             "state": cand["state"],
             "project": cand["project"],
@@ -1225,7 +1226,7 @@ def build_dual_zone_grooming_markdown(
     for cand in top3[:3]:
         ident = str(cand.get("identifier") or "")
         url = str(cand.get("url") or "")
-        clean_title = _sanitize_human_zone_line(BRACKET_TAG_RE.sub("", str(cand.get("title") or "待办项")))[:36]
+        clean_title = truncate_markdown_safe(_sanitize_human_zone_line(BRACKET_TAG_RE.sub("", str(cand.get("title") or "待办项"))), 48)
         link_label = f"[{ident}]({url})" if (ident and url) else ident
         what = f"顺推 {link_label} {clean_title}".strip() if link_label else f"顺推 {clean_title}"
         why = f"依赖已就绪且综合优先级高（P{cand.get('priority', 3)}）"
@@ -1236,7 +1237,7 @@ def build_dual_zone_grooming_markdown(
         dups = cl.get("duplicate_issues") or []
         canon_id = str(canon.get("identifier") or "主单")
         dup_ids = "、".join(str(d.get("identifier") or "") for d in dups if d.get("identifier"))
-        canon_title = _sanitize_human_zone_line(BRACKET_TAG_RE.sub("", str(canon.get("title") or "")))[:24]
+        canon_title = truncate_markdown_safe(_sanitize_human_zone_line(BRACKET_TAG_RE.sub("", str(canon.get("title") or ""))), 36)
         items.append(
             {
                 "what": _sanitize_human_zone_line(f"合并重复单 {dup_ids} 至主单 {canon_id}（{canon_title}）"),

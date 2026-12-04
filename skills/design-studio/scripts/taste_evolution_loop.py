@@ -250,14 +250,34 @@ def _review_files(root: Path) -> list[Path]:
 
 
 def _noise_line(text: str) -> bool:
-    lowered = text.casefold()
-    if not text or text.startswith("#") or (text.startswith("|") and text.endswith("|")):
+    raw = str(text or "").strip()
+    stripped = re.sub(r"[\*_`~]+", "", raw).strip()
+    lowered = stripped.casefold()
+    if not stripped or raw.startswith("#") or (raw.startswith("|") and raw.endswith("|")):
         return True
-    if re.search(r"(?:^|\b)(?:no|none|zero|0)\s*(?:\[?(?:impl_bug|spec_gap)\]?|findings?)", lowered):
+    if re.search(r"(?:^|\b)(?:no|none|zero|0)\s*(?:[\[\(]?(?:impl[_ ]?bug|spec[_ ]?gap)[\]\)]?|findings?|defects?|issues?)", lowered):
         return True
-    if "reviewer instruction" in lowered or "review prompt" in lowered or ("reviewer" in lowered and ("should" in lowered or "must" in lowered or "不要" in text)) or "不要重新扫描" in text:
+    if re.search(r"\b(?:final\s+verdict|verdict)\s*:", lowered):
+        return True
+    if re.search(r"(?:^|\s)(?:python3?|pytest|bash|sh|curl|gh|multica|git|sips|xcrun|xcodebuild)\s+\S+|\./scripts/\S+|--(?:audit|check|verify|worktree|brief|receipt)\b|\bexit\s*=\s*0\b", lowered):
+        return True
+    if "reviewer instruction" in lowered or "review prompt" in lowered or ("reviewer" in lowered and ("should" in lowered or "must" in lowered or "不要" in stripped)) or "不要重新扫描" in stripped:
         return True
     return False
+
+
+def _extract_defect_sentence(text: str) -> str:
+    cleaned = re.sub(r"^\s*(?:[-*+]|\d+\.)\s*", "", _clean(text))
+    parts = [p.strip() for p in re.split(r"(?<=[。！？.!?;；])\s+|\s+[—–]\s+", cleaned) if p.strip()]
+    for part in parts:
+        if _noise_line(part):
+            continue
+        if TRACEBACK_RE.search(part):
+            return part
+    for part in parts:
+        if not _noise_line(part) and REJECTION_WORDS.search(part):
+            return part
+    return ""
 
 
 def _variant_entry(payload: Mapping[str, Any], variant_id: str) -> Mapping[str, Any]:
@@ -339,11 +359,14 @@ def harvest(handoff_root: Path | str | None = None) -> dict[str, Any]:
             text = _clean(line)
             if _noise_line(text):
                 continue
-            match = TRACEBACK_RE.search(text)
+            sentence = _extract_defect_sentence(text)
+            if _noise_line(sentence):
+                continue
+            match = TRACEBACK_RE.search(sentence)
             if match:
-                _add_evidence(tracebacks, kind="visual_traceback", variant_id="", text=text, source=source, line=number, classification=match.group(1))
-            elif REJECTION_WORDS.search(text):
-                _add_evidence(rejections, kind="review_rejection", variant_id="", text=text, source=source, line=number)
+                _add_evidence(tracebacks, kind="visual_traceback", variant_id="", text=sentence, source=source, line=number, classification=match.group(1))
+            elif REJECTION_WORDS.search(sentence):
+                _add_evidence(rejections, kind="review_rejection", variant_id="", text=sentence, source=source, line=number)
     def ordered(values: dict[tuple[str, str, str], dict[str, Any]]) -> list[dict[str, Any]]:
         rows = []
         for row in values.values():

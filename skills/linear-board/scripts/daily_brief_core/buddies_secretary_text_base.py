@@ -101,24 +101,70 @@ def _summary(value: Any, limit: int) -> str:
     text = re.sub(r"\s+", " ", text).strip(" -·:：,，")
     return _truncate_boundary(text or "完成交付", limit)
 def _close_unmatched_parens(text: str) -> str:
-    for open_ch, close_ch in (("(", ")"), ("（", "）")):
+    for open_ch, close_ch in (("(", ")"), ("（", "）"), ("[", "]")):
         while text.count(open_ch) > text.count(close_ch):
             idx = text.rfind(open_ch)
             if idx < 0: break
             prefix = text[:idx].rstrip(" -·:：,，;")
             text = prefix if prefix else text[:idx] + text[idx + 1:]
     return text.rstrip(" -·:：,，;")
+_TRAILING_DANGLING_RE = re.compile(r"(?:[，。；：、,.!?！？/\[\]{}\s·—-]+|(?:(?<=[\u4e00-\u9fffA-Za-z0-9\s`*_)\]）])(?:将|把|对|为|在|从|向|与|和|及|或|并|以|由|通过|针对|关于|以及|并且|或者|的|地|得)|\b(?:and|or|with|to|for|from|in|on|of|by|via|into)\b)\s*)+$", re.I)
+def _strip_dangling_tail(text: str) -> str:
+    prev = None
+    while text and text != prev:
+        prev = text
+        text = _TRAILING_DANGLING_RE.sub("", text).rstrip(" -·:：,，;；、")
+    return _close_unmatched_parens(text)
+def truncate_markdown_safe(text: str, limit: int = 80) -> str:
+    raw = re.sub(r"\s+", " ", str(text or "")).strip()
+    if not raw or limit <= 0: return ""
+    raw = re.sub(r"\[[^\]]*\]\([^)\s]*$", "", raw).rstrip()
+    if raw.count("`") % 2 == 1:
+        idx = raw.rfind("`")
+        raw = (raw[:idx].rstrip() or raw[:idx] + raw[idx + 1:]).strip()
+    if raw.count("**") % 2 == 1:
+        idx = raw.rfind("**")
+        raw = (raw[:idx] + raw[idx + 2:]).strip()
+    if len(_plain(raw)) <= limit:
+        return _strip_dangling_tail(raw) or _close_unmatched_parens(raw)
+    token_re = re.compile(r"\[([^\]]+)\]\((https?://[^\s)]+|file:///[^\s)]+)\)|`[^`\n]+`|\*\*[^*\n]+\*\*")
+    out: list[str] = []; vis = 0; pos = 0; truncated = False
+    for m in token_re.finditer(raw):
+        if m.start() > pos:
+            seg = raw[pos:m.start()]
+            if vis + len(seg) > max(1, limit - 1):
+                rem = max(1, limit - 1) - vis; cut_seg = seg[:rem].rstrip()
+                if cut_seg and re.match(r"[A-Za-z0-9]$", cut_seg) and rem < len(seg) and re.match(r"[A-Za-z0-9]", seg[rem:rem + 1]):
+                    b = max((cut_seg.rfind(ch) for ch in " \t，。；：、,.!?！？/()[]{}&"), default=-1)
+                    cut_seg = cut_seg[:b].rstrip() if b >= max(1, rem // 2) else re.sub(r"[A-Za-z0-9]+$", "", cut_seg).rstrip()
+                out.append(cut_seg); truncated = True; pos = len(raw); break
+            out.append(seg); vis += len(seg)
+        tok = m.group(0)
+        tok_vis = len(_plain(m.group(1))) if tok.startswith("[") else len(tok.strip("`*"))
+        if vis + tok_vis > max(1, limit - 1):
+            if tok.startswith("["):
+                truncated = True; pos = m.end(); continue
+            if not out:
+                inner = tok.strip("`*"); wrapper = "`" if tok.startswith("`") else "**"
+                out.append(f"{wrapper}{inner[:max(1, limit - 1)]}{wrapper}")
+            truncated = True; pos = len(raw); break
+        out.append(tok); vis += tok_vis; pos = m.end()
+    if pos < len(raw):
+        seg = raw[pos:]
+        if vis + len(seg) > max(1, limit - 1):
+            rem = max(1, limit - 1) - vis; cut_seg = seg[:rem].rstrip()
+            if cut_seg and re.match(r"[A-Za-z0-9]$", cut_seg) and rem < len(seg) and re.match(r"[A-Za-z0-9]", seg[rem:rem + 1]):
+                b = max((cut_seg.rfind(ch) for ch in " \t，。；：、,.!?！？/()[]{}&"), default=-1)
+                cut_seg = cut_seg[:b].rstrip() if b >= max(1, rem // 2) else re.sub(r"[A-Za-z0-9]+$", "", cut_seg).rstrip()
+            out.append(cut_seg); truncated = True
+        else: out.append(seg)
+    joined = _strip_dangling_tail("".join(out).strip())
+    if not joined:
+        non_link = re.sub(r"\[([^\]]+)\]\((https?://[^\s)]+|file:///[^\s)]+)\)", "", raw).strip()
+        joined = _close_unmatched_parens(_plain(non_link)[:max(1, limit - 1)].strip()) if non_link else ""
+    return (joined + "…") if truncated and joined and not joined.endswith("…") else joined
 def _truncate_boundary(text: str, limit: int = 80) -> str:
-    text = re.sub(r"\s+", " ", str(text or "")).strip()
-    if len(text) <= limit: return _close_unmatched_parens(text)
-    cut = max(1, limit - 1); prefix = text[:cut].rstrip()
-    if prefix and re.match(r"[A-Za-z0-9]$", prefix):
-        boundary = max((prefix.rfind(mark) for mark in " \t，。；：、,.!?！？/()[]{}&"), default=-1)
-        if boundary >= max(1, cut // 2): prefix = prefix[:boundary].rstrip()
-        else:
-            while prefix and re.match(r"[A-Za-z0-9]$", prefix): prefix = prefix[:-1]
-    trimmed = _close_unmatched_parens((prefix or text[:cut]).rstrip(" ，。；：、,.!?！？/()[]{}"))
-    return (trimmed or text[:cut]) + "…"
+    return truncate_markdown_safe(text, limit)
 def _goal_objectives(dev_root: Path | None) -> dict[str, dict[str, Any]]:
     result: dict[str, dict[str, Any]] = {"by_slug": {}, "by_tia": {}, "by_pr": {}}
     if not dev_root: return result

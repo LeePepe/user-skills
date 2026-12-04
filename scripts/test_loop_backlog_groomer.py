@@ -253,6 +253,10 @@ class BacklogGroomerLoopTests(unittest.TestCase):
         dz_verify = issue_brief.verify_dual_zone_issue(dual_zone_md)
         self.assertTrue(dz_verify["ok"], dz_verify)
         self.assertLessEqual(dz_verify["human_zone_lines"], 15)
+        self.assertEqual(
+            groomer._sanitize_human_summary("[Backlog] 收敛 VoxPocket 离线语音转写缓存防抖与端到端门禁将"),
+            "顺推 收敛 VoxPocket 离线语音转写缓存防抖与端到端门禁",
+        )
 
     def test_multica_loop_runner_registers_and_executes_backlog_grooming_and_push_loop(self):
         spec = loop_runner.resolve_loop_spec("backlog-grooming-and-push")

@@ -280,6 +280,29 @@ class LinearBoardRetroLocksTests(unittest.TestCase):
         self.assertNotEqual(proc.returncode, 0)
         self.assertIn("Markdown verification failed", proc.stderr)
 
+    def test_cli_output_bounded_json_retains_preview_items_and_hint_under_budget(self) -> None:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("cli_output_test", ROOT / "skills/linear-board/scripts/cli_output.py")
+        assert spec and spec.loader
+        cli_output = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cli_output)
+
+        large_payload = {
+            "ok": True,
+            "date": "2026-12-04",
+            "top3_push_candidates": [{"identifier": f"TIA-{i}", "title": f"Item {i} " + ("x" * 300)} for i in range(60)],
+            "warnings": ["warn-1"],
+        }
+        rendered = cli_output.bounded_json(large_payload, max_bytes=4096, keep=("date", "warnings"))
+        self.assertLessEqual(len(rendered.encode("utf-8")), 4096)
+        parsed = json.loads(rendered)
+        self.assertTrue(parsed["ok"])
+        self.assertTrue(parsed["_truncated"])
+        self.assertIn("_hint", parsed)
+        self.assertEqual(parsed["top3_push_candidates_total"], 60)
+        self.assertTrue(len(parsed["top3_push_candidates"]) >= 1)
+        self.assertEqual(parsed["top3_push_candidates"][0]["identifier"], "TIA-0")
+
 
 if __name__ == "__main__":
     unittest.main()

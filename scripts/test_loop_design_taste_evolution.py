@@ -107,12 +107,21 @@ class TasteHarvestTests(unittest.TestCase):
         root = Path(tmp.name)
         receipts = root / "real" / "receipts"
         receipts.mkdir(parents=True)
-        (receipts / "visual-review.md").write_text("# Findings\nUI Visual Traceback: 0 [IMPL_BUG], 0 [SPEC_GAP]\n[IMPL_BUG] flat cards without hierarchy\n", encoding="utf-8")
+        (receipts / "visual-review.md").write_text(
+            "# Findings\n"
+            "UI Visual Traceback: 0 [IMPL_BUG], 0 [SPEC_GAP]\n"
+            "- **0 [IMPL_BUG]**, **0 [SPEC_GAP]**\n"
+            "Final Verdict: PASS (0 [IMPL_BUG])\n"
+            "python3 skills/my-designer/scripts/design_contract.py --audit-code --worktree /tmp/wt\n"
+            "Summary check passed. [IMPL_BUG] flat cards without hierarchy. Verified locally.\n",
+            encoding="utf-8",
+        )
         self_goal = root / "loop-design-taste-evolution" / "receipts"
         self_goal.mkdir(parents=True)
         (self_goal / "self-review.md").write_text("[IMPL_BUG] taste_evolution_loop.py self marker\n", encoding="utf-8")
         result = loop.harvest(root)
         self.assertEqual(len(result["visual_tracebacks"]), 1)
+        self.assertEqual(result["visual_tracebacks"][0]["text"], "[IMPL_BUG] flat cards without hierarchy.")
         self.assertNotIn("loop-design-taste-evolution", json.dumps(result))
 
 

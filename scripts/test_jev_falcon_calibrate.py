@@ -189,7 +189,7 @@ class FalconJevCalibrationTests(unittest.TestCase):
         commands = (ROOT / "skills" / "agent-retro" / "scripts" / "agent_retro_core" / "commands.py").read_text(encoding="utf-8")
         self.assertIn('"noul": {"type": "noul"', commands)
         self.assertIn('agent_role="agent-retro"', commands)
-        self.assertEqual(len(commands.splitlines()), 800)
+        self.assertLessEqual(len(commands.splitlines()), 800)
         self.assertEqual(subprocess.run(["git", "diff", "--name-only", "--", "skills/personal-m2-assistant"], cwd=ROOT, capture_output=True, text=True).stdout.strip(), "")
 
 

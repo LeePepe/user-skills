@@ -5,7 +5,8 @@ from . import metrics as _metrics
 from . import contracts as _contracts
 from . import horizon as _horizon
 from . import analysis as _analysis
-globals().update({k: v for module in (_base, _metrics, _contracts, _horizon, _analysis) for k, v in vars(module).items() if not k.startswith("__")})
+from . import rollup_helpers as _rollup_helpers
+globals().update({k: v for module in (_base, _metrics, _contracts, _horizon, _analysis, _rollup_helpers) for k, v in vars(module).items() if not k.startswith("__")})
 
 _JSON_FACTS_SCHEMA = "agent-retro-json-facts/v1"
 _JSON_PREVIEW_BYTES = 16_000
@@ -556,109 +557,17 @@ def command_rollup(args: argparse.Namespace) -> dict[str, Any]:
             grounded = _git_exists(f"{sha}^{{commit}}")
             grounding.append({"path": receipt["path"], "merge_sha": sha, "grounded": grounded})
     day = args.date or datetime.now().date().isoformat()
-    payload = {"schema": "agent-retro-rollup/v1", "date": day, "source": scan.get("source"), "coverage": scan.get("coverage"), "observations": scan["observations"][:30], "metrics": scan["metrics"], "receipts": receipts[:10], "receipt_grounding": grounding, "observation_pool": scan["observation_pool"][:20], "version_watermark": scan["version_watermark"]}
+    receipt_map = _receipt_skill_map(receipts, day=day)
+    payload = {"schema": "agent-retro-rollup/v1", "date": day, "source": scan.get("source"), "coverage": scan.get("coverage"), "observations": scan["observations"][:30], "metrics": scan["metrics"], "receipts": receipts[:10], "receipt_grounding": grounding, "resolved_skills": receipt_map, "observation_pool": scan["observation_pool"][:20], "version_watermark": scan["version_watermark"]}
     markdown = None
     verified = None
     if args.issue_brief:
         renderer = _load_issue_renderer()
-        items = [{"what": f"核对技能 {x['upstream_skill']} 的首错证据", "why": f"复现 {x['metric']} 的 {x['count']} 次可观察信号"} for x in _selected(scan, 3)]
-        if not items:
-            items = [{"what": "保留当前观测池并等待更多场景", "why": "当前没有达到派发阈值的可执行异常"}]
+        items = build_rollup_issue_items(scan, receipts, selected_fn=_selected, pick_top=3)
         if renderer:
             markdown = renderer.render_dual_zone_issue(tldr=f"本次轨迹复盘覆盖 {scan['coverage']['sessions']} 个会话，派发上限为 {scan['k_cap']} 个技能。", items=items, cursor=f"agent-retro-{day}", heading=f"[Agent Retro {day}]", ai_payload=payload)
             verified = renderer.verify_dual_zone_issue(markdown)
     return {"schema": "agent-retro-rollup/v1", "ok": True, "date": day, "receipts": len(receipts), "k": scan["k_cap"], "payload": payload, "issue_markdown": markdown, "issue_verified": verified}
-
-
-def _default_multica_runner(
-    command: list[str], *, stdin_text: str | None = None,
-    multica_bin: str | None = None, server_url: str | None = None,
-    workspace_id: str | None = None,
-) -> subprocess.CompletedProcess[str]:
-    binary = multica_bin or os.environ.get("MULTICA_BIN") or shutil.which("multica") or "/opt/homebrew/bin/multica"
-    cmd = [binary]
-    if server_url:
-        cmd += ["--server-url", server_url]
-    if workspace_id:
-        cmd += ["--workspace-id", workspace_id]
-    cmd += command
-    env = dict(os.environ)
-    if server_url:
-        env["MULTICA_SERVER_URL"] = server_url
-    if workspace_id:
-        env["MULTICA_WORKSPACE_ID"] = workspace_id
-    return subprocess.run(cmd, input=stdin_text, capture_output=True, text=True, env=env, check=False)
-
-
-def _parse_multica_json(proc: subprocess.CompletedProcess[str], context: str) -> Any:
-    if proc.returncode != 0:
-        raise RuntimeError(f"multica {context} failed (exit {proc.returncode}): {(proc.stderr or proc.stdout or '').strip()[:300]}")
-    raw = (proc.stdout or "").strip()
-    if not raw:
-        return {}
-    try:
-        return json.loads(raw)
-    except json.JSONDecodeError as exc:
-        raise RuntimeError(f"multica {context} returned invalid JSON: {raw[:300]}") from exc
-
-
-def _telemetry_issue_markdown(markdown: str, *, day: str, sessions: int, coverage: str) -> str:
-    marker = f"agent-retro-autopilot-{day}"
-    result = markdown.replace(f"<!-- multica-cursor:agent-retro-{day} -->", f"<!-- multica-cursor:{marker} -->")
-    telemetry = f"- **Telemetry**: `sessions={sessions}` · `coverage={coverage}`"
-    if "</details>" in result and telemetry not in result:
-        result = result.replace("</details>", telemetry + "\n</details>", 1)
-    return result
-
-
-def _apply_agent_retro_issue(
-    *, title: str, description: str, assignee_id: str, priority: str, status: str,
-    server_url: str, workspace_id: str, runner: Callable[..., subprocess.CompletedProcess[str]],
-) -> dict[str, Any]:
-    listed_proc = runner(["issue", "list", "--assignee-id", assignee_id, "--limit", "50", "--output", "json"],
-                         server_url=server_url, workspace_id=workspace_id)
-    listed = _parse_multica_json(listed_proc, "issue list")
-    issues = listed.get("issues", []) if isinstance(listed, Mapping) else (listed if isinstance(listed, list) else [])
-    marker = re.search(r"agent-retro-autopilot-\d{4}-\d{2}-\d{2}", description)
-    cursor = marker.group(0) if marker else ""
-    existing = next((item for item in issues if isinstance(item, Mapping) and str(item.get("status") or "").lower() not in {"done", "cancelled", "canceled"}
-                     and (str(item.get("title") or "") == title or (cursor and cursor in str(item.get("description") or "")))), None)
-    if existing is not None and (existing.get("id") or existing.get("identifier")):
-        target = str(existing.get("id") or existing.get("identifier"))
-        proc = runner(["issue", "update", target, "--title", title, "--description-stdin", "--priority", priority,
-                       "--status", status, "--assignee-id", assignee_id, "--no-start", "--output", "json"],
-                      stdin_text=description, server_url=server_url, workspace_id=workspace_id)
-        return {"action": "updated_existing", "issue": _parse_multica_json(proc, "issue update"), "dedup_key": cursor}
-    proc = runner(["issue", "create", "--title", title, "--priority", priority, "--status", status,
-                   "--assignee-id", assignee_id, "--description-stdin", "--output", "json"],
-                  stdin_text=description, server_url=server_url, workspace_id=workspace_id)
-    return {"action": "created", "issue": _parse_multica_json(proc, "issue create"), "dedup_key": cursor}
-
-
-def _sync_linear_agent_retro(*, title: str, description: str, day: str) -> dict[str, Any]:
-    """Use the existing Linear client only when explicitly requested by --sync-linear."""
-    path = ROOT / "skills" / "linear-board" / "scripts" / "daily-brief.py"
-    spec = importlib.util.spec_from_file_location("agent_retro_linear_bridge", path)
-    if spec is None or spec.loader is None:
-        raise RuntimeError("Linear client bridge unavailable")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    client = module._load_linear_client(dry_run=False)
-    if client is None:
-        raise RuntimeError("Linear credentials unavailable for --sync-linear")
-    team = client.team_metadata("TIA")
-    marker = f"<!-- multica-cursor:agent-retro-autopilot-{day} -->"
-    issues = client.list_issues("TIA", limit=None)
-    existing = next((item for item in issues if marker in str(item.get("description") or "") or item.get("title") == title), None)
-    # The Linear bridge has its own user namespace; Multica UUIDs are not valid here.
-    linear_owner_id = str(getattr(module, "OWNER_ID", "") or "")
-    kwargs = {"title": title, "description": description, "assignee_id": linear_owner_id or DEFAULT_OWNER_ID}
-    if existing:
-        return client.update_issue(existing["id"], **kwargs)
-    states = team.get("states", {}).get("nodes", [])
-    todo = next((state for state in states if str(state.get("name", "")).casefold() == "todo"), None)
-    kwargs.update({"team_id": team["id"], "state_id": todo["id"] if todo else None, "parent_id": None})
-    return client.create_issue(**kwargs)
 
 
 def command_file_issue(args: argparse.Namespace) -> dict[str, Any]:
@@ -682,7 +591,8 @@ def command_file_issue(args: argparse.Namespace) -> dict[str, Any]:
     result: dict[str, Any] = {"schema": "agent-retro-file-issue/v1", "ok": True, "dry_run": dry_run,
                               "published": False, "server": server_url, "workspace": workspace,
                               "owner": owner, "agent": getattr(args, "agent", "agent-retro"),
-                              "dedup_key": f"agent-retro-autopilot-{day}", "issue_markdown": markdown,
+                              "dedup_key": f"agent-retro-autopilot-{day}", "description": markdown,
+                              "issue_markdown": markdown,
                               "dual_zone_verification": verification, "action": "dry_run"}
     if not dry_run:
         applied = _apply_agent_retro_issue(title=title, description=markdown, assignee_id=owner,
@@ -690,7 +600,7 @@ def command_file_issue(args: argparse.Namespace) -> dict[str, Any]:
                                            workspace_id=workspace, runner=getattr(args, "runner", _default_multica_runner))
         result.update(applied, published=True, action=applied["action"])
         if getattr(args, "sync_linear", False):
-            result["linear"] = _sync_linear_agent_retro(title=title, description=markdown, day=day)
+            result["linear"] = _sync_linear_agent_retro(title=title, description=markdown, day=day, client=getattr(args, "linear_client", None))
     return result
 
 
