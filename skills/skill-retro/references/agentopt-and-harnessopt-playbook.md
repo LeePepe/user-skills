@@ -41,24 +41,26 @@ export SKILLOPT_SLEEP_POS_FEEDBACK="好,可以,完美,通过,没问题,就这样
 
 SKILLOPT_SLEEP_HANDOFF_DIR=./handoff-stage ~/.local/bin/skillopt-sleep dry-run \
   --project "$HOME/Development/user-skills" \
+  --skill-root "$HOME/Development/user-skills/skills" \
   --tasks-file ./harvest-copilot.json \
   --backend handoff --max-tasks 4 --progress --json
 ```
 
-Use `--backend mock` first to sanity-check `harvest -> mine -> replay -> consolidate -> gate` at zero token cost, then `--backend copilot` or `--backend handoff` (`PROMPTS.md` + `pending.json` inside `SKILLOPT_SLEEP_HANDOFF_DIR`) for bounded proposals.
+Use `--backend mock` first to sanity-check `harvest -> mine -> replay -> consolidate -> gate` at zero token cost, then `--backend copilot` or `--backend handoff` (`PROMPTS.md` + `pending.json` inside `SKILLOPT_SLEEP_HANDOFF_DIR`; exits `3` while awaiting external completion) for bounded proposals. Always pass canonical `--skill-root "$HOME/Development/user-skills/skills"` (never symlinked `~/.agents/skills`, which `realpath` containment rejects).
 
 ## 3. Empirical Harvest Gotchas (Worktrees & Cindy `pi-agent-home`)
 
 1. **Git Worktree `cwd` Mismatch -> Use `--scope all`**:
    Subagents and TLs execute inside `~/Development/worktrees/<wt>` or global bot `cwd` rather than `$HOME/Development/user-skills`. Project-scoped `harvest --project "$HOME/Development/user-skills"` on `claude`, `pi`, or cross-worktree `copilot_cli` sessions can therefore return `0` tasks; pass `--scope all` (bounded with `--max-sessions 30` or `--lookback-hours 168`) to capture worktree transcripts.
-2. **Cindy `pi-agent-home` Flat Session Symlink Adapter**:
-   Cindy writes Pi logs flat to `$HOME/Library/Application Support/CindyGlobal/pi-agent-home/sessions/*.jsonl`, whereas `skillopt-sleep --source pi` expects `<pi_home>/agent/sessions/<slug>/*.jsonl`. Bridge read-only via a user-cache symlink adapter before harvesting:
+2. **Cindy `pi-agent-home` Per-File `*.jsonl` Symlink Adapter (`os.walk` `followlinks=False`)**:
+   Cindy writes Pi logs flat to `$HOME/Library/Application Support/CindyGlobal/pi-agent-home/sessions/*.jsonl`, whereas `harvest_pi.py` walks `<pi_home>/agent/sessions/<slug>/*.jsonl` with `os.walk(..., followlinks=False)` (ignoring directory symlinks). Create a real `<slug>` directory with per-file `*.jsonl` symlinks and filter Cindy host markers:
 
 ```bash
-ADAPTER_DIR="$HOME/.cache/skillopt-pi-adapter/agent/sessions"
+ADAPTER_DIR="$HOME/.cache/skillopt-pi-adapter/agent/sessions/cindy"
 mkdir -p "$ADAPTER_DIR"
-ln -sfn "$HOME/Library/Application Support/CindyGlobal/pi-agent-home/sessions" "$ADAPTER_DIR/cindy"
-~/.local/bin/skillopt-sleep harvest \
+ln -sfn "$HOME/Library/Application Support/CindyGlobal/pi-agent-home/sessions/"*.jsonl "$ADAPTER_DIR/"
+SKILLOPT_SLEEP_AGENT_MARKERS="<cindy-extra-,[客户端说明],[Task delivery],[From Orca Lead],[系统]" \
+  ~/.local/bin/skillopt-sleep harvest \
   --source pi --pi-home "$HOME/.cache/skillopt-pi-adapter" \
   --scope all --max-sessions 30 --output ./harvest-pi.json --progress
 ```
