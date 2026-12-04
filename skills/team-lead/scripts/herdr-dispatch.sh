@@ -311,7 +311,7 @@ for ((i = 0; i < ${#AGENT_ARGS[@]}; i++)); do
 done
 case "$ROLE" in
   "") ;;
-  team_lead|arbitration|planner|research_arbiter) LOGICAL_GROUP="group/steering" ;;
+  team_lead|m2|m2_dispatcher|arbitration|planner|research_arbiter) LOGICAL_GROUP="group/steering" ;;
   planner_reviewer|code_reviewer|research_primary|research_co)
     LOGICAL_GROUP="group/reviewing"
     [[ "$EXCLUDE_VENDOR" == "google" ]] && LOGICAL_GROUP="group/reviewing-openai"

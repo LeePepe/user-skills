@@ -30,6 +30,7 @@ from typing import Any, Callable
 from urllib.parse import parse_qs, unquote, urlencode, urlsplit, urlunsplit
 SCRIPT_DIR = Path(__file__).resolve().parent; sys.path.insert(0, str(SCRIPT_DIR)) if str(SCRIPT_DIR) not in sys.path else None
 from cli_output import bounded_json
+from daily_brief_core.buddies_secretary_text_base import truncate_markdown_safe
 
 OWNER_USER_ID = "0680d5e4-720a-4724-a1d4-b9660c0d1495"
 DEFAULT_PROJECT = "user-skills"
@@ -457,7 +458,7 @@ def classify_actionable_email(email: dict[str, Any]) -> dict[str, Any] | None:
     else:
         short_subj = _clean_markdown_inline(subject)[:48] or slug
         issue_title = f"[Email Action] {short_subj}"
-        brief_summary = _clean_markdown_inline(what_to_do or subject)[:22] or "处理邮件工程变更"
+        brief_summary = truncate_markdown_safe(_clean_markdown_inline(what_to_do or subject), 56) or "处理邮件工程变更"
         one_line_summary = what_to_do or context or subject
         files_hint = f"（目标文件：{', '.join(target_files)}）" if target_files else ""
         m2_prompt = (
@@ -479,7 +480,7 @@ def classify_actionable_email(email: dict[str, Any]) -> dict[str, Any] | None:
         "target_repo": target_repo,
         "target_files": target_files,
         "issue_title": issue_title,
-        "brief_summary": brief_summary[:25],
+        "brief_summary": truncate_markdown_safe(brief_summary, 56),
         "one_line_summary": one_line_summary,
         "m2_prompt": m2_prompt,
     }

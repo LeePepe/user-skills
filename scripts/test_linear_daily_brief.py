@@ -173,7 +173,7 @@ class DailyBriefTests(unittest.TestCase):
             cells = row.strip("|").split("|")
             self.assertEqual(len(cells), 3)
             result = cells[2].strip()
-            self.assertLessEqual(len(daily_brief._plain(result)), 20); self.assertNotIn("\n", result)
+            self.assertLessEqual(len(daily_brief._plain(result)), 56); self.assertNotIn("\n", result)
         self.assertIn("additions=100, deletions=30, changed_files=5", markdown)
         self.assertIn("T1: in_review/Reviewer", markdown)
         self.assertFalse(any(line.startswith(">") for line in lines))
@@ -260,7 +260,7 @@ class DailyBriefTests(unittest.TestCase):
         self.assertEqual(sum(row["group"] != "recommended" for row in todos), 2)
         self.assertIn("TIA-1", todos[1]["text"])
         for line in markdown.splitlines():
-            if line.startswith("| **"): self.assertLessEqual(len(daily_brief._plain(line.strip("|").split("|")[2])), 20)
+            if line.startswith("| **"): self.assertLessEqual(len(daily_brief._plain(line.strip("|").split("|")[2])), 56)
             if line.startswith("- [ ]"):
                 summary = re.search(r"\*\*\[\d+\] (.*?)\*\*", line)[1]
                 self.assertLessEqual(len(daily_brief._plain(summary)), 25)
@@ -287,8 +287,8 @@ class DailyBriefTests(unittest.TestCase):
         self.assertEqual(daily_brief.validate_markdown(markdown), [])
 
     def test_truncation_does_not_change_issue_or_pr_identity_and_unknown_repo_is_not_invented(self):
-        commits = [{"repo": "VoxPocket", "sha": "abc", "subject": "A" * 15 + " TIA-123456"},
-                   {"repo": "user-skills", "sha": "def", "subject": "A" * 16 + " #123456"}]
+        commits = [{"repo": "VoxPocket", "sha": "abc", "subject": "A" * 51 + " TIA-123456"},
+                   {"repo": "user-skills", "sha": "def", "subject": "A" * 52 + " #123456"}]
         events = [{"goal": "unknown", "id": "E1", "note": "Done #99"}]
         markdown, _ = daily_brief.render_brief(TODAY, [], commits, events, [])
         self.assertIn("[TIA-123456](https://linear.app/tianpeili/issue/TIA-123456)", markdown)
@@ -1661,14 +1661,14 @@ class BuddiesSecretaryTests(unittest.TestCase):
 
     def test_ordinary_english_result_truncates_on_word_boundary_with_ref_integrity(self):
         prs = [
-            {"repo": "LeePepe/AIDash", "number": 360, "title": "Improve navigation performance across panels", "url": "https://github.com/LeePepe/AIDash/pull/360"},
+            {"repo": "LeePepe/AIDash", "number": 360, "title": "Improve navigation performance across all workspace panels and inspector drawers", "url": "https://github.com/LeePepe/AIDash/pull/360"},
             {"repo": "LeePepe/AIDash", "number": 361, "title": "Improve TIA-888 navigation performance", "url": "https://github.com/LeePepe/AIDash/pull/361"},
         ]
         markdown, _ = daily_brief.render_brief(self.target, [], [], [], [], prs)
         self.assertEqual(daily_brief.validate_markdown(markdown), [])
         completed_section = markdown.split("## 📊 昨日完成", 1)[1].split("## 🗂️", 1)[0]
-        self.assertIn("| Improve navigation… |", completed_section)
-        self.assertNotIn("Improve navigation p", completed_section)
+        self.assertIn("| Improve navigation performance across all workspace… |", completed_section)
+        self.assertNotIn("workspace pan", completed_section)
         self.assertIn("[TIA-888](https://linear.app/tianpeili/issue/TIA-888)", completed_section)
 
     def test_parenthesized_sha_event_bridges_pr_and_sha_only_commit_and_keeps_project_scope(self):
@@ -2318,6 +2318,54 @@ class BuddiesSecretaryTests(unittest.TestCase):
         self.assertIn("`goal-supervisor.py`", cleaned_cmd)
         self.assertNotIn("该高频探针模式", cleaned_cmd)
         self.assertNotIn("脚本入口", cleaned_cmd)
+
+    def test_wave21d_rollup_result_limit_56_no_boilerplate_and_email_brief_summary_56(self):
+        # 1) Unmatched PR/Issue title preserves cleaned real delivery title up to 56 chars without degrading to "完成交付"
+        real_pr_title = "feat(aidash): 实现多设备 M2 实时状态聚合与延迟探针告警面板"
+        res = daily_brief._format_rollup_result(
+            real_pr_title,
+            {"title": real_pr_title, "repo": "LeePepe/AIDash"},
+            "LeePepe/AIDash",
+            {},
+            {},
+            {},
+        )
+        self.assertNotEqual(res, "完成交付")
+        self.assertIn("实现多设备 M2 实时状态聚合与延迟探针告警面板", res)
+        self.assertLessEqual(len(daily_brief._plain(res)), 56)
+
+        slug_only_title = "feat: us-wave21d-custom-slug-only"
+        res_slug = daily_brief._format_rollup_result(
+            slug_only_title,
+            {"title": slug_only_title, "repo": "LeePepe/user-skills"},
+            "LeePepe/user-skills",
+            {},
+            {},
+            {},
+        )
+        self.assertNotEqual(res_slug, "完成交付")
+        self.assertIn("us-wave21d-custom-slug-only", res_slug)
+        self.assertEqual(daily_brief._summarize_completed(""), "")
+
+        # 2) email-action-pipeline.py relaxes brief_summary to 56 chars with safe truncation
+        pipeline_spec = importlib.util.spec_from_file_location(
+            "email_action_pipeline_w21d", ROOT / "skills/linear-board/scripts/email-action-pipeline.py"
+        )
+        pipeline = importlib.util.module_from_spec(pipeline_spec)
+        assert pipeline_spec and pipeline_spec.loader
+        pipeline_spec.loader.exec_module(pipeline)
+        action = pipeline.classify_actionable_email({
+            "email_item_id": "AAkALgAAAAAAHYQDEapmEc2byACqAC-EWg0A6LMpo9Of7EymTgIos9RPlAAPt2c6R999",
+            "target_link": "https://outlook.office.com/mail/MBX/applink/read/AAkALgAAAAAAHYQDEapmEc2byACqAC-EWg0A6LMpo9Of7EymTgIos9RPlAAPt2c6R999",
+            "subject": "TestFlight build warning on Package.swift entitlement configuration",
+            "sender": "App Store Connect",
+            "what_to_do": "请在独立 worktree 中更新 Package.swift 与 Info.plist 的后台推送权限配置并补充回归测试",
+            "actionable_engineering": True,
+        })
+        self.assertIsNotNone(action)
+        self.assertGreater(len(action["brief_summary"]), 25)
+        self.assertLessEqual(len(action["brief_summary"]), 56)
+        self.assertIn("Package.swift", action["brief_summary"])
 
 
 

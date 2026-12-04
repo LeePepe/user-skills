@@ -31,22 +31,31 @@ EVENT_RE = re.compile(r"^\s*[-*]\s+(?P<stamp>\S+)\s+\|\s+(?P<body>.*)$")
 EMAIL_ACTION_MARKER_RE = re.compile(r"(?m)^[ \t]*<!--\s*GTT-EMAIL-ACTION:v1\s+(\{[^\n]*?\})\s*-->[ \t]*$")
 def _extract_email_action(issue: dict[str, Any]) -> dict[str, Any] | None:
     text = str(issue.get("description") or "")
-    if "GTT-EMAIL-ACTION:v1" not in text: return None
+    if "GTT-EMAIL-ACTION:v1" not in text:
+        return None
     in_fence = False
     for line in text.splitlines():
-        if re.match(r"^\s*(?:```|~~~)", line): in_fence = not in_fence; continue
-        if in_fence: continue
+        if re.match(r"^\s*(?:```|~~~)", line):
+            in_fence = not in_fence
+            continue
+        if in_fence:
+            continue
         match = EMAIL_ACTION_MARKER_RE.match(line)
-        if not match: continue
-        try: payload = json.loads(match.group(1))
-        except ValueError: continue
-        if not isinstance(payload, dict): continue
+        if not match:
+            continue
+        try:
+            payload = json.loads(match.group(1))
+        except ValueError:
+            continue
+        if not isinstance(payload, dict):
+            continue
         item_id, plan_file = str(payload.get("email_item_id") or "").strip(), str(payload.get("plan_file") or "").strip()
         if item_id and plan_file and item_id != "..." and plan_file != "...":
             for key in ("email_url", "target_link"):
                 raw_url = str(payload.get(key) or "").strip()
                 url_match = re.fullmatch(r"\[[^\]]*\]\(<?(https?://[^>\s)]+)>?\)", raw_url)
-                if url_match: payload[key] = url_match.group(1).strip()
+                if url_match:
+                    payload[key] = url_match.group(1).strip()
             return payload
     return None
 def parse_date(value: str) -> date:
@@ -175,8 +184,11 @@ def _ledger_tasks(lines: list[str]) -> list[dict[str, str]]:
                "owner": "owner", "writer": "owner", "note": "note", "notes": "note",
                "pr": "ref", "pr/head": "ref", "receipts": "receipts", "ref": "ref"}
     for line in lines:
-        if line.strip() == "## Tasks": in_tasks = True; continue
-        if in_tasks and line.startswith("## "): break
+        if line.strip() == "## Tasks":
+            in_tasks = True
+            continue
+        if in_tasks and line.startswith("## "):
+            break
         if not in_tasks or not line.lstrip().startswith("|"): continue
         cells = [cell.strip().strip("`") for cell in line.strip().strip("|").split("|")]
         if all(not cell or set(cell) <= {"-", ":"} for cell in cells): continue
@@ -267,7 +279,8 @@ def collect_handoff(handoff_root: Path, target: date, *, client: Any = None, sco
             for event in task_events:
                 stage = event.get("state", event.get("status", stage_events.get(event["EVT"].upper(), stage))).casefold().replace(" ", "_")
             context = {key: str(snapshot[key]) for key in ("goal", "title", "identifier", "ledger", "repo", "project")}
-            context.update(task); context["state"] = stage
+            context.update(task)
+            context["state"] = stage
             for field in ("stage", "note", "ref", "pr"):
                 newest = next((event[field] for event in reversed(task_events) if event.get(field)), "")
                 if newest: context[field] = newest
@@ -435,9 +448,15 @@ def _linked_text(value: Any, issue_urls: dict[str, str], repo: str = "", *, limi
     if limit is not None:
         end = limit
         for match in REFERENCE_RE.finditer(text):
-            if match.start() < end < match.end(): end = match.start(); break
+            if match.start() < end < match.end():
+                end = match.start()
+                break
         if word_boundary and len(text) > end:
             text = _truncate_boundary(text, end)
+            if text.endswith("…") and len(text) > 1 and re.match(r"[A-Za-z0-9]", text[-2]) and re.match(r"[A-Za-z0-9]", _plain(value)[len(text) - 1:len(text)]):
+                prefix = re.sub(r"[A-Za-z0-9]+$", "", text[:-1]).rstrip(" -·:：,，;")
+                if prefix:
+                    text = prefix + "…"
         else:
             text = text[:end].strip()
         if close_parens:
@@ -554,36 +573,52 @@ def _recommendations(yesterday: date, linear: list[dict[str, Any]], commits: lis
     covered_topics = {topic for entry in entries.values() for topic in entry["topics"]}
     areas: dict[str, dict[str, Any]] = {}
     for project, item, source in _completed_sources(yesterday, linear, commits, events, prs):
-        area = _area(project, item); key = area.casefold()
+        area = _area(project, item)
+        key = area.casefold()
         labels = _source_refs(item, issue_urls, _reference_context(item, project))
         identifiers = set(re.findall(r"\bTIA-\d+\b", " ".join(labels)))
-        if key in covered_topics or identifiers & covered_ids: continue
+        if key in covered_topics or identifiers & covered_ids:
+            continue
         repo = _reference_context(item, project)
         pr_match = PR_URL_RE.search(" ".join(str(item.get(k) or "") for k in ("url", "ref", "pr")))
         identifier = str(item.get("identifier") or next(iter(sorted(identifiers)), ""))
         if source == "PR" or pr_match:
             number = str(item.get("number") or (pr_match[2] if pr_match else ""))
             url = pr_match[0] if pr_match else (f"https://github.com/{repo}/pull/{number}" if repo and number else "")
-            action = _link(url, f"#{number}" if number else "PR"); identity = identifier or url; priority = 0
+            action = _link(url, f"#{number}" if number else "PR")
+            identity = identifier or url
+            priority = 0
         elif identifier:
-            action = _linked_text(identifier, issue_urls); identity = identifier; priority = 1
+            action = _linked_text(identifier, issue_urls)
+            identity = identifier
+            priority = 1
         elif source == "Git" and repo and item.get("sha"):
-            action = _link(f"https://github.com/{repo}/commit/{item['sha']}", str(item["sha"])); identity = f"{repo}:{item['sha']}"; priority = 3
+            action = _link(f"https://github.com/{repo}/commit/{item['sha']}", str(item["sha"]))
+            identity = f"{repo}:{item['sha']}"
+            priority = 3
         else:
-            action = _link(item.get("ledger"), "记录"); identity = str(item.get("task") or item.get("id") or item.get("goal")); priority = 2
-        if not action: continue
+            action = _link(item.get("ledger"), "记录")
+            identity = str(item.get("task") or item.get("id") or item.get("goal"))
+            priority = 2
+        if not action:
+            continue
         layer = _layer(project, item)
         gallery = layer == 0 and bool(re.search(r"(?i)\b(?:demo|gallery)\b|画廊|原型", " ".join(str(item.get(k) or "") for k in ("goal", "title", "subject", "note"))))
         source_text = " ".join(str(item.get(k) or "") for k in ("title", "subject", "note")) or str(item.get("goal") or "")
         candidate = {"area": area, "layer": layer, "gallery": gallery, "terminal": _terminal_next_hop(source_text), "identities": {identity}, "priority": priority,
                      "action": action, "ref": identifier or " · ".join(labels) or area, "repo": repo,
                      "parts": [_item(_issue_context(item) if source == "Linear" else _ledger_context(item) if source == "ledger" else f"{area}: {item.get('title') or item.get('subject') or ''} {action}", source)]}
-        if key not in areas: areas[key] = candidate; continue
+        if key not in areas:
+            areas[key] = candidate
+            continue
         current = areas[key]
-        current["gallery"] |= gallery; current["terminal"] &= candidate["terminal"]
-        current["identities"].add(identity); current["parts"].extend(candidate["parts"])
+        current["gallery"] |= gallery
+        current["terminal"] &= candidate["terminal"]
+        current["identities"].add(identity)
+        current["parts"].extend(candidate["parts"])
         if (priority, action) < (current["priority"], current["action"]):
-            for field in ("priority", "action", "ref", "repo"): current[field] = candidate[field]
+            for field in ("priority", "action", "ref", "repo"):
+                current[field] = candidate[field]
     eligible = []
     for item in areas.values():
         decision = _next_hop_decision(item, jev_runner)
@@ -674,18 +709,28 @@ def _rollup_identities(project: str, item: dict[str, Any], repo: str) -> tuple[s
     return tias, prs, shas, goal
 
 def _format_rollup_result(raw_result: Any, item: dict[str, Any], repo: str, issue_urls: dict[str, str], goal_objectives: dict[str, dict[str, Any]], linear_titles: dict[str, str]) -> str:
-    cleaned_raw = re.sub(r"(?i)\bPR\s+(?=(?:PR\b|#\d+\b))", "", str(raw_result or ""))
+    cleaned_raw = re.sub(r"(?i)\bPR\s+(?=(?:PR\b|#\d+\b))", "", str(raw_result or "")).strip()
     cleaned_plain = _plain(cleaned_raw)
     noise_re = r"(?i)(?:^\s*(?:feat|fix|refactor|perf|chore|docs|test|ci|build|[a-z][a-z0-9_-]*)\s*(?:\([^)]*\))?!?:|^\s*\[goal\]|\b(?:sha|commit)=[0-9a-f]{6,}|\bstatus=(?:FIXED_AND_MERGED|HEALTHY_NO_ISSUES|PR_MERGED)\b|\b(?:prior_pr|post_fix_count)=|\bwriter\s+r\d+\s+commit\b|\bmerged\s+pr\b|\bpr\s+#?\d*\s*merged\b|\ball\s+tasks\s+done\b|\bfolded\s+into\s+pr\b|\brecorded\s+fixed_and_merged\b|\bcommitted\s+[0-9a-f]{7,}\b|^merge\s+pull\s+request\b)"
     has_noise = bool(re.search(noise_re, cleaned_plain))
     objective = _objective_for(item, goal_objectives, linear_titles) if (goal_objectives.get("by_slug") or linear_titles) else ""
     if has_noise or objective:
-        humanized = _humanize_summary(cleaned_plain, objective, limit=20)
-        if humanized and humanized != "完成交付": return _trim_unclosed_parens(humanized)
-        if has_noise: return _trim_unclosed_parens(_humanize_summary(cleaned_plain, "", limit=20) or "完成交付")
-    linked = re.sub(r"\bPR\s+PR\b", "PR", _linked_text(cleaned_raw, issue_urls, repo, limit=20, close_parens=True, word_boundary=True))
-    if len(_plain(linked)) > 20: linked = _linked_text(_trim_unclosed_parens(_plain(linked)[:20]), issue_urls, repo, limit=20, close_parens=True, word_boundary=True)
-    return linked or "完成交付"
+        humanized = _humanize_summary(cleaned_plain, objective, limit=56)
+        if humanized and humanized != "完成交付":
+            return _trim_unclosed_parens(truncate_markdown_safe(humanized, 56))
+        if has_noise:
+            fallback_humanized = _humanize_summary(cleaned_plain, "", limit=56)
+            if fallback_humanized and fallback_humanized != "完成交付":
+                return _trim_unclosed_parens(truncate_markdown_safe(fallback_humanized, 56))
+    fallback_source = cleaned_raw or cleaned_plain or str(item.get("title") or item.get("subject") or item.get("note") or item.get("goal") or "").strip()
+    linked = re.sub(r"\bPR\s+PR\b", "PR", _linked_text(fallback_source, issue_urls, repo, limit=56, close_parens=True, word_boundary=True))
+    if len(_plain(linked)) > 56:
+        linked = _linked_text(_trim_unclosed_parens(_plain(linked)[:56]), issue_urls, repo, limit=56, close_parens=True, word_boundary=True)
+    return linked or truncate_markdown_safe(cleaned_plain, 56)
+
+
+def _summarize_completed(raw_result: Any, item: dict[str, Any] | None = None, repo: str = "", issue_urls: dict[str, str] | None = None, goal_objectives: dict[str, dict[str, Any]] | None = None, linear_titles: dict[str, str] | None = None) -> str:
+    return _format_rollup_result(raw_result, item or {}, repo, issue_urls or {}, goal_objectives or {}, linear_titles or {})
 
 
 def render_brief(target: date, linear: list[dict[str, Any]], commits: list[dict[str, str]], events: list[dict[str, str]], warnings: list[str], prs: list[dict[str, Any]] | None = None, ledger_active: list[dict[str, str]] | None = None, *, jev_runner: Callable[..., Any] | None = None, groomed_top3: list[dict[str, Any]] | None = None, buddies_section: str | None = None, dev_root: Path | None = None, aidash_jobs_root: Path | None = None, digest_buffer_path: Path | None = None, patrol_digest: dict[str, dict[str, Any]] | None = None) -> tuple[str, list[dict[str, Any]]]:
@@ -788,10 +833,14 @@ def render_brief(target: date, linear: list[dict[str, Any]], commits: list[dict[
             if ident and ident.casefold() in closed_or_excluded_ids: continue
             existing = entries.get(ident) or (next((e for e in entries.values() if str(e.get("ref") or "").strip().casefold() == ident.casefold()), None) if ident else None)
             if existing is not None:
-                if existing.get("group") in {"needs", "active"}: continue
-                selected_groomed += 1; _annotate_groomed_entry(existing, groomed, selected_groomed)
+                if existing.get("group") in {"needs", "active"}:
+                    continue
+                selected_groomed += 1
+                _annotate_groomed_entry(existing, groomed, selected_groomed)
             else:
-                selected_groomed += 1; groomed["groomed_rank"] = selected_groomed; groomed_new.append(groomed)
+                selected_groomed += 1
+                groomed["groomed_rank"] = selected_groomed
+                groomed_new.append(groomed)
         groomed_ids = {str(item.get("groomed_identifier") or item.get("identifier") or item.get("ref") or "").strip() for item in groomed_new}
         base_recommendations = [item for item in base_recommendations if str(item.get("ref") or "").strip() not in groomed_ids]
     rec_items = (groomed_new + base_recommendations)[:3]
@@ -835,15 +884,18 @@ def render_brief(target: date, linear: list[dict[str, Any]], commits: list[dict[
         for detail in (goal_objectives.get("by_pr", {}).get(k) for k in {pk.rsplit("/", 1)[-1] for pk in pr_keys}):
             if detail:
                 goal_key = goal_key or str(detail.get("slug") or "").casefold()
-                tias.update(detail.get("tias", [])); shas.update(detail.get("shas", []))
+                tias.update(detail.get("tias", []))
+                shas.update(detail.get("shas", []))
         for detail in (goal_objectives.get("by_tia", {}).get(k) for k in list(tias)):
             if detail and (c_proj == "personal" or not detail.get("repo_short") or detail.get("repo_short") == c_proj):
                 goal_key = goal_key or str(detail.get("slug") or "").casefold()
-                tias.update(detail.get("tias", [])); shas.update(detail.get("shas", []))
+                tias.update(detail.get("tias", []))
+                shas.update(detail.get("shas", []))
         if goal_key and goal_key in goal_objectives.get("by_slug", {}):
             detail = goal_objectives["by_slug"][goal_key]
             if c_proj == "personal" or not detail.get("repo_short") or detail.get("repo_short") == c_proj:
-                tias.update(detail.get("tias", [])); shas.update(detail.get("shas", []))
+                tias.update(detail.get("tias", []))
+                shas.update(detail.get("shas", []))
         match_rec = _find_matching_record(layer_idx, c_proj, tias, pr_keys, shas, goal_key, match_goal=source_kind in {"event", "commit"})
         result_str = _format_rollup_result(raw_result, item, repo, issue_urls, goal_objectives, linear_titles)
         if match_rec is not None:
@@ -851,12 +903,17 @@ def render_brief(target: date, linear: list[dict[str, Any]], commits: list[dict[
                 if ref not in match_rec["refs"]:
                     insert_at = len(match_rec["refs"]) if (ref.startswith("`") and match_rec["refs"]) else next((idx for idx, ex in enumerate(match_rec["refs"]) if ex.startswith("`")), len(match_rec["refs"]))
                     match_rec["refs"].insert(insert_at, ref)
-            match_rec["tias"].update(tias); match_rec["prs"].update(pr_keys); match_rec["shas"].update(shas)
+            match_rec["tias"].update(tias)
+            match_rec["prs"].update(pr_keys)
+            match_rec["shas"].update(shas)
             match_rec["goal"] = match_rec["goal"] or goal_key
-            if match_rec["c_proj"] == "personal" and c_proj != "personal": match_rec["c_proj"] = c_proj
+            if match_rec["c_proj"] == "personal" and c_proj != "personal":
+                match_rec["c_proj"] = c_proj
             canonical_names = {"voxpocket": "VoxPocket", "aidash": "AIDash", "financial": "Financial", "vitalstride": "VitalStride", "cyclingapp": "CyclingApp", "shared-design-system": "shared-design-system", "shared-ci": "shared-ci", "user-skills": "user-skills", "leepepe.github.io": "leepepe.github.io"}
-            if c_proj in canonical_names and match_rec["project"].casefold() not in canonical_names: match_rec["project"] = canonical_names[c_proj]
-            if (match_rec["result"] in {"完成交付", "完成", "PR"} and result_str not in {"完成交付", "完成", "PR"}) or (source_kind == "linear" and re.search(r"[一-龥]", result_str) and not re.search(r"[一-龥]", match_rec["result"])): match_rec["result"] = result_str
+            if c_proj in canonical_names and match_rec["project"].casefold() not in canonical_names:
+                match_rec["project"] = canonical_names[c_proj]
+            if (match_rec["result"] in {"", "完成", "PR"} and result_str not in {"", "完成", "PR"}) or (source_kind == "linear" and re.search(r"[一-龥]", result_str) and not re.search(r"[一-龥]", match_rec["result"])):
+                match_rec["result"] = result_str
             return
         rollup_records.append({"layer": layer_idx, "c_proj": c_proj, "project": _linked_text(project, issue_urls, repo), "refs": refs or ([primary] if primary else ["—"]),
                                "result": result_str, "tias": set(tias), "prs": set(pr_keys), "shas": set(shas), "goal": goal_key, "source": source_kind})
@@ -865,16 +922,19 @@ def render_brief(target: date, linear: list[dict[str, Any]], commits: list[dict[
         b_repo = _reference_context(bridge_item, str(bridge_item.get("goal") or bridge_item.get("repo") or ""))
         b_repo_short = _canonical_rollup_project(str(bridge_item.get("goal") or bridge_item.get("repo") or ""), bridge_item, b_repo)
         b_tias, b_prs, b_shas, b_goal = _rollup_identities(str(bridge_item.get("goal") or ""), bridge_item, b_repo)
-        if not (b_tias or b_prs or b_shas): continue
+        if not (b_tias or b_prs or b_shas):
+            continue
         pr_shorts = {k.rsplit("/", 1)[-1] for k in b_prs}
         detail = goal_objectives["by_slug"].setdefault(b_goal, {"slug": b_goal, "repo_short": b_repo_short, "objective": "", "tias": [], "prs": [], "shas": []}) if b_goal else {"slug": "", "repo_short": b_repo_short, "objective": "", "tias": [], "prs": [], "shas": []}
         detail.setdefault("repo_short", b_repo_short)
-        detail["tias"] = sorted(set(detail.get("tias", [])) | b_tias); detail["prs"] = sorted(set(detail.get("prs", [])) | pr_shorts)
+        detail["tias"] = sorted(set(detail.get("tias", [])) | b_tias)
+        detail["prs"] = sorted(set(detail.get("prs", [])) | pr_shorts)
         detail["shas"] = sorted(set(detail.get("shas", [])) | b_shas)
         for pr_short in detail["prs"]:
             cur = goal_objectives["by_pr"].setdefault(pr_short, detail)
             if cur is not detail and (not cur.get("repo_short") or cur.get("repo_short") == b_repo_short):
-                cur["tias"] = sorted(set(cur.get("tias", [])) | set(detail["tias"])); cur["shas"] = sorted(set(cur.get("shas", [])) | set(detail["shas"]))
+                cur["tias"] = sorted(set(cur.get("tias", [])) | set(detail["tias"]))
+                cur["shas"] = sorted(set(cur.get("shas", [])) | set(detail["shas"]))
         for tia_id in detail["tias"]:
             existing_tia = goal_objectives["by_tia"].get(tia_id)
             if existing_tia is None:
@@ -919,17 +979,23 @@ def render_brief(target: date, linear: list[dict[str, Any]], commits: list[dict[
     lines += ["", "---", "", f"## 📊 昨日完成 ({yesterday:%m-%d} · {count} 项 · workflow-hub 四大方向)"]
     for index, ((name, translation, _), rows) in enumerate(zip(LAYERS, rollup), 1):
         lines += ["", f"### {index}. {name}（{translation} · {len(rows)} 项）", ""]
-        if not rows: lines.append("_无_"); continue
+        if not rows:
+            lines.append("_无_")
+            continue
         lines += ["| 项目 | 单据 / PR | 一句话结果 |", "|---|---|---|"]
-        for project, ref, result in rows: lines.append(f"| **{project}** | {ref} | {result} |")
+        for project, ref, result in rows:
+            lines.append(f"| **{project}** | {ref} | {result} |")
     lines += ["", "---", "", *buddies_section.splitlines()]
-    if warnings: lines += ["", "**Source warnings:**", *[f"- {_linked_text(warning, issue_urls)}" for warning in sorted(set(warnings))]]
+    if warnings:
+        lines += ["", "**Source warnings:**", *[f"- {_linked_text(warning, issue_urls)}" for warning in sorted(set(warnings))]]
     return "\n".join(lines).rstrip() + "\n", todos
 
 
 def _load_linear_module(*, dry_run: bool = False) -> Any:
-    path = Path(__file__).resolve().parents[2] / "team-lead/scripts/linear-sync.py"; spec = importlib.util.spec_from_file_location("linear_sync", path)
-    if not spec or not spec.loader: return None
+    path = Path(__file__).resolve().parents[2] / "team-lead/scripts/linear-sync.py"
+    spec = importlib.util.spec_from_file_location("linear_sync", path)
+    if not spec or not spec.loader:
+        return None
     module = importlib.util.module_from_spec(spec)
     old_bytecode_flag = sys.dont_write_bytecode
     try:
@@ -1011,10 +1077,13 @@ def propose(client: Any, title: str, markdown: str, parent: str | None = DEFAULT
                 ms = next((m for m in (client.project_milestones(str(project["id"])) or []) if str(m.get("name", "")).casefold() == DEFAULT_MILESTONE.casefold() and m.get("id")), None)
                 if ms: kwargs["project_milestone_id"] = str(ms["id"])
     if existing:
-        if _canceled_issue(existing): kwargs["state_id"] = todo["id"]
-        if not parent_key: kwargs["clear_parent"] = True
+        if _canceled_issue(existing):
+            kwargs["state_id"] = todo["id"]
+        if not parent_key:
+            kwargs["clear_parent"] = True
         return client.update_issue(existing["id"], **kwargs)
-    kwargs["team_id"] = team["id"]; kwargs["state_id"] = todo["id"]
+    kwargs["team_id"] = team["id"]
+    kwargs["state_id"] = todo["id"]
     return client.create_issue(**kwargs)
 
 @lru_cache(maxsize=1)
@@ -1097,23 +1166,33 @@ def render_dual_zone_brief(target: date, plan_a_markdown: str, todos: list[dict[
         number = int(row.get("number") or idx)
         bucket_desc = bucket_label_map.get(str(row.get("group") or ""), "今日重点跟进事项")
         why = f"Top3 顺推 #{number}：依赖已就绪，勾选或按编号派发" if is_groomed else f"#{number} {bucket_desc}"
-        seen_human_what.add(_plain(what).casefold()); items.append(f"- [ ] **[{number}] {what}** — {why}")
+        seen_human_what.add(_plain(what).casefold())
+        items.append(f"- [ ] **[{number}] {what}** — {why}")
     next_num = len(items) + 1
     for prop in skill_retro_proposals[:2]:
-        if len(items) >= 10: break
+        if len(items) >= 10:
+            break
         p_what = truncate_markdown_safe(_sanitize_human_zone_text(str(prop.get("human_what") or prop.get("title") or "").strip()), 64)
         p_why = truncate_markdown_safe(_sanitize_human_zone_text(str(prop.get("human_why") or prop.get("plain_reason") or prop.get("action") or "").strip()), 80) or "技能四层自演进高信号防呆项"
         if p_what and _plain(p_what).casefold() not in seen_human_what:
-            seen_human_what.add(_plain(p_what).casefold()); items.append(f"- [ ] **[{next_num}] {p_what}** — {p_why}"); next_num += 1
+            seen_human_what.add(_plain(p_what).casefold())
+            items.append(f"- [ ] **[{next_num}] {p_what}** — {p_why}")
+            next_num += 1
     for lid, entry in actionable_patrols[:3]:
-        if len(items) >= 11: break
-        if lid in {"skills-roi-diagnostic", "skill-retro-diagnostic"} and skill_retro_proposals: continue
+        if len(items) >= 11:
+            break
+        if lid in {"skills-roi-diagnostic", "skill-retro-diagnostic"} and skill_retro_proposals:
+            continue
         for cand in [it for it in (entry.get("items") or [])[:1] if isinstance(it, dict)]:
             p_what = truncate_markdown_safe(_sanitize_human_zone_text(str(cand.get("what") or lid)), 64)
             p_why = truncate_markdown_safe(_sanitize_human_zone_text(str(cand.get("why") or entry.get("summary") or "巡检聚合跟进")), 80)
             if p_what and _plain(p_what).casefold() not in seen_human_what:
-                seen_human_what.add(_plain(p_what).casefold()); items.append(f"- [ ] **[{next_num}] {p_what}** — {p_why}"); next_num += 1; break
-    if not items: items.append({"what": "保持常规巡检与节奏", "why": "当前无阻塞或高优待办事项"})
+                seen_human_what.add(_plain(p_what).casefold())
+                items.append(f"- [ ] **[{next_num}] {p_what}** — {p_why}")
+                next_num += 1
+                break
+    if not items:
+        items.append({"what": "保持常规巡检与节奏", "why": "当前无阻塞或高优待办事项"})
     stripped_plan_a = re.sub(r"\A<!--\s*GTT-LINEAR-DEDUP:[^\n]*-->\n?", "", plan_a_markdown).strip()
     if resolved_patrol:
         patrol_md_lines = ["", "## 🛡️ 工程自动巡检与自愈摘要（`auto_fix_and_digest_only`）", ""] + [
@@ -1135,23 +1214,31 @@ def render_dual_zone_brief(target: date, plan_a_markdown: str, todos: list[dict[
 def _load_multica_loop_runner() -> Any:
     path = Path(__file__).resolve().parents[2] / "team-lead/scripts/multica_loop_runner.py"
     spec = importlib.util.spec_from_file_location("daily_brief_multica_loop", path)
-    if not spec or not spec.loader: raise ImportError("Canonical multica_loop_runner unavailable")
-    module = importlib.util.module_from_spec(spec); sys.modules[spec.name] = module
+    if not spec or not spec.loader:
+        raise ImportError("Canonical multica_loop_runner unavailable")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
     old_flag = sys.dont_write_bytecode
     try:
-        sys.dont_write_bytecode = True; spec.loader.exec_module(module)
-    finally: sys.dont_write_bytecode = old_flag
+        sys.dont_write_bytecode = True
+        spec.loader.exec_module(module)
+    finally:
+        sys.dont_write_bytecode = old_flag
     return module
 
 def publish_multica_brief(target: date, *, title: str, dual_zone_markdown: str, server_url: str = MULTICA_DEFAULT_SERVER_URL, workspace_id: str = MULTICA_DEFAULT_WORKSPACE_ID, assignee_id: str = MULTICA_OWNER_ID, priority: str = "medium", status: str = "todo", dry_run: bool = False, multica_runner: Callable[..., subprocess.CompletedProcess[str]] | None = None) -> dict[str, Any]:
-    loop_mod = _load_multica_loop_runner(); dedup_key = f"daily-brief-{target.isoformat()}"
+    loop_mod = _load_multica_loop_runner()
+    dedup_key = f"daily-brief-{target.isoformat()}"
     kwargs: dict[str, Any] = {"title": title, "description": dual_zone_markdown, "cursor": dedup_key, "assignee_id": assignee_id, "priority": priority, "status": status,
                               "retire_prior_prefix": "[Daily Brief", "current_date": target.isoformat(), "server_url": server_url, "workspace_id": workspace_id, "dry_run": dry_run}
-    if multica_runner is not None: kwargs["runner"] = multica_runner
+    if multica_runner is not None:
+        kwargs["runner"] = multica_runner
     return loop_mod.upsert_multica_dual_zone_issue(**kwargs)
 
 def generate(target: date, *, dev_root: Path, handoff_root: Path, client: Any = None, propose_linear: bool = False, publish_multica: bool = False, publish_buddy: bool = False, force_buddy: bool = False, buddy_space: str = "buddies-daily", buddy_agent: str = "m2-buddies-daily-r1", dry_run: bool = False, parent: str | None = DEFAULT_PARENT, dual_zone: bool = False, multica_server_url: str = MULTICA_DEFAULT_SERVER_URL, multica_workspace_id: str = MULTICA_DEFAULT_WORKSPACE_ID, multica_assignee_id: str = MULTICA_OWNER_ID, multica_status: str = "todo", multica_runner: Callable[..., subprocess.CompletedProcess[str]] | None = None, buddy_runner: Callable[..., subprocess.CompletedProcess[str]] | None = None, runner: Callable[..., Any] = subprocess.check_output, jev_runner: Callable[..., Any] | None = None, groomed_top3: list[dict[str, Any]] | None = None, groom_backlog_on_generate: bool = False, patrol_digest: dict[str, dict[str, Any]] | None = None, aidash_jobs_root: Path | None = None, digest_buffer_path: Path | None = None) -> dict[str, Any]:
-    yesterday = target - timedelta(days=1); scope_cache: dict[str, Any] = {}; raw_issues: list[dict[str, Any]] = []
+    yesterday = target - timedelta(days=1)
+    scope_cache: dict[str, Any] = {}
+    raw_issues: list[dict[str, Any]] = []
     available_repos = tuple(f"LeePepe/{r}" for r in PERSONAL_REPOS if (dev_root / r).exists())
     with (_proposal_lock() if (propose_linear and not dry_run) else contextlib.nullcontext()):
         (linear, w1), (commits, w2), (prs, w4), (events, ledger_active, w3) = collect_sources_parallel(
@@ -1174,22 +1261,31 @@ def generate(target: date, *, dev_root: Path, handoff_root: Path, client: Any = 
                     groom_warnings = list(groom_warnings)
                     groom_res = groomer_mod.groom_backlog(collected, target_date=target, top_k=3, jev_fn=jev_runner, write_state=not dry_run)
                     resolved_groomed_top3 = list(groom_res.get("top3_push_candidates") or [])
-        issue_urls = _reference_urls([*linear, *commits, *events, *(prs or []), *(ledger_active or [])]); buddies_section, buddies_daily = collect_and_render_buddies_secretary(target, linear, commits, events, prs, ledger_active, dev_root=dev_root, aidash_jobs_root=aidash_jobs_root, digest_buffer_path=digest_buffer_path, patrol_digest=patrol_digest, issue_urls=issue_urls)
+        issue_urls = _reference_urls([*linear, *commits, *events, *(prs or []), *(ledger_active or [])])
+        buddies_section, buddies_daily = collect_and_render_buddies_secretary(target, linear, commits, events, prs, ledger_active, dev_root=dev_root, aidash_jobs_root=aidash_jobs_root, digest_buffer_path=digest_buffer_path, patrol_digest=patrol_digest, issue_urls=issue_urls)
         plan_a_markdown, todos = render_brief(target, linear, commits, events, w1 + w2 + w3 + w4, prs, ledger_active, jev_runner=jev_runner, groomed_top3=resolved_groomed_top3, buddies_section=buddies_section, dev_root=dev_root)
         completed_rows_count = sum(1 for ln in plan_a_markdown.splitlines() if ln.startswith("| **"))
         rollup_counts = {"linear": sum(_issue_is_completed(i, yesterday) and not _brief_issue(i) for i in linear), "commits": len(commits), "prs": len(prs), "events": len(events), "dedup_total": completed_rows_count}
         use_dual_zone = bool(dual_zone or (publish_multica and not propose_linear))
         dual_zone_markdown = render_dual_zone_brief(target, plan_a_markdown, todos, rollup_counts={"dedup": completed_rows_count}, patrol_digest=patrol_digest) if (use_dual_zone or publish_multica) else ""
         markdown = dual_zone_markdown if use_dual_zone else plan_a_markdown
-        issue = None; multica_result = None; ok = True; warnings = w1 + w2 + w3 + w4 + groom_warnings; archive_result = None
+        issue = None
+        multica_result = None
+        ok = True
+        warnings = w1 + w2 + w3 + w4 + groom_warnings
+        archive_result = None
         if propose_linear and not dry_run:
             try:
-                if client is None: raise ValueError("Linear client unavailable")
+                if client is None:
+                    raise ValueError("Linear client unavailable")
                 issue = propose(client, _brief_title(target), markdown, parent, f"daily-brief-{target.isoformat()}", issues_override=raw_issues or linear)
-                if not isinstance(issue, dict) or not issue.get("id"): raise ValueError("Publication not confirmed")
+                if not isinstance(issue, dict) or not issue.get("id"):
+                    raise ValueError("Publication not confirmed")
             except Exception:
-                ok = False; warning = "Linear publication failed; brief was not published"
-                warnings.append(warning); markdown += f"\n**Publication warning:** {warning}\n"
+                ok = False
+                warning = "Linear publication failed; brief was not published"
+                warnings.append(warning)
+                markdown += f"\n**Publication warning:** {warning}\n"
             else:
                 try:
                     if hasattr(client, "archive_issue"):
@@ -1197,16 +1293,20 @@ def generate(target: date, *, dev_root: Path, handoff_root: Path, client: Any = 
                         if sync_mod is not None and hasattr(sync_mod, "archive_completed_issues"):
                             arch_kw = {"issues_override": raw_issues or linear} if (raw_issues or linear) else {}
                             archive_result = sync_mod.archive_completed_issues(client, team_key="TIA", retention_days=2, max_active_issues=150, mode="auto", **arch_kw)
-                except Exception: pass
+                except Exception:
+                    pass
     if publish_multica:
         try:
             with _proposal_lock():
                 multica_result = publish_multica_brief(target, title=_brief_title(target), dual_zone_markdown=dual_zone_markdown, server_url=multica_server_url,
                     workspace_id=multica_workspace_id, assignee_id=multica_assignee_id, status=multica_status, dry_run=dry_run, multica_runner=multica_runner)
-            if not dry_run and (not isinstance(multica_result, dict) or not multica_result.get("ok")): raise ValueError("Multica publication not confirmed")
+            if not dry_run and (not isinstance(multica_result, dict) or not multica_result.get("ok")):
+                raise ValueError("Multica publication not confirmed")
         except Exception:
-            ok = False; warnings.append("Multica publication failed; brief was not published to Multica")
-    if isinstance(issue, dict): issue_urls.update(_reference_urls([issue]))
+            ok = False
+            warnings.append("Multica publication failed; brief was not published to Multica")
+    if isinstance(issue, dict):
+        issue_urls.update(_reference_urls([issue]))
     brief_issue = issue or next((i for i in linear if f"daily-brief-{target.isoformat()}" in str(i.get("description") or "") or i.get("title") == _brief_title(target)), None)
     secretary_markdown = build_secretary_markdown(_brief_title(target), todos, buddies_section, linear_issue=brief_issue, issue_urls=issue_urls)
     buddies_daily["secretary_markdown"] = secretary_markdown
@@ -1214,9 +1314,11 @@ def generate(target: date, *, dev_root: Path, handoff_root: Path, client: Any = 
     if publish_buddy:
         try:
             buddy_result = publish_buddy_brief(target, title=_brief_title(target), markdown=secretary_markdown, linear_issue=brief_issue, space_label=buddy_space, agent_name=buddy_agent, jobs_root=aidash_jobs_root, dry_run=dry_run, force=force_buddy, runner=buddy_runner)
-            if not dry_run and (not isinstance(buddy_result, dict) or not buddy_result.get("ok")): raise ValueError("Buddy publication not confirmed")
+            if not dry_run and (not isinstance(buddy_result, dict) or not buddy_result.get("ok")):
+                raise ValueError("Buddy publication not confirmed")
         except Exception:
-            ok = False; warnings.append("Buddy snapshot publication failed; local snapshot was not written")
+            ok = False
+            warnings.append("Buddy snapshot publication failed; local snapshot was not written")
     payload = {"ok": ok, "date": target.isoformat(), "yesterday": yesterday.isoformat(), "title": _brief_title(target), "dedup_key": f"daily-brief-{target.isoformat()}", "markdown": markdown, "secretary_markdown": secretary_markdown, "rollup_counts": rollup_counts, "todo_items": todos, "buddies_daily": buddies_daily, "linear_issue": issue, "warnings": sorted(set(warnings))}
     if publish_multica: payload["multica_issue"] = multica_result
     if publish_buddy: payload["buddy_delivery"] = buddy_result
@@ -1288,10 +1390,13 @@ def validate_markdown(markdown: str) -> list[str]:
             if not table_rows and "_无_" not in section: errors.append(f"completed layer {number} must contain a table or _无_")
             for row in table_rows:
                 cells = row.strip("|").split("|")
-                if len(cells) != 3: errors.append(f"completed layer {number} has malformed table row")
-                elif len(_plain(cells[2].strip())) > 20: errors.append(f"completed layer {number} result exceeds 20 visible characters")
+                if len(cells) != 3:
+                    errors.append(f"completed layer {number} has malformed table row")
+                elif len(_plain(cells[2].strip())) > 56:
+                    errors.append(f"completed layer {number} result exceeds 56 visible characters")
                 for token in REFERENCE_RE.findall(row):
-                    if not _has_reference_link(row, token): errors.append(f"completed reference {token} is not clickable")
+                    if not _has_reference_link(row, token):
+                        errors.append(f"completed reference {token} is not clickable")
         if heading_indexes != sorted(heading_indexes): errors.append("completed layers must remain in fixed order")
         if sum(1 for line in lines if line.startswith("| **")) != expected_total:
             errors.append("completed heading total does not match table rows")
@@ -1317,10 +1422,13 @@ def validate_markdown(markdown: str) -> list[str]:
         fence = re.match(r"^\s*(```|~~~)", line)
         if fence:
             if in_fence:
-                if fence_has_ref: errors.append("issue/PR links hidden in fenced code are not clickable")
-                in_fence = False; fence_has_ref = False
+                if fence_has_ref:
+                    errors.append("issue/PR links hidden in fenced code are not clickable")
+                in_fence = False
+                fence_has_ref = False
             else:
-                in_fence = True; fence_has_ref = bool(re.search(r"\[(?:TIA-\d+|#\d+)\]\([^)]*\)", line))
+                in_fence = True
+                fence_has_ref = bool(re.search(r"\[(?:TIA-\d+|#\d+)\]\([^)]*\)", line))
             continue
         if in_fence:
             fence_has_ref |= bool(re.search(r"\[(?:TIA-\d+|#\d+)\]\([^)]*\)", line))
@@ -1349,15 +1457,39 @@ class _SelfDisclosingDailyBriefParser(argparse.ArgumentParser):
 
 def main(argv: list[str] | None = None) -> int:
     parser = _SelfDisclosingDailyBriefParser()
-    parser.add_argument("--date", default="today"); parser.add_argument("--summary", action="store_true", help="Emit bounded offline summary and exit"); parser.add_argument("--max-bytes", type=int, default=15_500, help="Maximum JSON bytes when not using --full"); parser.add_argument("--full", action="store_true", help="Disable bounded JSON truncation"); parser.add_argument("--limit", "--head", type=int, default=3, dest="limit", help="Limit summary rows"); parser.add_argument("--dir", default=None, help="Compatibility alias for handoff root"); parser.add_argument("--handoff-dir", default=None, help="Compatibility alias for handoff root"); parser.add_argument("--handoff-root", default=None, help="Override handoff root directory")
-    parser.add_argument("--propose-linear", action="store_true"); parser.add_argument("--publish-multica", action="store_true", help="Publish Dual-Zone Daily Brief to NAS Multica"); parser.add_argument("--publish-buddy", action="store_true", help="Deliver Daily Brief to the dedicated buddies-daily Buddy"); parser.add_argument("--target", choices=("linear", "multica", "buddy", "both", "all"), default=None, help="Target board(s) to publish")
-    parser.add_argument("--buddy-space", default="buddies-daily"); parser.add_argument("--buddy-agent", default="m2-buddies-daily-r1"); parser.add_argument("--force-buddy", action="store_true", help="Redeliver today's brief to the Buddy"); parser.add_argument("--multica-server-url", default=MULTICA_DEFAULT_SERVER_URL); parser.add_argument("--multica-workspace-id", default=MULTICA_DEFAULT_WORKSPACE_ID); parser.add_argument("--multica-assignee-id", default=MULTICA_OWNER_ID); parser.add_argument("--multica-status", default="todo"); parser.add_argument("--parent-issue", default=DEFAULT_PARENT); parser.add_argument("--dry-run", action="store_true")
-    parser.add_argument("--dual-zone", action="store_true", help="Render Daily Brief using Dual-Zone issue-brief contract"); parser.add_argument("--groomed-top3-json", type=Path, default=None, help="Inject groomed Top-3 push candidates JSON from backlog_groomer.py"); parser.add_argument("--groom-backlog", action="store_true", help="Auto-load or compute Loop 3B groomed Top-3 push items"); parser.add_argument("--json", action="store_true"); parser.add_argument("--verify-markdown", metavar="PATH")
+    parser.add_argument("--date", default="today")
+    parser.add_argument("--summary", action="store_true", help="Emit bounded offline summary and exit")
+    parser.add_argument("--max-bytes", type=int, default=15_500, help="Maximum JSON bytes when not using --full")
+    parser.add_argument("--full", action="store_true", help="Disable bounded JSON truncation")
+    parser.add_argument("--limit", "--head", type=int, default=3, dest="limit", help="Limit summary rows")
+    parser.add_argument("--dir", default=None, help="Compatibility alias for handoff root")
+    parser.add_argument("--handoff-dir", default=None, help="Compatibility alias for handoff root")
+    parser.add_argument("--handoff-root", default=None, help="Override handoff root directory")
+    parser.add_argument("--propose-linear", action="store_true")
+    parser.add_argument("--publish-multica", action="store_true", help="Publish Dual-Zone Daily Brief to NAS Multica")
+    parser.add_argument("--publish-buddy", action="store_true", help="Deliver Daily Brief to the dedicated buddies-daily Buddy")
+    parser.add_argument("--target", choices=("linear", "multica", "buddy", "both", "all"), default=None, help="Target board(s) to publish")
+    parser.add_argument("--buddy-space", default="buddies-daily")
+    parser.add_argument("--buddy-agent", default="m2-buddies-daily-r1")
+    parser.add_argument("--force-buddy", action="store_true", help="Redeliver today's brief to the Buddy")
+    parser.add_argument("--multica-server-url", default=MULTICA_DEFAULT_SERVER_URL)
+    parser.add_argument("--multica-workspace-id", default=MULTICA_DEFAULT_WORKSPACE_ID)
+    parser.add_argument("--multica-assignee-id", default=MULTICA_OWNER_ID)
+    parser.add_argument("--multica-status", default="todo")
+    parser.add_argument("--parent-issue", default=DEFAULT_PARENT)
+    parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("--dual-zone", action="store_true", help="Render Daily Brief using Dual-Zone issue-brief contract")
+    parser.add_argument("--groomed-top3-json", type=Path, default=None, help="Inject groomed Top-3 push candidates JSON from backlog_groomer.py")
+    parser.add_argument("--groom-backlog", action="store_true", help="Auto-load or compute Loop 3B groomed Top-3 push items")
+    parser.add_argument("--json", action="store_true")
+    parser.add_argument("--verify-markdown", metavar="PATH")
     args = parser.parse_args(argv)
-    handoff_override = next((v for v in (args.handoff_root, args.handoff_dir, args.dir) if v), None); handoff_root = Path(handoff_override).expanduser() if handoff_override else Path(os.environ.get("LINEAR_DAILY_BRIEF_HANDOFF_ROOT", "~/Development/handoff")).expanduser()
+    handoff_override = next((v for v in (args.handoff_root, args.handoff_dir, args.dir) if v), None)
+    handoff_root = Path(handoff_override).expanduser() if handoff_override else Path(os.environ.get("LINEAR_DAILY_BRIEF_HANDOFF_ROOT", "~/Development/handoff")).expanduser()
     if args.summary:
         payload = {"ok": True, "mode": "summary", "date": parse_date(args.date).isoformat(), "dry_run": bool(args.dry_run), "target": args.target or "default", "dual_zone": bool(args.dual_zone), "handoff_root": str(handoff_root), "limit": max(1, args.limit), "reference": "skills/linear-board/references/daily-brief-and-bot.md"}
-        print(bounded_json(payload, max_bytes=max(1_024, int(args.max_bytes)), full=bool(args.full), keep=("mode", "date", "reference"))); return 0
+        print(bounded_json(payload, max_bytes=max(1_024, int(args.max_bytes)), full=bool(args.full), keep=("mode", "date", "reference")))
+        return 0
     if args.verify_markdown is not None:
         try:
             raw_md = _read_verification_input(args.verify_markdown)
@@ -1366,11 +1498,16 @@ def main(argv: list[str] | None = None) -> int:
                 errors = [] if dz_report["ok"] else [v["message"] for v in dz_report["violations"]]
             else:
                 errors = validate_markdown(raw_md)
-        except (OSError, UnicodeError) as exc: errors = [f"cannot read Markdown input: {type(exc).__name__}"]
+        except (OSError, UnicodeError) as exc:
+            errors = [f"cannot read Markdown input: {type(exc).__name__}"]
         if errors:
-            print("Markdown verification failed: " + "; ".join(errors), file=sys.stderr); return 1
-        print("Markdown verification passed"); return 0
-    propose_linear = bool(args.propose_linear or args.target in {"linear", "both", "all"}); publish_multica = bool(args.publish_multica or args.target in {"multica", "both", "all"}); publish_buddy = bool(args.publish_buddy or args.target in {"buddy", "all"})
+            print("Markdown verification failed: " + "; ".join(errors), file=sys.stderr)
+            return 1
+        print("Markdown verification passed")
+        return 0
+    propose_linear = bool(args.propose_linear or args.target in {"linear", "both", "all"})
+    publish_multica = bool(args.publish_multica or args.target in {"multica", "both", "all"})
+    publish_buddy = bool(args.publish_buddy or args.target in {"buddy", "all"})
     dual_zone = bool(args.dual_zone or (publish_multica and not propose_linear))
     try: client = _load_linear_client(dry_run=args.dry_run)
     except Exception: client = None
