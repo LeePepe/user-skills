@@ -317,7 +317,7 @@ def _watermark_fingerprint(repo: str | Path | None, mode: str, args_key: Mapping
                 except OSError:
                     records.append((str(swift), -1, -1, "unreadable"))
     script_sha = hashlib.sha256(
-        b"".join(p.read_bytes() for p in sorted(Path(__file__).parent.glob("*.py")) if p.is_file())
+        b"".join(p.read_bytes() for p in sorted([*Path(__file__).parent.glob("*.py"), *Path(__file__).parent.parent.glob("*.py")]) if p.is_file())
     ).hexdigest()
     payload = {"script_sha256": script_sha, "mode": mode, "args": dict(args_key), "records": records, "git_head": _git_head_sha(base)}
     return hashlib.sha256(json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
@@ -407,9 +407,48 @@ def _resolve_skill_dir(skill: str, repo: str | Path | None = None, create: bool 
     return candidates[0]
 
 
+THIRD_PARTY_AUTHOR_RE = re.compile(r'^\s*author\s*:\s*["\']?github-spec-kit["\']?\s*$')
+
+
+def _is_third_party_managed_skill(pkg_dir: Path, repo_root: Path | None) -> bool:
+    if repo_root is None:
+        return False
+    md = pkg_dir / "SKILL.md"
+    try:
+        lines = md.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        lines = []
+    if lines and lines[0].strip() == "---":
+        end = next((i for i in range(1, len(lines)) if lines[i].strip() == "---"), None)
+        if end is not None and any(THIRD_PARTY_AUTHOR_RE.match(ln) for ln in lines[1:end]):
+            return True
+    if not pkg_dir.name.startswith("speckit-"):
+        return False
+    integrations = repo_root / ".specify" / "integrations"
+    if not integrations.is_dir():
+        return False
+    candidates = set()
+    for cand in (md, md.resolve(), pkg_dir.resolve() / "SKILL.md"):
+        try:
+            candidates.add(cand.relative_to(repo_root).as_posix())
+        except ValueError:
+            continue
+    if not candidates:
+        return False
+    for manifest in sorted(integrations.glob("*.manifest.json")):
+        try:
+            files = json.loads(manifest.read_text(encoding="utf-8")).get("files")
+        except (OSError, json.JSONDecodeError, AttributeError):
+            continue
+        if isinstance(files, Mapping) and any(str(rel).strip().removeprefix("./").lstrip("/") in candidates for rel in files):
+            return True
+    return False
+
+
 def _discover_packages(skill: str | None = None, repo: str | Path | None = None) -> list[Path]:
     if skill:
         return [_resolve_skill_dir(skill, repo=repo, create=False)]
+    repo_root = Path(_normalize_repo_path(repo)).resolve() if repo is not None else None
     seen: set[Path] = set()
     seen_names: set[str] = set()
     packages: list[Path] = []
@@ -418,6 +457,8 @@ def _discover_packages(skill: str | None = None, repo: str | Path | None = None)
             continue
         for p in sorted(root.iterdir()):
             if p.is_dir() and (p / "SKILL.md").exists():
+                if repo_root is not None and _is_third_party_managed_skill(p, repo_root):
+                    continue
                 resolved = p.resolve()
                 if resolved not in seen and p.name not in seen_names:
                     seen.add(resolved)
