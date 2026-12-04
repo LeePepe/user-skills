@@ -307,15 +307,138 @@ def _remote_branches(remote: str, *, runner: Runner = _run) -> set[str]:
     return branches
 
 
+def _gitdir_target(worktree: Path) -> Path | None:
+    git_file = worktree / ".git"
+    if not git_file.is_file():
+        return None
+    try:
+        line = next((line for line in git_file.read_text(encoding="utf-8").splitlines()
+                     if line.lower().startswith("gitdir:")), "")
+    except OSError:
+        return None
+    raw = line.split(":", 1)[1].strip() if ":" in line else ""
+    if not raw:
+        return None
+    target = Path(raw).expanduser()
+    return (worktree / target if not target.is_absolute() else target).resolve()
+
+
+def _is_build_artifact(worktree: Path, relative: str) -> bool:
+    path = Path(relative.rstrip("/"))
+    if not path.parts or path.parts[0] not in {"build", ".build"}:
+        return False
+    candidate = worktree.joinpath(*path.parts)
+    markers = {"GeneratedModuleMaps", "Release"}
+    if any(part.endswith(".build") or part in markers for part in path.parts[1:]):
+        return True
+    if path.parts[-1] in {"build", ".build"} and candidate.is_dir():
+        try:
+            return any(item.name in markers or item.name.endswith(".build") for item in candidate.rglob("*") if item.is_dir())
+        except OSError:
+            return False
+    return False
+
+
+def _dirty_orphan(worktree: Path, *, runner: Runner = _run) -> bool:
+    result = runner(["git", "-C", str(worktree), "status", "--porcelain"], check=True)
+    for line in result.stdout.splitlines():
+        if line[:2] == "??" and _is_build_artifact(worktree, line[3:].strip()):
+            continue
+        if line.strip():
+            return True
+    return False
+
+
+def archive_orphan_worktree(entry: Path, archive_root: Path) -> Path:
+    archive_root.mkdir(parents=True, exist_ok=True)
+    target = archive_root / entry.name
+    suffix = 1
+    while target.exists() or target.is_symlink():
+        target = archive_root / f"{entry.name}-{suffix}"
+        suffix += 1
+    shutil.move(str(entry), str(target))
+    return target
+
+
+def _registered_worktree_paths(repo_dirs: Iterable[Path]) -> tuple[set[Path], set[Path]]:
+    registered: set[Path] = set()
+    core_repos: set[Path] = set()
+    for repo in repo_dirs:
+        core_repos.add(repo.resolve())
+        try:
+            items = _worktrees(repo)
+        except (OSError, subprocess.SubprocessError):
+            continue
+        for item in items:
+            raw = Path(item["worktree"]).expanduser()
+            if not raw.is_absolute():
+                raw = repo / raw
+            registered.add(raw)
+            registered.add(raw.resolve())
+    return registered, core_repos
+
+
+def scan_orphan_worktrees(
+    worktrees_root: Path, registered_paths: set[Path], core_repo_dirs: set[Path], args: argparse.Namespace,
+) -> list[dict[str, Any]]:
+    candidates: list[tuple[Path, dict[str, Any]]] = []
+    if not worktrees_root.is_dir():
+        return []
+    for entry in sorted(worktrees_root.iterdir()):
+        if entry.name.startswith("."):
+            continue
+        if entry.is_symlink():
+            if entry.exists() and entry.resolve() in registered_paths | core_repo_dirs:
+                continue
+            candidates.append((entry, {
+                "kind": "orphan_worktree", "worktree": str(entry), "orphan_kind": (
+                    "broken_symlink" if not entry.exists() else "unregistered_symlink"
+                ), "merged": True, "reason": "orphan_worktree",
+            }))
+            continue
+        if not entry.is_dir() or entry.resolve() in registered_paths:
+            continue
+        row: dict[str, Any] = {"kind": "orphan_worktree", "worktree": str(entry), "merged": True}
+        if (entry / ".hold").exists() or (entry / ".keep").exists():
+            row.update(orphan_kind="held_directory", reason="held")
+        elif has_active_herdr_pane(entry):
+            row.update(orphan_kind="active_directory", reason="active_herdr_pane")
+        elif time.time() - entry.lstat().st_mtime < args.min_age_hours * 3600:
+            row.update(orphan_kind="recent_directory", reason="too_recent")
+        elif not (entry / ".git").exists() and not (entry / ".git").is_symlink():
+            row.update(orphan_kind="empty_or_non_git_dir", reason="orphan_worktree")
+        elif (entry / ".git").is_file():
+            target = _gitdir_target(entry)
+            row["gitdir"] = str(target) if target else None
+            if target is None or not target.exists():
+                row.update(orphan_kind="broken_gitdir", reason="orphan_worktree")
+            else:
+                row["orphan_kind"] = "orphan_gitdir"
+                row["reason"] = "dirty" if _dirty_orphan(entry) else "orphan_worktree"
+        else:
+            row["orphan_kind"] = "standalone_clone"
+            clean_noise(entry)
+            row["reason"] = "dirty" if _dirty_orphan(entry) else "orphan_worktree"
+        candidates.append((entry, row))
+    if args.apply_tier1:
+        archive_root = Path(args.archive_dir).expanduser()
+        for entry, row in candidates:
+            if row["reason"] == "orphan_worktree":
+                row["gc_result"] = {"ok": True, "archived_to": str(archive_orphan_worktree(entry, archive_root))}
+    return [row for _, row in candidates]
+
+
 def sweep(args: argparse.Namespace) -> dict[str, Any]:
     dev_root = Path(args.dev_root).expanduser()
     worktrees_root = Path(args.worktrees_root).expanduser()
     report_dir = Path(args.report_dir).expanduser()
     report_dir.mkdir(parents=True, exist_ok=True)
     rows: list[dict[str, Any]] = []
+    repo_dirs = [repo for repo in sorted(dev_root.iterdir()) if repo.is_dir() and (repo / ".git").exists()] if dev_root.is_dir() else []
+    registered_paths, core_repo_dirs = _registered_worktree_paths(repo_dirs)
     selected = None if args.repos in {"", "all"} else {item.strip() for item in args.repos.split(",")}
-    for repo in sorted(dev_root.iterdir()) if dev_root.is_dir() else []:
-        if not (repo / ".git").exists() or (selected and repo.name not in selected and str(repo) not in selected):
+    for repo in repo_dirs:
+        if selected and repo.name not in selected and str(repo) not in selected:
             continue
         worktree_items = _worktrees(repo)
         checked_out = {item.get("branch") for item in worktree_items if item.get("branch")}
@@ -341,8 +464,7 @@ def sweep(args: argparse.Namespace) -> dict[str, Any]:
                 continue
             merged = is_merged(repo, branch=branch)
             if merged:
-                entry = {"kind": "local_branch", "repo": str(repo), "branch": branch,
-                         "merged": True, "reason": "merged"}
+                entry = {"kind": "local_branch", "repo": str(repo), "branch": branch, "merged": True, "reason": "merged"}
                 if args.apply_tier1:
                     completed = _run(["git", "-C", str(repo), "branch", "-D", branch], check=False)
                     entry["gc_result"] = {"ok": completed.returncode == 0, "branch": branch}
@@ -352,8 +474,7 @@ def sweep(args: argparse.Namespace) -> dict[str, Any]:
             if any(str(pr.get("state", "")).upper() == "OPEN" for pr in pr_rows):
                 continue
             reason = "closed" if any(str(pr.get("state", "")).upper() == "CLOSED" for pr in pr_rows) else "no_pr"
-            rows.append({"kind": "local_branch", "repo": str(repo), "branch": branch,
-                         "merged": False, "reason": reason})
+            rows.append({"kind": "local_branch", "repo": str(repo), "branch": branch, "merged": False, "reason": reason})
     for remote in filter(None, (item.strip() for item in args.remote_repos.split(","))):
         pr_by_branch: dict[str, list[dict[str, Any]]] = {}
         for pr in _pr_rows(remote):
@@ -367,26 +488,19 @@ def sweep(args: argparse.Namespace) -> dict[str, Any]:
             if any(str(pr.get("state", "")).upper() == "OPEN" for pr in prs):
                 continue
             merged = any(str(pr.get("state", "")).upper() == "MERGED" and pr.get("mergedAt") for pr in prs)
-            entry = {
-                "kind": "remote_branch", "repo": remote, "branch": branch,
-                "merged": merged, "reason": "merged" if merged else (
-                    "closed" if any(str(pr.get("state", "")).upper() == "CLOSED" for pr in prs) else "no_pr"
-                ),
-            }
+            entry = {"kind": "remote_branch", "repo": remote, "branch": branch, "merged": merged,
+                     "reason": "merged" if merged else ("closed" if any(str(pr.get("state", "")).upper() == "CLOSED" for pr in prs) else "no_pr")}
             if merged and args.apply_tier1:
-                completed = _run(
-                    ["gh", "api", "-X", "DELETE", f"repos/{remote}/git/refs/heads/{branch}"],
-                    check=False,
-                )
+                completed = _run(["gh", "api", "-X", "DELETE", f"repos/{remote}/git/refs/heads/{branch}"], check=False)
                 entry["gc_result"] = {"ok": completed.returncode == 0, "branch": branch}
             rows.append(entry)
-    tier2 = [row for row in rows if row.get("reason") != "merged" and "gc_result" not in row]
-    payload = {"ok": True, "tier1": [row for row in rows if row.get("reason") == "merged"], "tier2": tier2, "count": len(rows)}
+    rows.extend(scan_orphan_worktrees(worktrees_root, registered_paths, core_repo_dirs, args))
+    tier1_reasons = {"merged", "orphan_worktree"}
+    tier2 = [row for row in rows if row.get("reason") not in tier1_reasons and "gc_result" not in row]
+    payload = {"ok": True, "tier1": [row for row in rows if row.get("reason") in tier1_reasons], "tier2": tier2, "count": len(rows)}
     (report_dir / "latest-sweep.json").write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-    (report_dir / "latest-tier2.md").write_text(
-        "# Git GC Tier 2\n\n" + "\n".join(f"- `{row.get('reason')}` {row.get('worktree') or row.get('branch')}" for row in tier2) + "\n",
-        encoding="utf-8",
-    )
+    (report_dir / "latest-tier2.md").write_text("# Git GC Tier 2\n\n" + "\n".join(
+        f"- `{row.get('reason')}` {row.get('worktree') or row.get('branch')}" for row in tier2) + "\n", encoding="utf-8")
     return payload
 
 
@@ -448,7 +562,7 @@ def daily_cleanup(args: argparse.Namespace) -> dict[str, Any]:
 
     if handoff_root.is_dir():
         for goal_dir in sorted(handoff_root.iterdir()):
-            if not goal_dir.is_dir() or goal_dir.name.startswith("_") or goal_dir.name in already_cleaned:
+            if not goal_dir.is_dir() or goal_dir.is_symlink() or goal_dir.name.startswith((".", "_")) or goal_dir.name == "briefs" or goal_dir.name in already_cleaned:
                 continue
             ledger = goal_dir / "ledger.md"
             if not ledger.is_file():
@@ -480,6 +594,7 @@ def daily_cleanup(args: argparse.Namespace) -> dict[str, Any]:
         remote_repos="",
         apply_tier1=not args.dry_run,
         report_dir=str(state_dir),
+        archive_dir=args.archive_dir,
         min_age_hours=24,
     )
     sweep_res = sweep(sweep_ns)
@@ -536,6 +651,7 @@ def _parser() -> argparse.ArgumentParser:
     sweep_parser.add_argument("--remote-repos", default="")
     sweep_parser.add_argument("--apply-tier1", action="store_true")
     sweep_parser.add_argument("--report-dir", default="~/Development/handoff/_watch/gc")
+    sweep_parser.add_argument("--archive-dir", default="~/Development/worktree-archives/worktrees-orphans")
     sweep_parser.add_argument("--min-age-hours", type=int, default=24)
     sweep_parser.add_argument("--json", action="store_true", default=True)
     approve = sub.add_parser("approve-tier2")
@@ -550,6 +666,7 @@ def _parser() -> argparse.ArgumentParser:
     daily.add_argument("--worktrees-root", default="~/Development/worktrees")
     daily.add_argument("--handoff-root", default="~/Development/handoff")
     daily.add_argument("--state-dir", default="~/.local/state/git-gc")
+    daily.add_argument("--archive-dir", default="~/Development/worktree-archives/worktrees-orphans")
     daily.add_argument("--repos", default="")
     daily.add_argument("--log-prune-days", type=int, default=14)
     daily.add_argument("--dry-run", action="store_true")

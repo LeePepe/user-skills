@@ -322,6 +322,11 @@ def run_sync_cli(args: argparse.Namespace, *, redact: Any) -> int:
                                    repos=args.repos, include_local_only=args.include_local_only, apply=args.apply)
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
         report = {"ok": False, "subcommand": "sync-all", "applied": False, "error": redact(str(exc))}
+        sys.stderr.write(
+            f"[repo-kit] sync-all error: {redact(str(exc))}\n"
+            "  Fix: run repo_sync.py with --dev-root <dir> and optionally --repos <csv> --json.\n"
+            f"  Reference: {REFERENCE_DOC}\n"
+        )
         if args.json:
             print(json.dumps(report, ensure_ascii=False, indent=2))
         else:

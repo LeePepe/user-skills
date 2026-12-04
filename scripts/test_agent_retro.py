@@ -71,6 +71,17 @@ class AgentRetroTests(unittest.TestCase):
         defaults.update(kwargs)
         return type("Args", (), defaults)()
 
+    def test_handoffs_skip_briefs_and_top_level_symlinks(self):
+        handoff_root = FIXTURE / "handoff"
+        (handoff_root / "briefs").mkdir(exist_ok=True)
+        (handoff_root / "briefs" / "ledger.md").write_text("status: done\n", encoding="utf-8")
+        (handoff_root / "target").mkdir()
+        (handoff_root / "target" / "ledger.md").write_text("status: done\n", encoding="utf-8")
+        (handoff_root / "target-link").symlink_to(handoff_root / "target")
+        records, source = AR._handoffs(handoff_root)
+        self.assertTrue(source["available"])
+        self.assertEqual({row["name"] for row in records}, {"goal-done", "target"})
+
     def test_nested_and_flat_event_fields_are_parsed_and_all_metrics_exist(self):
         result = AR._scan(self.ns())
         metrics = {row["metric"] for row in result["metrics"]}

@@ -203,7 +203,7 @@ def handoff_distill(
     target = write_ledger.expanduser() if write_ledger else None
     previous = _previous_statuses(target)
     goals = sorted(path for path in root.iterdir()
-                   if not path.name.startswith((".", "_")) and path.is_dir())
+                   if not path.name.startswith((".", "_")) and path.name != "briefs" and path.is_dir() and not path.is_symlink())
     entries = []
     goal_by_name: dict[str, Path] = {}
     for goal in goals:
@@ -218,7 +218,22 @@ def handoff_distill(
     min_idle_sec = float(min_idle_hours) * 3600.0
     archived_dirs: list[str] = []
     skipped_active_dirs: list[str] = []
+    unlinked_symlinks: list[str] = []
     if archive_tier_c:
+        for sym in sorted(path for path in root.iterdir() if path.is_symlink()):
+            try:
+                raw_target = sym.readlink()
+                resolved_target = sym.resolve()
+                tier_c_target = "handoff-tier-c" in raw_target.parts or resolved_target.is_relative_to(resolved_archive_dir)
+            except (OSError, RuntimeError):
+                tier_c_target = False
+                resolved_target = None
+            if not sym.exists() or tier_c_target:
+                try:
+                    sym.unlink()
+                    unlinked_symlinks.append(sym.name)
+                except OSError:
+                    pass
         now_epoch = time.time()
         for entry in entries:
             if entry["watermark_status"] != "tier_c_ready_to_archive":
@@ -279,6 +294,8 @@ def handoff_distill(
         "archive_dir": redact_text(str(resolved_archive_dir)) if archive_tier_c else None,
         "archived_count": len(archived_dirs),
         "archived_dirs": archived_dirs,
+        "unlinked_symlinks": unlinked_symlinks,
+        "unlinked_symlinks_count": len(unlinked_symlinks),
         "skipped_active_dirs": skipped_active_dirs if archive_tier_c else [],
         "watermark_ledger": {**ledger, "entries": entries[:_PREVIEW_LIMIT],
                              "entries_total": len(entries), "entries_truncated": len(entries) > _PREVIEW_LIMIT},
