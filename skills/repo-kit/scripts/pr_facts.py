@@ -198,9 +198,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("pr_number", nargs="?", help="Positive PR number.")
     parser.add_argument("--pr", dest="pr", help="Positive PR number.")
     parser.add_argument("--url", help="GitHub pull request URL.")
-    parser.add_argument("--repo", help="owner/repo or a local git directory.")
+    parser.add_argument("--repo", "--repo-dir", "--worktree", "--target-dir", "--cwd", dest="repo", help="owner/repo or a local git directory.")
     parser.add_argument("--strict", action="store_true", help="Exit 1 when the PR has failing checks.")
     parser.add_argument("--json", action="store_true", default=True)
+    parser.add_argument("--summary", "--compact", dest="compact", action="store_true", help="Request compact facts output.")
+    parser.add_argument("--full", action="store_true", help="Preserve the full facts output.")
+    parser.add_argument("--no-cache", action="store_true", help="Compatibility flag; PR facts are always read-only.")
     ns = parser.parse_args(list(sys.argv[1:] if argv is None else argv))
     if ns.pr is not None and ns.pr_number is not None:
         parser.error("provide PR number once, via --pr or positional argument")

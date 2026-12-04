@@ -284,23 +284,23 @@
     },
     {
       "id": "EV-RK-015",
-      "title": "查问题跨仓共用优先（shared-ci + repo-kit sync-all）",
+      "title": "sync-all scope exemptions and bounded replay",
       "tags": [
         "positive",
-        "shared-first",
+        "counter-case",
         "sync-all"
       ],
-      "cmd": "python3 -m unittest scripts.test_verify_skills.WaveOneRegressionTests.test_shared_first_diagnosis scripts.test_verify_skills.WaveOneRegressionTests.test_sync_all_dry_run_apply_and_idempotence",
+      "cmd": "python3 -m unittest scripts.test_repo_kit_gate_auditor.RepoKitGateAuditorTests.test_sync_all_scope_exemptions_and_explicit_repo_counter_case scripts.test_repo_kit_gate_auditor.RepoKitGateAuditorTests.test_sync_all_compaction_preserves_metadata_and_full_counter_case",
       "expect_exit": 0,
       "verify_lines": [
-        "跨仓门禁缺失归 tier_3_qa_or_shared，共用模板同步，禁止逐仓复制。"
+        "Automatic sync skips exempt repositories, explicit onboarding remains available, and compact/full replay is bounded."
       ],
       "assertions": [
         {
           "severity": "hard",
           "fatal": true,
           "passed": true,
-          "check": "Shared-first diagnosis and actual dry-run/apply regression tests pass"
+          "check": "sync-all scope and compaction replay tests pass"
         }
       ],
       "registered_at": "2026-12-03"

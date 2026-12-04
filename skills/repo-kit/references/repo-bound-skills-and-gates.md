@@ -51,7 +51,8 @@ python3 skills/repo-kit/scripts/repo_gate_auditor.py sync-all --repos app-a,app-
 
 - `sync-all` 取 `shared-ci` 当前完整 HEAD SHA 与该提交的 `templates/{scripts/verify,githooks/pre-push,repo-contract.json}`，不执行未提交模板。默认只输出 `sync_plan`、`repos_scanned`、`needs_sync_count` 和目标 SHA；不改盘，退出 0。
 - `--apply` 补缺失入口并设 `0o755`，修复已有入口的执行权限，创建缺失合同或仅替换顶层 `shared_ci` pin（保留其余 JSON 与末尾换行）。已有自定义入口内容不覆盖；异常 JSON／符号链接拒绝写入，退出 2。返回 `applied`、`synced_count`、`synced_repos`；重复执行无漂移。
-- `sync-all` 排除提供方自身；只修 `RG-001` / `RG-006`，不自动改业务 gate、workflow caller、`core.hooksPath` 或 provider cache。验收后仍须完成 init/adopt 合同接线与仓内验证，不能视为全门禁已绿。
+- `sync-all` 自动发现只计划 `active_engineering`，暴露 exempt 计数；显式 `--repos` onboarding。
+- `sync-all`/`pr-facts` 子命令与独立脚本保持别名兼容；sync 支持 root 别名与 compact/full/no-cache；大 JSON 自动压缩。
 - 所有根目录发现默认跳过 `worktree-archives`、`user-skills-worktrees`、`worktrees`、`*-archives` / archived 容器、符号链接、云端占位及无 `origin` remote 的本地试验仓；`--include-local-only` 仅开启后者。显式 `--repo` / `--repos` 定向选择仍保留本地审计能力，不受自动发现过滤影响。
 - 兼容既有嵌入调用：Python `scan_repositories()` 仍默认包含 local-only；生产 CLI 显式传 `include_local_only=False`，API 调用者也可传该值启用活跃仓过滤。
 
