@@ -15,6 +15,7 @@ Use this skill when onboarding or verifying any Agent / ADE (`Cindy`, `Claude Co
 | verify or mount `~/.agents/` hub | `SKILL.md` (`## Canonical Topology & Self-Mounting Protocol`) | `python3 skills/agent-bootstrap/scripts/bootstrap_hub.py verify --json` |
 | heal host symlinks (`~/.agents`, `~/.copilot`, `~/.codex`, `~/.claude`) | `SKILL.md` (`## Host ADE Mounting Matrix`) | `python3 skills/agent-bootstrap/scripts/bootstrap_hub.py mount --json` |
 | regression evaluation | `[eval-cases.json](references/eval-cases.json)` (Script-Only Regression Drawer: run via `skill_contract.py eval`, do not view) | `python3 skills/skill-contract/scripts/skill_contract.py eval --skill agent-bootstrap --strict` |
+| dual-Mac/VPN/Herdr recovery | [`dual-mac-connectivity-and-herdr-recovery.md`](references/dual-mac-connectivity-and-herdr-recovery.md) | use the bounded diagnostic loop in the reference |
 
 ## 1. Three-Tier Asset Boundary
 
