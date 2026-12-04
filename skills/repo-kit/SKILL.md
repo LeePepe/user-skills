@@ -21,7 +21,9 @@ description: 用 shared-ci 模板与检查器治理 repo 合同；当任务涉�
 
 先取当前 `shared-ci` 发布 SHA（其 release notes / README 顶部），整个任务只用这一个 SHA。
 
-`pr-facts`（别名 `pr-status`）只读输出 PR 与检查事实摘要；失败检查默认是 `soft_advisory_exit_0`，`--strict` 才返回非零。
+`pr-facts`（别名 `pr-status`）只读输出 PR 与检查事实摘要；失败检查默认是 `soft_advisory_exit_0`，`--strict` 才返回非零。子命令与独立脚本均接受 `--json`、`--summary`/`--compact`、`--full`、`--no-cache` 及 `--repo-dir`/`--worktree`/`--target-dir`/`--cwd` 兼容别名。
+
+`sync-all` 自动发现只计划 `active_engineering` 仓库；`exempt_third_party_upstream`、`exempt_non_contract` 与健康的自提供仓库会以 `exempt_skipped_count`/`exempt_skipped_repos` 说明并跳过，显式 `--repos` 仍可定向接入。子命令与独立脚本均接受 `--dev-root`/`--root`/`--dir`、`--summary`/`--compact`、`--full`、`--no-cache`；默认 JSON 超过 15,000 字节自动压缩，`--full` 保留完整计划。
 
 `worktree-facts`（别名 `worktrees`）只读输出 Git worktree 事实；默认软提示并返回 0，`--strict` 仅在存在可清理 worktree 时返回 1。无效仓库返回 2，并指向 `references/repo-bound-skills-and-gates.md`。
 

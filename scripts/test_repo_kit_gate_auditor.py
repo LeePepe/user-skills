@@ -644,6 +644,98 @@ class RepoKitGateAuditorTests(unittest.TestCase):
                 self.assertLessEqual(len(proc.stderr.splitlines()), 3, (script, proc.stderr))
                 self.assertIn("skills/repo-kit/references/repo-bound-skills-and-gates.md", proc.stderr)
 
+    def test_sync_all_scope_exemptions_and_explicit_repo_counter_case(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "dev"
+            root.mkdir()
+            provider = _init_real_git_repo(root / "shared-ci", "https://github.com/testowner/shared-ci.git")
+            for relative, content in {
+                "templates/scripts/verify": "#!/usr/bin/env bash\n",
+                "templates/githooks/pre-push": "#!/usr/bin/env bash\n",
+                "templates/repo-contract.json": '{"schema": 1, "shared_ci": "PLACEHOLDER"}\n',
+            }.items():
+                path = provider / relative
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(content, encoding="utf-8")
+            subprocess.run(["git", "-C", str(provider), "add", "."], check=True)
+            subprocess.run(["git", "-C", str(provider), "commit", "-qm", "templates"], check=True)
+            _init_real_git_repo(root / "exempt-upstream", "https://github.com/external/exempt-upstream.git")
+            committed_exempt = _init_real_git_repo(root / "exempt-non-contract", "https://github.com/testowner/exempt-non-contract.git")
+            _commit_as(committed_exempt, name="testowner", email="testowner@users.noreply.github.com")
+            standalone = _init_real_git_repo(root / "user-skills", "https://github.com/testowner/user-skills.git")
+            _write_exec(standalone / "scripts" / "verify", "#!/usr/bin/env bash\necho verify\n")
+            _write_exec(standalone / "scripts" / "hooks" / "pre-push", "#!/usr/bin/env bash\necho push\n")
+            _commit_as(standalone, name="testowner", email="testowner@users.noreply.github.com")
+            owned = _init_real_git_repo(root / "owned-app", "https://github.com/testowner/owned-app.git")
+            (owned / ".github" / "workflows").mkdir(parents=True)
+            (owned / ".github" / "workflows" / "ci.yml").write_text("name: CI\n", encoding="utf-8")
+            (owned / "src").mkdir()
+            report = REPO_SYNC.sync_repositories(dev_root=root, shared_ci_dir=provider)
+            self.assertEqual(report["exempt_skipped_count"], 2)
+            self.assertEqual(
+                report["exempt_skipped_repos"],
+                ["exempt-non-contract", "exempt-upstream"],
+            )
+            self.assertEqual([entry["repo"] for entry in report["sync_plan"]], ["owned-app"])
+
+            explicit = REPO_SYNC.sync_repositories(
+                dev_root=root, shared_ci_dir=provider, repos="exempt-upstream"
+            )
+            self.assertEqual(explicit["exempt_skipped_count"], 0)
+            self.assertEqual([entry["repo"] for entry in explicit["sync_plan"]], ["exempt-upstream"])
+
+    def test_sync_all_compaction_preserves_metadata_and_full_counter_case(self) -> None:
+        payload = {
+            "ok": True,
+            "schema": "repo-kit-sync-all/v1",
+            "skill": "repo-kit",
+            "subcommand": "sync-all",
+            "shared_ci_dir": "/development/shared-ci",
+            "shared_ci_head_sha": "a" * 40,
+            "repos_scanned": 400,
+            "drift_count": 400,
+            "needs_sync_count": 400,
+            "applied": False,
+            "synced_count": 0,
+            "synced_repos": [],
+            "exempt_skipped_count": 0,
+            "exempt_skipped_repos": [],
+            "sync_plan": [
+                {
+                    "repo": f"repo-{index}",
+                    "repo_path": "/development/" + ("x" * 120),
+                    "rules": ["RG-001", "RG-006"],
+                    "planned_actions": [{"action": "copy_missing", "target": "scripts/verify", "template_source": "x" * 120}],
+                    "target_sha": "b" * 40,
+                }
+                for index in range(400)
+            ],
+        }
+        compact = REPO_SYNC._compact_sync_report(payload)
+        self.assertTrue(compact["summary_compacted"])
+        self.assertLessEqual(len(json.dumps(compact, ensure_ascii=False, indent=2).encode()), 15_000)
+        for key in ("ok", "schema", "skill", "subcommand", "shared_ci_dir", "shared_ci_head_sha", "repos_scanned", "drift_count", "needs_sync_count", "applied", "synced_count", "synced_repos"):
+            self.assertIn(key, compact)
+        self.assertEqual(compact["sync_plan_total"], 400)
+        self.assertGreater(compact["sync_plan_truncated"], 0)
+        full = REPO_SYNC._compact_sync_report(payload, full=True)
+        self.assertEqual(len(full["sync_plan"]), 400)
+        self.assertNotIn("summary_compacted", full)
+
+    def test_pr_facts_and_sync_all_cli_flag_parity_counter_cases(self) -> None:
+        commands = [
+            [str(AUDITOR_PATH), "pr-facts", "--pr", "not-a-number", "--worktree", str(ROOT), "--summary", "--full", "--no-cache", "--json"],
+            [str(ROOT / "skills/repo-kit/scripts/pr_facts.py"), "--pr", "not-a-number", "--worktree", str(ROOT), "--summary", "--full", "--no-cache", "--json"],
+            [str(AUDITOR_PATH), "sync-all", "--root", str(ROOT), "--summary", "--full", "--no-cache", "--json"],
+            [str(ROOT / "skills/repo-kit/scripts/repo_sync.py"), "--dir", str(ROOT), "--summary", "--full", "--no-cache", "--json"],
+        ]
+        for command in commands:
+            proc = subprocess.run([sys.executable, *command], cwd=ROOT, capture_output=True, text=True, check=False)
+            self.assertIn(proc.returncode, (0, 1, 2), (command, proc.stderr))
+            self.assertLessEqual(len(proc.stderr.splitlines()), 3, (command, proc.stderr))
+            if proc.returncode == 2:
+                self.assertIn("skills/repo-kit/references/repo-bound-skills-and-gates.md", proc.stderr)
+
     def test_pr_facts_positive_and_invalid_counter_case(self) -> None:
         gh_payload = {
             "number": 42,

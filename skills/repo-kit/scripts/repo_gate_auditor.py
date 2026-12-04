@@ -1060,12 +1060,15 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     if subcmd == "sync-all":
         sync_parser = _SelfDisclosingRepoKitParser(prog="repo_gate_auditor.py sync-all")
-        sync_parser.add_argument("--dev-root", type=Path, default=DEFAULT_DEV_ROOT)
+        sync_parser.add_argument("--dev-root", "--root", "--dir", dest="dev_root", type=Path, default=DEFAULT_DEV_ROOT)
         sync_parser.add_argument("--shared-ci-dir", type=Path, default=Path("~/Development/shared-ci").expanduser())
         sync_parser.add_argument("--repos")
         sync_parser.add_argument("--include-local-only", action="store_true")
         sync_parser.add_argument("--apply", action="store_true")
         sync_parser.add_argument("--json", action="store_true")
+        sync_parser.add_argument("--summary", "--compact", dest="compact", action="store_true")
+        sync_parser.add_argument("--full", action="store_true")
+        sync_parser.add_argument("--no-cache", action="store_true")
         return run_sync_cli(sync_parser.parse_args(rest), redact=_redact_path)
 
     if subcmd in {"pr-facts", "pr-status"}:
@@ -1073,8 +1076,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         pr_parser.add_argument("pr_number", nargs="?", help="Positive PR number (alternative to --pr or --url).")
         pr_parser.add_argument("--pr", dest="pr", help="Positive PR number.")
         pr_parser.add_argument("--url", help="GitHub pull request URL.")
-        pr_parser.add_argument("--repo", help="owner/repo or a local git directory; inferred when omitted.")
+        pr_parser.add_argument("--repo", "--repo-dir", "--worktree", "--target-dir", "--cwd", dest="repo", help="owner/repo or a local git directory; inferred when omitted.")
         pr_parser.add_argument("--strict", action="store_true", help="Exit 1 when the PR has failing checks.")
+        pr_parser.add_argument("--json", action="store_true", default=True)
+        pr_parser.add_argument("--summary", "--compact", dest="compact", action="store_true")
+        pr_parser.add_argument("--full", action="store_true")
+        pr_parser.add_argument("--no-cache", action="store_true")
         ns = pr_parser.parse_args(rest)
         if ns.pr is not None and ns.pr_number is not None:
             pr_parser.error("provide PR number once, via --pr or positional argument")

@@ -11,10 +11,13 @@ import subprocess
 import sys
 from typing import Any, Sequence
 
+from gate_scope import _has_shared_ci_marker, repo_scope
+
 
 REFERENCE_DOC = "skills/repo-kit/references/repo-bound-skills-and-gates.md"
 DEFAULT_DEV_ROOT = Path("~/Development").expanduser()
 DEFAULT_SHARED_CI_DIR = Path("~/Development/shared-ci").expanduser()
+COMPACT_JSON_BYTES = 15_000
 _SKIP_DEV_DIRS = {
     "handoff", "handoffs", "worktrees", "worktree-archives", "user-skills-worktrees",
     "artifacts", "workflow-evidence", ".ruff_cache",
@@ -87,6 +90,14 @@ def _git(provider: Path, *args: str) -> str:
     ).strip()
 
 
+def _has_commit(repo: Path) -> bool:
+    try:
+        _git(repo, "rev-parse", "--verify", "HEAD")
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return True
+
+
 def _safe_target(repo: Path, relative: str) -> Path:
     target = repo / relative
     for path in [target, *target.parents]:
@@ -129,6 +140,61 @@ def _unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     return result
 
 
+def _automatic_scope_classification(repo: Path, dev_root: Path) -> str:
+    tracked_prepush = [
+        path for path in (repo / ".githooks" / "pre-push", repo / "scripts" / "hooks" / "pre-push")
+        if path.is_file()
+    ]
+    _, classification = repo_scope(
+        repo,
+        has_ci_yml=(repo / ".github" / "workflows" / "ci.yml").is_file(),
+        tracked_prepush_candidates=tracked_prepush,
+        dev_root=dev_root,
+    )
+    return classification
+
+
+def _json_size(payload: Any) -> int:
+    return len(json.dumps(payload, ensure_ascii=False, indent=2).encode("utf-8"))
+
+
+def _compact_sync_entry(entry: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "repo": entry.get("repo"),
+        "rules": list(entry.get("rules") or []),
+        "planned_actions": [
+            {key: action.get(key) for key in ("action", "target") if key in action}
+            for action in (entry.get("planned_actions") or [])
+            if isinstance(action, dict)
+        ],
+    }
+
+
+def _compact_sync_report(report: dict[str, Any], *, force: bool = False, full: bool = False) -> dict[str, Any]:
+    if full or (not force and _json_size(report) <= COMPACT_JSON_BYTES):
+        return report
+    raw_plan = list(report.get("sync_plan") or [])
+    raw_synced = list(report.get("synced_repos") or [])
+    raw_exempt = list(report.get("exempt_skipped_repos") or [])
+    compacted = dict(report)
+    compacted["summary_compacted"] = True
+    compacted["sync_plan_total"] = len(raw_plan)
+    compacted["sync_plan"] = [_compact_sync_entry(entry) for entry in raw_plan]
+    compacted["sync_plan_truncated"] = 0
+    compacted["synced_repos"] = raw_synced
+    compacted["exempt_skipped_repos"] = raw_exempt
+    compacted["exempt_skipped_repos_truncated"] = 0
+    for plan_limit, synced_limit, exempt_limit in ((80, 80, 80), (32, 32, 32), (12, 12, 12), (4, 4, 4), (0, 0, 0)):
+        compacted["sync_plan"] = compacted["sync_plan"][:plan_limit]
+        compacted["sync_plan_truncated"] = max(0, len(raw_plan) - len(compacted["sync_plan"]))
+        compacted["synced_repos"] = raw_synced[:synced_limit]
+        compacted["exempt_skipped_repos"] = raw_exempt[:exempt_limit]
+        compacted["exempt_skipped_repos_truncated"] = max(0, len(raw_exempt) - len(compacted["exempt_skipped_repos"]))
+        if _json_size(compacted) <= COMPACT_JSON_BYTES:
+            break
+    return compacted
+
+
 def sync_repositories(
     *, dev_root: Path | None = None, shared_ci_dir: Path | None = None,
     repos: str | Sequence[str] | None = None, include_local_only: bool = False,
@@ -147,15 +213,52 @@ def sync_repositories(
         raise ValueError("shared-ci contract template must be an object with shared_ci")
     targets, root = discover_target_repos(dev_root=dev_root, repos_csv=repos, include_local_only=include_local_only)
     targets = [path for path in targets if path.resolve() != provider]
+    # `--include-local-only` is an explicit local experimentation escape hatch;
+    # preserve its legacy onboarding behavior while filtering normal root discovery.
+    automatic_discovery = repos is None and not include_local_only
+    exempt_skipped_repos: list[str] = []
     plan: list[dict[str, Any]] = []
     writes: list[tuple[Path, str, bytes, int | None]] = []
     for repo in targets:
         if not _git_repo(repo):
             raise ValueError(f"{repo.name}: sync target is not a git repository")
+
+        # Preflight every target before scope filtering: malformed contracts and
+        # symlinked gate paths must fail closed even for exempt repositories.
+        target_paths = {
+            dest: _safe_target(repo, dest)
+            for dest in ("scripts/verify", ".githooks/pre-push", ".github/repo-contract.json")
+        }
+        contract_path = target_paths[".github/repo-contract.json"]
+        contract_text = contract_path.read_text(encoding="utf-8") if contract_path.exists() else ""
+        contract_data = (
+            json.loads(contract_text, object_pairs_hook=_unique_object)
+            if contract_path.exists() else None
+        )
+        if contract_path.exists() and not isinstance(contract_data, dict):
+            raise ValueError(f"{repo.name}: repository contract must be a JSON object")
+
+        if automatic_discovery:
+            classification = _automatic_scope_classification(repo, root)
+            if classification == "exempt_third_party_upstream":
+                exempt_skipped_repos.append(repo.name)
+                continue
+            if classification == "exempt_non_contract" and _has_commit(repo):
+                exempt_skipped_repos.append(repo.name)
+                continue
+
         items, actions = [], []
         for dest in ("scripts/verify", ".githooks/pre-push"):
-            path = _safe_target(repo, dest)
+            path = target_paths[dest]
             if not path.exists():
+                custom_hook = repo / "scripts" / "hooks" / "pre-push"
+                if (
+                    automatic_discovery
+                    and dest == ".githooks/pre-push"
+                    and custom_hook.is_file()
+                    and not (repo / ".githooks").is_dir()
+                ):
+                    continue
                 items.append({"rule_id": "RG-001", "path": dest, "reason": "missing"})
                 actions.append({"action": "copy_missing", "target": dest, "template_source": _TEMPLATE_PATHS[dest], "mode": "0o755"})
                 writes.append((repo, dest, templates[dest], 0o755))
@@ -163,16 +266,28 @@ def sync_repositories(
                 items.append({"rule_id": "RG-001", "path": dest, "reason": "not_executable"})
                 actions.append({"action": "chmod", "target": dest, "mode": "0o755"})
                 writes.append((repo, dest, path.read_bytes(), 0o755))
-        dest = ".github/repo-contract.json"
-        path = _safe_target(repo, dest)
-        text = path.read_text(encoding="utf-8") if path.exists() else ""
-        data = json.loads(text, object_pairs_hook=_unique_object) if path.exists() else copy.deepcopy(contract_template)
-        if not isinstance(data, dict):
-            raise ValueError(f"{repo.name}: repository contract must be a JSON object")
-        if not text or data.get("shared_ci") != sha:
-            items.append({"rule_id": "RG-006", "path": dest, "reason": "missing" if not text else "outdated_pin", "current_sha": data.get("shared_ci") if text else None})
-            actions.append({"action": "update_pin" if text else "create_contract", "target": dest, "template_source": _TEMPLATE_PATHS[dest], "target_sha": sha})
-            output = _contract_text(text, data, sha) if text else json.dumps({**data, "shared_ci": sha}, indent=2, ensure_ascii=False) + "\n"
+
+        contract_marker = contract_path.exists()
+        data = contract_data if contract_data is not None else copy.deepcopy(contract_template)
+        standalone_gate = (
+            os.access(target_paths["scripts/verify"], os.X_OK)
+            and (
+                (repo / ".githooks").is_dir()
+                or (repo / "scripts" / ".githooks").exists()
+                or (repo / "scripts" / "hooks" / "pre-push").is_file()
+            )
+        )
+        skip_standalone_contract = (
+            automatic_discovery
+            and not contract_marker
+            and standalone_gate
+            and not _has_shared_ci_marker(repo, contract_marker=False)
+        )
+        if not skip_standalone_contract and (not contract_text or data.get("shared_ci") != sha):
+            dest = ".github/repo-contract.json"
+            items.append({"rule_id": "RG-006", "path": dest, "reason": "missing" if not contract_text else "outdated_pin", "current_sha": data.get("shared_ci") if contract_text else None})
+            actions.append({"action": "update_pin" if contract_text else "create_contract", "target": dest, "template_source": _TEMPLATE_PATHS[dest], "target_sha": sha})
+            output = _contract_text(contract_text, data, sha) if contract_text else json.dumps({**data, "shared_ci": sha}, indent=2, ensure_ascii=False) + "\n"
             writes.append((repo, dest, output.encode("utf-8"), None))
         if items:
             plan.append({"repo": repo.name, "repo_path": str(repo), "rules": sorted({item["rule_id"] for item in items}), "items": items, "planned_actions": actions, "target_sha": sha})
@@ -191,10 +306,13 @@ def sync_repositories(
                 path.write_bytes(content)
     return {
         "ok": True, "schema": "repo-kit-sync-all/v1", "skill": "repo-kit", "subcommand": "sync-all",
-        "shared_ci_dir": str(provider), "shared_ci_head_sha": sha, "repos_scanned": len(targets),
+        "shared_ci_dir": str(provider), "shared_ci_head_sha": sha,
+        "repos_scanned": len(targets),
         "drift_count": len(plan), "needs_sync_count": len(plan), "sync_plan": plan,
         "applied": apply, "synced_count": len(plan) if apply else 0,
         "synced_repos": [entry["repo"] for entry in plan] if apply else [],
+        "exempt_skipped_count": len(exempt_skipped_repos),
+        "exempt_skipped_repos": sorted(exempt_skipped_repos),
     }
 
 
@@ -210,6 +328,11 @@ def run_sync_cli(args: argparse.Namespace, *, redact: Any) -> int:
             print(f"[repo-kit] sync-all: {redact(str(exc))}")
         return 2
     report = json.loads(redact(json.dumps(report, ensure_ascii=False)))
+    report = _compact_sync_report(
+    report,
+    force=bool(getattr(args, "compact", False)),
+    full=bool(getattr(args, "full", False)),
+    )
     if args.json:
         print(json.dumps(report, ensure_ascii=False, indent=2))
     else:
@@ -234,12 +357,15 @@ class _SelfDisclosingParser(argparse.ArgumentParser):
 
 def main(argv: Sequence[str] | None = None) -> int:
     parser = _SelfDisclosingParser(prog="repo_sync.py", description="Conservative shared-ci gate synchronization.")
-    parser.add_argument("--dev-root", type=Path, default=DEFAULT_DEV_ROOT)
+    parser.add_argument("--dev-root", "--root", "--dir", dest="dev_root", type=Path, default=DEFAULT_DEV_ROOT)
     parser.add_argument("--shared-ci-dir", type=Path, default=DEFAULT_SHARED_CI_DIR)
     parser.add_argument("--repos")
     parser.add_argument("--include-local-only", action="store_true")
     parser.add_argument("--apply", action="store_true")
     parser.add_argument("--json", action="store_true")
+    parser.add_argument("--summary", "--compact", dest="compact", action="store_true")
+    parser.add_argument("--full", action="store_true")
+    parser.add_argument("--no-cache", action="store_true")
     return run_sync_cli(parser.parse_args(list(sys.argv[1:] if argv is None else argv)), redact=lambda value: value)
 
 
