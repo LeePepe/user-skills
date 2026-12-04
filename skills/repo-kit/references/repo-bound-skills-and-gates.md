@@ -49,12 +49,10 @@ python3 skills/repo-kit/scripts/repo_gate_auditor.py sync-all --repos app-a,app-
 # 可覆盖 --shared-ci-dir ~/Development/shared-ci；不带 --json 输出人读计划。
 ```
 
-- `sync-all` 取 `shared-ci` 当前完整 HEAD SHA 与该提交的 `templates/{scripts/verify,githooks/pre-push,repo-contract.json}`，不执行未提交模板。默认只输出 `sync_plan`、`repos_scanned`、`needs_sync_count` 和目标 SHA；不改盘，退出 0。
-- `--apply` 补缺失入口并设 `0o755`，修复已有入口的执行权限，创建缺失合同或仅替换顶层 `shared_ci` pin（保留其余 JSON 与末尾换行）。已有自定义入口内容不覆盖；异常 JSON／符号链接拒绝写入，退出 2。返回 `applied`、`synced_count`、`synced_repos`；重复执行无漂移。
-- `sync-all` 自动发现只计划 `active_engineering`，暴露 exempt 计数；显式 `--repos` onboarding。
-- `sync-all`/`pr-facts` 子命令与独立脚本保持别名兼容；sync 支持 root 别名与 compact/full/no-cache；大 JSON 自动压缩。
-- 所有根目录发现默认跳过 `worktree-archives`、`user-skills-worktrees`、`worktrees`、`*-archives` / archived 容器、符号链接、云端占位及无 `origin` remote 的本地试验仓；`--include-local-only` 仅开启后者。显式 `--repo` / `--repos` 定向选择仍保留本地审计能力，不受自动发现过滤影响。
-- 兼容既有嵌入调用：Python `scan_repositories()` 仍默认包含 local-only；生产 CLI 显式传 `include_local_only=False`，API 调用者也可传该值启用活跃仓过滤。
+- `sync-all` 取 `shared-ci` 当前完整 HEAD SHA 与提交态 `templates/{scripts/verify,githooks/pre-push,repo-contract.json}`，不读未提交改动。默认只输出 `sync_plan`、`needs_adopt`、`repos_scanned`、`needs_sync_count` 与目标 SHA，不改盘，退出 0。
+- 未建 `.github/repo-contract.json` 且缺 `docs/repository-guide.md` 的存量工程仓归入 `needs_adopt`（`--apply` 零写入，需先 `adopt`）。对已接入合同仓，`--apply` 原子联动替换 `repo-contract.json`、`.github/workflows/*.y*ml`、`AGENTS.md` 中的 SHA pin，升级受管 `scripts/verify`（保留自定义脚本），并对齐干净本地 `.shared-ci`；异常 JSON／软链退出 2，重复执行幂等。
+- 自动发现只计划 `active_engineering`，暴露 `exempt_skipped_*` 与 `needs_adopt_*`；支持 `--repos` 定向接入、`--dev-root`/`--root`/`--dir` 与 `--summary`/`--compact`/`--full`/`--no-cache`（超 15KB 自动压缩）。
+- 根目录发现默认跳过归档/worktree 容器、软链、云占位与无 `origin` 试验仓（`--include-local-only` 纳入后者）；Python `scan_repositories()` 保持兼容。
 
 ### Worktree facts
 
