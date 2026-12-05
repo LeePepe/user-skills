@@ -234,6 +234,8 @@ class LocalHygienePatrolTests(unittest.TestCase):
             if c[:3] == ["herdr", "workspace", "close"]:
                 closed_ws_cmds.append(c[3])
                 return subprocess.CompletedProcess(c, 0, stdout='{"ok":true}', stderr="")
+            if c[:3] == ["herdr", "pane", "list"]:
+                return subprocess.CompletedProcess(c, 0, stdout='{"panes":[]}', stderr="")
             return _git(c, cwd=cwd, check=check)
 
         def local_merge_checker(r_path: Path, branch: str | None) -> bool:
@@ -303,6 +305,8 @@ class LocalHygienePatrolTests(unittest.TestCase):
             c = list(cmd)
             if c[:3] in (["herdr", "pane", "close"], ["herdr", "workspace", "close"]):
                 return subprocess.CompletedProcess(c, 0, stdout='{"ok":true}', stderr="")
+            if c[:3] == ["herdr", "pane", "list"]:
+                return subprocess.CompletedProcess(c, 0, stdout='{"panes":[]}', stderr="")
             if c[:3] == ["gh", "pr", "list"]:
                 return subprocess.CompletedProcess(c, 0, stdout="[]", stderr="")
             return _git(c, cwd=cwd, check=check)
@@ -636,6 +640,8 @@ class LocalHygienePatrolTests(unittest.TestCase):
             if c[:3] == ["herdr", "workspace", "close"]:
                 closed_ws.append(c[3])
                 return subprocess.CompletedProcess(c, 0, '{"ok":true}', "")
+            if c[:3] == ["herdr", "pane", "list"]:
+                return subprocess.CompletedProcess(c, 0, '{"panes":[]}', "")
             if c[:3] == ["gh", "pr", "list"]:
                 return subprocess.CompletedProcess(c, 0, "[]", "")
             return _git(c, cwd=cwd, check=check)
@@ -1098,6 +1104,8 @@ class LocalHygienePatrolTests(unittest.TestCase):
             c = list(cmd)
             if c[:3] in (["herdr", "pane", "close"], ["herdr", "workspace", "close"]):
                 return subprocess.CompletedProcess(c, 0, "{}", "")
+            if c[:3] == ["herdr", "pane", "list"]:
+                return subprocess.CompletedProcess(c, 0, '{"panes":[]}', "")
             if c[:3] == ["gh", "pr", "list"]:
                 if f"feat/{g_hist_unm}" in c:
                     return subprocess.CompletedProcess(c, 0, json.dumps([{"number": 404, "state": "MERGED", "mergedAt": "2029-12-05T02:15:00Z", "headRefOid": hist_tip_sha}]), "")
@@ -1437,6 +1445,39 @@ class LocalHygienePatrolTests(unittest.TestCase):
             merge_checker=lambda _r, _b: False,
         )
         self.assertEqual(joined_done_closes, ["wG1:p1"])
+
+        # R14-F1: Non-dry-run snapshot (`herdr_json`) workspace close MUST verify zero remaining panes via `herdr pane list --workspace`
+        # so a remaining raw shell pane (`wRaw:p2` when `pane_count: 2` or `pane_count` omitted) prevents closing the workspace!
+        raw_shell_snap = {
+            "workspaces": [{"workspace_id": "wRaw", "label": "goal-clean-merged", "pane_count": 2}],
+            "agents": [{"pane_id": "wRaw:p1", "workspace_id": "wRaw", "name": "goal-clean-merged-tl-r1", "agent_status": "idle"}],
+        }
+        for pane_ls_out, expected_ws_closes in (
+            ('{"panes":[{"pane_id":"wRaw:p2"}]}', []),
+            ('{"panes":[]}', ["wRaw"]),
+        ):
+            raw_pane_closes: list[str] = []
+            raw_ws_closes: list[str] = []
+
+            def raw_shell_runner(cmd, *, cwd=None, check=False, _pls=pane_ls_out, _pc=raw_pane_closes, _wc=raw_ws_closes):
+                c = list(cmd)
+                if c[:3] == ["herdr", "pane", "close"]:
+                    _pc.append(c[3])
+                    return subprocess.CompletedProcess(c, 0, '{"ok":true}', "")
+                if c[:3] == ["herdr", "pane", "list"]:
+                    return subprocess.CompletedProcess(c, 0, _pls, "")
+                if c[:3] == ["herdr", "workspace", "close"]:
+                    _wc.append(c[3])
+                    return subprocess.CompletedProcess(c, 0, '{"ok":true}', "")
+                return r3_runner(c, cwd=cwd, check=check)
+
+            patrol.run_safe_gc(
+                dev_root=dev_root, handoff_root=handoff_root, state_dir=dev_root / ".gc-state",
+                repos=("user-skills",), herdr_json=raw_shell_snap, dry_run=False,
+                runner=raw_shell_runner, merge_checker=lambda _r, _b: False,
+            )
+            self.assertEqual(raw_pane_closes, ["wRaw:p1"])
+            self.assertEqual(raw_ws_closes, expected_ws_closes)
 
         # R13-F2: Repeated `EVT=GOAL_DONE` confirmations in the same cycle (without an intervening reopening event) MUST retain `EVT=PR_MERGED` squash provenance!
         g_rep_done = "goal-repeated-done-squash"

@@ -1432,7 +1432,7 @@ def run_safe_gc(
             pane_cnt = ws_meta.get("pane_count")
             if rem_agents:
                 continue
-            if not dry_run and herdr_json is None and (isinstance(pane_cnt, bool) or not isinstance(pane_cnt, int) or pane_cnt != 0):
+            if not dry_run and (herdr_json is not None or isinstance(pane_cnt, bool) or not isinstance(pane_cnt, int) or pane_cnt != 0):
                 pane_ls = runner(["herdr", "pane", "list", "--workspace", ws_id], check=False)
                 try:
                     panes_list = _validate_herdr_list(json.loads(pane_ls.stdout), "panes", ("pane_id",)) if (pane_ls.returncode == 0 and (pane_ls.stdout or "").strip()) else None
