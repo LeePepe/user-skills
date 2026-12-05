@@ -970,12 +970,13 @@ class LocalHygienePatrolTests(unittest.TestCase):
         self.assertEqual(pane_scan["reclaimable_panes"], [])
         self.assertEqual(pane_scan["protected_count"], 1)
 
-        # F5: Non-Copilot wrapper/shell quoting `copilot --model magpie/group/steering` -> MUST REJECT!
+        # F5 & R3-F1: Only exact `copilot` / `github-copilot-cli` argv0 accepted; shell wrappers & ALL `node ... cli.js` rejected!
         ps_wrappers = "\n".join([
             f"  60001 02:00:00 ttys041 /bin/zsh -c echo copilot --model magpie/group/steering --add-dir {handoff_root}/goal-clean-merged",
             f"  60002 02:00:00 ttys042 rg copilot --model magpie/group/steering {handoff_root}/goal-clean-merged",
             f"  60003 02:00:00 ttys043 copilot --model gemini-4-argon --prompt group/steering --add-dir {handoff_root}/goal-clean-merged",
             f"  60004 02:00:00 ttys044 /opt/homebrew/bin/copilot --model magpie/group/steering --add-dir {handoff_root}/goal-clean-merged",
+            f"  60005 02:00:00 ttys045 node /tmp/github-copilot-dashboard/cli.js --model magpie/group/steering --add-dir {handoff_root}/goal-clean-merged",
         ])
 
         def fake_ps_f5(cmd, *, cwd=None, check=False):
@@ -996,31 +997,31 @@ class LocalHygienePatrolTests(unittest.TestCase):
         self.assertEqual([r["pid"] for r in res_f5], [60004])
         self.assertEqual(killed_f5, [60004])
 
-        # R2-F1 / R3-F2: Merge commit introducing unique resolution file when non-merge parent IS '-' in git cherry -> MUST PRESERVE!
+        # R2-F1 / R3-F2: Standalone `side.txt` commit on main + separate `main_extra.txt` commit -> `git cherry origin/main feature` emits `- <sha>`,
+        # while merge commit introduces `resolution-only.txt` -> `is_merged` MUST be False and worktree MUST be preserved!
         g_mrg_res = "goal-merge-resolution-only"
         wt_mrg_res = wt_root / g_mrg_res
         _git(["git", "-C", str(repo_dir), "worktree", "add", "-q", "-b", f"feat/{g_mrg_res}", str(wt_mrg_res), "main"])
         (wt_mrg_res / "side.txt").write_text("side patch\n", encoding="utf-8")
         _git(["git", "-C", str(wt_mrg_res), "add", "side.txt"])
-        _git(["git", "-C", str(wt_mrg_res), "commit", "-qm", "feat: side patch"])
+        _git(["git", "-C", str(wt_mrg_res), "commit", "-qm", "feat: side patch on feature"])
         wt_side = wt_root / "side-merge-branch"
         _git(["git", "-C", str(repo_dir), "worktree", "add", "-q", "-b", "feat/side-merge", str(wt_side), "main"])
-        (wt_side / "other.txt").write_text("other branch\n", encoding="utf-8")
-        _git(["git", "-C", str(wt_side), "add", "other.txt"])
-        _git(["git", "-C", str(wt_side), "commit", "-qm", "feat: other branch"])
+        (wt_side / "main_extra.txt").write_text("main extra\n", encoding="utf-8")
+        _git(["git", "-C", str(wt_side), "add", "main_extra.txt"])
+        _git(["git", "-C", str(wt_side), "commit", "-qm", "feat: main extra on side"])
         _git(["git", "-C", str(wt_mrg_res), "merge", "--no-ff", "--no-commit", "feat/side-merge"])
         (wt_mrg_res / "resolution-only.txt").write_text("unique unmerged resolution\n", encoding="utf-8")
         _git(["git", "-C", str(wt_mrg_res), "add", "resolution-only.txt"])
         _git(["git", "-C", str(wt_mrg_res), "commit", "-qm", "Merge side-merge with unique resolution"])
         _git(["git", "-C", str(repo_dir), "worktree", "remove", str(wt_side)])
         _git(["git", "-C", str(repo_dir), "branch", "-D", "feat/side-merge"])
-        # Squash-land BOTH non-merge patches on origin/main so EVERY non-merge commit on feat/goal-merge-resolution-only is '-' in git cherry!
         (repo_dir / "side.txt").write_text("side patch\n", encoding="utf-8")
         _git(["git", "-C", str(repo_dir), "add", "side.txt"])
         _git(["git", "-C", str(repo_dir), "commit", "-qm", "feat: side patch (#301)"])
-        (repo_dir / "other.txt").write_text("other branch\n", encoding="utf-8")
-        _git(["git", "-C", str(repo_dir), "add", "other.txt"])
-        _git(["git", "-C", str(repo_dir), "commit", "-qm", "feat: other branch (#302)"])
+        (repo_dir / "main_extra.txt").write_text("main extra\n", encoding="utf-8")
+        _git(["git", "-C", str(repo_dir), "add", "main_extra.txt"])
+        _git(["git", "-C", str(repo_dir), "commit", "-qm", "feat: main extra (#302)"])
         _git(["git", "-C", str(repo_dir), "push", "-q", "origin", "main"])
         cherry_pre = _git(["git", "-C", str(repo_dir), "cherry", "origin/main", f"feat/{g_mrg_res}"])
         cherry_lines = [ln.strip() for ln in cherry_pre.stdout.splitlines() if ln.strip()]
@@ -1035,15 +1036,18 @@ class LocalHygienePatrolTests(unittest.TestCase):
         )
         git_gc_mod = patrol._load_git_gc()
         self.assertFalse(git_gc_mod._is_patch_equivalent_merged(repo_dir, f"feat/{g_mrg_res}"))
+        self.assertFalse(
+            git_gc_mod.is_merged(
+                repo_dir, branch=f"feat/{g_mrg_res}",
+                runner=lambda cmd, **kw: subprocess.CompletedProcess(cmd, 0, "[]", "") if list(cmd)[:3] == ["gh", "pr", "list"] else _git(cmd, check=kw.get("check", True)),
+            )
+        )
 
-        # R2-F2 / R3-F1: Unrelated Node cli.js (even with github-copilot/copilot-cli substring) -> MUST REJECT unless verified @github/copilot package.json!
+        # R2-F2 / R3-F1: Accept ONLY `copilot` / `github-copilot-cli`; reject ALL `node ... cli.js` including github-copilot-* substrings!
         self.assertFalse(patrol._is_copilot_steering_command("/usr/local/bin/node /tmp/unrelated-tool/cli.js --model magpie/group/steering")[0])
-        self.assertFalse(patrol._is_copilot_steering_command(f"/usr/local/bin/node {dev_root}/github-copilot-dashboard/cli.js --model magpie/group/steering")[0])
-        real_pkg_dir = dev_root / "node_modules" / "@github" / "copilot"
-        (real_pkg_dir / "dist").mkdir(parents=True)
-        (real_pkg_dir / "package.json").write_text('{"name":"@github/copilot"}', encoding="utf-8")
-        (real_pkg_dir / "dist" / "cli.js").write_text("// cli\n", encoding="utf-8")
-        self.assertTrue(patrol._is_copilot_steering_command(f"/usr/local/bin/node {real_pkg_dir}/dist/cli.js --model magpie/group/steering")[0])
+        self.assertFalse(patrol._is_copilot_steering_command("/usr/local/bin/node /tmp/github-copilot-dashboard/cli.js --model magpie/group/steering")[0])
+        self.assertTrue(patrol._is_copilot_steering_command("/opt/homebrew/bin/copilot --model magpie/group/steering")[0])
+        self.assertTrue(patrol._is_copilot_steering_command("/usr/local/bin/github-copilot-cli --model group/steering")[0])
 
         # R2-F3: Duplicate short `-tl-` pane in a reopened Goal (`goal_done == False`) -> MUST NOT be marked reclaimable!
         pane_r2f3 = patrol.scan_herdr_panes(
@@ -1073,7 +1077,7 @@ class LocalHygienePatrolTests(unittest.TestCase):
             encoding="utf-8",
         )
 
-        # R3-F3: Historical `note=unmerged` followed by `EVT=PR_MERGED` + `EVT=GOAL_DONE` -> MUST RECLAIM!
+        # R3-F3: Historical `EVT=PR_OPEN | note=unmerged` followed by `EVT=PR_MERGED` + `EVT=GOAL_DONE` -> MUST RECLAIM!
         g_hist_unm = "goal-hist-unmerged-then-merged"
         wt_hist_unm = wt_root / g_hist_unm
         _git(["git", "-C", str(repo_dir), "worktree", "add", "-q", "-b", f"feat/{g_hist_unm}", str(wt_hist_unm), "origin/main"])
@@ -1084,7 +1088,7 @@ class LocalHygienePatrolTests(unittest.TestCase):
         (handoff_root / g_hist_unm).mkdir()
         (handoff_root / g_hist_unm / "ledger.md").write_text(
             f"# Goal: {g_hist_unm}\n## Events\n"
-            "- 2029-12-05T10:00:00+08:00 | EVT=PR_MONITOR | id=E1 | note=PR open unmerged\n"
+            "- 2029-12-05T10:00:00+08:00 | EVT=PR_OPEN | id=E1 | note=unmerged\n"
             "- 2029-12-05T10:15:00+08:00 | EVT=PR_MERGED | id=E2 | note=PR_MERGED #404 squash-merged\n"
             "- 2029-12-05T10:16:00+08:00 | EVT=GOAL_DONE | id=E3 | note=done\n",
             encoding="utf-8",
