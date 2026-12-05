@@ -28,7 +28,7 @@ from howto_map_sink import (  # noqa: E402
     build_reuse_manifest,
     redact_text,
     render_flow_map,
-    triage_anomaly_sink,
+    triage_anomaly_sink, triage_positive_sink,
 )
 
 SKILL_DIR = SCRIPT_DIR.parent
@@ -719,6 +719,10 @@ def _build_parser() -> argparse.ArgumentParser:
     mode.add_argument("--scaffold-tuple", metavar="TASK", help="Generate a howto_guard-validated 5-tuple scaffold.")
     mode.add_argument("--map", action="store_true", help="Generate the minimalist dual-layer Flow & Self-Evolution Map HTML (>70%% whitespace).")
     mode.add_argument("--sink-triage", metavar="ANOMALY", help="Run Jev Speculative Fan-Out + 4-Tier Crystallization Funnel triage and emit a 3-line proposal card.")
+    mode.add_argument("--distill", metavar="TEXT_OR_JSON", help="Nominate a positive rule or capability gap with a 3-line distillation card.")
+    parser.add_argument("--positive-discussion", nargs="?", const="", metavar="TEXT_OR_JSON", help="Positive routing; accepts text or modifies --sink-triage/--distill.")
+    parser.add_argument("--radar-json", type=Path, help="Read-only capability-radar/v1 snapshot override.")
+    parser.add_argument("--offline", action="store_true", help="Use deterministic Layer-0 routing without Falcon.")
     mode.add_argument("--reuse-manifest", metavar="TASK_QUERY", help="Generate a pre-flight must-reuse manifest (Skills, shared-* kits, scripts) for Brief top injection.")
     parser.add_argument("--output", type=Path, default=DEFAULT_MAP_OUTPUT, help="Output HTML path for --map (default: /tmp/howto-flow-map.html).")
     parser.add_argument("--open", dest="open_browser", action="store_true", help="Open generated --map HTML in the default browser.")
@@ -733,16 +737,24 @@ def _build_parser() -> argparse.ArgumentParser:
 def main(argv: Sequence[str] | None = None) -> int:
     parser = _build_parser()
     ns = parser.parse_args(sys.argv[1:] if argv is None else argv)
+    positive_input = ns.distill if ns.distill is not None else ns.positive_discussion
+    if ns.positive_discussion is not None and ns.sink_triage is not None:
+        positive_input = ns.sink_triage
+    if positive_input == "":
+        parser.error("--positive-discussion requires text, --distill, or --sink-triage")
     if not any((
         ns.list_nodes, ns.graph, ns.neighbors is not None,
         ns.lookup is not None, ns.scaffold_tuple is not None,
-        ns.map, ns.sink_triage is not None, ns.reuse_manifest is not None,
+        ns.map, ns.sink_triage is not None, ns.reuse_manifest is not None, positive_input is not None,
     )):
         ns.graph = True
         ns.summary = True
 
     try:
-        if ns.list_nodes:
+        if positive_input is not None:
+            payload = triage_positive_sink(positive_input, mock_jev_json=ns.mock_jev_json,
+                                           radar_json=ns.radar_json, offline=ns.offline)
+        elif ns.list_nodes:
             payload = list_nodes(group=ns.group, nodes_doc=ns.nodes_doc, summary=ns.summary)
         elif ns.graph:
             payload = render_macro_graph(nodes_doc=ns.nodes_doc, summary=ns.summary or ns.json)
@@ -765,12 +777,12 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     if ns.json or (
         not ns.scaffold_tuple and not ns.graph and ns.neighbors is None
-        and not ns.map and ns.sink_triage is None and ns.reuse_manifest is None
+        and not ns.map and ns.sink_triage is None and ns.reuse_manifest is None and positive_input is None
     ):
         print(json.dumps(payload, ensure_ascii=False, indent=2))
     elif ns.scaffold_tuple:
         sys.stdout.write(payload["markdown"])
-    elif ns.sink_triage is not None:
+    elif ns.sink_triage is not None or positive_input is not None:
         sys.stdout.write(payload["proposal_card_markdown"] + "\n")
     elif ns.reuse_manifest is not None:
         sys.stdout.write(payload["reuse_manifest_markdown"] + "\n")

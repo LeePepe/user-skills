@@ -2405,6 +2405,186 @@ class BuddiesSecretaryTests(unittest.TestCase):
         self.assertLessEqual(len(action["brief_summary"]), 56)
         self.assertIn("Package.swift", action["brief_summary"])
 
+    def test_wave28_proactive_distillation_zero_filler_silence_when_absent_empty_or_no_ready_items(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            missing_pool = root / "missing-instincts.jsonl"
+            empty_pool = root / "empty-instincts.jsonl"
+            empty_pool.write_text("", encoding="utf-8")
+            non_ready_pool = root / "non-ready.jsonl"
+            non_ready_records = [
+                {"id": "inst-staging1", "status": "staging", "rule_summary": "Staging item", "recurrence_count": 1},
+                {"id": "inst-approved1", "status": "approved", "rule_summary": "Approved item", "recurrence_count": 3},
+                {"id": "inst-rejected1", "status": "rejected", "rule_summary": "Rejected item", "recurrence_count": 2},
+                {"id": "inst-expired-status", "status": "expired", "rule_summary": "Expired status", "recurrence_count": 4},
+                {
+                    "id": "inst-expired-ts",
+                    "status": "ready_for_review",
+                    "rule_summary": "Past timestamp expired item",
+                    "recurrence_count": 5,
+                    "expires_at": "2026-11-10T00:00:00+08:00",
+                },
+            ]
+            non_ready_pool.write_text("\n".join(json.dumps(r) for r in non_ready_records) + "\n", encoding="utf-8")
+
+            for label, pool_path in (("missing", missing_pool), ("empty", empty_pool), ("non_ready", non_ready_pool)):
+                with self.subTest(case=label):
+                    res = daily_brief.generate(
+                        TODAY,
+                        dev_root=root,
+                        handoff_root=root,
+                        client=FakeClient([issue("TIA-1", "Ship gateway", priority=1)]),
+                        instincts_pool=pool_path,
+                        dry_run=True,
+                    )
+                    self.assertTrue(res["ok"])
+                    self.assertEqual(res["proactive_distillation_cards"], [])
+                    self.assertEqual(res["proactive_distillation_ready_count"], 0)
+                    for doc in (res["markdown"], res["secretary_markdown"]):
+                        self.assertNotIn("正向讨论主动沉淀候选", doc)
+                        self.assertNotIn("暂无候选", doc)
+                        self.assertNotIn("inst-", doc)
+                    self.assertEqual(daily_brief.validate_markdown(res["markdown"]), [])
+
+    def test_wave28_proactive_distillation_top3_cap_sorting_three_line_cards_and_redaction(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            pool_path = root / "candidate-instincts.jsonl"
+            private_prefix = "/" + "Users" + "/alice"
+            fixture_rows = [
+                {
+                    "id": "inst-low-rec",
+                    "status": "ready_for_review",
+                    "polarity": "positive_co_creation",
+                    "rule_summary": "低频高置信度候选规则不应挤掉高频复现项",
+                    "evidence_refs": ["sess-a1"],
+                    "recurrence_count": 2,
+                    "domain_hint": "howto",
+                    "sink_verdict": {"tier": "tier_2_existing_skill_drawer", "target_path": "skills/howto/references/flow.md", "confidence": 0.99},
+                    "target_hint": "skills/howto/references/flow.md",
+                    "expires_at": "2026-12-15T00:00:00+08:00",
+                },
+                {
+                    "id": "inst-top-1",
+                    "status": "ready_for_review",
+                    "polarity": "positive_co_creation",
+                    "rule_summary": f"正向共创收敛后将多轮比较表自动提炼为三行防阉割规则（来自 {private_prefix}/work 与 TIA-501）",
+                    "evidence_refs": ["handoff/us-wave28", "sess-b2", "sess-b3"],
+                    "recurrence_count": 4,
+                    "domain_hint": "skill-retro",
+                    "sink_verdict": {
+                        "tier": "tier_2_existing_skill_drawer",
+                        "target_path": "skills/skill-retro/references/positive-distill.md",
+                        "confidence": 0.88,
+                    },
+                    "target_hint": "skills/skill-retro/references/positive-distill.md",
+                    "expires_at": "2026-12-15T00:00:00+08:00",
+                },
+                {
+                    "id": "inst-top-2",
+                    "status": "ready_for_review",
+                    "polarity": "repeated_improvisation",
+                    "rule_summary": "裸聊跨会话重复执行相同检查命令时提名为既有技能脚本入口（附 ghp_secret123456）",
+                    "evidence_refs": ["sess-c1", "sess-c2", "sess-c3"],
+                    "recurrence_count": 3,
+                    "confidence": 0.92,
+                    "domain_hint": "skill-contract",
+                    "sink_verdict": None,
+                    "target_hint": "skills/skill-contract/references/valves-and-metabolism.md",
+                    "expires_at": "2026-12-15T00:00:00+08:00",
+                },
+                {
+                    "id": "inst-top-3",
+                    "status": "ready_for_review",
+                    "polarity": "positive_co_creation",
+                    "rule_summary": "同复现次数下按 confidence 降序排列卡片（参考 LeePepe/user-skills#355 快照）",
+                    "evidence_refs": ["sess-d1", "sess-d2"],
+                    "recurrence_count": 3,
+                    "domain_hint": "workflow-hub",
+                    "sink_verdict": {
+                        "tier": "tier_1_repo_agents_or_test",
+                        "target_path": "AGENTS.md",
+                        "confidence": 0.75,
+                    },
+                    "target_hint": "AGENTS.md",
+                    "expires_at": "2026-12-15T00:00:00+08:00",
+                },
+                {
+                    "id": "inst-staging-ignored",
+                    "status": "staging",
+                    "polarity": "positive_co_creation",
+                    "rule_summary": "单次暂存不进晨报",
+                    "evidence_refs": ["sess-e1"],
+                    "recurrence_count": 9,
+                    "sink_verdict": {"confidence": 0.99},
+                },
+            ]
+            pool_path.write_text("\n".join(json.dumps(r, ensure_ascii=False) for r in fixture_rows) + "\n", encoding="utf-8")
+            original_bytes = pool_path.read_bytes()
+
+            res = daily_brief.generate(
+                TODAY,
+                dev_root=root,
+                handoff_root=root,
+                client=FakeClient([issue("TIA-501", "Wave 28 tracker", priority=1)]),
+                instincts_pool=pool_path,
+                dual_zone=True,
+                dry_run=True,
+            )
+            self.assertEqual(pool_path.read_bytes(), original_bytes, "instincts pool must be consumed strictly read-only")
+            self.assertTrue(res["ok"])
+            self.assertEqual(res["proactive_distillation_ready_count"], 4)
+            cards = res["proactive_distillation_cards"]
+            self.assertEqual(len(cards), 3)
+            self.assertEqual([c["id"] for c in cards], ["inst-top-1", "inst-top-2", "inst-top-3"])
+
+            plan_a = res["plan_a_markdown"]
+            self.assertEqual(daily_brief.validate_markdown(plan_a), [])
+            self.assertIn("## 正向讨论主动沉淀候选（Top-3/4 待拍板）", plan_a)
+            self.assertNotIn("inst-low-rec", plan_a)
+            self.assertNotIn("inst-staging-ignored", plan_a)
+            self.assertNotIn(private_prefix, plan_a)
+            self.assertNotIn("ghp_secret123456", plan_a)
+            self.assertIn("<redacted>", plan_a)
+
+            for card in cards:
+                self.assertEqual(len(card["lines"]), 3)
+                self.assertTrue(card["lines"][0].startswith(f"- **[{card['id']}] 规则/能力**："))
+                self.assertTrue(card["lines"][1].startswith("  - **来源证据**："))
+                self.assertIn(f"{card['recurrence_count']} 次复现", card["lines"][1])
+                self.assertTrue(card["lines"][2].startswith("  - **建议落点**：`"))
+                self.assertIn(f"python3 skills/skill-retro/scripts/skill_retro_probe.py instincts approve {card['id']}", card["lines"][2])
+                self.assertIn(f"instincts reject {card['id']}", card["lines"][2])
+                for line in card["lines"]:
+                    self.assertIn(line, plan_a)
+                    self.assertIn(line, res["secretary_markdown"])
+
+            dz_verify = daily_brief._load_issue_brief_module().verify_dual_zone_issue(res["markdown"])
+            self.assertTrue(dz_verify["ok"], dz_verify)
+
+            # Verify CLI --instincts-pool and SKILL_RETRO_INSTINCT_POOL_PATH env override
+            env_vars = {
+                **os.environ,
+                "LINEAR_DAILY_BRIEF_DEV_ROOT": str(root),
+                "LINEAR_DAILY_BRIEF_HANDOFF_ROOT": str(root),
+                "SKILL_RETRO_INSTINCT_POOL_PATH": str(pool_path),
+            }
+            with mock.patch.dict(os.environ, env_vars), mock.patch.object(daily_brief, "_load_linear_client", return_value=FakeClient()), contextlib.redirect_stdout(io.StringIO()) as buf_env:
+                rc_env = daily_brief.main(["--date", "2026-11-15", "--dry-run", "--json"])
+            self.assertEqual(rc_env, 0)
+            parsed_env = json.loads(buf_env.getvalue())
+            self.assertEqual(parsed_env["proactive_distillation_ready_count"], 4)
+            self.assertEqual(len(parsed_env["proactive_distillation_cards"]), 3)
+
+            empty_override = root / "override-empty.jsonl"
+            empty_override.write_text("", encoding="utf-8")
+            with mock.patch.dict(os.environ, env_vars), mock.patch.object(daily_brief, "_load_linear_client", return_value=FakeClient()), contextlib.redirect_stdout(io.StringIO()) as buf_cli:
+                rc_cli = daily_brief.main(["--date", "2026-11-15", "--dry-run", "--instincts-pool", str(empty_override), "--json"])
+            self.assertEqual(rc_cli, 0)
+            parsed_cli = json.loads(buf_cli.getvalue())
+            self.assertEqual(parsed_cli["proactive_distillation_ready_count"], 0)
+            self.assertEqual(parsed_cli["proactive_distillation_cards"], [])
+
 
 
 if __name__ == "__main__":

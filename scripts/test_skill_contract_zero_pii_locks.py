@@ -293,5 +293,49 @@ class SkillContractZeroPiiLocksTests(unittest.TestCase):
             self.assertIn("audit --strict", content, f"{rel_doc} missing audit --strict gate")
 
 
+class SkillContractIncomingSinkPiiTests(unittest.TestCase):
+    def test_every_incoming_rule_alias_and_enforcement_is_checked_before_writing(self) -> None:
+        from unittest.mock import patch
+        from contract_core import core_cli, core_facts
+        with tempfile.TemporaryDirectory(dir=ROOT / "skills/skill-contract") as directory:
+            workspace = Path(directory)
+            target = workspace / "skills/demo"
+            target.mkdir(parents=True)
+            path = target / "SKILL.md"
+            before = "# Demo\n\n## Rules\n- Keep existing value\n"
+            path.write_text(before, encoding="utf-8")
+            forbidden_email = "alice@" + "gmail.com"
+            for flag in ("--value", "--fact", "--rule", "--insight", "--enforcement"):
+                args = core_cli.parser().parse_args(["sink-rule", "--skill", "demo", "--kind", "mental-model",
+                                                     "--section", "## Rules", flag, forbidden_email,
+                                                     "--allow-replace-verified"])
+                with patch.object(core_facts, "ROOT", workspace), self.assertRaisesRegex(SystemExit, "Zero-PII") as error:
+                    core_facts.sink_rule(args)
+                self.assertNotIn(forbidden_email, str(error.exception))
+                self.assertEqual(path.read_text(encoding="utf-8"), before)
+            for kind in ("regex-gate", "case-card"):
+                args = core_cli.parser().parse_args(["sink-rule", "--skill", "demo", "--kind", kind, "--title", forbidden_email])
+                with patch.object(core_facts, "ROOT", workspace), self.assertRaisesRegex(SystemExit, "Zero-PII"):
+                    core_facts.sink_rule(args)
+                self.assertFalse((target / "references").exists())
+            relations = workspace / "private-relations.json"
+            relations.write_text(json.dumps({"sensitive_terms": ["alice"]}), encoding="utf-8")
+            with patch.dict(os.environ, {"SKILL_CONTRACT_PRIVATE_RELATIONS_PATH": str(relations)}):
+                with self.assertRaisesRegex(ValueError, "private-relation-term"):
+                    core_zero_pii.assert_zero_pii("route to alice")
+                self.assertEqual(core_zero_pii.scan_text_for_pii("route to current_user"), [])
+            self.assertEqual(core_zero_pii.scan_text_for_pii("alice@example.com", sensitive_terms=[]), [])
+
+    def test_positive_distillation_rejects_pii_before_model_call(self) -> None:
+        from unittest.mock import patch
+        scripts = ROOT / "skills/howto/scripts"
+        if str(scripts) not in sys.path:
+            sys.path.insert(0, str(scripts))
+        import howto_positive_sink
+        with patch.object(howto_positive_sink, "_falcon_nomination", side_effect=AssertionError("PII reached model")):
+            with self.assertRaisesRegex(ValueError, "Zero-PII"):
+                howto_positive_sink.triage_positive_sink({"rule_summary": "Generic rule", "evidence_refs": ["alice@" + "gmail.com"]})
+
+
 if __name__ == "__main__":
     unittest.main()

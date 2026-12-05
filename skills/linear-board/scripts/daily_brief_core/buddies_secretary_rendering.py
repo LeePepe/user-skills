@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from .buddies_secretary_radar import *
+from .proactive_distillation import render_proactive_distillation_section
 
 def collect_and_render_buddies_secretary(target: date, linear: Iterable[dict[str, Any]] | None = None, commits: Iterable[dict[str, Any]] | None = None, events: Iterable[dict[str, Any]] | None = None, prs: Iterable[dict[str, Any]] | None = None, ledger_active: Iterable[dict[str, Any]] | None = None, *, dev_root: Path | None = None, aidash_jobs_root: Path | None = None, digest_buffer_path: Path | None = None, patrol_digest: dict[str, Any] | None = None, issue_urls: dict[str, str] | None = None, use_host_sources: bool | None = None) -> tuple[str, dict[str, Any]]:
     linear_rows = [item for item in (linear or []) if isinstance(item, dict)]
@@ -63,7 +64,7 @@ def collect_and_render_buddies_secretary(target: date, linear: Iterable[dict[str
         lines.append("_无_")
     payload = {"target": target.isoformat(), "yesterday": yesterday.isoformat(), "highlights": highlights, "buddies": buddies, "workflow_hub_radar": radar, "jobs": jobs, "learning": learning, "use_host_sources": bool(use_host_sources)}
     return "\n".join(lines), payload
-def build_secretary_markdown(title_or_target: str | date, todos_or_title: list[dict[str, Any]] | str, buddies_or_todos: str | list[dict[str, Any]], buddies_section_or_issue: str | dict[str, Any] | None = None, linear_issue: dict[str, Any] | None = None, issue_urls: dict[str, str] | None = None) -> str:
+def build_secretary_markdown(title_or_target: str | date, todos_or_title: list[dict[str, Any]] | str, buddies_or_todos: str | list[dict[str, Any]], buddies_section_or_issue: str | dict[str, Any] | None = None, linear_issue: dict[str, Any] | None = None, issue_urls: dict[str, str] | None = None, *, proactive_cards: list[dict[str, Any]] | None = None, proactive_ready_count: int | None = None) -> str:
     if isinstance(title_or_target, date):
         title, todos = str(todos_or_title), (buddies_or_todos if isinstance(buddies_or_todos, list) else [])
         buddies_section = str(buddies_section_or_issue or "") if isinstance(buddies_section_or_issue, str) else ""
@@ -110,6 +111,8 @@ def build_secretary_markdown(title_or_target: str | date, todos_or_title: list[d
             else:
                 guide = f"👉 回复 `@bot {orig_num}` 或在对应项目验收"
             lines.append(f"- **{num_badge} {_short(summary, 55)}**" + (f" · {ref_text}" if ref_text else "") + f" · {guide}")
+    proactive_md = render_proactive_distillation_section(proactive_cards or [], ready_total=proactive_ready_count)
+    if proactive_md: lines += ["", proactive_md]
     if buddies_section: lines += ["", buddies_section.strip()]
     return "\n".join(lines).strip() + "\n"
 def _cindy_db_path(cindy_root: Path | None = None) -> Path | None:

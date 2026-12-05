@@ -132,6 +132,75 @@ class T0ArchiveTests(unittest.TestCase):
                 handoff_distill(handoffs, archive_tier_c=True, archive_dir=handoffs / "archive")
             self.assertTrue(goal.is_dir())
 
+    def test_positive_co_creation_handoffs_classified_as_tier_a_not_tier_c(self):
+        with tempfile.TemporaryDirectory(dir=ROOT) as directory:
+            root = Path(directory)
+            handoffs = root / "handoff"
+            handoffs.mkdir()
+
+            # 1) Smooth co-design handoff with <3 briefs, 0 friction, no literal ADR heading,
+            #    but FINAL_REPORT.md contains Option A vs Option B comparison & explicit Redlines.
+            g_report = handoffs / "us-smooth-codesign"
+            (g_report / "briefs").mkdir(parents=True)
+            (g_report / "receipts").mkdir(parents=True)
+            (g_report / "spec.md").write_text("# Smooth Research Spec\nSummary of scope.\n", encoding="utf-8")
+            (g_report / "briefs/T1.md").write_text("# Brief T1\nSingle clean brief.\n", encoding="utf-8")
+            (g_report / "ledger.md").write_text("EVT=GOAL_DONE\n", encoding="utf-8")
+            (g_report / "receipts/FINAL_REPORT.md").write_text(
+                "# Final Co-Creation Report\n"
+                "| Dimension | Option A | Option B | Trade-offs |\n"
+                "|---|---|---|---|\n"
+                "| Latency | Sub-second | Batch | Pick Option A |\n\n"
+                "## Hard Guardrail & Redlines\n"
+                "- 铁律：严禁在只读探针里直接修改业务数据库。\n",
+                encoding="utf-8",
+            )
+
+            # 2) Converged contract in spec.md without design.md or friction
+            g_contract = handoffs / "us-converged-contract"
+            g_contract.mkdir(parents=True)
+            (g_contract / "spec.md").write_text(
+                "# Goal Spec\n## Converged Contract\n- 拍板：以后都按增量水位线扫描。\n",
+                encoding="utf-8",
+            )
+            (g_contract / "ledger.md").write_text("EVT=GOAL_DONE\n", encoding="utf-8")
+
+            # 3) Genuine empty/smooth Tier C handoff remains tier_c
+            g_plain = handoffs / "us-plain-chore"
+            g_plain.mkdir(parents=True)
+            (g_plain / "spec.md").write_text("# Minor chore\nUpdate version bump.\n", encoding="utf-8")
+            (g_plain / "ledger.md").write_text("EVT=GOAL_DONE\n", encoding="utf-8")
+
+            old = time.time() - 36 * 3600
+            for child in sorted(handoffs.rglob("*"), reverse=True):
+                os.utime(child, (old, old))
+
+            ledger_out = root / "ledger.json"
+            result = handoff_distill(
+                handoffs,
+                write_ledger=ledger_out,
+                archive_tier_c=True,
+                archive_dir=root / "archive",
+            )
+            self.assertEqual(result["tier_counts"]["tier_a"], 2)
+            self.assertEqual(result["tier_counts"]["tier_c"], 1)
+            self.assertEqual(result["archived_dirs"], ["us-plain-chore"])
+            self.assertTrue((handoffs / "us-smooth-codesign").is_dir())
+            self.assertTrue((handoffs / "us-converged-contract").is_dir())
+
+            ledger_doc = json.loads(ledger_out.read_text(encoding="utf-8"))
+            by_goal = {e["goal"]: e for e in ledger_doc["entries"]}
+            self.assertEqual(by_goal["us-smooth-codesign"]["tier"], "tier_a")
+            self.assertIn(
+                "positive_co_creation_crystallization",
+                by_goal["us-smooth-codesign"]["architecture_signals"],
+            )
+            self.assertIn(
+                "option_tradeoff_matrix",
+                by_goal["us-smooth-codesign"]["architecture_signals"],
+            )
+            self.assertEqual(by_goal["us-converged-contract"]["tier"], "tier_a")
+
 
 if __name__ == "__main__":
     unittest.main()

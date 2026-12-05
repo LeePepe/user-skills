@@ -51,7 +51,7 @@ python3 scripts/linear-sync.py sync-ledger --handoff-dir <dir>
 
 ## Daily Brief
 
-`daily-brief.py` 在 CST 06:00 生成 Plan A（或 `--dual-zone` 极简双区 `issue-brief` 视图，`<=15` 行人看区 + `<details>` 折叠上下文 + `<!-- multica-cursor:daily-brief-YYYY-MM-DD -->` 水位线）。支持 `--propose-linear`、`--publish-multica`、`--publish-buddy` 或 `--target linear|multica|buddy|both|all`；Buddy 发布仅写入本地 Cindy Native Schedule 快照（`route=cindy_native_schedule`），不会创建或联系 Herdr Space。`--force-buddy` 可重发同日简报；`--dry-run` 不写文件、不调用 Herdr。
+`daily-brief.py` 在 CST 06:00 生成 Plan A（或 `--dual-zone` 极简双区 `issue-brief` 视图，`<=15` 行人看区 + `<details>` 折叠上下文 + `<!-- multica-cursor:daily-brief-YYYY-MM-DD -->` 水位线）。只读消费 `~/.local/state/skill-retro/candidate-instincts.jsonl`（可用 `--instincts-pool <path>` 或 `SKILL_RETRO_INSTINCT_POOL_PATH` 覆盖）中未过期的 `ready_for_review` 项，按 `(recurrence_count, confidence)` 降序最多展示 **`<= 3` 张三行审批卡**（规则/来源证据/建议落点 + `skill_retro_probe.py instincts approve|reject <id>`）；0 条候选时严守 **Zero-Filler Silence**（零标题、零占位）。支持 `--propose-linear`、`--publish-multica`、`--publish-buddy` 或 `--target linear|multica|buddy|both|all`；Buddy 发布仅写入本地 Cindy Native Schedule 快照（`route=cindy_native_schedule`），不会创建或联系 Herdr Space。`--force-buddy` 可重发同日简报；`--dry-run` 不写文件、不调用 Herdr。
 
 L2 CLI 兼容锁：`daily-brief.py`、`backlog_groomer.py`、`email-action-pipeline.py`、`linear-bot-bridge.py`、`root_tracker.py` 统一接受 `--summary`（离线快照，默认 `<=15_500B`）、`--max-bytes`、`--full`、`--limit/--head` 与路径兼容别名 `--dir`/`--handoff-dir`/`--handoff-root`（相关脚本按 handoff root 或 plans dir 解析，其余脚本容错接受不再 `exit=2`）。
 

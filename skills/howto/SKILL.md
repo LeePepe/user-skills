@@ -23,7 +23,7 @@ description: How-To 流程梳理/细化/复盘入口：fix bug / bug list、chec
 | **默认首步（必跑）**：图谱、节点与五元组 | [节点图谱](../workflow-hub/references/how-to-nodes.md) | `python3 skills/howto/scripts/howto_flow.py --lookup "<query>" --json` / `--pyramid` / `--neighbors <NodeID>` / `--scaffold-tuple "<task>" --json` |
 | **事前必复用清单（Pre-Flight Reuse Manifest）** | [Jev](references/jev-systemone-guide.md) | `python3 skills/howto/scripts/howto_flow.py --reuse-manifest "<task>" --json`（生成 `## ♻️ 必复用现成资产（禁止重造）` 塞入 `briefs/T*.md` 顶部） |
 | **极简飞轮图（`>70%` 留白）** | [节点图谱](../workflow-hub/references/how-to-nodes.md) | `python3 skills/howto/scripts/howto_flow.py --map --output /tmp/howto-flow-map.html --json`（`--open` 浏览器打开） |
-| **异常 ➔ 一句盲测法 + Jev 四级下沉 3 行卡** | [Jev](references/jev-systemone-guide.md) | `python3 skills/howto/scripts/howto_flow.py --sink-triage "<anomaly_or_json>" --json` |
+| **异常/正向沉淀** | [正向判定](references/positive-discussion-distillation.md) | `python3 skills/howto/scripts/howto_flow.py --sink-triage "<anomaly_or_json>" --json` / `--distill` |
 | 校验五元组与 TK-01..16 断链 | [`workflow-hub/references/how-to-nodes.md`](../workflow-hub/references/how-to-nodes.md) | `python3 skills/howto/scripts/howto_guard.py validate-recipe --file <md>` |
 | Apple 原生动态外观（禁自建 `.designTheme` / 平行主题） | [外观合同](../my-designer/references/appearance-ledger.md) | `python3 skills/howto/scripts/howto_flow.py --lookup "system theme" --json` + `howto_guard.py validate-recipe --file <md>` |
 | Native-to-X / 跨平台移植 | [移植配方](references/native-first-agent-porting.md) | `python3 skills/howto/scripts/howto_flow.py --lookup "native port" --json` + `howto_guard.py validate-recipe --file <md>` |

@@ -5,6 +5,7 @@ from .core_eval import *
 from .core_hygiene import *
 from .core_swift_theme import *
 from .core_zero_pii import *
+from .core_sink_guard import drawer_route, guard_preservation, incremental_add, section_bounds, skill_line_cap, within_budget
 
 def _diff_facts(repo_root: Path) -> list[str]:
     issues: list[str] = []
@@ -193,28 +194,68 @@ def hygiene_facts(args: argparse.Namespace) -> int:
     return 0
 
 
+def _write_guarded_drawer(path: Path, content: str, target: Path, allow: bool) -> float:
+    if not path.resolve().is_relative_to(target.resolve()):
+        raise SystemExit("sink-rule target must remain inside the target skill")
+    before = path.read_text(encoding="utf-8") if path.exists() else ""
+    try:
+        score = guard_preservation(before, content, allow_replace_verified=allow)
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from exc
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(content, encoding="utf-8")
+    return score
+
+
 def sink_rule(args: argparse.Namespace) -> int:
     target = ROOT / "skills" / args.skill
     if not (target / "SKILL.md").is_file():
         raise SystemExit(f"skill not found: {args.skill}")
+    allow = getattr(args, "allow_replace_verified", False)
+    routed = False
+    score = 1.0
+    try:
+        for field in ("value", "fact", "rule", "insight", "enforcement", "title", "regex", "remediation",
+                      "bad_snippet", "good_snippet", "id", "target_file", "platforms", "dimensions", "containers"):
+            assert_zero_pii(str(getattr(args, field, "") or ""))
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from exc
     if args.kind == "mental-model":
-        path = _target_path(target, args.target_file, "SKILL.md")
-        text = path.read_text(encoding="utf-8")
+        path = _target_path(target, args.target_file, "SKILL.md").resolve()
+        if not path.is_relative_to(target.resolve()):
+            raise SystemExit("sink-rule target must remain inside the target skill")
+        text = path.read_text(encoding="utf-8") if path.exists() else ""
+        value = args.value
+        enforcement = getattr(args, "enforcement", "")
+        if enforcement:
+            value += f" — {enforcement}"
         replacement = args.replace_row
-        if args.section:
-            start = text.find(args.section)
-            if start < 0:
-                raise SystemExit(f"section not found: {args.section}")
-            end = text.find("\n## ", start + len(args.section))
-            end = len(text) if end < 0 else end
+        linked = None
+        try:
             if replacement is None:
-                candidates = re.findall(r"(?m)^(?:\|[^\n]+\||\s*[-*]\s+[^\n]+)$", text[start:end])
-                replacement = candidates[-1] if candidates else None
-            if replacement is None or replacement not in text[start:end]:
-                raise SystemExit("replace-row is outside requested section")
-        if not replacement or replacement not in text:
-            raise SystemExit(f"row not found in {path}")
-        path.write_text(text.replace(replacement, args.value, 1), encoding="utf-8")
+                after = incremental_add(text, value, args.section)
+            else:
+                start, end = section_bounds(text, args.section)
+                if not replacement or text[start:end].count(replacement) != 1:
+                    raise ValueError("replace-row must match exactly once inside the requested section")
+                after = text[:start] + text[start:end].replace(replacement, value, 1) + text[end:]
+            score = guard_preservation(text, after, allow_replace_verified=allow)
+            if path == (target / "SKILL.md").resolve() and not within_budget(after, skill_line_cap(args.skill)):
+                if replacement is not None:
+                    raise ValueError("replacement exceeds SKILL.md valve budget; use an L1 drawer")
+                path, after, linked = drawer_route(target, text, value)
+                routed = True
+                before_drawer = path.read_text(encoding="utf-8") if path.exists() else ""
+                score = guard_preservation(before_drawer, after, allow_replace_verified=allow)
+                guard_preservation(text, linked, allow_replace_verified=allow)
+            elif path.suffix == ".md" and path.name != "SKILL.md" and not within_budget(after, 160):
+                raise ValueError("drawer addition exceeds L1 valve budget")
+        except ValueError as exc:
+            raise SystemExit(str(exc)) from exc
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(after, encoding="utf-8")
+        if linked is not None and linked != text:
+            (target / "SKILL.md").write_text(linked, encoding="utf-8")
     elif args.kind == "case-card":
         path = _defect_drawer_path(target, args.target_file)
         if any(PRIVATE.search(value or "") for value in (args.regex, args.title, args.remediation, args.bad_snippet, args.good_snippet)):
@@ -242,8 +283,7 @@ def sink_rule(args: argparse.Namespace) -> int:
             if reasons:
                 raise SystemExit("; ".join(reasons))
         entries.append(entry)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(doc, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        score = _write_guarded_drawer(path, json.dumps(doc, ensure_ascii=False, indent=2) + "\n", target, allow)
     else:
         path = _target_path(target, args.target_file, "references/regex-gates.json")
         if any(PRIVATE.search(value or "") for value in (args.regex, args.title, args.remediation)):
@@ -251,9 +291,9 @@ def sink_rule(args: argparse.Namespace) -> int:
         doc = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {"rules": []}
         rule = {"id": args.id or f"RG-{len(doc['rules']) + 1:03d}", "title": args.title, "regex": args.regex, "remediation": args.remediation, "target_file": args.target_file or "shared-ci/scripts/context/design_contract.py"}
         doc.setdefault("rules", []).append(rule)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(doc, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    _emit_json({"ok": True, "skill": args.skill, "kind": args.kind}, args)
+        score = _write_guarded_drawer(path, json.dumps(doc, ensure_ascii=False, indent=2) + "\n", target, allow)
+    _emit_json({"ok": True, "skill": args.skill, "kind": args.kind, "target_file": str(path),
+                "preserves_existing_value": score, "routed_to_drawer": routed}, args)
     return 0
 
 

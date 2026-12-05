@@ -475,6 +475,317 @@ class SkillRetroModularTests(unittest.TestCase):
             self.assertEqual(ref_by_path["references/dispatch-recipes.json"]["hits_30d"], 1)
             self.assertEqual(sc_by_path["scripts/feedback_guard.py"]["calls_30d"], 1)
 
+    def test_instinct_pool_0600_ttl_promotion_zero_pii_and_sink_transition(self):
+        from retro_core.instinct_pool import (
+            list_instincts,
+            prune_instincts,
+            transition_instinct,
+            upsert_candidates,
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            pool_path = root / "state" / "candidate-instincts.jsonl"
+            rel_path = root / "private-relations.json"
+            rel_path.write_text(
+                json.dumps(
+                    {
+                        "current_user": {"aliases": ["alice_secret_alias"], "emails": ["alice@corp.test"]},
+                        "roles": {"manager": ["bob_mgr_alias"]},
+                    }
+                ),
+                encoding="utf-8",
+            )
+            env = {"SKILL_CONTRACT_PRIVATE_RELATIONS_PATH": str(rel_path)}
+
+            # 1) Single-session non-explicit candidate stays in `staging`, `0600` enforced, PII scrubbed
+            r1 = upsert_candidates(
+                [
+                    {
+                        "polarity": "positive_co_creation",
+                        "domain_hint": "skill-retro",
+                        "rule_summary": "Discuss incremental cache with alice_secret_alias and bob_mgr_alias at external@gmail.com for faster runs.",
+                        "evidence_refs": ["copilot:sess01(turns=6)"],
+                        "high_confidence_explicit_ruling": False,
+                    }
+                ],
+                pool_path=pool_path,
+                now="2026-12-01T00:00:00Z",
+                env=env,
+            )
+            self.assertEqual(r1["created_count"], 1)
+            self.assertEqual(r1["promoted_count"], 0)
+            self.assertTrue(pool_path.is_file())
+            self.assertEqual(pool_path.stat().st_mode & 0o777, 0o600)
+
+            rec1 = r1["records"][0]
+            inst_id = rec1["id"]
+            self.assertEqual(rec1["status"], "staging")
+            self.assertEqual(rec1["expires_at"], "2026-12-31T00:00:00Z")
+            self.assertNotIn("alice_secret_alias", rec1["rule_summary"])
+            self.assertNotIn("bob_mgr_alias", rec1["rule_summary"])
+            self.assertNotIn("external@gmail.com", rec1["rule_summary"])
+
+            # 2) Second distinct session promotes `staging -> ready_for_review` (`recurrence_count >= 2`)
+            r2 = upsert_candidates(
+                [
+                    {
+                        "id": inst_id,
+                        "polarity": "positive_co_creation",
+                        "domain_hint": "skill-retro",
+                        "rule_summary": rec1["rule_summary"],
+                        "evidence_refs": ["pi:sess02(turns=8)"],
+                        "high_confidence_explicit_ruling": False,
+                    }
+                ],
+                pool_path=pool_path,
+                now="2026-12-02T00:00:00Z",
+                env=env,
+            )
+            self.assertEqual(r2["promoted_count"], 1)
+            self.assertEqual(r2["records"][0]["status"], "ready_for_review")
+            self.assertEqual(r2["records"][0]["recurrence_count"], 2)
+
+            # 3) Add a staging candidate that will expire after 30 days
+            r3 = upsert_candidates(
+                [
+                    {
+                        "polarity": "repeated_improvisation",
+                        "domain_hint": "xcode-cli",
+                        "rule_key": "xcode-build-sim",
+                        "rule_summary": "Recurring bare-chat xcodebuild sequence across sessions.",
+                        "evidence_refs": ["copilot:s9(turns=5)"],
+                    }
+                ],
+                pool_path=pool_path,
+                now="2026-11-01T00:00:00Z",
+                env=env,
+            )
+            stale_id = r3["records"][0]["id"]
+            pruned = prune_instincts(now="2026-12-05T00:00:00Z", pool_path=pool_path, env=env)
+            self.assertIn(stale_id, pruned["expired_ids"])
+
+            listed = list_instincts(status="ready_for_review", now="2026-12-05T00:00:00Z", pool_path=pool_path, env=env)
+            self.assertEqual([item["id"] for item in listed["items"]], [inst_id])
+
+            # 4) Approve with injected sink_cli_runner and Reject transitions
+            captured_cmds: list[list[str]] = []
+            approved = transition_instinct(
+                inst_id,
+                action="approve",
+                now="2026-12-05T01:00:00Z",
+                pool_path=pool_path,
+                sink_cli_runner=lambda cmd: (captured_cmds.append(cmd) or {"ok": True, "returncode": 0}),
+                env=env,
+            )
+            self.assertEqual(approved["status"], "approved")
+            self.assertTrue(approved["sink_result"]["invoked"])
+            self.assertEqual(len(captured_cmds), 1)
+            self.assertIn("sink-rule", captured_cmds[0])
+
+            rejected = transition_instinct(
+                stale_id,
+                action="reject",
+                now="2026-12-05T01:05:00Z",
+                pool_path=pool_path,
+                env=env,
+            )
+            self.assertEqual(rejected["status"], "rejected")
+
+    def test_positive_harvester_multi_surface_watermark_symlinks_and_probe_cli(self):
+        probe_shim = FACADE_PATH.parent / "skill_retro_probe.py"
+        self.assertTrue(probe_shim.is_file())
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            pi_real_dir = root / "pi-real"
+            pi_dir = root / "pi-sessions"
+            cop_dir = root / "copilot-sessions"
+            aidata_clean = root / "aidata" / "L2_normalize" / "clean"
+            handoff_root = root / "handoff"
+            pool_path = root / "state" / "candidate-instincts.jsonl"
+            wm_path = root / "state" / "harvester-watermark.json"
+            for d in (pi_real_dir, pi_dir, cop_dir, aidata_clean, handoff_root):
+                d.mkdir(parents=True, exist_ok=True)
+
+            mock_home_prefix = "/" + "Users"
+            # 1) Cindy Pi session via symlink (`>=6` user turns + explicit ruling `拍板`)
+            pi_target = pi_real_dir / "2026-12-05_pi001.jsonl"
+            pi_lines = [{"type": "session", "id": "pi001", "cwd": f"{mock_home_prefix}/alice/Development/user-skills"}]
+            for idx in range(5):
+                pi_lines.append({"type": "message", "message": {"role": "user", "content": [{"type": "text", "text": f"Turn {idx} exploring skill-retro options"}]}})
+            pi_lines.append(
+                {
+                    "type": "message",
+                    "message": {
+                        "role": "user",
+                        "content": [
+                            {
+                                "type": "text",
+                                "text": "拍板：以后都按增量 watermark 扫描多源正向讨论，绝不全量重扫私有原始对话。",
+                            }
+                        ],
+                    },
+                }
+            )
+            pi_target.write_text("\n".join(json.dumps(x, ensure_ascii=False) for x in pi_lines) + "\n", encoding="utf-8")
+            (pi_dir / "2026-12-05_pi001.jsonl").symlink_to(pi_target)
+
+            # 2) Copilot CLI bare-chat session #1 (`invoked_skills == []`, `turns >= 5` on xcodebuild)
+            s_cop = cop_dir / "cop-bare-1"
+            s_cop.mkdir()
+            cop_events = [{"type": "session.start", "data": {"sessionId": "copbare1", "cwd": f"{mock_home_prefix}/bob/App"}}]
+            for idx in range(5):
+                cop_events.append({"type": "user.message", "data": {"content": f"Run xcodebuild and xcrun simctl boot check #{idx}"}})
+            (s_cop / "events.jsonl").write_text("\n".join(json.dumps(x) for x in cop_events) + "\n", encoding="utf-8")
+
+            # 3) aidata read-only SQLite `claude_prompts.db` bare-chat session #2 (completes `>=2` bare-chat recurrence!)
+            claude_db = aidata_clean / "claude_prompts.db"
+            with contextlib.closing(sqlite3.connect(claude_db)) as conn:
+                conn.execute(
+                    "CREATE TABLE prompt (prompt_id TEXT, session_id TEXT, ts TEXT, slash_skill TEXT, cwd TEXT, text_preview TEXT)"
+                )
+                for idx in range(5):
+                    conn.execute(
+                        "INSERT INTO prompt VALUES (?, 'claudebare2', ?, '', ?, ?)",
+                        (f"p{idx}", f"2026-12-05T0{idx}:00:00Z", f"{mock_home_prefix}/alice/App", f"Check xcodebuild test target and simctl logs step {idx}"),
+                    )
+                conn.commit()
+
+            # 4) Completed Tier-A handoff with Redlines
+            goal_a = handoff_root / "us-wave28-demo"
+            goal_a.mkdir()
+            (goal_a / "spec.md").write_text(
+                "# Demo Spec\n## Hard Guardrails\n- Redline: NEVER treat unavailable radar counts as zero.\n",
+                encoding="utf-8",
+            )
+            (goal_a / "ledger.md").write_text("EVT=GOAL_DONE\n", encoding="utf-8")
+
+            # Dry-run MUST NOT create watermark or pool files
+            dry_proc = subprocess.run(
+                [
+                    sys.executable,
+                    str(probe_shim),
+                    "harvest-positive",
+                    "--handoff-root", str(handoff_root),
+                    "--sessions-dir", str(pi_dir),
+                    "--copilot-dir", str(cop_dir),
+                    "--aidata-dir", str(aidata_clean),
+                    "--pool-path", str(pool_path),
+                    "--watermark-file", str(wm_path),
+                    "--dry-run",
+                    "--full",
+                    "--json",
+                ],
+                cwd=ROOT,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(dry_proc.returncode, 0, dry_proc.stderr)
+            self.assertFalse(pool_path.exists())
+            self.assertFalse(wm_path.exists())
+            dry_doc = json.loads(dry_proc.stdout)
+            self.assertGreaterEqual(dry_doc["harvested_counts"]["positive_co_creation"], 2)
+            self.assertEqual(dry_doc["harvested_counts"]["repeated_improvisation"], 1)
+            self.assertNotIn(f"{mock_home_prefix}/alice", dry_proc.stdout)
+            self.assertNotIn(f"{mock_home_prefix}/bob", dry_proc.stdout)
+
+            # Live run writes `0600` pool + watermark; immediate second run skips unchanged files via watermark
+            live_proc = subprocess.run(
+                [
+                    sys.executable,
+                    str(probe_shim),
+                    "harvest-positive",
+                    "--handoff-root", str(handoff_root),
+                    "--sessions-dir", str(pi_dir),
+                    "--copilot-dir", str(cop_dir),
+                    "--aidata-dir", str(aidata_clean),
+                    "--pool-path", str(pool_path),
+                    "--watermark-file", str(wm_path),
+                    "--now", "2026-12-05T02:00:00Z",
+                    "--full",
+                    "--json",
+                ],
+                cwd=ROOT,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(live_proc.returncode, 0, live_proc.stderr)
+            self.assertTrue(pool_path.is_file())
+            self.assertTrue(wm_path.is_file())
+            self.assertEqual(pool_path.stat().st_mode & 0o777, 0o600)
+
+            second_proc = subprocess.run(
+                [
+                    sys.executable,
+                    str(probe_shim),
+                    "harvest-positive",
+                    "--handoff-root", str(handoff_root),
+                    "--sessions-dir", str(pi_dir),
+                    "--copilot-dir", str(cop_dir),
+                    "--aidata-dir", str(aidata_clean),
+                    "--pool-path", str(pool_path),
+                    "--watermark-file", str(wm_path),
+                    "--now", "2026-12-05T02:01:00Z",
+                    "--json",
+                ],
+                cwd=ROOT,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(second_proc.returncode, 0, second_proc.stderr)
+            second_doc = json.loads(second_proc.stdout)
+            self.assertEqual(second_doc["surfaces"]["pi_sessions"]["scanned"], 0)
+            self.assertEqual(second_doc["surfaces"]["pi_sessions"]["skipped_watermark"], 1)
+            self.assertEqual(second_doc["surfaces"]["copilot_sessions"]["scanned"], 0)
+            self.assertEqual(second_doc["surfaces"]["aidata_prompt_dbs"]["scanned"], 0)
+            self.assertEqual(second_doc["surfaces"]["handoff_tier_a"]["scanned"], 0)
+
+            # CLI `instincts list --status ready_for_review` and `instincts approve --no-sink`
+            list_proc = subprocess.run(
+                [
+                    sys.executable,
+                    str(probe_shim),
+                    "instincts",
+                    "list",
+                    "--status", "ready_for_review",
+                    "--pool-path", str(pool_path),
+                    "--json",
+                ],
+                cwd=ROOT,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(list_proc.returncode, 0, list_proc.stderr)
+            list_doc = json.loads(list_proc.stdout)
+            self.assertGreaterEqual(list_doc["count"], 3)
+            target_id = list_doc["items"][0]["id"]
+
+            app_proc = subprocess.run(
+                [
+                    sys.executable,
+                    str(probe_shim),
+                    "instincts",
+                    "approve",
+                    target_id,
+                    "--pool-path", str(pool_path),
+                    "--no-sink",
+                    "--json",
+                ],
+                cwd=ROOT,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(app_proc.returncode, 0, app_proc.stderr)
+            app_doc = json.loads(app_proc.stdout)
+            self.assertEqual(app_doc["status"], "approved")
+            self.assertFalse(app_doc["sink_result"]["invoked"])
+
 
 if __name__ == "__main__":
     unittest.main()

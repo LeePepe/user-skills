@@ -13,6 +13,7 @@ if str(SCRIPT_DIR) not in sys.path:
 from cli_output import bounded_json
 from daily_brief_core.next_hop import completion_scope, decide_next_hop, handoff_scope
 from daily_brief_core.buddies_secretary import _extract_m3_board_in_flight, _goal_objectives, _humanize_summary, _is_superseded_or_noise, _objective_for, _truncate_boundary, build_secretary_markdown, collect_and_render_buddies_secretary, collect_git_parallel, collect_prs_parallel, collect_sources_parallel, list_issues_fast, prefetch_handoff_scopes, publish_buddy_brief, truncate_markdown_safe
+from daily_brief_core.proactive_distillation import PROACTIVE_SECTION_PREFIX, load_proactive_distillation_cards, render_proactive_distillation_section, resolve_instincts_pool_path
 CST = timezone(timedelta(hours=8))
 OWNER_ID = "0680d5e4-720a-4724-a1d4-b9660c0d1495"
 MULTICA_DEFAULT_SERVER_URL = "http://192.168.31.17:18080"
@@ -697,7 +698,7 @@ def _summarize_completed(raw_result: Any, item: dict[str, Any] | None = None, re
     return _format_rollup_result(raw_result, item or {}, repo, issue_urls or {}, goal_objectives or {}, linear_titles or {})
 
 
-def render_brief(target: date, linear: list[dict[str, Any]], commits: list[dict[str, str]], events: list[dict[str, str]], warnings: list[str], prs: list[dict[str, Any]] | None = None, ledger_active: list[dict[str, str]] | None = None, *, jev_runner: Callable[..., Any] | None = None, groomed_top3: list[dict[str, Any]] | None = None, buddies_section: str | None = None, dev_root: Path | None = None, aidash_jobs_root: Path | None = None, digest_buffer_path: Path | None = None, patrol_digest: dict[str, dict[str, Any]] | None = None) -> tuple[str, list[dict[str, Any]]]:
+def render_brief(target: date, linear: list[dict[str, Any]], commits: list[dict[str, str]], events: list[dict[str, str]], warnings: list[str], prs: list[dict[str, Any]] | None = None, ledger_active: list[dict[str, str]] | None = None, *, jev_runner: Callable[..., Any] | None = None, groomed_top3: list[dict[str, Any]] | None = None, buddies_section: str | None = None, dev_root: Path | None = None, aidash_jobs_root: Path | None = None, digest_buffer_path: Path | None = None, patrol_digest: dict[str, dict[str, Any]] | None = None, instincts_pool: Path | str | None = None, proactive_cards: list[dict[str, Any]] | None = None, proactive_ready_count: int | None = None) -> tuple[str, list[dict[str, Any]]]:
     if buddies_section is None:
         buddies_section, _ = collect_and_render_buddies_secretary(target, linear, commits, events, prs or [], ledger_active or [], dev_root=dev_root, aidash_jobs_root=aidash_jobs_root, digest_buffer_path=digest_buffer_path, patrol_digest=patrol_digest)
     yesterday = target - timedelta(days=1)
@@ -831,6 +832,13 @@ def render_brief(target: date, linear: list[dict[str, Any]], commits: list[dict[
                           "action": action, "ref": refs, "group": group, "stages": list(dict.fromkeys(entry["stages"])),
                           **{key: entry[key] for key in ("next_hop_kind", "next_hop_priority", "decision_source", "groomed_top3", "groomed_rank", "groomed_identifier", "m3_pane", "m3_topic") if key in entry}})
     if not todos: lines.append("- 无已核实待办。")
+    resolved_proactive = proactive_cards
+    resolved_proactive_total = proactive_ready_count
+    if resolved_proactive is None and instincts_pool is not None:
+        resolved_proactive, resolved_proactive_total = load_proactive_distillation_cards(Path(instincts_pool).expanduser(), reference_now=target, issue_urls=issue_urls)
+    proactive_md = render_proactive_distillation_section(resolved_proactive or [], ready_total=resolved_proactive_total)
+    if proactive_md:
+        lines += ["", "---", "", *proactive_md.splitlines()]
     rollup_records: list[dict[str, Any]] = []
 
     def _find_matching_record(layer_idx: int, c_proj: str, tias: set[str], pr_keys: set[str], shas: set[str], goal_key: str, *, match_goal: bool) -> dict[str, Any] | None:
@@ -1097,7 +1105,7 @@ def _load_daily_patrol_digest_entries(target: date) -> dict[str, dict[str, Any]]
         return merged
     except Exception: return {}
 
-def render_dual_zone_brief(target: date, plan_a_markdown: str, todos: list[dict[str, Any]], *, rollup_counts: dict[str, int] | None = None, patrol_digest: dict[str, dict[str, Any]] | None = None) -> str:
+def render_dual_zone_brief(target: date, plan_a_markdown: str, todos: list[dict[str, Any]], *, rollup_counts: dict[str, int] | None = None, patrol_digest: dict[str, dict[str, Any]] | None = None, proactive_cards: list[dict[str, Any]] | None = None) -> str:
     """Render a strict Dual-Zone issue body wrapping Plan A daily brief context inside <details>."""
     issue_brief = _load_issue_brief_module()
     completed_total = sum((rollup_counts or {}).values()) if rollup_counts else sum(1 for ln in plan_a_markdown.splitlines() if ln.startswith("| **"))
@@ -1113,9 +1121,11 @@ def render_dual_zone_brief(target: date, plan_a_markdown: str, todos: list[dict[
         display_rows = sorted(ordinary[: max(0, 8 - len(groomed))] + groomed, key=lambda r: int(r.get("number") or 0))[:8]
     else:
         display_rows = todos[:8]
+    proactive_list = [c for c in (proactive_cards or []) if isinstance(c, dict)][:3]
     retro_note = f"、含 {len(skill_retro_proposals)} 项技能自演进提案" if skill_retro_proposals else ""
-    patrol_note = f"（已聚合 {len(resolved_patrol)} 路工程自动巡检{retro_note}）" if resolved_patrol else ""
-    tldr = (f"昨日共完成 {completed_total} 项产出，今日聚焦 {todo_total} 项重点待办{patrol_note}，勾选或留言即可派发执行。" if (todo_total or actionable_patrols)
+    proactive_note = f"、{len(proactive_list)} 项正向讨论沉淀候选" if proactive_list else ""
+    patrol_note = f"（已聚合 {len(resolved_patrol)} 路工程自动巡检{retro_note}{proactive_note}）" if resolved_patrol else (f"（含 {len(proactive_list)} 项正向讨论沉淀候选）" if proactive_list else "")
+    tldr = (f"昨日共完成 {completed_total} 项产出，今日聚焦 {todo_total} 项重点待办{patrol_note}，勾选或留言即可派发执行。" if (todo_total or actionable_patrols or proactive_list)
             else f"昨日共完成 {completed_total} 项产出{patrol_note}，今日暂无阻塞或待拍板事项。")
     items: list[str | dict[str, Any]] = []
     seen_human_what: set[str] = set()
@@ -1155,6 +1165,15 @@ def render_dual_zone_brief(target: date, plan_a_markdown: str, todos: list[dict[
                 items.append(f"- [ ] **[{next_num}] {p_what}** — {p_why}")
                 next_num += 1
                 break
+    for card in proactive_list:
+        if len(items) >= 12:
+            break
+        c_what = truncate_markdown_safe(_sanitize_human_zone_text(f"沉淀候选：{card.get('rule_summary') or ''}"), 64)
+        c_why = truncate_markdown_safe(_sanitize_human_zone_text(f"{card.get('recurrence_count', 1)} 次复现 -> `{card.get('target_path') or ''}`"), 80)
+        if c_what and _plain(c_what).casefold() not in seen_human_what:
+            seen_human_what.add(_plain(c_what).casefold())
+            items.append(f"- [ ] **[{next_num}] {c_what}** — {c_why}")
+            next_num += 1
     if not items:
         items.append({"what": "保持常规巡检与节奏", "why": "当前无阻塞或高优待办事项"})
     stripped_plan_a = re.sub(r"\A<!--\s*GTT-LINEAR-DEDUP:[^\n]*-->\n?", "", plan_a_markdown).strip()
@@ -1199,7 +1218,7 @@ def publish_multica_brief(target: date, *, title: str, dual_zone_markdown: str, 
         kwargs["runner"] = multica_runner
     return loop_mod.upsert_multica_dual_zone_issue(**kwargs)
 
-def generate(target: date, *, dev_root: Path, handoff_root: Path, client: Any = None, propose_linear: bool = False, publish_multica: bool = False, publish_buddy: bool = False, force_buddy: bool = False, buddy_space: str = "buddies-daily", buddy_agent: str = "m2-buddies-daily-r1", dry_run: bool = False, parent: str | None = DEFAULT_PARENT, dual_zone: bool = False, multica_server_url: str = MULTICA_DEFAULT_SERVER_URL, multica_workspace_id: str = MULTICA_DEFAULT_WORKSPACE_ID, multica_assignee_id: str = MULTICA_OWNER_ID, multica_status: str = "todo", multica_runner: Callable[..., subprocess.CompletedProcess[str]] | None = None, buddy_runner: Callable[..., subprocess.CompletedProcess[str]] | None = None, runner: Callable[..., Any] = subprocess.check_output, jev_runner: Callable[..., Any] | None = None, groomed_top3: list[dict[str, Any]] | None = None, groom_backlog_on_generate: bool = False, patrol_digest: dict[str, dict[str, Any]] | None = None, aidash_jobs_root: Path | None = None, digest_buffer_path: Path | None = None) -> dict[str, Any]:
+def generate(target: date, *, dev_root: Path, handoff_root: Path, client: Any = None, propose_linear: bool = False, publish_multica: bool = False, publish_buddy: bool = False, force_buddy: bool = False, buddy_space: str = "buddies-daily", buddy_agent: str = "m2-buddies-daily-r1", dry_run: bool = False, parent: str | None = DEFAULT_PARENT, dual_zone: bool = False, multica_server_url: str = MULTICA_DEFAULT_SERVER_URL, multica_workspace_id: str = MULTICA_DEFAULT_WORKSPACE_ID, multica_assignee_id: str = MULTICA_OWNER_ID, multica_status: str = "todo", multica_runner: Callable[..., subprocess.CompletedProcess[str]] | None = None, buddy_runner: Callable[..., subprocess.CompletedProcess[str]] | None = None, runner: Callable[..., Any] = subprocess.check_output, jev_runner: Callable[..., Any] | None = None, groomed_top3: list[dict[str, Any]] | None = None, groom_backlog_on_generate: bool = False, patrol_digest: dict[str, dict[str, Any]] | None = None, aidash_jobs_root: Path | None = None, digest_buffer_path: Path | None = None, instincts_pool: Path | str | None = None) -> dict[str, Any]:
     yesterday = target - timedelta(days=1)
     scope_cache: dict[str, Any] = {}
     raw_issues: list[dict[str, Any]] = []
@@ -1226,12 +1245,15 @@ def generate(target: date, *, dev_root: Path, handoff_root: Path, client: Any = 
                     groom_res = groomer_mod.groom_backlog(collected, target_date=target, top_k=3, jev_fn=jev_runner, write_state=not dry_run)
                     resolved_groomed_top3 = list(groom_res.get("top3_push_candidates") or [])
         issue_urls = _reference_urls([*linear, *commits, *events, *(prs or []), *(ledger_active or [])])
+        use_default_pool = bool(dev_root and dev_root.expanduser() == Path.home() / "Development")
+        resolved_pool_path = resolve_instincts_pool_path(instincts_pool, use_default_home=use_default_pool)
+        proactive_cards, proactive_ready_count = load_proactive_distillation_cards(resolved_pool_path, reference_now=target, issue_urls=issue_urls)
         buddies_section, buddies_daily = collect_and_render_buddies_secretary(target, linear, commits, events, prs, ledger_active, dev_root=dev_root, aidash_jobs_root=aidash_jobs_root, digest_buffer_path=digest_buffer_path, patrol_digest=patrol_digest, issue_urls=issue_urls)
-        plan_a_markdown, todos = render_brief(target, linear, commits, events, w1 + w2 + w3 + w4, prs, ledger_active, jev_runner=jev_runner, groomed_top3=resolved_groomed_top3, buddies_section=buddies_section, dev_root=dev_root)
+        plan_a_markdown, todos = render_brief(target, linear, commits, events, w1 + w2 + w3 + w4, prs, ledger_active, jev_runner=jev_runner, groomed_top3=resolved_groomed_top3, buddies_section=buddies_section, dev_root=dev_root, proactive_cards=proactive_cards, proactive_ready_count=proactive_ready_count)
         completed_rows_count = sum(1 for ln in plan_a_markdown.splitlines() if ln.startswith("| **"))
         rollup_counts = {"linear": sum(_issue_is_completed(i, yesterday) and not _brief_issue(i) for i in linear), "commits": len(commits), "prs": len(prs), "events": len(events), "dedup_total": completed_rows_count}
         use_dual_zone = bool(dual_zone or (publish_multica and not propose_linear))
-        dual_zone_markdown = render_dual_zone_brief(target, plan_a_markdown, todos, rollup_counts={"dedup": completed_rows_count}, patrol_digest=patrol_digest) if (use_dual_zone or publish_multica) else ""
+        dual_zone_markdown = render_dual_zone_brief(target, plan_a_markdown, todos, rollup_counts={"dedup": completed_rows_count}, patrol_digest=patrol_digest, proactive_cards=proactive_cards) if (use_dual_zone or publish_multica) else ""
         markdown = dual_zone_markdown if use_dual_zone else plan_a_markdown
         issue = None
         multica_result = None
@@ -1272,7 +1294,7 @@ def generate(target: date, *, dev_root: Path, handoff_root: Path, client: Any = 
     if isinstance(issue, dict):
         issue_urls.update(_reference_urls([issue]))
     brief_issue = issue or next((i for i in linear if f"daily-brief-{target.isoformat()}" in str(i.get("description") or "") or i.get("title") == _brief_title(target)), None)
-    secretary_markdown = build_secretary_markdown(_brief_title(target), todos, buddies_section, linear_issue=brief_issue, issue_urls=issue_urls)
+    secretary_markdown = build_secretary_markdown(_brief_title(target), todos, buddies_section, linear_issue=brief_issue, issue_urls=issue_urls, proactive_cards=proactive_cards, proactive_ready_count=proactive_ready_count)
     buddies_daily["secretary_markdown"] = secretary_markdown
     buddy_result = None
     if publish_buddy:
@@ -1283,7 +1305,7 @@ def generate(target: date, *, dev_root: Path, handoff_root: Path, client: Any = 
         except Exception:
             ok = False
             warnings.append("Buddy snapshot publication failed; local snapshot was not written")
-    payload = {"ok": ok, "date": target.isoformat(), "yesterday": yesterday.isoformat(), "title": _brief_title(target), "dedup_key": f"daily-brief-{target.isoformat()}", "markdown": markdown, "secretary_markdown": secretary_markdown, "rollup_counts": rollup_counts, "todo_items": todos, "buddies_daily": buddies_daily, "linear_issue": issue, "warnings": sorted(set(warnings))}
+    payload = {"ok": ok, "date": target.isoformat(), "yesterday": yesterday.isoformat(), "title": _brief_title(target), "dedup_key": f"daily-brief-{target.isoformat()}", "markdown": markdown, "secretary_markdown": secretary_markdown, "rollup_counts": rollup_counts, "todo_items": todos, "proactive_distillation_cards": proactive_cards, "proactive_distillation_ready_count": proactive_ready_count, "buddies_daily": buddies_daily, "linear_issue": issue, "warnings": sorted(set(warnings))}
     if publish_multica: payload["multica_issue"] = multica_result
     if publish_buddy: payload["buddy_delivery"] = buddy_result
     if use_dual_zone: payload["plan_a_markdown"] = plan_a_markdown
@@ -1336,6 +1358,14 @@ def validate_markdown(markdown: str) -> list[str]:
     if todo_numbers and todo_numbers != list(range(1, len(todo_numbers) + 1)):
         errors.append("Todo numbering must be continuous from [1]")
     if recommendation_count > 3: errors.append("recommended Todo bucket exceeds 3 items")
+    proactive_idx = next((idx for idx, line in enumerate(lines) if line.startswith(PROACTIVE_SECTION_PREFIX)), None)
+    if proactive_idx is not None:
+        p_end = next((idx for idx in range(proactive_idx + 1, len(lines)) if lines[idx] == "---" or lines[idx].startswith("## ")), len(lines))
+        p_nonempty = [ln for ln in lines[proactive_idx + 1 : p_end] if ln.strip()]
+        p_cards = [ln for ln in p_nonempty if ln.startswith("- **[")]
+        if not p_cards: errors.append("proactive distillation section must omit empty filler when 0 cards")
+        elif len(p_cards) > 3: errors.append("proactive distillation section exceeds 3 cards")
+        elif len(p_nonempty) != len(p_cards) * 3: errors.append("each proactive distillation card must be strictly 3 lines")
 
     if completed_match:
         expected_total = int(completed_match.group(2))
@@ -1445,6 +1475,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--dual-zone", action="store_true", help="Render Daily Brief using Dual-Zone issue-brief contract")
     parser.add_argument("--groomed-top3-json", type=Path, default=None, help="Inject groomed Top-3 push candidates JSON from backlog_groomer.py")
     parser.add_argument("--groom-backlog", action="store_true", help="Auto-load or compute Loop 3B groomed Top-3 push items")
+    parser.add_argument("--instincts-pool", type=Path, default=None, help="Override candidate-instincts.jsonl path for proactive distillation cards")
     parser.add_argument("--json", action="store_true")
     parser.add_argument("--verify-markdown", metavar="PATH")
     args = parser.parse_args(argv)
@@ -1497,6 +1528,7 @@ def main(argv: list[str] | None = None) -> int:
         multica_status=args.multica_status,
         groomed_top3=groomed_top3,
         groom_backlog_on_generate=bool(args.groom_backlog),
+        instincts_pool=args.instincts_pool,
     )
     if args.json: print(bounded_json(result, max_bytes=max(1_024, int(args.max_bytes)), full=bool(args.full), keep=("mode", "date", "summary", "warnings")), end="")
     else: print(result["markdown"], end="")
