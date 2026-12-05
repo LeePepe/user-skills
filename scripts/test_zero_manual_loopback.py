@@ -713,6 +713,18 @@ class TK13CandidatePoolsTests(ZeroManualFixture):
             encoding="utf-8",
         )
 
+        # Goal 11 (F7-R4 positive control): Canonical bold/backtick R10 Markdown SHA evidence with GOAL_DONE -> must ingest!
+        g_r10_bold = handoff_root / "goal-r10-bold-sha"
+        (g_r10_bold / "receipts").mkdir(parents=True)
+        (g_r10_bold / "ledger.md").write_text(
+            "# Goal: goal-r10-bold-sha\n## Events\n- 2026-12-05T10:00:00Z | EVT=GOAL_DONE | note=completed\n",
+            encoding="utf-8",
+        )
+        (g_r10_bold / "receipts/R10.md").write_text(
+            "**V5=PASS**\n- **Commit SHA**: `abcdef123456`\n",
+            encoding="utf-8",
+        )
+
         pool_path = self.home / ".local/state/story-craft/candidates.jsonl"
         wm_path = self.home / ".local/state/story-craft/ingest-watermark.json"
         ing1 = self.run_cli(
@@ -727,8 +739,8 @@ class TK13CandidatePoolsTests(ZeroManualFixture):
         p1 = json.loads(ing1.stdout)
         self.assertTrue(p1["ok"])
         self.assertFalse(p1["auto_publish"])
-        self.assertEqual(p1["added_count"], 1)
-        self.assertEqual(p1["added_ids"], ["story:goal-shipped"])
+        self.assertEqual(p1["added_count"], 2)
+        self.assertEqual(p1["added_ids"], ["story:goal-r10-bold-sha", "story:goal-shipped"])
         self.assertEqual(stat.S_IMODE(pool_path.parent.stat().st_mode), 0o700)
         self.assertEqual(stat.S_IMODE(pool_path.stat().st_mode), 0o600)
 
@@ -736,16 +748,18 @@ class TK13CandidatePoolsTests(ZeroManualFixture):
         self.assertNotIn(SYNTHETIC_USER_PREFIX, raw_pool)
         self.assertNotIn(SYNTHETIC_SECRET_PREFIX, raw_pool)
 
-        # Idempotent re-run -> 0 added, 1 deduplicated
+        # Idempotent re-run -> 0 added, 2 deduplicated
         ing2 = json.loads(self.run_cli(
             STORY_POOL, "ingest-completed-goals", "--handoff-root", str(handoff_root),
             "--pool-path", str(pool_path), "--watermark-path", str(wm_path), "--json",
         ).stdout)
-        self.assertEqual((ing2["added_count"], ing2["deduplicated_count"]), (0, 1))
+        self.assertEqual((ing2["added_count"], ing2["deduplicated_count"]), (0, 2))
 
         lst = json.loads(self.run_cli(STORY_POOL, "list", "--status", "queued_local", "--pool-path", str(pool_path), "--json").stdout)
-        self.assertEqual(lst["total_count"], 1)
-        cand = lst["candidates"][0]
+        self.assertEqual(lst["total_count"], 2)
+        bold_cand = next(c for c in lst["candidates"] if c["candidate_id"] == "story:goal-r10-bold-sha")
+        self.assertEqual(bold_cand["completion_evidence"]["commits"], ["abcdef123456"])
+        cand = next(c for c in lst["candidates"] if c["candidate_id"] == "story:goal-shipped")
         self.assertFalse(cand["auto_publish"])
         self.assertTrue(cand["desensitized"])
         for k in ("provenance", "pivot", "delta", "takeaway"):

@@ -39,8 +39,8 @@ _ANCHORED_VERDICT_RE = re.compile(
     r"(?im)^\s*(?:[-*]\s*)?(?:\*\*)?(?:V5\s*=\s*PASS|(?:Verdict|Outcome|Status)\**\s*[:=]\s*`?(?:V5\s*=\s*PASS|PASS|PR_MERGED)`?)(?:\*\*)?\s*$"
 )
 _ANCHORED_PROVENANCE_RE = re.compile(
-    r"(?im)^\s*(?:[-*]\s*)?(?:\*\*)?(?:Commit(?:\s+SHA)?|Merged\s+PR|PR\s+URL|Merge\s+Commit|PR)\**\s*[:=]\s*"
-    r"(?:`?[0-9a-f]{7,40}`?|https?://\S+/pull/\d+|#\d+)"
+    r"(?im)^\s*(?:[-*]\s*)?(?:\*\*)?(?:Commit(?:\s+SHA)?|Merged\s+PR|PR\s+URL|Merge\s+Commit|Head\s+SHA|PR|SHA)\**\s*[:=]\s*"
+    r"(?:`?([0-9a-f]{7,40})`?|(https?://\S+/pull/\d+|#\d+))"
 )
 _BARE_COMMIT_RE = re.compile(r"\b(?:merge_commit_sha|commit_sha|head_sha|merge_sha|commit|sha)\s*[=:]\s*`?([0-9a-f]{7,40})`?\b", re.IGNORECASE)
 _RAW_PII_CHECK_RE = re.compile(
@@ -179,8 +179,14 @@ def _has_completion_evidence(goal_dir: Path, ledger_text: str, *, safe_root: Pat
             continue
         r_prs = [m.group(0) for m in _PR_RE.finditer(rtxt)]
         r_shas = [m.group(1)[:12] for m in (*_SHA_RE.finditer(rtxt), *_BARE_COMMIT_RE.finditer(rtxt)) if not m.group(1)[:12].isdigit()]
-        has_provenance = bool(_ANCHORED_PROVENANCE_RE.search(rtxt) or r_prs or r_shas or prs or shas)
-        if (rf.name == "FINAL_REPORT.md" and has_provenance) or (_ANCHORED_VERDICT_RE.search(rtxt) and has_provenance) or _ANCHORED_PROVENANCE_RE.search(rtxt):
+        prov_matches = list(_ANCHORED_PROVENANCE_RE.finditer(rtxt))
+        for pm in prov_matches:
+            if pm.group(1) and not pm.group(1)[:12].isdigit() and pm.group(1)[:12] not in r_shas:
+                r_shas.append(pm.group(1)[:12])
+            if pm.group(2) and pm.group(2) not in r_prs:
+                r_prs.append(pm.group(2))
+        has_provenance = bool(prov_matches or r_prs or r_shas or prs or shas)
+        if (rf.name == "FINAL_REPORT.md" and has_provenance) or (_ANCHORED_VERDICT_RE.search(rtxt) and has_provenance) or prov_matches:
             verified_receipts.append(rf.name)
             for p in r_prs:
                 if p not in prs:
