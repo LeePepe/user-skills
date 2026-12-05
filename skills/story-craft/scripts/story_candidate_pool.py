@@ -32,12 +32,15 @@ _EXCLUDED_OUTCOME_RE = re.compile(
     re.IGNORECASE,
 )
 _BAD_RECEIPT_RE = re.compile(
-    r"(?i)(?:\b(?:V5\s*=\s*FAIL|NOT\s+merged|no\s+evidence\s+yet|only\s+an\s+instruction|PR_CHECK_FAILED|WORKFLOW_FAILED)\b|\bTODO\s*:)"
+    r"(?i)(?:\b(?:V5\s*=\s*FAIL|NOT\s+merged|no\s+evidence\s+yet|only\s+an\s+instruction|PR_CHECK_FAILED|WORKFLOW_FAILED|awaiting\s+review)\b|"
+    r"\b(?:do\s+not|don't|never|cannot|must\s+not)\s+(?:record|mark|set|write|claim)\b|\bTODO\s*:)"
 )
-_POSITIVE_RECEIPT_RE = re.compile(
-    r"(?im)(?:\bV5\s*=\s*PASS\b|\bstatus\s*=\s*PR_MERGED\b|"
-    r"(?:Commit(?:\s+SHA)?|Merged\s+PR|PR\s+URL|Merge\s+Commit)\**\s*[:=]\s*"
-    r"(?:`?[0-9a-f]{7,40}`?|https?://\S+/pull/\d+|#\d+))"
+_ANCHORED_VERDICT_RE = re.compile(
+    r"(?im)^\s*(?:[-*]\s*)?(?:\*\*)?(?:V5\s*=\s*PASS|(?:Verdict|Outcome|Status)\**\s*[:=]\s*`?(?:V5\s*=\s*PASS|PASS|PR_MERGED)`?)(?:\*\*)?\s*$"
+)
+_ANCHORED_PROVENANCE_RE = re.compile(
+    r"(?im)^\s*(?:[-*]\s*)?(?:\*\*)?(?:Commit(?:\s+SHA)?|Merged\s+PR|PR\s+URL|Merge\s+Commit|PR)\**\s*[:=]\s*"
+    r"(?:`?[0-9a-f]{7,40}`?|https?://\S+/pull/\d+|#\d+)"
 )
 _BARE_COMMIT_RE = re.compile(r"\b(?:merge_commit_sha|commit_sha|head_sha|merge_sha|commit|sha)\s*[=:]\s*`?([0-9a-f]{7,40})`?\b", re.IGNORECASE)
 _RAW_PII_CHECK_RE = re.compile(
@@ -174,19 +177,21 @@ def _has_completion_evidence(goal_dir: Path, ledger_text: str, *, safe_root: Pat
         rtxt = _read_bounded(rf, root, 65536)
         if not rtxt.strip() or _BAD_RECEIPT_RE.search(rtxt):
             continue
-        if _POSITIVE_RECEIPT_RE.search(rtxt):
+        r_prs = [m.group(0) for m in _PR_RE.finditer(rtxt)]
+        r_shas = [m.group(1)[:12] for m in (*_SHA_RE.finditer(rtxt), *_BARE_COMMIT_RE.finditer(rtxt)) if not m.group(1)[:12].isdigit()]
+        has_provenance = bool(_ANCHORED_PROVENANCE_RE.search(rtxt) or r_prs or r_shas or prs or shas)
+        if (rf.name == "FINAL_REPORT.md" and has_provenance) or (_ANCHORED_VERDICT_RE.search(rtxt) and has_provenance) or _ANCHORED_PROVENANCE_RE.search(rtxt):
             verified_receipts.append(rf.name)
-            for m in _PR_RE.finditer(rtxt):
-                if m.group(0) not in prs:
-                    prs.append(m.group(0))
-            for m in (*_SHA_RE.finditer(rtxt), *_BARE_COMMIT_RE.finditer(rtxt)):
-                tok = m.group(1)[:12]
-                if not tok.isdigit() and tok not in shas:
+            for p in r_prs:
+                if p not in prs:
+                    prs.append(p)
+            for tok in r_shas:
+                if tok not in shas:
                     shas.append(tok)
 
     has_final_report = "FINAL_REPORT.md" in verified_receipts
     return {
-        "verified": bool(prs or shas or verified_receipts), "prs": [_scrub(p, 96)[0] for p in prs[:3]],
+        "verified": bool(prs or shas), "prs": [_scrub(p, 96)[0] for p in prs[:3]],
         "commits": shas[:3], "has_final_report": has_final_report,
         "receipt_files": [_scrub(name, 64)[0] for name in verified_receipts[:4]],
     }

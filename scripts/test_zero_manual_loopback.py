@@ -701,6 +701,18 @@ class TK13CandidatePoolsTests(ZeroManualFixture):
         )
         (g_later_cancel / "receipts/FINAL_REPORT.md").write_text("V5=PASS\nCommit SHA: abcdef123456\n", encoding="utf-8")
 
+        # Goal 10 (F7 r3): Negated instruction mentioning V5=PASS without completion provenance -> must skip
+        g_neg_v5 = handoff_root / "goal-negated-v5-instruction"
+        (g_neg_v5 / "receipts").mkdir(parents=True)
+        (g_neg_v5 / "ledger.md").write_text(
+            "# Goal: goal-negated-v5-instruction\n## Events\n- 2026-12-05T10:00:00Z | EVT=GOAL_DONE | note=claimed complete\n",
+            encoding="utf-8",
+        )
+        (g_neg_v5 / "receipts/R10.md").write_text(
+            "Do not record V5=PASS until validation succeeds; the goal is awaiting review.\n",
+            encoding="utf-8",
+        )
+
         pool_path = self.home / ".local/state/story-craft/candidates.jsonl"
         wm_path = self.home / ".local/state/story-craft/ingest-watermark.json"
         ing1 = self.run_cli(
