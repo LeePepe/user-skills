@@ -564,6 +564,305 @@ class LocalHygienePatrolTests(unittest.TestCase):
         st = _git(["git", "-C", str(repo_dir), "status", "--porcelain"])
         self.assertEqual(st.stdout.strip(), "")
 
+    def test_tl_short_marker_and_truncated_name_close_before_worktree_scan_in_single_pass(self):
+        holder, dev_root, handoff_root = self._build_fixture_env()
+        self.addCleanup(holder.cleanup)
+        repo_dir = dev_root / "user-skills"
+        wt_root = dev_root / "worktrees"
+
+        # Goal 1: `-tl-` agent name (e.g. `aidash-wave10-tl-r1`) blocking a squash-merged worktree
+        g1 = "aidash-wave10-layer4-telemetry"
+        wt1 = wt_root / g1
+        _git(["git", "-C", str(repo_dir), "worktree", "add", "-q", "-b", f"feat/{g1}", str(wt1), "main"])
+        (wt1 / "w10.txt").write_text("wave10 fix\n", encoding="utf-8")
+        _git(["git", "-C", str(wt1), "add", "w10.txt"])
+        _git(["git", "-C", str(wt1), "commit", "-qm", "feat: wave10"])
+        (handoff_root / g1).mkdir(parents=True)
+        (handoff_root / g1 / "ledger.md").write_text(
+            f"# Goal: {g1}\n- TL: aidash-wave10-tl-r1\n## Events\n"
+            "- 2029-12-05T12:00:00+08:00 | EVT=PR_MERGED | id=E1 | note=PR_MERGED squash-merged\n"
+            "- 2029-12-05T12:01:00+08:00 | EVT=GOAL_DONE | id=E2 | note=done\n",
+            encoding="utf-8",
+        )
+
+        # Goal 2: 32-char truncated herdr-dispatch name (`-<6hex>`) in dedicated workspace `wQ9`
+        g2 = "aidash-zero-manual-loopback-engine"
+        wt2 = wt_root / g2
+        _git(["git", "-C", str(repo_dir), "worktree", "add", "-q", "-b", f"feat/{g2}", str(wt2), "main"])
+        (handoff_root / g2).mkdir(parents=True)
+        (handoff_root / g2 / "ledger.md").write_text(
+            f"# Goal: {g2}\n- TL: {g2}-goal-tl-r1\n## Events\n"
+            "- 2029-12-05T12:05:00+08:00 | EVT=GOAL_DONE | id=E1 | note=completed\n",
+            encoding="utf-8",
+        )
+
+        herdr_snap = {
+            "workspaces": [
+                {"workspace_id": "w1", "label": "Owner"},
+                {"workspace_id": "w2J", "label": "大总管"},
+                {"workspace_id": "wM2X", "label": "skills-hub"},
+                {"workspace_id": "wQ8", "label": g1},
+                {"workspace_id": "wQ9", "label": g2},
+            ],
+            "agents": [
+                {"pane_id": "w1:p1", "workspace_id": "w1", "name": "owner-tl-r1", "agent_status": "idle", "cwd": str(dev_root)},
+                {"pane_id": "w2J:p1", "workspace_id": "w2J", "agent_status": "idle", "cwd": str(dev_root)},
+                {"pane_id": "wM2X:p1", "workspace_id": "wM2X", "name": "m2-skills-hub-r1", "agent_status": "idle", "cwd": str(repo_dir)},
+                {"pane_id": "wQ8:p1", "workspace_id": "wQ8", "name": "aidash-wave10-tl-r1", "agent_status": "idle", "cwd": str(wt1)},
+                {"pane_id": "wQ9:p1", "workspace_id": "wQ9", "name": "aidash-zero-manual-loopba-837356", "agent_status": "idle", "cwd": str(wt2)},
+            ],
+        }
+
+        closed_panes: list[str] = []
+        closed_ws: list[str] = []
+
+        def fake_runner(cmd, *, cwd=None, check=False):
+            c = list(cmd)
+            if c[:3] == ["herdr", "pane", "close"]:
+                closed_panes.append(c[3])
+                return subprocess.CompletedProcess(c, 0, '{"ok":true}', "")
+            if c[:3] == ["herdr", "workspace", "close"]:
+                closed_ws.append(c[3])
+                return subprocess.CompletedProcess(c, 0, '{"ok":true}', "")
+            if c[:3] == ["gh", "pr", "list"]:
+                return subprocess.CompletedProcess(c, 0, "[]", "")
+            return _git(c, cwd=cwd, check=check)
+
+        # Before GC, scan_worktrees sees active panes on wt1 and wt2 -> preserved
+        pre_scan = patrol.scan_environment(
+            dev_root=dev_root, handoff_root=handoff_root, repos=("user-skills",),
+            herdr_json=herdr_snap, runner=fake_runner, use_cache=False,
+        )
+        self.assertEqual([p["pane_id"] for p in pre_scan["herdr"]["reclaimable_panes"]], ["wQ8:p1", "wQ9:p1"])
+        pre_clean = {Path(w["worktree"]).name for w in pre_scan["worktrees"]["clean_merged_worktrees"]}
+        self.assertNotIn(g1, pre_clean)
+        self.assertNotIn(g2, pre_clean)
+
+        # Single-pass run_safe_gc closes wQ8:p1 & wQ9:p1 + empty workspaces wQ8 & wQ9 FIRST, then reclaims wt1 & wt2!
+        gc_res = patrol.run_safe_gc(
+            dev_root=dev_root, handoff_root=handoff_root, state_dir=dev_root / ".gc-state",
+            repos=("user-skills",), herdr_json=herdr_snap, dry_run=False, runner=fake_runner,
+        )
+        self.assertEqual(closed_panes, ["wQ8:p1", "wQ9:p1"])
+        self.assertEqual(closed_ws, ["wQ8", "wQ9"])
+        reclaimed_wts = {Path(w["worktree"]).name for w in gc_res["reclaimed_worktrees"]}
+        self.assertIn(g1, reclaimed_wts)
+        self.assertIn(g2, reclaimed_wts)
+        self.assertFalse(wt1.exists())
+        self.assertFalse(wt2.exists())
+
+    def test_reopened_goal_after_goal_done_protects_pane_and_worktree(self):
+        holder, dev_root, handoff_root = self._build_fixture_env()
+        self.addCleanup(holder.cleanup)
+        repo_dir = dev_root / "user-skills"
+        g_reopened = "agent-retro-team-lead"
+        wt_reopened = dev_root / "worktrees" / g_reopened
+        _git(["git", "-C", str(repo_dir), "worktree", "add", "-q", "-b", "feat/agent-retro-team-lead-e4-r3", str(wt_reopened), "main"])
+
+        (handoff_root / g_reopened).mkdir(parents=True)
+        (handoff_root / g_reopened / "ledger.md").write_text(
+            "# Goal: agent-retro-team-lead\nstatus: in_progress\n- TL: agent-retro-team-lead-tl-r1\n## Events\n"
+            "- 2026-12-04T07:14:21+08:00 | EVT=GOAL_DONE | id=E11 | status=FIXED_AND_MERGED | note=merged #342\n"
+            "- 2026-12-05T04:50:12+08:00 | EVT=DISPATCHED | id=E12 | task=TK3 | note=reopened for TK3\n",
+            encoding="utf-8",
+        )
+        ledgers = patrol._scan_handoff_ledgers(handoff_root)
+        self.assertFalse(ledgers[g_reopened]["goal_done"])
+
+        herdr_snap = {
+            "workspaces": [{"workspace_id": "wRT", "label": g_reopened}],
+            "agents": [{"pane_id": "wRT:p1", "workspace_id": "wRT", "name": "agent-retro-team-lead-tl-r1", "agent_status": "idle", "cwd": str(wt_reopened)}],
+        }
+        closed: list[str] = []
+
+        def fake_runner(cmd, *, cwd=None, check=False):
+            if list(cmd)[:3] == ["herdr", "pane", "close"]:
+                closed.append(cmd[3])
+                return subprocess.CompletedProcess(list(cmd), 0, "{}", "")
+            if list(cmd)[:3] == ["gh", "pr", "list"]:
+                return subprocess.CompletedProcess(list(cmd), 0, "[]", "")
+            return _git(cmd, cwd=cwd, check=check)
+
+        gc_res = patrol.run_safe_gc(
+            dev_root=dev_root, handoff_root=handoff_root, state_dir=dev_root / ".gc-state",
+            repos=("user-skills",), herdr_json=herdr_snap, dry_run=False, runner=fake_runner,
+        )
+        self.assertEqual(closed, [])
+        self.assertTrue(wt_reopened.is_dir())
+        reclaimed = {Path(w["worktree"]).name for w in gc_res["reclaimed_worktrees"]}
+        self.assertNotIn(g_reopened, reclaimed)
+
+    def test_squash_merged_and_zero_diff_retro_reclaimed_while_unpushed_post_done_superseded_and_symlinks_preserved(self):
+        holder, dev_root, handoff_root = self._build_fixture_env()
+        self.addCleanup(holder.cleanup)
+        repo_dir = dev_root / "user-skills"
+        remote_bare = dev_root.parent / "remotes" / "user-skills.git"
+        wt_root = dev_root / "worktrees"
+
+        # 1) Patch-equivalent squash-merged branch in git (`git cherry` == `- `) -> RECLAIM via git_gc.is_merged
+        wt_cherry = wt_root / "goal-cherry-squashed"
+        _git(["git", "-C", str(repo_dir), "worktree", "add", "-q", "-b", "feat/cherry-squashed", str(wt_cherry), "main"])
+        (wt_cherry / "cherry.txt").write_text("squash content\n", encoding="utf-8")
+        _git(["git", "-C", str(wt_cherry), "add", "cherry.txt"])
+        _git(["git", "-C", str(wt_cherry), "commit", "-qm", "feat: cherry item"])
+        # Simulate GitHub Squash-Merge on main with a brand-new commit SHA
+        (repo_dir / "cherry.txt").write_text("squash content\n", encoding="utf-8")
+        _git(["git", "-C", str(repo_dir), "add", "cherry.txt"])
+        _git(["git", "-C", str(repo_dir), "commit", "-qm", "feat: cherry item (#99)"])
+        _git(["git", "-C", str(repo_dir), "push", "-q", "origin", "main"])
+        git_gc_mod = patrol._load_git_gc()
+        self.assertTrue(
+            git_gc_mod.is_merged(
+                repo_dir, branch="feat/cherry-squashed",
+                runner=lambda cmd, **kw: subprocess.CompletedProcess(cmd, 0, "[]", "") if list(cmd)[:3] == ["gh", "pr", "list"] else _git(cmd, check=kw.get("check", True)),
+            )
+        )
+
+        # 2) Multi-commit squash-merged Goal with ledger EVT=PR_MERGED + EVT=GOAL_DONE (not patch-single-commit) -> RECLAIM
+        wt_multi_sq = wt_root / "goal-multi-squash"
+        _git(["git", "-C", str(repo_dir), "worktree", "add", "-q", "-b", "feat/multi-squash", str(wt_multi_sq), "main"])
+        (wt_multi_sq / "part1.txt").write_text("p1\n", encoding="utf-8")
+        _git(["git", "-C", str(wt_multi_sq), "add", "part1.txt"])
+        _git(["git", "-C", str(wt_multi_sq), "commit", "-qm", "part 1"])
+        (wt_multi_sq / "part2.txt").write_text("p2\n", encoding="utf-8")
+        _git(["git", "-C", str(wt_multi_sq), "add", "part2.txt"])
+        _git(["git", "-C", str(wt_multi_sq), "commit", "-qm", "part 2"])
+        (handoff_root / "goal-multi-squash").mkdir()
+        (handoff_root / "goal-multi-squash" / "ledger.md").write_text(
+            "# Goal: goal-multi-squash\n## Events\n"
+            "- 2029-12-05T20:00:00+08:00 | EVT=PR_MERGED | id=E1 | note=PR_MERGED #101 squash-merged\n"
+            "- 2029-12-05T20:01:00+08:00 | EVT=GOAL_DONE | id=E2 | note=done\n",
+            encoding="utf-8",
+        )
+
+        # 3) Completed 0-diff `skill-retro-*` worktree (`HEALTHY_NO_ISSUES`, 0 commits ahead of origin/main) -> RECLAIM
+        wt_retro_zero = wt_root / "skill-retro-demo"
+        _git(["git", "-C", str(repo_dir), "worktree", "add", "-q", "-b", "skill-retro-demo", str(wt_retro_zero), "main"])
+        (handoff_root / "skill-retro-demo").mkdir()
+        (handoff_root / "skill-retro-demo" / "ledger.md").write_text(
+            "# Goal: skill-retro-demo\n## Events\n"
+            "- 2029-12-05T06:00:00+08:00 | EVT=GOAL_DONE | id=E1 | status=HEALTHY_NO_ISSUES | note=clean\n",
+            encoding="utf-8",
+        )
+
+        # 4) Unpushed local commit with `no push or PR` in ledger -> PRESERVE
+        wt_nopush = wt_root / "agent-retro-nopush"
+        _git(["git", "-C", str(repo_dir), "worktree", "add", "-q", "-b", "agent-retro-nopush", str(wt_nopush), "main"])
+        (wt_nopush / "local_only.py").write_text("x = 1\n", encoding="utf-8")
+        _git(["git", "-C", str(wt_nopush), "add", "local_only.py"])
+        _git(["git", "-C", str(wt_nopush), "commit", "-qm", "local lock"])
+        (handoff_root / "agent-retro-nopush").mkdir()
+        (handoff_root / "agent-retro-nopush" / "ledger.md").write_text(
+            "# Goal: agent-retro-nopush\n## Events\n"
+            "- 2029-12-05T06:00:00+08:00 | EVT=GOAL_DONE | id=E1 | note=FIXED_AND_MERGED; no push or PR per owner instruction\n",
+            encoding="utf-8",
+        )
+
+        # 5) Post-GOAL_DONE commit (commit timestamp newer than goal_done_epoch + 300) -> PRESERVE
+        wt_post_commit = wt_root / "goal-post-done-commit"
+        _git(["git", "-C", str(repo_dir), "worktree", "add", "-q", "-b", "feat/post-done-commit", str(wt_post_commit), "main"])
+        (wt_post_commit / "after.py").write_text("y = 2\n", encoding="utf-8")
+        _git(["git", "-C", str(wt_post_commit), "add", "after.py"])
+        _git(["git", "-C", str(wt_post_commit), "commit", "-qm", "new work after done"])
+        (handoff_root / "goal-post-done-commit").mkdir()
+        (handoff_root / "goal-post-done-commit" / "ledger.md").write_text(
+            "# Goal: goal-post-done-commit\n## Events\n"
+            "- 2020-01-01T00:00:00+08:00 | EVT=PR_MERGED | id=E1 | note=PR_MERGED #12\n"
+            "- 2020-01-01T00:01:00+08:00 | EVT=GOAL_DONE | id=E2 | note=done long ago\n",
+            encoding="utf-8",
+        )
+
+        # 6) Superseded unmerged Goal (`EVT=GOAL_SUPERSEDED` / `closed unmerged`) with unmerged commit -> PRESERVE
+        wt_sup = wt_root / "goal-superseded-unmerged"
+        _git(["git", "-C", str(repo_dir), "worktree", "add", "-q", "-b", "feat/superseded", str(wt_sup), "main"])
+        (wt_sup / "abandoned.py").write_text("z = 3\n", encoding="utf-8")
+        _git(["git", "-C", str(wt_sup), "add", "abandoned.py"])
+        _git(["git", "-C", str(wt_sup), "commit", "-qm", "abandoned work"])
+        (handoff_root / "goal-superseded-unmerged").mkdir()
+        (handoff_root / "goal-superseded-unmerged" / "ledger.md").write_text(
+            "# Goal: goal-superseded-unmerged\n## Events\n"
+            "- 2029-12-05T13:00:00+08:00 | EVT=GOAL_SUPERSEDED | id=E1 | note=PR #525 closed unmerged\n"
+            "- 2029-12-05T13:00:01+08:00 | EVT=GOAL_DONE | id=E2 | note=outcome=superseded\n",
+            encoding="utf-8",
+        )
+
+        # 7) Symlink in worktrees (`shared-design-system`) -> PRESERVE
+        sds_target = dev_root / "shared-design-system"
+        sds_target.mkdir()
+        sds_link = wt_root / "shared-design-system"
+        sds_link.symlink_to(sds_target)
+
+        def fake_runner(cmd, *, cwd=None, check=False):
+            if list(cmd)[:3] == ["gh", "pr", "list"]:
+                return subprocess.CompletedProcess(list(cmd), 0, "[]", "")
+            if list(cmd)[:3] in (["herdr", "pane", "close"], ["herdr", "workspace", "close"]):
+                return subprocess.CompletedProcess(list(cmd), 0, "{}", "")
+            return _git(cmd, cwd=cwd, check=check)
+
+        gc_res = patrol.run_safe_gc(
+            dev_root=dev_root, handoff_root=handoff_root, state_dir=dev_root / ".gc-state",
+            repos=("user-skills",), herdr_json={"workspaces": [], "agents": []},
+            dry_run=False, runner=fake_runner, merge_checker=None,
+        )
+        reclaimed = {Path(w["worktree"]).name for w in gc_res["reclaimed_worktrees"]}
+        self.assertTrue({"goal-cherry-squashed", "goal-multi-squash", "skill-retro-demo"} <= reclaimed)
+        self.assertFalse(wt_cherry.exists())
+        self.assertFalse(wt_multi_sq.exists())
+        self.assertFalse(wt_retro_zero.exists())
+
+        # Preserved counter-cases MUST remain intact
+        self.assertTrue(wt_nopush.is_dir())
+        self.assertTrue(wt_post_commit.is_dir())
+        self.assertTrue(wt_sup.is_dir())
+        self.assertTrue(sds_link.is_symlink() and sds_target.is_dir())
+
+    def test_orphan_goal_steering_process_reclaimed_only_for_old_completed_non_protected_goals(self):
+        holder, dev_root, handoff_root = self._build_fixture_env()
+        self.addCleanup(holder.cleanup)
+        (handoff_root / "goal-active").mkdir()
+        (handoff_root / "goal-active" / "ledger.md").write_text(
+            "# Goal: goal-active\nstatus: in_progress\n## Events\n- 2026-12-05T10:00:00+08:00 | EVT=DISPATCHED | id=E1\n",
+            encoding="utf-8",
+        )
+        herdr_snap = {
+            "workspaces": [{"workspace_id": "w2J", "label": "大总管"}],
+            "agents": [{"pane_id": "w2J:p1", "workspace_id": "w2J", "tty": "ttys001", "agent_status": "idle"}],
+        }
+        ps_table = "\n".join([
+            f"  50001 02:00:00 ttys031 copilot --allow-all --model magpie/group/steering --add-dir {dev_root}/worktrees/goal-clean-merged",
+            f"  50002    15:00 ttys032 copilot --allow-all --model magpie/group/steering --add-dir {dev_root}/worktrees/goal-clean-merged",
+            f"  50003 03:00:00 ttys033 copilot --allow-all --model magpie/group/steering --add-dir {dev_root}/worktrees/goal-active",
+            f"  50004 04:00:00 ttys001 copilot --allow-all --model magpie/group/steering --add-dir {dev_root}/worktrees/goal-clean-merged",
+        ])
+
+        def fake_ps(cmd, *, cwd=None, check=False):
+            c = list(cmd)
+            if c[:2] == ["ps", "-axo"]:
+                return subprocess.CompletedProcess(c, 0, ps_table, "")
+            if c[:2] == ["ps", "-p"]:
+                pid_arg = c[2]
+                env_str = "HERDR_WORKSPACE_ID=w2J HERDR_PANE_ID=w2J:p1" if pid_arg == "50004" else f"HERDR_WORKSPACE_ID=wZ{pid_arg[-1]} HERDR_PANE_ID=wZ{pid_arg[-1]}:p1"
+                return subprocess.CompletedProcess(c, 0, env_str, "")
+            if c[0] == "lsof":
+                return subprocess.CompletedProcess(c, 0, "p50001\nn/tmp\n", "")
+            return subprocess.CompletedProcess(c, 0, "", "")
+
+        killed: list[tuple[int, int]] = []
+        dry = patrol.reclaim_orphan_goal_processes(
+            handoff_root=handoff_root, herdr_json=herdr_snap, dry_run=True,
+            runner=fake_ps, ps_runner=fake_ps, kill_fn=lambda pid, sig: killed.append((pid, sig)),
+        )
+        self.assertEqual([r["pid"] for r in dry], [50001])
+        self.assertEqual(killed, [])
+
+        live = patrol.reclaim_orphan_goal_processes(
+            handoff_root=handoff_root, herdr_json=herdr_snap, dry_run=False,
+            runner=fake_ps, ps_runner=fake_ps, kill_fn=lambda pid, sig: killed.append((pid, sig)),
+        )
+        self.assertEqual([r["pid"] for r in live], [50001])
+        self.assertEqual(len(killed), 1)
+        self.assertEqual(killed[0][0], 50001)
+
 
 if __name__ == "__main__":
     unittest.main()
