@@ -996,6 +996,75 @@ class LocalHygienePatrolTests(unittest.TestCase):
         self.assertEqual([r["pid"] for r in res_f5], [60004])
         self.assertEqual(killed_f5, [60004])
 
+        # R2-F1: Merge commit introducing unique resolution file when non-merge parent is '-' in git cherry -> MUST PRESERVE!
+        g_mrg_res = "goal-merge-resolution-only"
+        wt_mrg_res = wt_root / g_mrg_res
+        _git(["git", "-C", str(repo_dir), "worktree", "add", "-q", "-b", f"feat/{g_mrg_res}", str(wt_mrg_res), "main"])
+        (wt_mrg_res / "side.txt").write_text("side patch\n", encoding="utf-8")
+        _git(["git", "-C", str(wt_mrg_res), "add", "side.txt"])
+        _git(["git", "-C", str(wt_mrg_res), "commit", "-qm", "feat: side patch"])
+        # Advance main with squash-equivalent side patch + another file, then merge main into feature with extra resolution file
+        (repo_dir / "side.txt").write_text("side patch\n", encoding="utf-8")
+        (repo_dir / "main_extra.txt").write_text("main extra\n", encoding="utf-8")
+        _git(["git", "-C", str(repo_dir), "add", "side.txt", "main_extra.txt"])
+        _git(["git", "-C", str(repo_dir), "commit", "-qm", "feat: side patch + extra (#301)"])
+        _git(["git", "-C", str(repo_dir), "push", "-q", "origin", "main"])
+        _git(["git", "-C", str(wt_mrg_res), "merge", "--no-ff", "--no-commit", "main"])
+        (wt_mrg_res / "resolution-only.txt").write_text("unique unmerged resolution\n", encoding="utf-8")
+        _git(["git", "-C", str(wt_mrg_res), "add", "resolution-only.txt"])
+        _git(["git", "-C", str(wt_mrg_res), "commit", "-qm", "Merge main with unique resolution"])
+        (handoff_root / g_mrg_res).mkdir()
+        (handoff_root / g_mrg_res / "ledger.md").write_text(
+            f"# Goal: {g_mrg_res}\n## Events\n"
+            "- 2029-12-05T15:00:00+08:00 | EVT=GOAL_SUPERSEDED | id=E1 | note=closed unmerged\n",
+            encoding="utf-8",
+        )
+        git_gc_mod = patrol._load_git_gc()
+        self.assertFalse(git_gc_mod._is_patch_equivalent_merged(repo_dir, f"feat/{g_mrg_res}"))
+
+        # R2-F2: Generic `node /tmp/unrelated-tool/cli.js --model magpie/group/steering` -> MUST REJECT!
+        self.assertEqual(patrol._is_copilot_steering_command("/usr/local/bin/node /tmp/unrelated-tool/cli.js --model magpie/group/steering")[0], False)
+        self.assertEqual(patrol._is_copilot_steering_command("/usr/local/bin/node /opt/copilot/dist/cli.js --model magpie/group/steering")[0], True)
+
+        # R2-F3: Duplicate short `-tl-` pane in a reopened Goal (`goal_done == False`) -> MUST NOT be marked reclaimable!
+        pane_r2f3 = patrol.scan_herdr_panes(
+            handoff_root=handoff_root,
+            herdr_json={
+                "workspaces": [{"workspace_id": "wRP", "label": g_reop}],
+                "agents": [
+                    {"pane_id": "wRP:p1", "workspace_id": "wRP", "name": f"{g_reop}-tl-r1", "agent_status": "working", "cwd": str(wt_reop)},
+                    {"pane_id": "wRP:p2", "workspace_id": "wRP", "name": f"{g_reop}-tl-r1", "agent_status": "idle", "cwd": str(wt_reop)},
+                ],
+            },
+        )
+        self.assertEqual(pane_r2f3["reclaimable_panes"], [])
+
+        # R2-F4: Post-GOAL_DONE commit merged ONLY into unpublished local main (ahead of origin/main) -> MUST PRESERVE!
+        g_unpub = "goal-post-done-local-head-only"
+        wt_unpub = wt_root / g_unpub
+        _git(["git", "-C", str(repo_dir), "worktree", "add", "-q", "-b", f"feat/{g_unpub}", str(wt_unpub), "main"])
+        (wt_unpub / "local_unpub.txt").write_text("unpushed post-done\n", encoding="utf-8")
+        _git(["git", "-C", str(wt_unpub), "add", "local_unpub.txt"])
+        _git(["git", "-C", str(wt_unpub), "commit", "-qm", "post-done local commit"])
+        _git(["git", "-C", str(repo_dir), "merge", "--no-ff", "-qm", "local unpublished merge", f"feat/{g_unpub}"])
+        (handoff_root / g_unpub).mkdir()
+        (handoff_root / g_unpub / "ledger.md").write_text(
+            f"# Goal: {g_unpub}\n## Events\n"
+            "- 2020-01-02T00:00:00+00:00 | EVT=GOAL_DONE | id=E1 | note=no push or PR\n",
+            encoding="utf-8",
+        )
+
+        gc_r2 = patrol.run_safe_gc(
+            dev_root=dev_root, handoff_root=handoff_root, state_dir=dev_root / ".gc-state",
+            repos=("user-skills",), herdr_json={"workspaces": [], "agents": []},
+            dry_run=False, runner=f123_runner, merge_checker=None,
+        )
+        reclaimed_r2 = {Path(w["worktree"]).name for w in gc_r2["reclaimed_worktrees"]}
+        self.assertNotIn(g_mrg_res, reclaimed_r2)
+        self.assertNotIn(g_unpub, reclaimed_r2)
+        self.assertTrue(wt_mrg_res.is_dir())
+        self.assertTrue(wt_unpub.is_dir())
+
 
 if __name__ == "__main__":
     unittest.main()

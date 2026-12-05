@@ -366,7 +366,8 @@ def _scan_handoff_ledgers(handoff_root: Path) -> dict[str, dict[str, Any]]:
         prev_done_pos = done_positions[-2] if len(done_positions) >= 2 else 0
         latest_cycle = text[prev_done_pos:]
         superseded_unmerged = bool(SUPERSEDED_UNMERGED_PATTERN.search(latest_cycle) or SUPERSEDED_UNMERGED_PATTERN.search(header_part))
-        has_pos_merge = bool(POSITIVE_MERGE_LEDGER_PATTERN.search(latest_cycle)) and not bool(NO_PUSH_LEDGER_PATTERN.search(latest_cycle))
+        has_no_push = bool(NO_PUSH_LEDGER_PATTERN.search(latest_cycle))
+        has_pos_merge = bool(POSITIVE_MERGE_LEDGER_PATTERN.search(latest_cycle)) and not has_no_push
         records[goal_dir.name] = {
             "goal": goal_dir.name,
             "path": str(goal_dir),
@@ -377,6 +378,7 @@ def _scan_handoff_ledgers(handoff_root: Path) -> dict[str, dict[str, Any]]:
             "goal_done": goal_done,
             "goal_done_epoch": goal_done_epoch,
             "goal_superseded_unmerged": superseded_unmerged,
+            "has_no_push_or_pr": has_no_push,
             "has_positive_merge_provenance": has_pos_merge,
             "is_held": is_held,
         }
@@ -524,8 +526,9 @@ def scan_herdr_panes(
 
         base = {"pane_id": pane_id, "workspace_id": ws_id, "name": name, "status": status, "goal": matched_goal}
         if name and name in seen_agent_names and status in {"done", "idle", "exited"}:
-            reclaimable_panes.append({**base, "reason": "duplicate_completed_m1_pane"})
-            continue
+            if goal_meta is None or (goal_meta.get("goal_done") and not goal_meta.get("is_held")):
+                reclaimable_panes.append({**base, "reason": "duplicate_completed_m1_pane"})
+                continue
         if name:
             seen_agent_names[name] = pane_id
 
@@ -653,18 +656,23 @@ def _is_positively_merged(
     default_ref = _default_ref_for_repo(repo_dir, runner)
 
     if goal_meta and goal_meta.get("goal_done") and not goal_meta.get("goal_superseded_unmerged"):
-        anc_proc = runner(["git", "-C", str(repo_dir), "merge-base", "--is-ancestor", branch, "HEAD"], check=False)
-        if anc_proc.returncode == 0:
-            return True
         ahead_proc = runner(["git", "-C", str(repo_dir), "rev-list", "--count", f"{default_ref}..{branch}"], check=False)
         ahead_raw = (ahead_proc.stdout or "").strip()
         if ahead_proc.returncode == 0 and ahead_raw.isdigit() and int(ahead_raw) == 0:
             return True
+        if goal_meta.get("has_no_push_or_pr"):
+            return False
         if not _all_ahead_commits_within_epoch(repo_dir, default_ref, branch, goal_meta.get("goal_done_epoch"), runner):
             return False
+        anc_proc = runner(["git", "-C", str(repo_dir), "merge-base", "--is-ancestor", branch, default_ref], check=False)
+        if anc_proc.returncode == 0:
+            return True
         if git_gc.is_merged(repo_dir, branch=branch, runner=lambda cmd, **kw: runner(cmd, check=kw.get("check", True))):
             return True
-        return bool(goal_meta.get("has_positive_merge_provenance"))
+        if goal_meta.get("has_positive_merge_provenance"):
+            return True
+        anc_head = runner(["git", "-C", str(repo_dir), "merge-base", "--is-ancestor", branch, "HEAD"], check=False)
+        return anc_head.returncode == 0
 
     if goal_meta and goal_meta.get("goal_superseded_unmerged"):
         if not _all_ahead_commits_within_epoch(repo_dir, default_ref, branch, goal_meta.get("goal_done_epoch"), runner):
@@ -1101,8 +1109,15 @@ def _is_copilot_steering_command(cmd: str) -> tuple[bool, list[str]]:
         return False, []
     exe_name = Path(tokens[idx]).name
     args = tokens[idx + 1:]
-    if exe_name == "node" and args and Path(args[0]).name in {"copilot", "copilot-cli", "cli.js"}:
-        args = args[1:]
+    if exe_name == "node" and args:
+        script_arg = args[0]
+        script_name = Path(script_arg).name
+        if script_name in {"copilot", "copilot-cli"} or (
+            script_name == "cli.js" and ("/copilot/" in script_arg or "github-copilot" in script_arg or "copilot-cli" in script_arg)
+        ):
+            args = args[1:]
+        else:
+            return False, []
     elif exe_name not in {"copilot", "copilot-cli"}:
         return False, []
     model_val = ""

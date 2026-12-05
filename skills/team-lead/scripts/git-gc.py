@@ -132,13 +132,18 @@ def _default_base_ref(repo: Path, *, runner: Callable[..., subprocess.CompletedP
 def _is_patch_equivalent_merged(
     repo: Path, branch: str, *, runner: Callable[..., subprocess.CompletedProcess[str]] = _run,
 ) -> bool:
-    """Return True when branch has >=1 commit ahead of base and every commit is '-' in git cherry."""
+    """Return True when branch has >=1 non-merge commit ahead of base and every commit is '-' in git cherry."""
     base_ref = _default_base_ref(repo, runner=runner)
     try:
         ahead_res = runner(["git", "-C", str(repo), "rev-list", "--count", f"{base_ref}..{branch}"], check=False)
         if ahead_res.returncode != 0 or not (ahead_res.stdout or "").strip().isdigit():
             return False
         if int(ahead_res.stdout.strip()) <= 0:
+            return False
+        merges_res = runner(["git", "-C", str(repo), "rev-list", "--merges", "--count", f"{base_ref}..{branch}"], check=False)
+        if merges_res.returncode != 0 or not (merges_res.stdout or "").strip().isdigit():
+            return False
+        if int(merges_res.stdout.strip()) > 0:
             return False
         cherry_res = runner(["git", "-C", str(repo), "cherry", base_ref, branch], check=False)
         if cherry_res.returncode != 0:
