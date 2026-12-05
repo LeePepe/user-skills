@@ -113,11 +113,52 @@ def _pr_state(repo: Path, pr: str, *, runner: Runner = _run) -> str | None:
             payload = _rest_json(f"https://api.github.com/repos/{slug}/pulls/{quote(value, safe='')}")
         except (OSError, ValueError, json.JSONDecodeError):
             return None
-    if payload.get("mergedAt") or str(payload.get("state", "")).upper() == "MERGED":
-        return "MERGED"
-    if payload.get("merged_at") or str(payload.get("state", "")).upper() == "MERGED":
+    if payload.get("mergedAt") or payload.get("merged_at") or str(payload.get("state", "")).upper() == "MERGED":
         return "MERGED"
     return str(payload.get("state") or "").upper() or None
+
+
+def _default_base_ref(repo: Path, *, runner: Callable[..., subprocess.CompletedProcess[str]] = _run) -> str:
+    for ref in ("origin/main", "origin/master", "HEAD"):
+        try:
+            res = runner(["git", "-C", str(repo), "rev-parse", "--verify", ref], check=False)
+            if res.returncode == 0 and (res.stdout or "").strip():
+                return ref
+        except (OSError, subprocess.SubprocessError):
+            continue
+    return "HEAD"
+
+
+def _is_patch_equivalent_merged(
+    repo: Path, branch: str, *, runner: Callable[..., subprocess.CompletedProcess[str]] = _run,
+) -> bool:
+    """Return True when branch has >=1 non-merge commit ahead of base and every commit is '-' in git cherry."""
+    base_ref = _default_base_ref(repo, runner=runner)
+    try:
+        ahead_res = runner(["git", "-C", str(repo), "rev-list", "--count", f"{base_ref}..{branch}"], check=False)
+        if ahead_res.returncode != 0 or not (ahead_res.stdout or "").strip().isdigit():
+            return False
+        if int(ahead_res.stdout.strip()) <= 0:
+            return False
+        merges_res = runner(["git", "-C", str(repo), "rev-list", "--merges", "--count", f"{base_ref}..{branch}"], check=False)
+        if merges_res.returncode != 0 or not (merges_res.stdout or "").strip().isdigit():
+            return False
+        if int(merges_res.stdout.strip()) > 0:
+            return False
+        cherry_res = runner(["git", "-C", str(repo), "cherry", base_ref, branch], check=False)
+        if cherry_res.returncode != 0:
+            return False
+        lines = [ln.strip() for ln in (cherry_res.stdout or "").splitlines() if ln.strip()]
+        return bool(lines) and all(ln.startswith("- ") for ln in lines)
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return False
+
+
+def _pr_row_matches_tip(row: Mapping[str, Any], branch_sha: str) -> bool:
+    head_oid = row.get("headRefOid") or ((row.get("head") or {}).get("sha") if isinstance(row.get("head"), Mapping) else None)
+    if head_oid and branch_sha:
+        return str(head_oid).strip() == branch_sha
+    return True
 
 
 def is_merged(repo: Path, *, branch: str | None = None, pr: str | None = None, runner: Runner = _run) -> bool:
@@ -126,17 +167,30 @@ def is_merged(repo: Path, *, branch: str | None = None, pr: str | None = None, r
         return _pr_state(repo, pr, runner=runner) == "MERGED"
     if branch:
         slug = _github_slug(repo, runner=runner)
+        branch_sha = ""
+        try:
+            sha_res = runner(["git", "-C", str(repo), "rev-parse", "--verify", branch], check=False)
+            if sha_res.returncode == 0:
+                branch_sha = (sha_res.stdout or "").strip()
+        except (OSError, subprocess.SubprocessError, TypeError):
+            branch_sha = ""
+        saw_closed_without_merge = False
         try:
             result = runner([
                 "gh", "pr", "list", "--repo", slug or str(repo), "--state", "all",
-                "--head", branch, "--limit", "20", "--json", "number,state,mergedAt",
+                "--head", branch, "--limit", "20", "--json", "number,state,mergedAt,headRefOid",
             ])
             rows = json.loads(result.stdout)
             if isinstance(rows, list):
                 if any(str(row.get("state", "")).upper() == "OPEN" for row in rows):
                     return False
-                if any(row.get("mergedAt") or str(row.get("state", "")).upper() == "MERGED" for row in rows):
+                if any(
+                    (row.get("mergedAt") or str(row.get("state", "")).upper() == "MERGED")
+                    and _pr_row_matches_tip(row, branch_sha)
+                    for row in rows
+                ):
                     return True
+                saw_closed_without_merge = bool(rows)
         except (OSError, subprocess.SubprocessError, ValueError, json.JSONDecodeError):
             if slug:
                 try:
@@ -148,17 +202,25 @@ def is_merged(repo: Path, *, branch: str | None = None, pr: str | None = None, r
                     if isinstance(rows, list):
                         if any(str(row.get("state", "")).upper() == "OPEN" for row in rows):
                             return False
-                        if any(row.get("merged_at") or str(row.get("state", "")).upper() == "MERGED" for row in rows):
+                        if any(
+                            (row.get("merged_at") or str(row.get("state", "")).upper() == "MERGED")
+                            and _pr_row_matches_tip(row, branch_sha)
+                            for row in rows
+                        ):
                             return True
+                        saw_closed_without_merge = bool(rows)
                 except (OSError, ValueError, json.JSONDecodeError):
                     pass
-        # A local ancestor is useful for non-GitHub repositories, but is not
-        # allowed to override an explicit OPEN/CLOSED PR result.
+        if saw_closed_without_merge:
+            return False
+        # Local ancestor or non-empty squash/cherry patch-equivalence check (never overriding OPEN/CLOSED PRs).
         try:
             result = runner(["git", "-C", str(repo), "merge-base", "--is-ancestor", branch, "HEAD"], check=False)
-            return result.returncode == 0
+            if result.returncode == 0:
+                return True
         except (OSError, subprocess.SubprocessError):
             return False
+        return _is_patch_equivalent_merged(repo, branch, runner=runner)
     return False
 
 
