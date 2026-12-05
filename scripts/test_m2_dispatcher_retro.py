@@ -405,6 +405,99 @@ class M2DispatcherRetroTests(unittest.TestCase):
         self.assertEqual(summary.returncode, 0, summary.stderr)
         self.assertEqual(json.loads(summary.stdout)["code"], "R4_SCOPE_SUMMARY")
 
+    def test_check_read_budget_direct_reads_and_events_jsonl(self) -> None:
+        within = run_cli("check-read-budget", "--direct-reads", "6", "--max-direct-reads", "8", "--json")
+        self.assertEqual(within.returncode, 0, within.stderr)
+        within_doc = json.loads(within.stdout)
+        self.assertTrue(within_doc["ok"])
+        self.assertEqual(within_doc["gate_tier"], "soft_advisory_exit_0")
+        self.assertFalse(within_doc["exceeded"])
+        self.assertEqual(within_doc["direct_read_count"], 6)
+        self.assertEqual(within_doc["max_direct_reads"], 8)
+        self.assertEqual(within_doc["recommendation"], "within_budget")
+
+        exceeded = run_cli("check-context-read-budget", "--direct-reads", "9", "--max-direct-reads", "8", "--json")
+        self.assertEqual(exceeded.returncode, 0, exceeded.stderr)
+        exceeded_doc = json.loads(exceeded.stdout)
+        self.assertTrue(exceeded_doc["ok"])
+        self.assertEqual(exceeded_doc["gate_tier"], "soft_advisory_exit_0")
+        self.assertTrue(exceeded_doc["exceeded"])
+        self.assertEqual(exceeded_doc["direct_read_count"], 9)
+        self.assertEqual(
+            exceeded_doc["recommendation"],
+            "Delegate >8 file explorations to fast read-only Explorer role via active runtime adapter",
+        )
+        self.assertNotIn("scout", exceeded.stdout)
+        self.assertNotIn("cindy_subagent", exceeded.stdout)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            session = Path(tmp) / "session"
+            session.mkdir()
+            events = session / "events.jsonl"
+            events.write_text(
+                "\n".join(
+                    [
+                        json.dumps({"toolName": "skill", "arguments": {"skill": "m2-dispatcher"}}),
+                        json.dumps({"toolName": "view", "arguments": {"path": "skills/m2-dispatcher/SKILL.md"}}),
+                        json.dumps({"toolName": "view", "arguments": {"path": "handoff/demo-goal/spec.md"}}),
+                        json.dumps({"toolName": "view", "arguments": {"path": "src/a.py"}}),
+                        json.dumps({"toolName": "view", "arguments": {"path": "src/a.py"}}),
+                        json.dumps({"toolName": "read", "arguments_json": json.dumps({"file_path": "src/b.py"})}),
+                        json.dumps({"toolName": "bash", "arguments": {"command": "cat src/c.py"}}),
+                    ]
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            small_res = run_cli("check-read-budget", "--events-jsonl", str(events), "--max-direct-reads", "8", "--json")
+            self.assertEqual(small_res.returncode, 0, small_res.stderr)
+            small_doc = json.loads(small_res.stdout)
+            self.assertFalse(small_doc["exceeded"])
+            self.assertEqual(small_doc["direct_read_count"], 3)
+            self.assertEqual(small_doc["direct_read_paths"], ["src/a.py", "src/b.py", "src/c.py"])
+
+            many_events = [
+                json.dumps({"toolName": "view", "arguments": {"path": f"src/module_{i}.py"}})
+                for i in range(1, 10)
+            ]
+            events.write_text("\n".join(many_events) + "\n", encoding="utf-8")
+            dir_res = run_cli("check-context-read-budget", "--session-dir", str(session), "--json")
+            self.assertEqual(dir_res.returncode, 0, dir_res.stderr)
+            dir_doc = json.loads(dir_res.stdout)
+            self.assertTrue(dir_doc["exceeded"])
+            self.assertEqual(dir_doc["direct_read_count"], 9)
+            self.assertEqual(
+                dir_doc["recommendation"],
+                "Delegate >8 file explorations to fast read-only Explorer role via active runtime adapter",
+            )
+            self.assertNotIn("scout", dir_res.stdout)
+            self.assertNotIn("cindy_subagent", dir_res.stdout)
+
+        for rel_skill in ("skills/personal-m2-assistant/SKILL.md", "skills/m2-dispatcher/SKILL.md"):
+            skill_doc = (ROOT / rel_skill).read_text(encoding="utf-8")
+            self.assertIn("Domain M2", skill_doc)
+            self.assertIn("Explicit-M3-Only", skill_doc)
+            self.assertIn("只有 Owner 明确指定为 `M3`", skill_doc)
+            self.assertIn("Runtime Dispatch", skill_doc)
+            self.assertNotIn("cindy_subagent", skill_doc)
+            self.assertLessEqual(len(skill_doc.splitlines()), 180)
+            self.assertLessEqual(len(skill_doc.encode("utf-8")), 12_288)
+
+        summary = run_cli("check-read-budget", "--summary", "--json")
+        self.assertEqual(summary.returncode, 0, summary.stderr)
+        self.assertEqual(json.loads(summary.stdout)["code"], "READ_BUDGET_SUMMARY")
+
+        for bad_args in (
+            ("check-read-budget", "--json"),
+            ("check-read-budget", "--events-jsonl", "/nonexistent/events.jsonl", "--json"),
+            ("check-read-budget", "--direct-reads", "-1", "--json"),
+            ("check-read-budget", "--direct-reads", "3", "--max-direct-reads", "0", "--json"),
+        ):
+            bad_res = run_cli(*bad_args)
+            self.assertEqual(bad_res.returncode, 2, bad_args)
+            self.assertLessEqual(len(bad_res.stderr.splitlines()), 3)
+            self.assertIn(REFERENCE, bad_res.stderr)
+
     def test_facts_positive_and_counter_cases(self) -> None:
         worktrees = run_cli("facts", "--worktrees", "--json")
         self.assertEqual(worktrees.returncode, 0, worktrees.stderr)
