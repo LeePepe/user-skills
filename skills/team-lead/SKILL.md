@@ -4,9 +4,9 @@ description: "Goal/Task 多智能体编排、独立 Worktree 修 Bug、pre-revie
 ---
 # Goal -> Task 执行合同（`team-lead`）
 
-> 唯一技能名是 `team-lead`（旧目录 `goal-target-task` 已移除）。
+> 唯一技能名是 `team-lead`。
 
-## Role-Based Routing（按角色唯一必读抽屉 + 唯一必跑 CLI）
+## Role-Based Routing（必读抽屉 + 必跑 CLI）
 
 | Role | Single mandatory L1 drawer | Single mandatory L2 CLI |
 |---|---|---|
@@ -28,14 +28,14 @@ description: "Goal/Task 多智能体编排、独立 Worktree 修 Bug、pre-revie
 
 总流见 [`workflow-hub`](../workflow-hub/SKILL.md)，看板见 [`linear-board`](../linear-board/SKILL.md)，复盘见 [`retro-loop`](../retro-loop/SKILL.md)，叙事见 [`story-craft`](../story-craft/SKILL.md)，路线图见 [`workflow-refine-roadmap.md`](references/workflow-refine-roadmap.md)。`TIA` 为 `1 Goal = 1 Issue`；`ledger.md` 为 R8 权威源。
 
-## 两层定义与单出口执行模型（`Goal -> Task`）
+## 单出口执行模型（`Goal -> Task`）
 
 | 层 | 范围与层级 | 依赖 | 验收与完成 |
 |---|---|---|---|
 | Goal（`= 1 分支 / 最多 1 PR`） | 可观察结果、范围与不做项；共用 1 分支，最多提 **1 个最终 PR** | 外部前提及 Tasks DAG | 端到端验证通过；Tasks 全 `done`，完成 **1 次** 跨厂商审查 |
 | Task（本地 `keep / drop`） | 垂直切片（或 `Expand -> Migrate -> Contract`），声明 `Owned Paths`、`Interfaces` 与验证 | 前置 Tasks | 本地验证通过，同分支连续 commit（并发子 Worktree 经 `keep` 合回、`drop` 丢弃） |
 
-- **废除碎 PR 洪流**：多 Tasks 默认同分支连续 commit；仅真并发或实验开子 Worktree，验证后本地 `keep`（`git merge`）合回并销毁，禁为子任务单开 PR。
+- **废除碎 PR 洪流**：Tasks 默认同分支 commit；真并发／实验才开子 Worktree，验证后 `keep`（`git merge`）合回销毁；子任务禁开 PR。
 - **非阻塞后台派发与冲突自治**：M1 拆解、判冲突，选 `herdr-dispatch.sh` 或原生子任务，**必须保证是 `background`（异步后台）模式**；派发即释放 Turn，禁同步阻塞；`≤3` 文件收尾由 `agent-retro` 软巡检。
 
 ## 双阶段与双入口衔接（Phase 0 共创设计 → Phase 1 自治执行）
@@ -92,6 +92,6 @@ description: "Goal/Task 多智能体编排、独立 Worktree 修 Bug、pre-revie
 
 ## CLI 用法与 UI Inner Loop
 
-- **并发监督与网关路由**：用 `skills/team-lead/scripts/goal-supervisor.py`（`scan`、`status --check`、`check-pins`、`telemetry`；`watch` 对 Tier A `would_accept=True` 弹窗默认 `herdr agent send-keys <agent> enter` 放行，`--no-auto-unblock` 可关，`scan --mode observe` 只读）以 `30–60s` slices 监控 `ZOMBIE_LEASE`、`BLOCKED_AGENT` 与 R10（关联 `good-des-*`，基线 `/Volumes/SSD`；回收 `herdr pane close "$HERDR_PANE_ID"`）。`skills/team-lead/scripts/herdr-dispatch.sh` 协同 `Magpie`，Copilot 默认 `--allow-all`（保留 `rm -rf /`、`herdr server stop` `--deny-tool`），分屏必传 `--direction right|down`（`herdr pane split --pane "$HERDR_PANE_ID" --direction down --cwd "$TASK_WORKTREE" --no-focus`）。
+- **并发监督与网关路由**：用 `skills/team-lead/scripts/goal-supervisor.py`（`scan`、`status --check`、`check-pins`、`telemetry`；`watch` 对 Tier A `would_accept=True` 弹窗默认 `herdr agent send-keys <agent> enter` 放行，`--no-auto-unblock` 可关，`scan --mode observe` 只读）以 `30–60s` slices 监控 `ZOMBIE_LEASE`、`BLOCKED_AGENT` 与 R10（`UNACKNOWLEDGED_RECEIPT_IDLE_TL` 即返；`--receipt-grace-sec` watch 15s/scan 30s，`--auto-nudge-tl` 默认关；`good-des-*`，`/Volumes/SSD`；回收 `herdr pane close "$HERDR_PANE_ID"`）。`skills/team-lead/scripts/herdr-dispatch.sh` 协同 `Magpie`，Copilot 默认 `--allow-all`（保留 `rm -rf /`、`herdr server stop` `--deny-tool`），分屏必传 `--direction right|down`（`herdr pane split --pane "$HERDR_PANE_ID" --direction down --cwd "$TASK_WORKTREE" --no-focus`）。
 - **Layer 0 监控与清理**：异步跑 `ci-monitor.py workflow|pr`（0 Token，失败回退 `pr_monitor`）。`PR_MERGED` 后 `git worktree remove`；`GOAL_DONE` 关窗，未合并／暂停（HOLD）现场保留并报 `Owner`。
 - **UI inner loop**：跑 `design_contract.py --audit-code`、`--audit-l10n`、`--check-edge-clipping`、`--audit-geometry`，导出截图（`ImageRenderer` / `simctl` PNG 或 Playwright）写 R10，由 `Reviewer` 做 **Visual Traceback**（`[IMPL_BUG]` vs `[SPEC_GAP]`）。

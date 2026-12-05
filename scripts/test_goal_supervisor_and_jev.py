@@ -1,6 +1,9 @@
+import datetime as dt
 import hashlib
 import importlib.util
 import json
+import os
+import time
 import sqlite3
 import subprocess
 import sys
@@ -233,6 +236,201 @@ class GoalSupervisorAndJevTests(unittest.TestCase):
                 capture_output=True, text=True, check=True,
             ).stdout)
             self.assertEqual(observed["goal_id"], "goal-a")
+
+    def _receipt_fixture(self, root, supervisor, age=35, tl_status="idle", leaf_status="done", visible=""):
+        goal = root / "goal-a"
+        (goal / "receipts").mkdir(parents=True)
+        ledger = goal / "ledger.md"
+        ledger.write_text("# Goal: goal-a\n- Owner: alice | 协调者 bot: bob\n- TL: goal-a-goal-tl-r1\n## Events\n2026-11-05T00:00:00Z | EVT=START\n", encoding="utf-8")
+        now = supervisor.parse_time("2026-11-05T00:01:00Z")
+        receipt = goal / "receipts" / "TK1-writer-r1.md"
+        receipt.write_text("Role: Writer\n", encoding="utf-8")
+        os.utime(receipt, (now.timestamp() - age, now.timestamp() - age))
+        agents = root / "agents.json"
+        agents.write_text(json.dumps({"agents": [
+            {"name": "goal-a-goal-tl-r1", "agent_status": tl_status, "visible": visible, "cwd": str(goal)},
+            {"name": "goal-a-tk1-writer-r1", "agent_status": leaf_status, "cwd": str(goal)},
+        ]}), encoding="utf-8")
+        args = supervisor.argparse.Namespace(handoff_dir=str(goal), herdr_json=str(agents), now=now.isoformat(),
+            mode="auto", write_alerts=False, receipt_grace_sec=None, interval=30, max_wait=240,
+            auto_unblock=True, auto_nudge_tl=False, dry_run=False, max_workers=3)
+        return goal, args, now
+
+    def test_unacknowledged_receipts_match_events_tasks_reviews_and_round_age(self):
+        supervisor = load_supervisor()
+        with tempfile.TemporaryDirectory(dir=ROOT) as temp:
+            goal, _, now = self._receipt_fixture(Path(temp), supervisor)
+            receipt = goal / "receipts" / "TK1-writer-r1.md"
+            mtime = receipt.stat().st_mtime
+            timestamp = dt.datetime.fromtimestamp(mtime, dt.timezone.utc).isoformat()
+            older = dt.datetime.fromtimestamp(mtime - 10, dt.timezone.utc).isoformat()
+            cases = [
+                ("TK1-writer-r1.md", f"{timestamp} | EVT=DONE | task=tk1", []),
+                ("T1-r10.md", f"{timestamp} | EVT=TASK_DONE | task=T1", []),
+                ("T2-r1.md", f"{timestamp} | EVT=DONE | task=TK2", ["T2-r1.md"]),
+                ("goal-a-t1-writer-r1.md", f"{timestamp} | EVT=DONE | task=T1", []),
+                ("TK2-reviewer-r1.md", f"{timestamp} | EVT=REVIEW_PASS | task=TK2", []),
+                ("TK2-writer-r1.md", f"{timestamp} | EVT=REVIEW_PASS | task=TK2", ["TK2-writer-r1.md"]),
+                ("REVIEW-r1.md", f"{timestamp} | EVT=REVIEW_PASS", []),
+                ("review-r1.md", f"{timestamp} | EVT=REVIEW_PASS | task=TK1", ["review-r1.md"]),
+                ("goal-a-reviewer-r1.md", f"{timestamp} | EVT=REVIEW_PASS", []),
+                ("goal-a-rev-r1.md", f"{timestamp} | EVT=REVIEW_PASS", []),
+                ("TK1-writer-r2.md", f"{older} | EVT=DONE | task=TK1", ["TK1-writer-r2.md"]),
+            ]
+            for filename, event, expected in cases:
+                with self.subTest(filename=filename):
+                    renamed = receipt.with_name(filename)
+                    receipt.rename(renamed)
+                    receipt = renamed
+                    for prefix in ("", "## Events\n"):
+                        self.assertEqual(supervisor._unacknowledged_receipts(goal, prefix + event, now=now), expected)
+            receipt.rename(receipt.with_name("TK1-writer-r1.md"))
+            receipt = receipt.with_name("TK1-writer-r1.md")
+            for terminal in ("GOAL_DONE", "GOAL_SUPERSEDED"):
+                self.assertEqual(supervisor._unacknowledged_receipts(goal, f"## Events\nEVT={terminal}", now=now), [])
+            for event in (
+                f"{older} | EVT=DONE | ref=handoff/goal-a/receipts/{receipt.name}",
+                f"## Events\nEVT=ACK | ref=receipts/{receipt.name}",
+            ):
+                self.assertEqual(supervisor._unacknowledged_receipts(goal, event, now=now), [])
+            table = f"## Tasks\n| TK1 | {timestamp} | EVT=DONE | task=TK1 | ref={receipt.name} |\n"
+            self.assertEqual(supervisor._unacknowledged_receipts(goal, table, now=now), [receipt.name])
+            prose = f"Mention EVT=GOAL_DONE and {receipt.name} outside events.\n"
+            self.assertEqual(supervisor._unacknowledged_receipts(goal, prose, now=now), [receipt.name])
+            os.utime(receipt, (mtime + 0.9, mtime + 0.9))
+            self.assertEqual(supervisor._unacknowledged_receipts(goal, f"{timestamp} | EVT=DONE | task=TK1", now=now.timestamp()), [])
+            os.utime(receipt, (now.timestamp() - 5, now.timestamp() - 5))
+            self.assertEqual(supervisor._unacknowledged_receipts(goal, "", now=now), [])
+            self.assertEqual(supervisor._unacknowledged_receipts(goal, "", min_age_sec=5, now=now), [receipt.name])
+            (goal / "receipts" / "directory.md").mkdir()
+            (goal / "receipts" / "unsafe.md").symlink_to(goal / "ledger.md")
+            self.assertEqual(supervisor._unacknowledged_receipts(goal, "", now=now), [])
+            self.assertEqual(supervisor._unacknowledged_receipts(goal / "missing", "", now=now), [])
+            os.utime(receipt, (mtime, mtime))
+            second = receipt.with_name("REVIEW-r1.md")
+            second.write_text("Role: Reviewer\n", encoding="utf-8")
+            os.utime(second, (mtime, mtime))
+            with patch.object(supervisor.time, "time", return_value=now.timestamp()):
+                self.assertEqual(supervisor._unacknowledged_receipts(goal, ""), [second.name, receipt.name])
+            (goal / "linked").mkdir()
+            (goal / "linked" / "receipts").symlink_to(goal / "receipts", target_is_directory=True)
+            self.assertEqual(supervisor._unacknowledged_receipts(goal / "linked", "", now=now), [])
+
+    def test_scan_status_and_watch_fast_return_for_mature_idle_or_done_tl(self):
+        supervisor = load_supervisor()
+        for tl_status in ("idle", "done"):
+            with self.subTest(tl_status=tl_status), tempfile.TemporaryDirectory(dir=ROOT) as temp:
+                goal, args, _ = self._receipt_fixture(Path(temp), supervisor, tl_status=tl_status)
+                anomaly = supervisor.scan(args)["anomalies"][0]
+                self.assertEqual(anomaly["type"], "UNACKNOWLEDGED_RECEIPT_IDLE_TL")
+                self.assertEqual(anomaly["kind"], anomaly["type"])
+                self.assertEqual(anomaly["tl_status"], tl_status)
+                self.assertEqual(anomaly["unacknowledged_receipts"], ["TK1-writer-r1.md"])
+                self.assertIn("wake/nudge idle TL", anomaly["recovery_hint"])
+                with patch.object(supervisor, "check_operator_policy_compatibility", return_value={"compatible": True}):
+                    attention = supervisor.status(args)["needs_a_person"][0]
+                self.assertEqual(attention["action"], "stale")
+                self.assertIn("TK1-writer-r1.md", attention["summary"])
+                for mode, auto_unblock in (("auto", True), ("auto", False), ("observe", False)):
+                    args.mode, args.auto_unblock = mode, auto_unblock
+                    started = time.monotonic()
+                    with patch.object(supervisor.time, "sleep") as sleep, patch.object(supervisor, "send_unblock_enter") as send:
+                        result = supervisor.watch(args)
+                    self.assertLess(time.monotonic() - started, 1.0)
+                    sleep.assert_not_called()
+                    send.assert_not_called()
+                    self.assertEqual(result["reason"], anomaly["type"])
+                    self.assertEqual(result["tl_status"], tl_status)
+                    self.assertEqual(result["unacknowledged_receipts"], ["TK1-writer-r1.md"])
+                args.mode, args.auto_unblock, args.auto_nudge_tl = "auto", True, True
+                for dry_run in (False, True):
+                    args.dry_run = dry_run
+                    with patch.object(supervisor, "send_unblock_enter", return_value=True) as send:
+                        result = supervisor.watch(args)
+                    send.assert_called_once_with("goal-a-goal-tl-r1", dry_run=dry_run)
+                    self.assertTrue(result["nudged_tl"])
+                args.auto_nudge_tl = False
+                ledger = goal / "ledger.md"
+                original = ledger.read_text()
+                for event in ("EVT=DONE | ref=handoff/goal-a/receipts/TK1-writer-r1.md", "EVT=TASK_DONE | task=TK1", "EVT=GOAL_DONE"):
+                    ledger.write_text(original + f"2026-11-05T00:00:50Z | {event}\n", encoding="utf-8")
+                    self.assertEqual(supervisor.scan(args)["anomalies"], [])
+                    with patch.object(supervisor.time, "sleep"):
+                        result = supervisor.watch(args)
+                    self.assertEqual(result["reason"], "GOAL_DONE" if event == "EVT=GOAL_DONE" else "TL_IDLE_OR_DONE")
+
+    def test_receipt_grace_and_active_workers_suppress_premature_fastwake(self):
+        supervisor = load_supervisor()
+        for age, leaf_status, visible, expected in (
+            (5, "done", "", "TL_IDLE_OR_DONE"),
+            (20, "done", "", "UNACKNOWLEDGED_RECEIPT_IDLE_TL"),
+            (35, "working", "", "WATCH_SLICE_TIMEOUT"),
+            (35, "done", "○ Thinking · ctrl+c interrupt", "WATCH_SLICE_TIMEOUT"),
+        ):
+            with self.subTest(age=age, leaf=leaf_status, visible=visible), tempfile.TemporaryDirectory(dir=ROOT) as temp:
+                goal, args, _ = self._receipt_fixture(Path(temp), supervisor, age=age, leaf_status=leaf_status, visible=visible)
+                if age < 30 or leaf_status == "working":
+                    self.assertEqual(supervisor.scan(args)["anomalies"], [])
+                with patch.object(supervisor.time, "sleep"), patch.object(supervisor, "send_unblock_enter") as send:
+                    if expected == "WATCH_SLICE_TIMEOUT":
+                        with patch.object(supervisor.time, "monotonic", side_effect=[0, 241]):
+                            result = supervisor.watch(args)
+                    else:
+                        result = supervisor.watch(args)
+                self.assertEqual(result["reason"], expected)
+                send.assert_not_called()
+                if age == 20:
+                    args.receipt_grace_sec = 10
+                    self.assertEqual(supervisor.scan(args)["anomalies"][0]["type"], expected)
+                    args.receipt_grace_sec = 25
+                    with patch.object(supervisor.time, "sleep"):
+                        self.assertEqual(supervisor.watch(args)["reason"], "TL_IDLE_OR_DONE")
+                if age == 35 and leaf_status == "done":
+                    args.herdr_json = None
+                    agents = json.loads((Path(temp) / "agents.json").read_text())["agents"]
+                    with patch.object(supervisor, "load_agents", return_value=agents), patch.object(supervisor, "read_visible_from_herdr", return_value=visible), patch.object(supervisor.time, "monotonic", side_effect=[0, 241]):
+                        self.assertEqual(supervisor.watch(args)["reason"], "WATCH_SLICE_TIMEOUT")
+
+    def test_receipt_cache_invalidation_and_blocked_agent_priority(self):
+        supervisor = load_supervisor()
+        with tempfile.TemporaryDirectory(dir=ROOT) as temp:
+            root = Path(temp)
+            goal, args, now = self._receipt_fixture(root, supervisor)
+            receipt = goal / "receipts" / "TK1-writer-r1.md"
+            receipt.unlink()
+            cache = root / "supervisor-cache.json"
+            env = {**os.environ, "GOAL_SUPERVISOR_CACHE_PATH": str(cache)}
+            for command in ("scan", "status"):
+                cli = [sys.executable, str(SUPERVISOR), command, "--handoff-dir", str(goal), "--herdr-json", args.herdr_json, "--receipt-grace-sec", "0", "--json"]
+                if command == "status":
+                    cli.append("--check")
+                before = subprocess.run(cli, env=env, capture_output=True, text=True, check=True)
+                self.assertTrue(json.loads(before.stdout)["healthy"])
+                receipt.write_text("Role: Writer\n", encoding="utf-8")
+                os.utime(receipt, (now.timestamp() - 35, now.timestamp() - 35))
+                after = subprocess.run(cli, env=env, capture_output=True, text=True)
+                self.assertEqual(after.returncode, 1 if command == "status" else 0)
+                self.assertFalse(json.loads(after.stdout)["healthy"])
+                receipt.unlink()
+            receipt.write_text("Role: Writer\n", encoding="utf-8")
+            os.utime(receipt, (now.timestamp() - 35, now.timestamp() - 35))
+            agents = json.loads((root / "agents.json").read_text())
+            agents["agents"][1].update(agent_status="blocked", visible="Which architecture option do you prefer?")
+            (root / "agents.json").write_text(json.dumps(agents), encoding="utf-8")
+            args.auto_nudge_tl = True
+            with patch.object(supervisor, "send_unblock_enter") as send:
+                result = supervisor.watch(args)
+            self.assertEqual(result["reason"], "ANOMALY")
+            send.assert_not_called()
+            agents["agents"][1]["visible"] = "Allow path access to /Volumes/SSD/handoff/goal-a?\n1. Yes"
+            (root / "agents.json").write_text(json.dumps(agents), encoding="utf-8")
+            with patch.object(supervisor, "send_unblock_enter", return_value=True) as send, patch.object(supervisor.time, "sleep") as sleep:
+                result = supervisor.watch(args)
+            sleep.assert_not_called()
+            self.assertEqual(result["reason"], "UNACKNOWLEDGED_RECEIPT_IDLE_TL")
+            self.assertEqual(send.call_args_list[0].args, ("goal-a-tk1-writer-r1",))
+            self.assertTrue(result["auto_unblocked"])
+            self.assertTrue(result["nudged_tl"])
 
     def test_notify_bridge_off_short_circuits(self):
         result = subprocess.run(
