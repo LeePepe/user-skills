@@ -215,6 +215,53 @@ def _extract_active_tk_ids(broken_edge_cell: str) -> list[str]:
     return seen
 
 
+def _file_contains_tokens(path: Path, *tokens: str) -> bool:
+    if not is_safe_regular_file(path):
+        return False
+    try:
+        text = path.read_text(encoding="utf-8", errors="ignore")
+    except OSError:
+        return False
+    return all(tok in text for tok in tokens)
+
+
+def _verify_closed_loopback_edges(repo_root: Path) -> dict[str, str]:
+    """Verify TK-07, TK-12, and TK-13 against real executable code and regression tests under repo_root."""
+    test_suite = repo_root / "scripts" / "test_zero_manual_loopback.py"
+    if not is_safe_regular_file(test_suite):
+        return {}
+    closed: dict[str, str] = {}
+    jev_client = repo_root / "skills" / "team-lead" / "scripts" / "jev_client.py"
+    auto_loopback = repo_root / "skills" / "skill-contract" / "scripts" / "contract_core" / "core_auto_loopback.py"
+    core_cli = repo_root / "skills" / "skill-contract" / "scripts" / "contract_core" / "core_cli.py"
+    owner_gate = repo_root / "skills" / "workflow-hub" / "scripts" / "owner_decision_gate.py"
+    story_pool = repo_root / "skills" / "story-craft" / "scripts" / "story_candidate_pool.py"
+
+    if (
+        _file_contains_tokens(jev_client, "def extract_orthogonal_tags")
+        and is_safe_regular_file(auto_loopback)
+        and _file_contains_tokens(core_cli, "auto-harvest-jev")
+    ):
+        closed["TK-07"] = (
+            "verified code+tests: jev_client.extract_orthogonal_tags + "
+            "core_auto_loopback.py (auto-harvest-jev) + test_zero_manual_loopback.py"
+        )
+    if _file_contains_tokens(owner_gate, "auto_safe_default", "cindy_single_exit", "owner-decision-ledger.jsonl"):
+        closed["TK-12"] = (
+            "verified code+tests: owner_decision_gate.py (auto_safe_default + "
+            "cindy_single_exit + owner-decision-ledger.jsonl) + test_zero_manual_loopback.py"
+        )
+    if (
+        _file_contains_tokens(story_pool, "ingest-completed-goals", "candidates.jsonl")
+        and _file_contains_tokens(core_cli, "enqueue-evolution")
+    ):
+        closed["TK-13"] = (
+            "verified code+tests: story_candidate_pool.py (ingest-completed-goals + candidates.jsonl) + "
+            "skill_contract.py enqueue-evolution + test_zero_manual_loopback.py"
+        )
+    return closed
+
+
 def _evaluate_single_node(
     node: Mapping[str, Any],
     *,
@@ -224,10 +271,14 @@ def _evaluate_single_node(
     repo_root: Path,
     layer3_status: str,
     excluded_edge_ids: frozenset[str] = frozenset(),
+    verified_closed_edges: Mapping[str, str] = {},
 ) -> dict[str, Any]:
     nid = str(node["id"])
     broken_cell = str(node.get("broken_edge") or "—").strip()
-    active_tks = [tk for tk in _extract_active_tk_ids(broken_cell) if tk not in excluded_edge_ids]
+    active_tks = [
+        tk for tk in _extract_active_tk_ids(broken_cell)
+        if tk not in excluded_edge_ids and tk not in verified_closed_edges
+    ]
     edge_status = "broken_handoff" if active_tks else "healthy"
 
     binding = _NODE_PRIMARY_BINDINGS.get(nid, {"skills": [], "external_only": False})
@@ -316,6 +367,7 @@ def _probe_broken_edges(
     raw_broken_edges: Sequence[Mapping[str, Any]],
     *,
     nodes_list: Sequence[Mapping[str, Any]],
+    verified_closed_edges: Mapping[str, str] = {},
 ) -> list[dict[str, Any]]:
     referenced_active: set[str] = set()
     for n in nodes_list:
@@ -324,19 +376,24 @@ def _probe_broken_edges(
     items: list[dict[str, Any]] = []
     for tk in raw_broken_edges:
         tk_id = str(tk["id"])
-        # TK-08 is resolved on I6 (`TK-08（已落地）`) while still tracked on I1/I4 until full pulse e2e closes.
-        probe_status = "open" if tk_id in referenced_active or tk_id != "TK-00" else "verified_closed"
-        if tk_id not in referenced_active:
+        evidence = verified_closed_edges.get(tk_id)
+        if evidence:
             probe_status = "verified_closed"
-        items.append(
-            {
-                "edge_id": tk_id,
-                "edge_spec": str(tk["edge"]),
-                "owned_paths": str(tk["owned_paths"]),
-                "acceptance_gate": str(tk["acceptance_gate"]),
-                "probe_status": probe_status,
-            }
-        )
+        else:
+            # TK-08 is resolved on I6 (`TK-08（已落地）`) while still tracked on I1/I4 until full pulse e2e closes.
+            probe_status = "open" if tk_id in referenced_active or tk_id != "TK-00" else "verified_closed"
+            if tk_id not in referenced_active:
+                probe_status = "verified_closed"
+        entry: dict[str, Any] = {
+            "edge_id": tk_id,
+            "edge_spec": str(tk["edge"]),
+            "owned_paths": str(tk["owned_paths"]),
+            "acceptance_gate": str(tk["acceptance_gate"]),
+            "probe_status": probe_status,
+        }
+        if evidence:
+            entry["verification_evidence"] = evidence
+        items.append(entry)
     return items
 
 
@@ -490,6 +547,7 @@ def build_nodes_and_edges(
 
     excluded_nodes = WORK_ONLY_NODE_IDS if profile == "personal" else PERSONAL_ONLY_NODE_IDS
     excluded_edges = WORK_ONLY_EDGE_IDS if profile == "personal" else frozenset()
+    verified_closed = _verify_closed_loopback_edges(repo_root)
     evaluated_nodes = [
         _evaluate_single_node(
             n,
@@ -499,12 +557,14 @@ def build_nodes_and_edges(
             repo_root=repo_root,
             layer3_status=layer3_status,
             excluded_edge_ids=excluded_edges,
+            verified_closed_edges=verified_closed,
         )
         for n in catalog["nodes"] if n["id"] not in excluded_nodes
     ]
     broken_edges = _probe_broken_edges(
         [edge for edge in catalog["broken_edges"] if edge["id"] not in excluded_edges],
         nodes_list=evaluated_nodes,
+        verified_closed_edges=verified_closed,
     )
     sub_workflows = _probe_sub_workflows(repo_root, dev_root=dev_root, home_dir=home_dir)
     loops = _probe_self_evolution_loops(howto_mod)

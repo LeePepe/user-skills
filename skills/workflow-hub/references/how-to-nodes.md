@@ -36,9 +36,9 @@ L1 只写节点独有 Internal；复用走 Calls，交接走 PointsTo（`Inbound
 |---|---|---|---|---|---|
 | I1 Teams | Manual/Pulse | teams-cli 未读+关注群采集、0600 水位与降级深链 | I3, I4 | I5, I6, G1, G2 | TK-08/TK-11 |
 | I2 Email | Manual/Pulse | workiq 只读增量水位采集与最小必要元数据抽取 | I3, I4 | I5, G1, G2, E10 | TK-09/TK-10/TK-11 |
-| I3 Classify | I1/I2/E2/E4a/E5/E10/P1 | Falcon/Jev 毫秒级正交分桶判断，Star 样本回流评测集 | — | I4, I5, E4a | TK-07/TK-13 |
+| I3 Classify | I1/I2/E2/E4a/E5/E10/P1 | Falcon/Jev 正交分桶，黄金与反例无星标脱敏回流评测集 | — | I4, I5, E4a | TK-07/TK-13 |
 | I4 Summarize | I1/I2/E5/Q3/G2/P1/P5 | 提炼事实、影响、责任人、截止期与带出处脱敏摘要 | — | I5, G2, P6 | TK-08/TK-09 |
-| I5 Notify | 全局节点回调 | P0 拍板 / P1 回执 / P2 日报去重投递并绑定唯一落点 | — | G1, E1, E2, E4, I6 | TK-12 |
+| I5 Notify | 全局节点回调 | 95% 安全自决 + 5% Cindy 唯一拍板出口（台账去重解封） | — | G1, E1, E2, E4, I6 | TK-12 |
 | I6 Reply Teams | I1草稿+I5确认 | approvalBinding 与 tail 无碰撞校验，plan→apply→verify 回读 | — | I5 | TK-08（已落地） |
 | I7 Unified M2 Ingress | Manual/CLI/dsh | `personal-m2-assistant` 跨会话拆解话题，Owner Gate 后按 wave 派发 | I3, I5 | G1, E1, E2 | 禁读私有存储 |
 | G1 Task | Manual/I1/I2/Q1/Q3/P1 | Linear/ADO 幂等去重、`1 Goal = 1 Issue` 与 R10 台账绑定 | — | E1, E2, E3, P7, P8 | 跨源幂等键 |
@@ -48,12 +48,12 @@ L1 只写节点独有 Internal；复用走 Calls，交接走 PointsTo（`Inbound
 
 | 节点 | 触发 | Inbound & Internal | Calls | PointsTo | 🔴断链 |
 |---|---|---|---|---|---|
-| P1 AIDash Hub | Pulse+UI Hook | 汇聚 P2/P3/E4/E10/I1/I2 快照卡片并响应点击交互动作 | P2, P3, I5 | G1, P7, P8, P6, I3, E1, E2, E4, I6 | TK-11/TK-13 |
+| P1 AIDash Hub | Pulse+UI Hook | 汇聚只读快照卡片，达标自动回流本地候选池（零手动点击） | P2, P3, I5 | G1, P7, P8, P6, I3, E1, E2, E4, I6 | TK-11/TK-13 |
 | P2 aidata | Pulse/P1 | CLI 会话/Token/缓存/耗时采集，构建 L1–L5 脱敏星型数仓 | — | P1, P3 | TK-11 |
-| P3 retro-loop | P1/Manual | H1–H5 根因诊断、三道物理锁提炼与 proposals 生成 | I3, I4 | P1, P7, P8 | TK-13 |
+| P3 retro-loop | P1/Manual | H1–H5 根因诊断、物理锁提炼与退化自动入 `enqueue-evolution` | I3, I4 | P1, P7, P8 | TK-13 |
 | P4 Save Resource | Manual | 工具/Repo 链接去重归档与索引登记（save-tool 零执行） | — | P5 | 已成型 |
 | P5 Digest Knowledge | Manual | 双通道知识检索拆解，沉淀极简 TL;DR/FAQ/行动清单 | E5, I4 | P6 | — |
-| P6 Public Story | Manual/P1/P5 | 四元素（Provenance/Delta/Pivot/Takeaway）脱敏叙事产出 | I4, E9 | I5 | TK-13 |
+| P6 Public Story | Manual/P1/P5 | 完结 Goal 四元素脱敏自动入 `candidates.jsonl`（禁外发） | I4, E9 | I5 | TK-13 |
 | P7 Make Skill | Manual/P1/Q3 | 四层归位、预算门禁、sink-rule、audit/eval 与 S1/S2/S3 共享 | E4, E9, E10 | I5, E9 | TK-15 |
 | P8 Standardize Repo | Manual/P3/Q3 | repo-kit init/adopt/split、AGENTS、verify 与 shared-ci 对齐 | E4, E9, E10 | E9, E10 | TK-15 |
 | P9 Layered Warehouse | Manual | 真实模型与管线分层建模（ODS/DWD/DIM/DWS/ADS）及血缘门禁 | E5, E6 | G1, P2, E1 | — |
@@ -74,13 +74,13 @@ L1 只写节点独有 Internal；复用走 Calls，交接走 PointsTo（`Inbound
 | TK-04 | E1→E6→E4 | Feature；未拆解P0 | codebase-design、team-lead | 四层复用检查表 + Owned Paths/Interfaces |
 | TK-05 | E1→E5→I5 | Phase 0；缺件P0 | Pre-Flight handoff | 实例/hash/AASA/Adjust 闭合后才派发 E4 |
 | TK-06 | E1→E3/E2回流 | QA/联调；阻塞P0 | team-lead、goal-queue | 热追加缺陷修复后回流 E1 端到端验收 |
-| TK-07 | I3正交标签/回写 | 被多节点；低置信P0 | jev_client、`sync-jev-stars` | 正交标签+置信度输出，Star 样本回流评测集 |
-| TK-08 | I1→I3→I4→I5→I6 | Pulse/Manual；确认后P1 | `packages/dsh-teams/**` | 0600 水位→Jev 分桶→草稿确认→防碰撞发送与深链回读 |
+| TK-07 | I3正交标签/回写 | 被多节点；低置信P0 | `jev_client`、`auto-harvest-jev` | 正交标签+置信度，零 PII 自动收割黄金/反例 |
+| TK-08 | I1→I3→I4→I5→I6 | Pulse/Manual；确认后P1 | `packages/dsh-teams/**` | 0600 水位→Jev 分桶→草稿确认→防碰撞回读（MBP） |
 | TK-09 | I2→I3→I4 | workiq Pulse；P0/P1 | workiq、linear-board | 只读 state.json 增量水位，严禁发信副作用 |
 | TK-10 | I2/E10/E12→G2 | Hook/周五Pulse | flightbook handoff | 幂等 evidence inbox 投递与五面真实读回 |
 | TK-11 | P1 Pulse→E10/P2/I1/I2 | launchd；失败P0/P1 | AIDash installer | job registry/plist 安装状态与心跳读回 |
-| TK-12 | I5→Waiting Node | 全局节点；P0/P1/P2 | notify/wake/AIDash | event_id 跨通道幂等去重，点击拍板解封等待节点 |
-| TK-13 | P1→G1/P7/P6/I3 | UI Hook；成功P1 | AIDash、retro/linear/story | Star/Done/Promote 动作幂等回流下游节点 |
+| TK-12 | I5→Waiting Node | 全局；95%自决/5%P0 | `owner_decision_gate.py` | 决策台账去重，95%自决 + 5% Cindy 出口解封 |
+| TK-13 | P1→G1/P7/P6/I3 | Pulse/完结；零手动 | `story_candidate_pool`、`skill-contract` | 完结入 `candidates.jsonl`（禁外发）+阈值进化入池 |
 | TK-14 | Q1→Q2→E10→E12→E8 | DE/Pulse；退化P0 | DSAT/QA-DE/Postmortem | 发布观察窗验证线上指标恢复且零回归 |
 | TK-15 | P7/P8→E9/四端 | Hook/漂移Pulse | skill-contract、repo-kit | S1/S2/S3 零冗余共享、`description-eval` 与 verify 对齐 |
 | TK-16 | E4网关/租约/回收 | Herdr Hook/scan | m2-dispatcher、team-lead | 网关回退、ZOMBIE 租约告警与 GOAL_DONE 自动回收 |

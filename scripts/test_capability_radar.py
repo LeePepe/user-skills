@@ -346,12 +346,39 @@ class GraphTests(RadarFixture):
             self.assertEqual(nodes[nid]["bound_skills"], [])
         self.assertEqual((nodes["E11"]["internal_readiness"], nodes["E11"]["edge_status"],
                           nodes["E11"]["overall_lamp"]), ("closed_loop", "healthy", "green"))
-        self.assertEqual((nodes["I3"]["internal_readiness"], nodes["I3"]["edge_status"],
-                          nodes["I3"]["overall_lamp"]), ("closed_loop", "broken_handoff", "yellow"))
-        self.assertIn("TK-07", nodes["I3"]["broken_edge_ids"])
+        for nid in ("I3", "I5", "P3", "P6"):
+            self.assertEqual((nodes[nid]["internal_readiness"], nodes[nid]["edge_status"],
+                              nodes[nid]["overall_lamp"]), ("closed_loop", "healthy", "green"))
+            self.assertEqual(nodes[nid]["broken_edge_ids"], [])
+        self.assertEqual(nodes["P1"]["broken_edge_ids"], ["TK-11"])
         for nid in ("E12", "G2", "Q1", "Q2"):
             self.assertEqual(nodes[nid]["overall_lamp"], "orange")
+        self.assertEqual(graph["summary_counts"]["by_lamp"]["green"], 16)
+        self.assertEqual(graph["summary_counts"]["broken_edges_open"], 9)
         self.assertEqual(sum(graph["summary_counts"]["by_lamp"].values()), 31)
+
+    def test_synthetic_repo_without_loopback_engines_keeps_tk07_tk12_tk13_open(self):
+        shutil.copy2(
+            REPO_ROOT / "skills/workflow-hub/references/how-to-nodes.md",
+            self.write(self.repo / "skills/workflow-hub/references/how-to-nodes.md", ""),
+        )
+        for sid in ("howto", "team-lead", "skill-contract", "linear-board", "personal-m2-assistant",
+                    "issue-brief", "retro-loop", "agent-retro", "skill-retro", "story-craft"):
+            self.skill(self.repo / "skills", sid, scripts=True, evals=True)
+        inv, _ = self.inventory(profile="personal")
+        graph, _ = radar.build_nodes_and_edges(
+            repo_root=self.repo, dev_root=self.dev, home_dir=self.home, now_dt=NOW_DT,
+            inventory=inv, profile="personal",
+        )
+        by_nid = {n["node_id"]: n for n in graph["nodes"]}
+        for nid, expected_tk in (("I3", "TK-07"), ("I5", "TK-12"), ("P3", "TK-13"), ("P6", "TK-13")):
+            self.assertEqual((by_nid[nid]["edge_status"], by_nid[nid]["overall_lamp"]),
+                             ("broken_handoff", "yellow"))
+            self.assertIn(expected_tk, by_nid[nid]["broken_edge_ids"])
+        by_edge = {e["edge_id"]: e for e in graph["broken_edges"]}
+        for tk_id in ("TK-07", "TK-12", "TK-13"):
+            self.assertEqual(by_edge[tk_id]["probe_status"], "open")
+        self.assertEqual(graph["summary_counts"]["broken_edges_open"], 12)
 
     def test_edges_subworkflows_loops_and_authoritative_topic_join(self):
         snapshot = self.snapshot()
@@ -363,6 +390,10 @@ class GraphTests(RadarFixture):
             for field in ("edge_spec", "owned_paths", "acceptance_gate"):
                 self.assertTrue(edge[field])
             self.assertIn(edge["probe_status"], {"open", "verified_closed"})
+        by_edge = {e["edge_id"]: e for e in edges}
+        for closed_tk in ("TK-07", "TK-12", "TK-13"):
+            self.assertEqual(by_edge[closed_tk]["probe_status"], "verified_closed")
+            self.assertTrue(by_edge[closed_tk].get("verification_evidence"))
         self.assertEqual({sw["id"] for sw in graph["sub_workflows"]}, {f"SW{i}" for i in range(6)})
         self.assertTrue(all(sw["status"] in {"implemented", "partial", "planned"}
                             for sw in graph["sub_workflows"]))

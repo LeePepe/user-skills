@@ -77,6 +77,8 @@
         "\"capability-radar/v1\"",
         "\"O5\"",
         "\"TK-07\"",
+        "\"verified_closed\"",
+        "\"broken_edges_open\":9",
         "\"profile\":\"personal\"",
         "\"excluded_by_profile\"",
         "\"total_nodes\":31",

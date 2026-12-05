@@ -14,7 +14,11 @@ description: 从已验收项目与工程证据抽取四元素叙事素材（含�
 ```bash
 python3 skills/story-craft/scripts/story_rag.py --topic "<query>" --top-k 5 --json
 python3 skills/story-craft/scripts/story_rag.py search --query "<query>" --use-jev --handoff-root ~/Development/handoff --json
+python3 skills/story-craft/scripts/story_candidate_pool.py ingest-completed-goals --json
+python3 skills/story-craft/scripts/story_candidate_pool.py list --status queued_local --json
 ```
+
+`story_candidate_pool.py` 仅将同时具备 `EVT=GOAL_DONE` 与完结证据的 Goal 脱敏写入本地 `~/.local/state/story-craft/candidates.jsonl`（`0700`/`0600`，`auto_publish: false`），严禁自动外发博客。
 
 ## Blog Draft Inventory & Pending Publish Triage
 
