@@ -5,14 +5,17 @@ from datetime import datetime
 import hashlib
 import json
 from pathlib import Path
+import platform
 import re
+import socket
+import subprocess
 from typing import Any, Mapping, Sequence
 
 from .sanitize_and_io import (
+    RadarInputError,
     build_freshness_entry,
     file_mtime_utc,
     is_safe_regular_file,
-    parse_any_timestamp_utc,
     probe_readable_dir,
     sanitize_logical_path,
     sanitize_radar_text,
@@ -30,10 +33,6 @@ DEFAULT_HOST_MANAGED_REL_ROOTS: tuple[str, ...] = (
     ".agents/skills/.system",
     ".copilot/skills/.system",
 )
-DEFAULT_JOB_MANIFEST_REL_PATHS: tuple[str, ...] = (
-    ".local/state/workflow-hub/job-skills-manifest.json",
-    ".local/state/workflow-hub/remote-job-skills-manifest.json",
-)
 _EXECUTABLE_SUFFIXES = frozenset({".py", ".sh", ".ts"})
 _EXCLUDED_DEV_DIRS = frozenset(
     {
@@ -46,6 +45,50 @@ _EXCLUDED_DEV_DIRS = frozenset(
         "vendor-cache",
     }
 )
+
+
+def _local_work_roots(
+    dev_root: Path, home_dir: Path, job_skills_dirs: Sequence[Path | str] | None
+) -> list[Path]:
+    return ([Path(p).expanduser() for p in job_skills_dirs] if job_skills_dirs is not None else [
+        dev_root / "job skills", dev_root / "Skills" / "skills", home_dir / "Work" / ".agents" / "skills",
+    ])
+
+
+def resolve_host_profile(
+    requested_profile: str, *, dev_root: Path, home_dir: Path,
+    job_skills_dirs: Sequence[Path | str] | None = None,
+    hw_model: str | None = None, hostname: str | None = None,
+) -> tuple[str, str]:
+    """Resolve local host scope; explicit profiles never inspect work skill directories."""
+    if requested_profile in {"personal", "work"}:
+        return requested_profile, "explicit"
+    if requested_profile != "auto":
+        raise RadarInputError("--profile must be auto, personal, or work")
+    for root in _local_work_roots(dev_root, home_dir, job_skills_dirs):
+        if not probe_readable_dir(root):
+            continue
+        try:
+            if any(not child.name.startswith(".") and probe_readable_dir(child)
+                   and is_safe_regular_file(child / "SKILL.md") for child in root.iterdir()):
+                return "work", "auto"
+        except OSError:
+            continue
+    if hw_model is None and platform.system() == "Darwin":
+        try:
+            result = subprocess.run(["sysctl", "-n", "hw.model"], capture_output=True, text=True,
+                                    timeout=2, check=False)
+            hw_model = result.stdout.strip() if result.returncode == 0 else ""
+        except (OSError, subprocess.TimeoutExpired):
+            hw_model = ""
+    model = str(hw_model or "").lower()
+    host = (hostname if hostname is not None else socket.gethostname()).lower()
+    if ("macmini" in model or model in {"mac14,3", "mac14,12", "mac16,10", "mac16,11", "mac18,5"}
+            or "mac-mini" in host or "macmini" in host):
+        return "personal", "auto"
+    if "macbook" in model or "mbp" in host or "macbook" in host:
+        return "work", "auto"
+    return "personal", "auto"
 
 
 def _skill_dir_digest(skill_dir: Path) -> str:
@@ -322,13 +365,13 @@ def _probe_layer3_work_job_skills(
     now_dt: datetime,
     home_dir: Path,
     job_skills_dirs: Sequence[Path | str] | None = None,
-    job_skills_manifest: Path | str | None = None,
+    profile: str = "personal",
 ) -> tuple[dict[str, Any], dict[str, Any]]:
-    dir_candidates = (
-        [Path(p).expanduser() for p in job_skills_dirs]
-        if job_skills_dirs is not None
-        else [dev_root / "job skills", dev_root / "Skills" / "skills"]
-    )
+    if profile == "personal":
+        reason = "personal_profile_excludes_work_layer"
+        return ({"collection_status": "excluded_by_profile", "count": None, "reason": reason, "skills": []},
+                build_freshness_entry(status="excluded_by_profile", now_dt=now_dt, reason=reason))
+    dir_candidates = _local_work_roots(dev_root, home_dir, job_skills_dirs)
     observed_items: list[dict[str, Any]] = []
     observed_roots: list[str] = []
     latest_mtime: datetime | None = None
@@ -370,7 +413,7 @@ def _probe_layer3_work_job_skills(
             now_dt=now_dt,
             as_of_dt=latest_mtime or now_dt,
             reason="work_job_skills_dir_mounted",
-            stale_after_days=30,
+            stale_after_days=0,
         )
         return (
             {
@@ -383,66 +426,17 @@ def _probe_layer3_work_job_skills(
             freshness,
         )
 
-    manifest_candidates = (
-        [Path(job_skills_manifest).expanduser()]
-        if job_skills_manifest is not None
-        else [home_dir / rel for rel in DEFAULT_JOB_MANIFEST_REL_PATHS]
-    )
-    for mf in manifest_candidates:
-        if not is_safe_regular_file(mf):
-            continue
-        try:
-            doc = json.loads(mf.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
-            continue
-        raw_skills = doc.get("skills", []) if isinstance(doc, Mapping) else (doc if isinstance(doc, list) else [])
-        parsed_skills: list[dict[str, Any]] = []
-        for entry in raw_skills:
-            if isinstance(entry, str) and entry.strip():
-                parsed_skills.append({"skill_id": sanitize_radar_text(entry.strip(), home_dir=home_dir)})
-            elif isinstance(entry, Mapping):
-                sid = str(entry.get("skill_id") or entry.get("name") or "").strip()
-                if sid:
-                    parsed_skills.append(
-                        {
-                            "skill_id": sanitize_radar_text(sid, home_dir=home_dir),
-                            "has_scripts": bool(entry.get("has_scripts", False)),
-                        }
-                    )
-        as_of = (
-            parse_any_timestamp_utc(doc.get("generated_at") or doc.get("updated_at") or doc.get("as_of"))
-            if isinstance(doc, Mapping)
-            else None
-        ) or file_mtime_utc(mf)
-        freshness = build_freshness_entry(
-            status="manifest_cached",
-            now_dt=now_dt,
-            as_of_dt=as_of,
-            reason="cached_remote_job_skills_manifest",
-            stale_after_days=14,
-        )
-        return (
-            {
-                "collection_status": freshness["status"],
-                "count": len(parsed_skills),
-                "reason": freshness["reason"],
-                "manifest_path": sanitize_logical_path(mf, home_dir=home_dir, dev_root=dev_root),
-                "skills": parsed_skills,
-            },
-            freshness,
-        )
-
     freshness = build_freshness_entry(
         status="unavailable",
         now_dt=now_dt,
         as_of_dt=None,
-        reason="work_host_offline_or_unmounted",
+        reason="local_work_skills_dir_absent",
     )
     return (
         {
             "collection_status": "unavailable",
             "count": None,
-            "reason": "work_host_offline_or_unmounted",
+            "reason": "local_work_skills_dir_absent",
             "skills": [],
         },
         freshness,
@@ -665,7 +659,7 @@ def collect_four_layer_inventory(
     home_dir: Path,
     target_dirs: Sequence[Path | str] | None = None,
     job_skills_dirs: Sequence[Path | str] | None = None,
-    job_skills_manifest: Path | str | None = None,
+    profile: str = "personal",
     host_managed_roots: Sequence[Path | str] | None = None,
     tools_manifest_path: Path | str | None = None,
 ) -> tuple[dict[str, Any], dict[str, dict[str, Any]]]:
@@ -682,7 +676,7 @@ def collect_four_layer_inventory(
         now_dt=now_dt,
         home_dir=home_dir,
         job_skills_dirs=job_skills_dirs,
-        job_skills_manifest=job_skills_manifest,
+        profile=profile,
     )
     l4, f4 = _probe_layer4_host_managed(
         now_dt=now_dt, home_dir=home_dir, host_managed_roots=host_managed_roots

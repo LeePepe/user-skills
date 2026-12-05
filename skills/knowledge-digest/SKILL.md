@@ -8,6 +8,8 @@ user-invocable: true
 
 把主动求知和素材拆解合成一条高信噪比流水线：精准获取 → 反常识尺度与生活教具 → 个人知识库沉淀。不要以百科式定义开场。
 
+查询未发博客草稿、待发文章清单／发布排期或基于已验收项目证据的叙事，路由到 `story-craft`；本技能负责讲懂原理与知识卡片沉淀。
+
 ## When-to-Read L1 抽屉 + 必跑 L2 CLI 路由表
 
 | Trigger | Single L1 drawer | Single L2 CLI |

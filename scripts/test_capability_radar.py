@@ -66,21 +66,22 @@ class RadarFixture(unittest.TestCase):
         return skill_dir
 
     def inventory(self, **overrides):
-        options = dict(repo_root=self.repo, dev_root=self.dev, home_dir=self.home, now_dt=NOW_DT)
+        options = dict(repo_root=self.repo, dev_root=self.dev, home_dir=self.home, now_dt=NOW_DT, profile="work")
         options.update(overrides)
         return radar.collect_four_layer_inventory(**options)
 
     def snapshot(self, **overrides):
         # Checked-in graph/contracts are inputs under test; all host probes use the synthetic home.
         options = dict(repo_root=REPO_ROOT, dev_root=self.dev, home_dir=self.home,
-                       now=NOW, hostname_override="synthetic-host", no_aidata=True)
+                       now=NOW, hostname_override="synthetic-host", hw_model_override="",
+                       profile="personal", no_aidata=True)
         options.update(overrides)
         return radar.build_capability_radar(**options)
 
     def cli(self, *args):
         return subprocess.run(
             [sys.executable, "-B", str(RADAR_SCRIPT), "--dev-root", str(self.dev),
-             "--now", NOW, *args],
+             "--now", NOW, "--profile", "personal", *args],
             cwd=REPO_ROOT, env=self.env, capture_output=True, timeout=30,
         )
 
@@ -103,9 +104,10 @@ class RadarFixture(unittest.TestCase):
         return conn
 
     def session(self, conn, sid, *, repo="repo-alpha", turns=3, skills="[]",
-                source="claude_jsonl", when=RECENT, summary=SECRET_PROMPT, tokens=100):
+                source="claude_jsonl", when=RECENT, summary=SECRET_PROMPT, tokens=100,
+                goal="", role="writer", branch=""):
         conn.execute("INSERT INTO fact_session_work_summary VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
-                     (sid, sid[:8], source, repo, "", "", "writer", when,
+                     (sid, sid[:8], source, repo, branch, goal, role, when,
                       turns, tokens, skills, summary))
 
     def turns(self, conn, sid, *, count=3, project="repo-alpha", source="claude_jsonl",
@@ -201,13 +203,13 @@ class InventoryTests(RadarFixture):
                       inv["layer1_canonical_skills"]["skills"][0]["drift_targets"])
 
     def test_unavailable_is_null_but_observed_empty_is_zero(self):
-        snapshot = self.snapshot(no_aidata=False)
+        snapshot = self.snapshot(no_aidata=False, profile="work")
         for section in (snapshot["inventory"]["layer3_work_job_skills"],
                         snapshot["bare_chat_gaps"]):
             self.assertEqual(section["collection_status"], "unavailable")
             self.assertIsNone(section["count"])
         self.assertEqual(snapshot["inventory"]["layer3_work_job_skills"]["reason"],
-                         "work_host_offline_or_unmounted")
+                         "local_work_skills_dir_absent")
         self.assertIsNone(snapshot["bare_chat_gaps"]["confirmed_bare_sessions"])
         self.assertIsNone(snapshot["bare_chat_gaps"]["unattributed_telemetry"])
         for source in ("layer3_work_job_skills", "aidata_warehouse"):
@@ -222,42 +224,113 @@ class InventoryTests(RadarFixture):
         bare, _ = self.probe()
         self.assertEqual((bare["collection_status"], bare["count"]), ("observed", 0))
 
-    def test_cached_job_manifest_freshness_and_observed_precedence(self):
+    def test_remote_manifests_are_never_read_and_local_scans_stay_observed(self):
         for filename in ("job-skills-manifest.json", "remote-job-skills-manifest.json"):
-            with self.subTest(filename=filename):
-                manifest = self.home / ".local/state/workflow-hub" / filename
-                for age, status in ((14, "manifest_cached"), (15, "stale")):
-                    as_of = (NOW_DT - timedelta(days=age)).isoformat()
-                    self.write_json(manifest, {"generated_at": as_of, "skills": [
-                        "remote-check", {"skill_id": "remote-domain", "has_scripts": True},
-                    ]})
-                    inv, fresh = self.inventory()
-                    job = inv["layer3_work_job_skills"]
-                    self.assertEqual((job["collection_status"], job["count"]), (status, 2))
-                    self.assertEqual(fresh["layer3_work_job_skills"]["status"], status)
-                    self.assertEqual({s["skill_id"] for s in job["skills"]},
-                                     {"remote-check", "remote-domain"})
-                    self.assertTrue(job["manifest_path"].startswith("~/"))
-                manifest.unlink()
-        self.write_json(manifest, {"generated_at": NOW, "skills": ["cached-check"]})
-        self.skill(self.dev / "Skills/skills", "mounted-check")
-        inv, _ = self.inventory()
-        self.assertEqual(inv["layer3_work_job_skills"]["collection_status"], "observed")
-        self.assertEqual(inv["layer3_work_job_skills"]["skills"][0]["skill_id"], "mounted-check")
-
-    def test_mounted_work_skill_snapshot_becomes_stale(self):
+            self.write_json(self.home / ".local/state/workflow-hub" / filename,
+                            {"generated_at": NOW, "skills": ["remote-check"]})
+        inv, fresh = self.inventory()
+        self.assertEqual(inv["layer3_work_job_skills"]["collection_status"], "unavailable")
+        self.assertIsNone(inv["layer3_work_job_skills"]["count"])
         skill_dir = self.skill(self.dev / "job skills", "work-check")
         timestamp = (NOW_DT - timedelta(days=31)).timestamp()
         os.utime(skill_dir / "SKILL.md", (timestamp, timestamp))
         inv, fresh = self.inventory()
-        self.assertEqual(inv["layer3_work_job_skills"]["collection_status"], "stale")
-        self.assertEqual(fresh["layer3_work_job_skills"]["status"], "stale")
+        self.assertEqual(inv["layer3_work_job_skills"]["collection_status"], "observed")
+        self.assertEqual(fresh["layer3_work_job_skills"]["status"], "observed")
+        self.assertEqual([s["skill_id"] for s in inv["layer3_work_job_skills"]["skills"]], ["work-check"])
+
+
+class ProfileTests(RadarFixture):
+    def test_auto_detection_and_explicit_override_are_hermetic(self):
+        for model, host, expected in (
+            ("Mac18,5", "fixture", "personal"), ("Mac14,3", "fixture", "personal"),
+            ("Mac14,12", "fixture", "personal"), ("Mac16,10", "fixture", "personal"),
+            ("Mac16,11", "fixture", "personal"), ("Macmini9,1", "fixture", "personal"),
+            ("MacBookPro18,3", "fixture", "work"), ("", "test-mbp", "work"),
+            ("", "test-macbook", "work"), ("", "test-mac-mini", "personal"),
+            ("", "test-macmini", "personal"), ("unknown", "fixture", "personal"),
+        ):
+            with self.subTest(model=model, host=host):
+                snapshot = self.snapshot(profile="auto", hw_model_override=model, hostname_override=host)
+                self.assertEqual((snapshot["host_scope"]["profile"], snapshot["host_scope"]["profile_source"]),
+                                 (expected, "auto"))
+        for profile in ("personal", "work"):
+            scope = self.snapshot(profile=profile, hw_model_override="Mac18,5")["host_scope"]
+            self.assertEqual((scope["profile"], scope["profile_source"]), (profile, "explicit"))
+        with self.assertRaises(radar.RadarInputError):
+            self.snapshot(profile="invalid")
+        help_result = self.cli("--help")
+        self.assertEqual(help_result.returncode, 0)
+        self.assertIn(b"--profile {auto,personal,work}", help_result.stdout)
+
+    def test_local_work_evidence_precedes_hardware_and_personal_never_scans_it(self):
+        from radar_core.inventory_probe import _local_work_roots
+        roots = _local_work_roots(self.dev, self.home, None)
+        for root in roots:
+            with self.subTest(root=root):
+                root.mkdir(parents=True, exist_ok=True)
+                self.write(root / "invalid/SKILL.txt", "not a skill")
+                self.assertEqual(radar.resolve_host_profile("auto", dev_root=self.dev, home_dir=self.home,
+                                                          hw_model="Mac18,5", hostname="fixture"),
+                                 ("personal", "auto"))
+                skill = self.skill(root, "work-check")
+                self.assertEqual(self.snapshot(profile="auto", hw_model_override="Mac18,5")["host_scope"]["profile"],
+                                 "work")
+                shutil.rmtree(skill)
+        override = self.skill(self.root / "local-work", "override-check").parent
+        self.assertEqual(self.snapshot(profile="auto", job_skills_dirs=[override])["host_scope"]["profile"], "work")
+        with patch("radar_core.inventory_probe._local_work_roots", side_effect=AssertionError("work probe")):
+            snapshot = self.snapshot(profile="personal", job_skills_dirs=[override])
+        job = snapshot["inventory"]["layer3_work_job_skills"]
+        fresh = snapshot["coverage_and_freshness"]["layer3_work_job_skills"]
+        self.assertEqual(job, {"collection_status": "excluded_by_profile", "count": None,
+                              "reason": "personal_profile_excludes_work_layer", "skills": []})
+        self.assertEqual(fresh, {"status": "excluded_by_profile", "as_of": None,
+                                "reason": "personal_profile_excludes_work_layer"})
+
+    def test_partition_recomputes_lamps_edges_and_topic_bindings(self):
+        work_nodes = {"I1", "I2", "G2", "Q1", "Q2", "O1", "O2", "O3", "O4"}
+        personal_nodes = {"P4", "P5", "P6", "O5", "O6"}
+        work_edges = {"TK-08", "TK-09", "TK-10", "TK-14"}
+        for profile, excluded, count, topics_count in (("personal", work_nodes, 31, 22),
+                                                      ("work", personal_nodes, 35, 24)):
+            with self.subTest(profile=profile):
+                snap = self.snapshot(profile=profile)
+                graph, topics = snap["nodes_and_edges"], snap["topic_join_matrix"]
+                ids = {n["node_id"] for n in graph["nodes"]}
+                self.assertFalse(ids & excluded)
+                self.assertEqual(len(ids), count)
+                self.assertEqual(graph["summary_counts"]["total_nodes"], count)
+                self.assertEqual(set(graph["summary_counts"]["excluded_node_ids"]), excluded)
+                self.assertEqual(sum(graph["summary_counts"]["by_lamp"].values()), count)
+                self.assertEqual(topics["topic_count"], topics_count)
+                self.assertEqual(topics["excluded_topic_count"], 32 - topics_count)
+                for topic in topics["topics"]:
+                    self.assertTrue(set(topic["mapped_node_ids"]) <= ids)
+                    self.assertNotEqual(topic["group"], "work-business" if profile == "personal" else "personal-products-home")
+                if profile == "personal":
+                    self.assertIn("I6", ids)
+                    self.assertEqual(graph["summary_counts"]["by_internal_readiness"]["unmapped_stub"], 0)
+                    self.assertFalse({e["edge_id"] for e in graph["broken_edges"]} & work_edges)
+                    for node in graph["nodes"]:
+                        self.assertFalse(set(node["broken_edge_ids"]) & work_edges)
+                        if not node["broken_edge_ids"]:
+                            self.assertEqual(node["edge_status"], "healthy")
+                            if node["internal_readiness"] == "closed_loop":
+                                self.assertEqual(node["overall_lamp"], "green")
+                output = self.cli("--profile", profile, "--no-aidata", "--json", "--summary")
+                self.assertEqual(output.returncode, 0, output.stderr.decode())
+                data = json.loads(output.stdout)
+                self.assertEqual(data["host_scope"]["profile"], profile)
+                self.assertEqual(data["nodes_and_edges"]["summary_counts"]["total_nodes"], count)
+                self.assertLessEqual(len(output.stdout), 15000)
 
 
 class GraphTests(RadarFixture):
     def test_readiness_and_lamps_are_evidence_backed(self):
         graph = self.snapshot()["nodes_and_edges"]
-        nodes = {n["node_id"]: n for n in graph["nodes"]}
+        nodes = {n["node_id"]: n for n in [*graph["nodes"],
+                 *self.snapshot(profile="work")["nodes_and_edges"]["nodes"]]}
         self.assertEqual(len(nodes), 40)
         for nid in ("O5", "O6"):
             node = nodes[nid]
@@ -278,14 +351,14 @@ class GraphTests(RadarFixture):
         self.assertIn("TK-07", nodes["I3"]["broken_edge_ids"])
         for nid in ("E12", "G2", "Q1", "Q2"):
             self.assertEqual(nodes[nid]["overall_lamp"], "orange")
-        self.assertEqual(sum(graph["summary_counts"]["by_lamp"].values()), 40)
+        self.assertEqual(sum(graph["summary_counts"]["by_lamp"].values()), 31)
 
     def test_edges_subworkflows_loops_and_authoritative_topic_join(self):
         snapshot = self.snapshot()
         graph = snapshot["nodes_and_edges"]
         edges = graph["broken_edges"]
-        self.assertEqual({e["edge_id"] for e in edges}, {f"TK-{i:02d}" for i in range(1, 17)})
-        self.assertEqual(len(edges), 16)
+        self.assertEqual({e["edge_id"] for e in edges}, {f"TK-{i:02d}" for i in range(1, 17)} - {"TK-08", "TK-09", "TK-10", "TK-14"})
+        self.assertEqual(len(edges), 12)
         for edge in edges:
             for field in ("edge_spec", "owned_paths", "acceptance_gate"):
                 self.assertTrue(edge[field])
@@ -299,7 +372,8 @@ class GraphTests(RadarFixture):
             self.assertEqual((loops[lid]["status"], loops[lid]["backlog_issue"]), ("backlog", "TIA-1174"))
         matrix = snapshot["topic_join_matrix"]
         source = json.loads((REPO_ROOT / "skills/personal-m2-assistant/references/m2-domain-map.json").read_text())
-        expected_ids = {t["topic_id"] for group in source["groups"] for t in group["topics"]}
+        expected_ids = {t["topic_id"] for group in source["groups"] for t in group["topics"]
+                        if group["group"] != "work-business" and not t["topic_id"].startswith("work-")}
         self.assertEqual(matrix["topic_count"], len(expected_ids))
         self.assertEqual({t["topic_id"] for t in matrix["topics"]}, expected_ids)
         self.assertEqual(sum(matrix["summary_by_coverage"].values()), len(expected_ids))
@@ -413,6 +487,75 @@ class BareChatTests(RadarFixture):
                 self.assertEqual(h["hits_weak_node"], lamp in {"red", "orange"})
                 self.assertEqual(h["orthogonal_candidate_signal"], expected)
 
+    def test_goal_bound_leaf_sessions_are_isolated_without_double_counting(self):
+        with self.warehouse() as conn:
+            for role in ("writer", " REVIEWER ", "designer", "explorer", "worker", "verifier"):
+                sid = "leaf-" + role.strip().lower()
+                self.session(conn, sid, repo="example.github.io", role=role, goal="voxpocket-demo", turns=4)
+                self.turns(conn, sid, project="example.github.io", count=4)
+            self.session(conn, "short-leaf", role="writer", goal="explicit-goal", turns=1)
+            for index, goal in enumerate(("", " None ", "null", "unknown", "-")):
+                self.session(conn, f"wild-{index}", role="writer", goal=goal)
+            self.session(conn, "human-goal", role="human", goal="project-goal")
+            self.session(conn, "attributed-leaf", role="writer", goal="project-goal", skills='["xcode-cli"]')
+            self.session(conn, "secret-goal", role="writer", goal=RAW_USER_PATH + "/sk-secret123")
+        bare, _ = self.probe()
+        leaf = bare["delegated_leaf_execution"]
+        self.assertEqual((leaf["session_count"], leaf["turn_count"], leaf["total_tokens"]), (8, 28, 800))
+        self.assertEqual(leaf["by_role"], {"writer": 3, "reviewer": 1, "designer": 1,
+                                         "explorer": 1, "worker": 1, "verifier": 1})
+        self.assertEqual(bare["confirmed_bare_sessions"]["session_count"], 6)
+        self.assertEqual(bare["confirmed_bare_sessions"]["measured_sessions_in_window"], 7)
+        self.assertEqual(bare["confirmed_bare_sessions"]["delegated_leaf_sessions_filtered"], 8)
+        self.assertEqual(sum(h["session_count"] for h in bare["hotspots"]), 6)
+        self.assertNotIn(RAW_USER_PATH, json.dumps(bare))
+        self.assertNotIn("sk-secret123", json.dumps(bare))
+        self.assertIn("Delegated Leaf Sessions (Isolated)", radar.render_radar_markdown({"bare_chat_gaps": bare}))
+
+    def test_blog_demo_goals_route_before_repo_alias_with_safe_unmapped_fallback(self):
+        matrix = self.snapshot()["topic_join_matrix"]
+        cases = (("voxpocket-demo", "voxpocket"), ("aidash-cards", "aidash-aidata"),
+                 ("cards-redesign", "aidash-aidata"), ("vitalstride-ui", "vitalstride"),
+                 ("vs-demo", "vitalstride"), ("cycling-demo", "cyclingapp"),
+                 ("design-demo", "skills-design"), ("vault-live-demos", "skills-design"),
+                 ("blog-draft", "learning-and-blog"))
+        for use_branch in (False, True):
+            with self.subTest(use_branch=use_branch):
+                with self.warehouse() as conn:
+                    for i, (hint, _) in enumerate(cases):
+                        self.session(conn, f"demo-{i}", repo="example.github.io", role="human",
+                                     branch=hint if use_branch else "", goal="" if use_branch else hint)
+                bare, _ = self.probe(topic_join_matrix=matrix)
+                by_id = {h["bucket_id"]: h for h in bare["hotspots"]}
+                self.assertEqual(by_id["learning-and-blog"]["session_count"], 1)
+                self.assertEqual(set(by_id), {tid for _, tid in cases})
+                self.db.unlink()
+        with self.warehouse() as conn:
+            self.session(conn, "unmapped-demo", repo="example.github.io", role="human", goal="voxpocket-demo")
+        bare, _ = self.probe(topic_join_matrix={"topics": [t for t in matrix["topics"]
+                                                        if t["topic_id"] == "learning-and-blog"]})
+        self.assertEqual(bare["hotspots"][0]["bucket_id"], "ui-demo-prototyping")
+        self.assertEqual(bare["hotspots"][0]["bucket_kind"], "repo_slug")
+        self.assertIsNone(bare["hotspots"][0]["mapped_topic_id"])
+
+    def test_profile_filters_summary_and_turn_only_sessions(self):
+        with self.warehouse() as conn:
+            for i, slug in enumerate(("bing-growth-sapphire-app", "sapphire-test", "flightbook-test", "webiq-demo", "work-recruitment")):
+                self.session(conn, f"work-{i}", repo=slug)
+                self.turns(conn, f"work-{i}", project=slug)
+            self.session(conn, "work-goal", repo="repo-alpha", goal="sapphire-goal", role="human")
+            self.turns(conn, "work-ft", project="FlightBook")
+            self.session(conn, "personal", repo="VoxPocket")
+            self.turns(conn, "ft-vitalstride", project="VitalStride")
+            self.session(conn, "shared", repo="user-skills")
+            self.session(conn, "shared-demo", repo="example.github.io", goal="aidash-demo", role="human")
+        personal, _ = self.probe(profile="personal")
+        self.assertEqual(personal["excluded_other_profile_sessions"], 7)
+        self.assertEqual(personal["confirmed_bare_sessions"]["session_count"], 4)
+        work, _ = self.probe(profile="work")
+        self.assertEqual(work["excluded_other_profile_sessions"], 2)
+        self.assertEqual(work["confirmed_bare_sessions"]["session_count"], 9)
+
     def test_stale_warehouse_is_not_unavailable(self):
         with self.warehouse() as conn:
             self.session(conn, "bare-recent")
@@ -422,6 +565,65 @@ class BareChatTests(RadarFixture):
         self.assertEqual(bare["collection_status"], "stale")
         self.assertEqual(fresh["status"], "stale")
         self.assertEqual(bare["count"], 1)
+
+
+@unittest.skipUnless(importlib.util.find_spec("duckdb"), "Optional DuckDB warehouse runtime not installed")
+class DuckDBTests(RadarFixture):
+    def test_default_duckdb_warehouse_is_readonly_and_isolates_leaf_sessions(self):
+        import duckdb
+        path = self.home / ".local/share/aidata/warehouse/aidata.duckdb"
+        path.parent.mkdir(parents=True)
+        conn = duckdb.connect(str(path))
+        conn.execute("""CREATE TABLE fact_session_work_summary (
+            session_uid VARCHAR, repo_name VARCHAR, goal_id VARCHAR, role_key VARCHAR,
+            started_at TIMESTAMP, turn_count INTEGER, total_tokens INTEGER, skills_json VARCHAR
+        )""")
+        conn.execute("INSERT INTO fact_session_work_summary VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                     ["duck-leaf", "example.github.io", "voxpocket-demo", "designer", RECENT, 5, 100, "[]"])
+        conn.execute("INSERT INTO fact_session_work_summary VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                     ["duck-human", "user-skills", "", "human", RECENT, 3, 20, "[]"])
+        conn.execute("CREATE TABLE fact_request (ts VARCHAR, client VARCHAR)")
+        conn.execute("INSERT INTO fact_request VALUES (?, ?)", [RECENT, "gateway"])
+        conn.close()
+        before = hashlib.sha256(path.read_bytes()).digest()
+        snapshot = self.snapshot(no_aidata=False)
+        bare = snapshot["bare_chat_gaps"]
+        self.assertEqual(bare["confirmed_bare_sessions"]["session_count"], 1)
+        self.assertEqual(bare["delegated_leaf_execution"]["session_count"], 1)
+        self.assertEqual(bare["unattributed_telemetry"]["unattributed_request_count"], 1)
+        self.assertEqual(bare["hotspots"][0]["bucket_id"], "skills-workflow")
+        self.assertEqual(hashlib.sha256(path.read_bytes()).digest(), before)
+        self.assertFalse(path.with_suffix(".duckdb.wal").exists())
+
+
+class DownstreamCompatibilityTests(RadarFixture):
+    @unittest.skipUnless(os.environ.get("CAPABILITY_RADAR_BRIDGE_PATH"), "Optional downstream consumer source not provided")
+    def test_real_downstream_projection_preserves_excluded_nulls_and_wild_counts(self):
+        spec = importlib.util.spec_from_file_location("radar_consumer", os.environ["CAPABILITY_RADAR_BRIDGE_PATH"])
+        bridge = importlib.util.module_from_spec(spec)
+        consumer_path = Path(os.environ["CAPABILITY_RADAR_BRIDGE_PATH"])
+        exec(compile(consumer_path.read_text(encoding="utf-8"), str(consumer_path), "exec"), bridge.__dict__)
+        with self.warehouse() as conn:
+            self.session(conn, "wild-session", repo="repo-alpha")
+            self.session(conn, "leaf-session", repo="example.github.io", goal="voxpocket-demo", role="writer", turns=9)
+        for profile, count, topics in (("personal", 31, 22), ("work", 35, 24)):
+            with self.subTest(profile=profile):
+                snapshot = self.snapshot(profile=profile, aidata_db=self.db, explicit_aidata_db=True, no_aidata=False)
+                source = self.root / "source.json"
+                radar.atomic_write_json(source, snapshot)
+                result = bridge.load_capability_radar_summary(source, reference_now=NOW_DT)
+                self.assertEqual(result["status"], "observed")
+                self.assertEqual(result["workflow_readiness"]["total_nodes"], count)
+                self.assertEqual(result["workflow_readiness"]["topics_count"], topics)
+                self.assertEqual(result["bare_chat_30d"]["confirmed_bare_sessions"], 1)
+                self.assertEqual(result["bare_chat_30d"]["confirmed_bare_turns"], 3)
+                job = result["inventory_layers"]["work_job"]
+                self.assertIsNone(job["count"])
+                if profile == "personal":
+                    self.assertEqual((job["status"], job["reason"]),
+                                     ("excluded_by_profile", "personal_profile_excludes_work_layer"))
+                else:
+                    self.assertEqual((job["status"], job["reason"]), ("unavailable", "local_work_skills_dir_absent"))
 
 
 class CliTests(RadarFixture):
@@ -434,7 +636,7 @@ class CliTests(RadarFixture):
                 self.assertEqual(first.stdout, second.stdout)
                 data = json.loads(first.stdout)
                 self.assertEqual(data["generated_at"], NOW)
-                self.assertEqual(data["nodes_and_edges"]["summary_counts"]["total_nodes"], 40)
+                self.assertEqual(data["nodes_and_edges"]["summary_counts"]["total_nodes"], 31)
                 matrix = data["topic_join_matrix"]
                 self.assertEqual(matrix["topic_count"], len(matrix["topics"]))
                 if "--full" not in mode:
@@ -452,10 +654,19 @@ class CliTests(RadarFixture):
                 self.assertLessEqual(len(result.stderr.splitlines()), 3)
                 self.assertIn(flag.encode(), result.stderr)
                 self.assertFalse(absent.exists())
-        for args in (("--window-days", "0"), ("--now", "not-a-clock"), ("--unknown",)):
+        for args in (("--window-days", "0"), ("--now", "not-a-clock"), ("--unknown",), ("--profile", "both")):
             result = self.cli(*args)
             self.assertEqual(result.returncode, 2)
             self.assertLessEqual(len(result.stderr.splitlines()), 3)
+
+    def test_explicit_corrupt_warehouse_fails_closed_without_creating_files(self):
+        corrupt = self.write(self.root / "corrupt.duckdb", "not a warehouse")
+        before = corrupt.read_bytes()
+        result = self.cli("--aidata-db", str(corrupt), "--json")
+        self.assertEqual(result.returncode, 2)
+        self.assertEqual(result.stdout, b"")
+        self.assertLessEqual(len(result.stderr.splitlines()), 3)
+        self.assertEqual(corrupt.read_bytes(), before)
 
     def test_atomic_state_and_explicit_output_write_full_json(self):
         state = self.home / ".local/state/workflow-hub/capability-radar.json"
@@ -468,7 +679,7 @@ class CliTests(RadarFixture):
         full = json.loads(state.read_text())
         self.assertEqual(full, json.loads(output.read_text()))
         self.assertNotIn("stdout_mode", full)
-        self.assertEqual(full["nodes_and_edges"]["summary_counts"]["total_nodes"], 40)
+        self.assertEqual(full["nodes_and_edges"]["summary_counts"]["total_nodes"], 31)
         self.assertLessEqual(len(result.stdout), 15000)
         self.assertEqual(stat.S_IMODE(state.parent.stat().st_mode), 0o700)
         self.assertEqual(stat.S_IMODE(state.stat().st_mode), 0o600)
