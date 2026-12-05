@@ -1104,6 +1104,49 @@ class LocalHygienePatrolTests(unittest.TestCase):
                 return f123_runner(c, cwd=cwd, check=check)
             return _git(c, cwd=cwd, check=check)
 
+        # R4-F1: Dot-bearing active Goal slug (`release.v2`) vs completed prefix (`release`) -> active pane MUST NOT be closed!
+        (handoff_root / "release").mkdir()
+        (handoff_root / "release" / "ledger.md").write_text("# Goal: release\n## Events\n- 2029-12-05T01:00:00+08:00 | EVT=GOAL_DONE | id=E1\n", encoding="utf-8")
+        (handoff_root / "release.v2").mkdir()
+        (handoff_root / "release.v2" / "ledger.md").write_text("# Goal: release.v2\n## Events\n- 2029-12-05T02:00:00+08:00 | EVT=DISPATCHED | id=E1\n", encoding="utf-8")
+        dot_closed: list[str] = []
+
+        def dot_runner(cmd, *, cwd=None, check=False):
+            c = list(cmd)
+            if c[:3] == ["herdr", "pane", "close"]:
+                dot_closed.append(c[3])
+                return subprocess.CompletedProcess(c, 0, "{}", "")
+            return r3_runner(c, cwd=cwd, check=check)
+
+        patrol.run_safe_gc(
+            dev_root=dev_root, handoff_root=handoff_root, state_dir=dev_root / ".gc-state",
+            repos=("user-skills",),
+            herdr_json={
+                "workspaces": [{"workspace_id": "wRV2", "label": "scratch"}],
+                "agents": [{"pane_id": "wRV2:p1", "workspace_id": "wRV2", "name": "worker-writer-r1", "agent_status": "idle", "cwd": f"{dev_root}/worktrees/release.v2"}],
+            },
+            dry_run=False, runner=dot_runner, merge_checker=lambda _r, _b: False,
+        )
+        self.assertEqual(dot_closed, [])
+
+        # R4-F2: Historical `EVT=PR_CLOSED | note=closed unmerged` followed by `status=FIXED_AND_MERGED` + `EVT=GOAL_DONE` (multi-commit squash, no gh PR) -> MUST RECLAIM!
+        g_closed_then_fixed = "goal-closed-then-fixed-merged"
+        wt_closed_then_fixed = wt_root / g_closed_then_fixed
+        _git(["git", "-C", str(repo_dir), "worktree", "add", "-q", "-b", f"feat/{g_closed_then_fixed}", str(wt_closed_then_fixed), "origin/main"])
+        (wt_closed_then_fixed / "c1.txt").write_text("c1\n", encoding="utf-8")
+        _git(["git", "-C", str(wt_closed_then_fixed), "add", "c1.txt"])
+        _git(["git", "-C", str(wt_closed_then_fixed), "commit", "-qm", "c1"])
+        (wt_closed_then_fixed / "c2.txt").write_text("c2\n", encoding="utf-8")
+        _git(["git", "-C", str(wt_closed_then_fixed), "add", "c2.txt"])
+        _git(["git", "-C", str(wt_closed_then_fixed), "commit", "-qm", "c2"])
+        (handoff_root / g_closed_then_fixed).mkdir()
+        (handoff_root / g_closed_then_fixed / "ledger.md").write_text(
+            f"# Goal: {g_closed_then_fixed}\n## Events\n"
+            "- 2029-12-05T09:00:00+08:00 | EVT=PR_CLOSED | id=E1 | note=PR #10 closed unmerged\n"
+            "- 2029-12-05T10:20:00+08:00 | EVT=GOAL_DONE | id=E2 | status=FIXED_AND_MERGED | note=landed in #11\n",
+            encoding="utf-8",
+        )
+
         killed_gc: list[int] = []
         gc_r2 = patrol.run_safe_gc(
             dev_root=dev_root, handoff_root=handoff_root, state_dir=dev_root / ".gc-state",
@@ -1113,7 +1156,9 @@ class LocalHygienePatrolTests(unittest.TestCase):
         )
         reclaimed_r2 = {Path(w["worktree"]).name for w in gc_r2["reclaimed_worktrees"]}
         self.assertIn(g_hist_unm, reclaimed_r2)
+        self.assertIn(g_closed_then_fixed, reclaimed_r2)
         self.assertFalse(wt_hist_unm.exists())
+        self.assertFalse(wt_closed_then_fixed.exists())
         self.assertEqual(killed_gc, [60004])
         self.assertNotIn(g_mrg_res, reclaimed_r2)
         self.assertNotIn(g_unpub, reclaimed_r2)

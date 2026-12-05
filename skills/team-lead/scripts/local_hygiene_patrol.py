@@ -365,18 +365,21 @@ def _scan_handoff_ledgers(handoff_root: Path) -> dict[str, dict[str, Any]]:
                 goal_done_epoch = None
         prev_done_pos = done_positions[-2] if len(done_positions) >= 2 else 0
         latest_cycle = text[prev_done_pos:]
-        last_pos_merge = max(
-            (m.end() for m in POSITIVE_MERGE_LEDGER_PATTERN.finditer(latest_cycle) if "FIXED_AND_MERGED" not in m.group(0)),
-            default=-1,
-        )
+        last_pos_merge = -1
+        for m in POSITIVE_MERGE_LEDGER_PATTERN.finditer(latest_cycle):
+            ls = latest_cycle.rfind("\n", 0, m.start()) + 1
+            le = latest_cycle.find("\n", m.end())
+            rec_line = latest_cycle[ls: le if le >= 0 else len(latest_cycle)]
+            if not NO_PUSH_LEDGER_PATTERN.search(rec_line) and not SUPERSEDED_UNMERGED_PATTERN.search(rec_line):
+                last_pos_merge = max(last_pos_merge, m.end())
         last_sup_unmerged = max((m.end() for m in SUPERSEDED_UNMERGED_PATTERN.finditer(latest_cycle)), default=-1)
         superseded_unmerged = (last_sup_unmerged >= 0 and last_sup_unmerged > last_pos_merge) or (
             last_pos_merge < 0 and bool(SUPERSEDED_UNMERGED_PATTERN.search(header_part))
         )
         last_no_push = max((m.end() for m in NO_PUSH_LEDGER_PATTERN.finditer(latest_cycle)), default=-1)
         has_no_push = (last_no_push >= 0 and last_no_push > last_pos_merge) or superseded_unmerged
-        has_pos_merge = bool(POSITIVE_MERGE_LEDGER_PATTERN.search(latest_cycle)) and not has_no_push and not bool(
-            re.search(r"\bunmerged\b", latest_cycle[max(last_pos_merge, 0):], re.IGNORECASE)
+        has_pos_merge = last_pos_merge >= 0 and not has_no_push and not bool(
+            re.search(r"\bunmerged\b", latest_cycle[last_pos_merge:], re.IGNORECASE)
         )
         records[goal_dir.name] = {
             "goal": goal_dir.name,
@@ -478,10 +481,12 @@ def _match_agent_to_goal(
         if wm:
             matches.add(wm)
     cwd_val = str(agent.get("cwd") or agent.get("foreground_cwd") or "")
-    for kind, slug in re.findall(r"/(worktrees|handoff)/([A-Za-z0-9_.-]+?)(?=[/:\s'\".,;)]|$)", cwd_val):
-        match = _match_goal_name(slug.rstrip("."), ledgers, allow_task_only=(kind == "worktrees"))
-        if match:
-            matches.add(match)
+    for kind, slug in re.findall(r"/(worktrees|handoff)/([A-Za-z0-9_.-]+)", cwd_val):
+        clean_slug = slug.rstrip(".")
+        if clean_slug:
+            match = _match_goal_name(clean_slug, ledgers, allow_task_only=(kind == "worktrees"))
+            if match:
+                matches.add(match)
     title_val = str(agent.get("terminal_title_stripped") or agent.get("terminal_title") or "")
     for m_path in re.finditer(r"/(worktrees|handoff)/([A-Za-z0-9_.-]+)", title_val):
         if m_path.end() >= len(title_val) and len(title_val) >= 240:
