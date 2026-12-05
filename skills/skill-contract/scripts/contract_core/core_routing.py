@@ -5,17 +5,38 @@ from .core_eval import *
 from .core_facts import *
 from skill_runtime.cli_contract import redact_payload
 
+_ASCII_DOMAIN_ACRONYMS = frozenset({"ui", "qa", "pr", "ci", "db", "ai", "m1", "m2", "m3"})
+_ASCII_STOPWORDS = frozenset(
+    {"a", "an", "and", "are", "for", "from", "how", "into", "not", "the", "this", "with", "when", "use", "your", "skill"}
+)
+_CJK_FILLER_PARTICLES = (
+    "帮我", "请问", "看看", "一下", "怎么", "如何", "现在", "什么", "能不能", "可以", "我想",
+    "的", "了", "吗", "呢", "吧", "啊", "帮", "看", "把", "给", "在", "是", "有", "和", "与", "或", "都", "做", "用",
+)
+_CJK_FILLER_RE = re.compile("|".join(re.escape(w) for w in sorted(_CJK_FILLER_PARTICLES, key=len, reverse=True)))
+
+
 def _meaningful_tokens(text: str) -> set[str]:
-    stop = {"a", "an", "and", "are", "for", "from", "how", "into", "not", "the", "this", "with", "when", "use", "your", "skill"}
+    lowered = str(text or "").lower()
     tokens: set[str] = set()
-    for token in re.findall(r"[\w-]+", text.lower()):
-        if len(token) <= 2 or token in stop:
+    for token in re.findall(r"[a-z0-9][a-z0-9_-]*", lowered):
+        if token in _ASCII_STOPWORDS or (len(token) <= 2 and token not in _ASCII_DOMAIN_ACRONYMS):
             continue
         tokens.add(token)
         for suffix in ("ing", "ed", "es", "s"):
             if token.endswith(suffix) and len(token) - len(suffix) > 2:
                 tokens.add(token[:-len(suffix)])
                 break
+    for cjk_seg in re.findall(r"[\u4e00-\u9fff]+", lowered):
+        for cleaned in _CJK_FILLER_RE.split(cjk_seg):
+            sub = cleaned.strip()
+            n = len(sub)
+            if n < 2:
+                continue
+            for k in (2, 3, 4):
+                if n >= k:
+                    for i in range(n - k + 1):
+                        tokens.add(sub[i : i + k])
     return tokens
 
 
@@ -128,24 +149,52 @@ def _jev_trigger(skill: str, description: str, query: str) -> tuple[bool | None,
         return None, f"Jev unavailable: {type(exc).__name__}"
 
 
-def description_eval(args: argparse.Namespace) -> int:
-    target = _resolve_skill_dir(args.skill, repo=getattr(args, "repo", None), create=False)
-    desc = _frontmatter_description(target / "SKILL.md")
+def _evaluate_single_skill_description(
+    skill_name: str,
+    target: Path,
+    *,
+    mock_jev_json: Any = None,
+    allow_exempt_empty: bool = False,
+) -> dict[str, Any]:
+    md_path = target / "SKILL.md"
+    desc = _frontmatter_description(md_path)
+    exempt = _is_disable_model_invocation(md_path)
     drawer = target / "references" / "eval-cases.json"
     doc = json.loads(drawer.read_text(encoding="utf-8")) if drawer.is_file() else {}
-    cases = doc.get("trigger_evals", [])
+    cases = doc.get("trigger_evals", []) if isinstance(doc, Mapping) else []
+    if not isinstance(cases, list):
+        cases = []
     failures: list[dict[str, Any]] = []
+    if allow_exempt_empty and exempt and len(cases) == 0:
+        return {
+            "ok": 0 < len(desc) <= 320,
+            "skill": skill_name,
+            "exempt": True,
+            "description_length": len(desc),
+            "total": 0,
+            "passed": 0,
+            "precision": 1.0,
+            "recall": 1.0,
+            "failures": failures,
+            "decisions": [],
+        }
+    if allow_exempt_empty and not exempt and not _has_valid_trigger_evals(doc):
+        failures.append({"skill": skill_name, "error": "missing-trigger-evals"})
     mock = None
-    supplied_mock = args.mock_jev_json is not None
+    supplied_mock = mock_jev_json is not None
     if supplied_mock:
         try:
-            mock = _load_json_argument(args.mock_jev_json)
+            mock = _load_json_argument(mock_jev_json)
+            if isinstance(mock, Mapping) and skill_name in mock and isinstance(mock[skill_name], (dict, list)):
+                mock = mock[skill_name]
         except ValueError as exc:
             failures.append({"error": str(exc)})
     if supplied_mock and not isinstance(mock, (dict, list)):
         failures.append({"error": "malformed mock truth table"})
     if isinstance(mock, dict):
-        valid_keys = {str(i) for i in range(1, len(cases) + 1)} | {str(case[key]) for case in cases if isinstance(case, dict) for key in ("id", "query") if case.get(key)}
+        valid_keys = {str(i) for i in range(1, len(cases) + 1)} | {
+            str(case[key]) for case in cases if isinstance(case, dict) for key in ("id", "query") if case.get(key)
+        }
         unknown = sorted(set(mock) - valid_keys)
         if unknown:
             failures.append({"error": f"unknown mock truth-table keys: {unknown}"})
@@ -170,7 +219,7 @@ def description_eval(args: argparse.Namespace) -> int:
             elif matched is None:
                 fallback_reason = "grey applicability"
         else:
-            matched, fallback_reason = _jev_trigger(args.skill, desc, query)
+            matched, fallback_reason = _jev_trigger(skill_name, desc, query)
         if matched is None:
             matched = _fallback_trigger(desc, query)
             source = "deterministic-fallback"
@@ -183,15 +232,81 @@ def description_eval(args: argparse.Namespace) -> int:
         predicted.append(matched)
         expected_values.append(case["should_trigger"])
         if matched != case["should_trigger"]:
-            failures.append({"index": index, "query": query, "expected": case["should_trigger"], "matched": matched, "near_miss_skill": case.get("near_miss_skill")})
+            failures.append(
+                {
+                    "skill": skill_name,
+                    "index": index,
+                    "query": query,
+                    "expected": case["should_trigger"],
+                    "matched": matched,
+                    "near_miss_skill": case.get("near_miss_skill"),
+                }
+            )
         elif not error:
             passed += 1
-    tp = sum(p and e for p, e in zip(predicted, expected_values)); fp = sum(p and not e for p, e in zip(predicted, expected_values)); fn = sum((not p) and e for p, e in zip(predicted, expected_values))
+    tp = sum(p and e for p, e in zip(predicted, expected_values))
+    fp = sum(p and not e for p, e in zip(predicted, expected_values))
+    fn = sum((not p) and e for p, e in zip(predicted, expected_values))
     precision = tp / (tp + fp) if tp + fp else 1.0
     recall = tp / (tp + fn) if tp + fn else 1.0
-    payload = {"ok": not failures and 0 < len(desc) <= 320, "skill": args.skill, "description_length": len(desc), "total": len(cases), "passed": passed, "precision": precision, "recall": recall, "failures": failures, "decisions": decisions}
-    _emit_json(payload, args)
-    return 1 if args.strict and not payload["ok"] else 0
+    return {
+        "ok": not failures and 0 < len(desc) <= 320,
+        "skill": skill_name,
+        "description_length": len(desc),
+        "total": len(cases),
+        "passed": passed,
+        "precision": precision,
+        "recall": recall,
+        "failures": failures,
+        "decisions": decisions,
+    }
+
+
+def description_eval(args: argparse.Namespace) -> int:
+    repo_arg = getattr(args, "repo", None)
+    skill_names = _merge_skill_names(getattr(args, "skills", None), getattr(args, "skill", None))
+    run_all = bool(getattr(args, "all", False)) or not skill_names
+    mock_jev_arg = getattr(args, "mock_jev_json", None)
+    if not run_all and len(skill_names) == 1:
+        single_name = skill_names[0]
+        target = _resolve_skill_dir(single_name, repo=repo_arg, create=False)
+        payload = _evaluate_single_skill_description(single_name, target, mock_jev_json=mock_jev_arg, allow_exempt_empty=False)
+        _emit_json(payload, args)
+        return 1 if getattr(args, "strict", False) and not payload["ok"] else 0
+
+    if skill_names and not getattr(args, "all", False):
+        packages = [_resolve_skill_dir(name, repo=repo_arg, create=False) for name in skill_names]
+    else:
+        packages = _discover_packages(skill=None, repo=repo_arg)
+    results: list[dict[str, Any]] = []
+    all_failures: list[dict[str, Any]] = []
+    total_cases = 0
+    total_passed = 0
+    for pkg in packages:
+        res = _evaluate_single_skill_description(
+            pkg.name,
+            pkg,
+            mock_jev_json=mock_jev_arg,
+            allow_exempt_empty=True,
+        )
+        results.append(res)
+        total_cases += int(res.get("total", 0))
+        total_passed += int(res.get("passed", 0))
+        for fail in res.get("failures", []):
+            item = dict(fail)
+            item.setdefault("skill", pkg.name)
+            all_failures.append(item)
+    overall_ok = all(item.get("ok") for item in results) and not all_failures
+    agg_payload = {
+        "ok": overall_ok,
+        "skills": len(results),
+        "total": total_cases,
+        "passed": total_passed,
+        "results": results,
+        "failures": all_failures,
+    }
+    _emit_json(agg_payload, args)
+    return 1 if getattr(args, "strict", False) and not agg_payload["ok"] else 0
 
 
 def _json_value(value: Any) -> Any:

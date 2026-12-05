@@ -21,8 +21,9 @@ from .positive_harvester import (
     DEFAULT_PI_SESSIONS_DIR,
     harvest_positive_discussions,
 )
+from .weekly_declutter import run_weekly_declutter
 
-COMMANDS = ("handoff-distill", "effectiveness-audit", "harvest-positive", "instincts")
+COMMANDS = ("handoff-distill", "effectiveness-audit", "harvest-positive", "instincts", "weekly-declutter")
 _SUMMARY_MAX_BYTES = 8_000
 _DEFAULT_MAX_BYTES = 8_000
 _PLAYBOOK_REF = "skills/skill-retro/references/progressive-evolution-playbook.md"
@@ -33,7 +34,7 @@ class _RetroParser(SelfDisclosingArgumentParser):
     def error(self, message: str) -> None:
         sys.stderr.write(f"[skill-retro] CLI error: {message}\n")
         sys.stderr.write(
-            "Fix: run `python3 skills/skill-retro/scripts/skill_retro.py <handoff-distill|effectiveness-audit|harvest-positive|instincts> --help`\n"
+            "Fix: run `python3 skills/skill-retro/scripts/skill_retro.py <handoff-distill|effectiveness-audit|harvest-positive|instincts|weekly-declutter> --help`\n"
         )
         sys.stderr.write(f"Reference: {_PLAYBOOK_REF}\n")
         raise SystemExit(2)
@@ -115,7 +116,7 @@ def _dispatch_instincts(sub_args: list[str]) -> tuple[dict, bool, bool]:
 def dispatch(argv: list[str] | None = None) -> int | None:
     args = list(sys.argv[1:] if argv is None else argv)
     if args and args[0] in {"-h", "--help"}:
-        print("Watermark & distillation subcommands: handoff-distill | effectiveness-audit | harvest-positive | instincts\n")
+        print("Watermark & distillation subcommands: handoff-distill | effectiveness-audit | harvest-positive | instincts | weekly-declutter\n")
     if not args or args[0] not in COMMANDS:
         return None
     try:
@@ -144,6 +145,18 @@ def dispatch(argv: list[str] | None = None) -> int | None:
                 parser.add_argument("--force", action="store_true", default=False, help="Ignore existing watermark mtime/size signatures.")
                 parser.add_argument("--max-sessions", type=int, default=80)
                 parser.add_argument("--now", default=None, help="Optional ISO-8601 clock override.")
+            elif args[0] == "weekly-declutter":
+                parser.add_argument("--pool-path", "--instincts-pool", dest="pool_path", type=Path, default=None)
+                parser.add_argument("--archive-path", "--deadwood-archive", dest="archive_path", type=Path, default=None)
+                parser.add_argument("--watermark-json", "--watermark-file", "--input", "--file", dest="watermark_json", default=None)
+                parser.add_argument("--skills-root", dest="skills_root", type=Path, default=None)
+                parser.add_argument("--repo-root", "--repo", "--root", dest="repo_root", type=Path, default=None)
+                parser.add_argument("--roi-path", "--skills-roi", dest="roi_path", type=Path, default=None)
+                parser.add_argument("--usage-jsonl", dest="usage_jsonl", type=Path, default=None)
+                parser.add_argument("--apply", action="store_true", default=True, help="Apply intra-skill refinements and deadwood archiving (default unless --dry-run).")
+                parser.add_argument("--no-apply", dest="apply", action="store_false", help="Disable auto-applying intra-skill refinements.")
+                parser.add_argument("--dry-run", action="store_true", default=False)
+                parser.add_argument("--now", default=None, help="Optional ISO-8601 clock override.")
             else:
                 parser.add_argument("--watermark-json", "--watermark-file", "--input", "--file", dest="watermark_json", default=None, help="Inline rule array/object or path to a JSON file.")
             ns = parser.parse_args(args[1:])
@@ -171,6 +184,19 @@ def dispatch(argv: list[str] | None = None) -> int | None:
                     manual_distill=ns.distill,
                     force=ns.force,
                     max_sessions=ns.max_sessions,
+                    now=ns.now,
+                )
+            elif args[0] == "weekly-declutter":
+                payload = run_weekly_declutter(
+                    pool_path=ns.pool_path,
+                    archive_path=ns.archive_path,
+                    watermark_json=ns.watermark_json,
+                    skills_root=ns.skills_root,
+                    repo_root=ns.repo_root,
+                    roi_path=ns.roi_path,
+                    usage_jsonl=ns.usage_jsonl,
+                    apply=bool(ns.apply) and not bool(ns.dry_run),
+                    dry_run=bool(ns.dry_run),
                     now=ns.now,
                 )
             else:

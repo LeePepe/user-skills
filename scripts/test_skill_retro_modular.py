@@ -103,7 +103,10 @@ class SkillRetroModularTests(unittest.TestCase):
             self.assertEqual(result["count"], 1)
             self.assertEqual(result["briefs"][0]["dispatch_cwd"], str(dev_root / "user-skills"))
             self.assertIn(f"--cwd {dev_root / 'user-skills'}", result["briefs"][0]["herdr_dispatch_cmd"])
+            self.assertTrue(result["briefs"][0]["m1_boot_prompt"].startswith("/team-lead "))
+            self.assertTrue(result["m1_goal_specs"][0]["m1_boot_prompt"].startswith("/team-lead "))
             self.assertEqual(result["m2_dispatch_plan"]["parallel_m1_dispatches"][0]["dispatch_cwd"], str(dev_root / "user-skills"))
+            self.assertTrue(result["m2_dispatch_plan"]["parallel_m1_dispatches"][0]["m1_boot_prompt"].startswith("/team-lead "))
             spec = Path(result["m1_goal_specs"][0]["spec_md"]).read_text(encoding="utf-8")
             brief = Path(result["briefs"][0]["writer_brief"]).read_text(encoding="utf-8")
             combined = spec + brief

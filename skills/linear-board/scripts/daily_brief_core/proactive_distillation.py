@@ -17,6 +17,57 @@ INSTINCT_POOL_ENV = "SKILL_RETRO_INSTINCT_POOL_PATH"
 DEFAULT_INSTINCT_POOL_REL = Path(".local") / "state" / "skill-retro" / "candidate-instincts.jsonl"
 PROACTIVE_CARD_CAP = 3
 PROACTIVE_SECTION_PREFIX = "## 正向讨论主动沉淀候选"
+WHOLE_SKILL_APPROVAL_TIERS = frozenset(
+    {"tier_3_new_skill", "tier_3_new_skill_or_shared", "whole_skill_retire_merge"}
+)
+
+
+def requires_owner_approval_card(record: Mapping[str, Any]) -> bool:
+    """Return True ONLY when a candidate proposes whole-skill creation or whole-skill deletion/merge."""
+    if not isinstance(record, Mapping):
+        return False
+    if record.get("requires_owner_approval") is True:
+        return True
+    action_kind = str(record.get("action_kind") or "").strip().lower()
+    tier_top = str(record.get("tier") or "").strip().lower()
+    if action_kind in WHOLE_SKILL_APPROVAL_TIERS or tier_top in WHOLE_SKILL_APPROVAL_TIERS:
+        return True
+    verdict = record.get("sink_verdict")
+    if isinstance(verdict, Mapping):
+        if verdict.get("requires_owner_approval") is True:
+            return True
+        v_tier = str(verdict.get("tier") or "").strip().lower()
+        v_action = str(verdict.get("action_kind") or "").strip().lower()
+        if v_tier in WHOLE_SKILL_APPROVAL_TIERS or v_action in WHOLE_SKILL_APPROVAL_TIERS:
+            return True
+    return False
+
+
+class ProactiveDistillationLoadResult(tuple):
+    """2-tuple `(cards, ready_total)` with `.auto_applied_or_silent_count` metadata."""
+
+    cards: list[dict[str, Any]]
+    ready_total: int
+    auto_applied_or_silent_count: int
+
+    def __new__(
+        cls,
+        cards: list[dict[str, Any]],
+        ready_total: int,
+        auto_applied_or_silent_count: int = 0,
+    ) -> "ProactiveDistillationLoadResult":
+        obj = super().__new__(cls, (cards, ready_total))
+        obj.cards = cards
+        obj.ready_total = ready_total
+        obj.auto_applied_or_silent_count = auto_applied_or_silent_count
+        return obj
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "cards": self.cards,
+            "ready_total": self.ready_total,
+            "auto_applied_or_silent_count": self.auto_applied_or_silent_count,
+        }
 _BARE_TIA_OR_PR_RE = re.compile(r"\bTIA-\d+\b|(?<![\w])(?:[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+|PR)?#\d+\b")
 _MD_LINK_RE = re.compile(r"\[[^\]]+\]\([^)]*\)")
 _EMAIL_RE = re.compile(
@@ -198,16 +249,24 @@ def load_proactive_distillation_cards(
     reference_now: datetime | date | None = None,
     cap: int = PROACTIVE_CARD_CAP,
     issue_urls: Mapping[str, str] | None = None,
-) -> tuple[list[dict[str, Any]], int]:
-    """Load ready_for_review non-expired instincts, sort by (recurrence, confidence) desc, and cap at <= 3."""
+    only_whole_skill_gate: bool = True,
+    stats_out: dict[str, int] | None = None,
+) -> ProactiveDistillationLoadResult:
+    """Load ready_for_review non-expired whole-skill gate instincts, sort by (recurrence, confidence) desc, and cap at <= 3."""
     if pool_path is None:
-        return [], 0
+        if stats_out is not None:
+            stats_out.update({"ready_total": 0, "auto_applied_or_silent_count": 0})
+        return ProactiveDistillationLoadResult([], 0, 0)
     try:
         if not pool_path.is_file():
-            return [], 0
+            if stats_out is not None:
+                stats_out.update({"ready_total": 0, "auto_applied_or_silent_count": 0})
+            return ProactiveDistillationLoadResult([], 0, 0)
         raw_lines = pool_path.read_text(encoding="utf-8", errors="replace").splitlines()
     except OSError:
-        return [], 0
+        if stats_out is not None:
+            stats_out.update({"ready_total": 0, "auto_applied_or_silent_count": 0})
+        return ProactiveDistillationLoadResult([], 0, 0)
 
     if isinstance(reference_now, datetime):
         now_dt = (reference_now if reference_now.tzinfo else reference_now.replace(tzinfo=CST)).astimezone(CST)
@@ -217,6 +276,7 @@ def load_proactive_distillation_cards(
         now_dt = datetime.now(CST)
 
     ready_rows: list[tuple[int, float, int, dict[str, Any]]] = []
+    auto_applied_or_silent_count = 0
     seen_ids: set[str] = set()
     for idx, raw_line in enumerate(raw_lines):
         stripped = raw_line.strip()
@@ -228,12 +288,20 @@ def load_proactive_distillation_cards(
             continue
         if not isinstance(obj, dict):
             continue
-        if str(obj.get("status") or "").strip() != "ready_for_review":
+        status = str(obj.get("status") or "").strip()
+        if status == "auto_applied" or obj.get("auto_applied") is True:
+            auto_applied_or_silent_count += 1
+            continue
+        if status != "ready_for_review":
             continue
         if _is_instinct_expired(obj, now_dt):
             continue
         inst_id = _sanitize_instinct_id(obj.get("id"), idx + 1)
         if inst_id in seen_ids:
+            continue
+        seen_ids.add(inst_id)
+        if only_whole_skill_gate and not requires_owner_approval_card(obj):
+            auto_applied_or_silent_count += 1
             continue
         verdict = obj.get("sink_verdict") if isinstance(obj.get("sink_verdict"), Mapping) else {}
         rule_text = _scrub_instinct_text(
@@ -242,14 +310,20 @@ def load_proactive_distillation_cards(
         )
         if not rule_text:
             continue
-        seen_ids.add(inst_id)
         recurrence = _coerce_instinct_recurrence(obj)
         confidence = _coerce_instinct_confidence(obj)
         ready_rows.append((recurrence, confidence, idx, {**obj, "_clean_id": inst_id, "_clean_rule": rule_text}))
 
     ready_total = len(ready_rows)
+    if stats_out is not None:
+        stats_out.update(
+            {
+                "ready_total": ready_total,
+                "auto_applied_or_silent_count": auto_applied_or_silent_count,
+            }
+        )
     if ready_total == 0:
-        return [], 0
+        return ProactiveDistillationLoadResult([], 0, auto_applied_or_silent_count)
 
     ready_rows.sort(key=lambda item: (-item[0], -item[1], item[2]))
     limit = max(0, min(int(cap), PROACTIVE_CARD_CAP))
@@ -267,7 +341,10 @@ def load_proactive_distillation_cards(
             f"  - **建议落点**：`{target_display}`（批准：`{approve_cmd}` ｜ 驳回：`{reject_cmd}`）"
         )
         verdict_map = rec.get("sink_verdict") if isinstance(rec.get("sink_verdict"), Mapping) else None
-        tier = _scrub_instinct_text((verdict_map or {}).get("tier"), linkify_refs=False)
+        tier = _scrub_instinct_text(
+            (verdict_map or {}).get("tier") or rec.get("tier") or rec.get("action_kind"),
+            linkify_refs=False,
+        )
         cards.append(
             {
                 "id": inst_id,
@@ -284,13 +361,15 @@ def load_proactive_distillation_cards(
                 "confidence": round(confidence, 4),
                 "domain_hint": _scrub_instinct_text(rec.get("domain_hint"), linkify_refs=False),
                 "tier": tier,
+                "requires_owner_approval": True,
+                "auto_applied_or_silent_count": auto_applied_or_silent_count,
                 "target_path": target_display,
                 "approve_cmd": approve_cmd,
                 "reject_cmd": reject_cmd,
                 "lines": [line1, line2, line3],
             }
         )
-    return cards, ready_total
+    return ProactiveDistillationLoadResult(cards, ready_total, auto_applied_or_silent_count)
 
 
 def render_proactive_distillation_section(cards: list[dict[str, Any]], *, ready_total: int | None = None) -> str:

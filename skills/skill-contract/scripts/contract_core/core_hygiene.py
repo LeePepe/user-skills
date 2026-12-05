@@ -36,6 +36,111 @@ SNIPPET_STOPWORDS = frozenset(
         "pass",
     }
 )
+TWO_HOP_STUB_RE = re.compile(r'Call the Skill tool with\s+["\'\x60]+[a-z0-9_-]+["\'\x60]+', re.IGNORECASE)
+
+
+def detect_duplicate_frontmatter(md_path: Path, *, skill: str) -> list[dict[str, Any]]:
+    """Detect a second `---` YAML frontmatter block (`name:` / `description:`) after the opening frontmatter block (outside fenced code blocks)."""
+    try:
+        lines = md_path.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return []
+    if not lines or lines[0].strip() != "---":
+        return []
+    closing = next((i for i in range(1, len(lines)) if lines[i].strip() == "---"), None)
+    if closing is None:
+        return []
+    findings: list[dict[str, Any]] = []
+    active_fence: tuple[str, int] | None = None
+    idx = closing + 1
+    total = len(lines)
+    while idx < total:
+        raw_line = lines[idx]
+        fence_match = FENCE_DELIM_RE.match(raw_line)
+        if active_fence is not None:
+            if fence_match is not None:
+                delim = fence_match.group("delim")
+                rest = fence_match.group("rest")
+                if delim[0] == active_fence[0] and len(delim) >= active_fence[1] and not rest.strip():
+                    active_fence = None
+            idx += 1
+            continue
+        if fence_match is not None:
+            delim = fence_match.group("delim")
+            rest = fence_match.group("rest")
+            if delim[0] * len(delim) not in rest and SINGLE_LINE_FENCE_RE.match(raw_line) is None:
+                active_fence = (delim[0], len(delim))
+            idx += 1
+            continue
+        if raw_line.strip() == "---":
+            end_idx: int | None = None
+            has_fm_keys = False
+            cursor = idx + 1
+            while cursor < min(total, idx + 30):
+                cand = lines[cursor].strip()
+                if FENCE_DELIM_RE.match(lines[cursor]) is not None:
+                    break
+                if cand == "---":
+                    end_idx = cursor
+                    break
+                if re.match(r"^(?:name|description)\s*:", cand):
+                    has_fm_keys = True
+                cursor += 1
+            if end_idx is not None and has_fm_keys:
+                findings.append(
+                    _enrich_finding(
+                        {
+                            "skill": skill,
+                            "code": "duplicate-frontmatter",
+                            "file": str(md_path),
+                            "line": idx + 1,
+                        }
+                    )
+                )
+                idx = end_idx + 1
+                continue
+        idx += 1
+    return findings
+
+
+def detect_two_hop_skill_stub(pkg_path: Path, *, md_path: Path | None = None) -> list[dict[str, Any]]:
+    """Detect `<15`-non-empty-body-line scriptless skills whose body merely delegates `Call the Skill tool with "<other>"`."""
+    skill = pkg_path.name
+    md = md_path or (pkg_path / "SKILL.md")
+    if not md.is_file():
+        return []
+    scripts_dir = pkg_path / "scripts"
+    if scripts_dir.is_dir():
+        has_scripts = any(
+            p.is_file() and not p.is_symlink() and p.suffix in {".py", ".sh", ".ts"} and p.name != "__init__.py"
+            for p in scripts_dir.rglob("*")
+            if "__pycache__" not in p.parts
+        )
+        if has_scripts:
+            return []
+    try:
+        lines = md.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return []
+    body_start = 0
+    if lines and lines[0].strip() == "---":
+        closing = next((i for i in range(1, len(lines)) if lines[i].strip() == "---"), None)
+        if closing is not None:
+            body_start = closing + 1
+    body_lines = lines[body_start:]
+    non_empty_body = [ln for ln in body_lines if ln.strip()]
+    body_text = "\n".join(body_lines)
+    if len(non_empty_body) < 15 and TWO_HOP_STUB_RE.search(body_text):
+        return [
+            _enrich_finding(
+                {
+                    "skill": skill,
+                    "code": "two-hop-skill-stub",
+                    "file": str(md),
+                }
+            )
+        ]
+    return []
 
 
 def detect_malformed_code_fences(text: str, rel_file: str, *, skill: str) -> list[dict[str, Any]]:
@@ -351,7 +456,10 @@ __all__ = [
     "SINGLE_LINE_FENCE_RE",
     "SNIPPET_STOPWORDS",
     "SNIPPET_TOKEN_RE",
+    "TWO_HOP_STUB_RE",
+    "detect_duplicate_frontmatter",
     "detect_malformed_code_fences",
+    "detect_two_hop_skill_stub",
     "is_prose_only_eval_case",
     "scan_ast_namespace_pollution",
     "scan_boilerplate_table_decay",

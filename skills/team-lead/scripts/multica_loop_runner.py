@@ -204,6 +204,17 @@ CANONICAL_LOOP_SPECS: tuple[LoopSpec, ...] = (
         default_status="todo",
         default_priority="medium",
     ),
+    LoopSpec(
+        loop_id="weekly-skill-declutter",
+        aliases=("weekly-declutter", "weekly_declutter", "skill-declutter"),
+        autopilot_title="Weekly Skill Declutter Autopilot (Auto-Slim + Whole-Skill Zombie Gate)",
+        cron="0 5 * * 0",
+        trigger_label="Weekly Sunday CST 05:00 Skill Declutter",
+        delivery_mode="auto_fix_and_digest_only",
+        issue_title_template="[P3 / Priority 3][Weekly Skill Declutter] {date} 周度技能断舍离与整包去留提案",
+        default_status="backlog",
+        default_priority="medium",
+    ),
 )
 
 LOOP_SPECS: tuple[LoopSpec, ...] = CANONICAL_LOOP_SPECS
@@ -1041,6 +1052,20 @@ def build_loop_autopilot_description(spec: LoopSpec) -> str:
             "   - Inspect the packaged failure evidence (`autopilot_id`, `failed_metrics`, `latest_run_id`, `session_id`, `degraded_sources`, `snippet`) in `snapshots/multica-loop-autopilot-health-watchdog-collect.json` beside the watermark file (`~/.cache/multica-loop-runner/watermarks.json` by default).\n"
             "   - As M2-Dispatcher, route to the owning M2 (`m2-skills-hub` or `aidash-aidata`), investigate the failing session/script root cause, apply the fix, rerun `aidata_digest_run.sh` (for `aidata`) and immediately trigger rerun (`multica autopilot trigger <autopilot_id>`), then re-verify `python3 \"" + watchdog_rel + "\" check --date today --json` until `status == \"HEALTHY\"` / `\"RECOVERED_AFTER_M2_RERUN\"` (no desktop popups; digest-only reporting).\n"
         )
+    if spec.loop_id == "weekly-skill-declutter":
+        return (
+            f"# {spec.autopilot_title}\n\n"
+            f"- **Loop ID**: `{spec.loop_id}` (aliases: `weekly-declutter`, `skill-declutter`)\n"
+            f"- **Primary Engine**: `skills/skill-retro/scripts/skill_retro.py weekly-declutter` (`{skill_retro_rel} weekly-declutter`)\n"
+            "- **Autonomy Redline**: 删增整个 Skill 问我（`tier_3_new_skill` / `whole_skill_retire_merge`），其余全自动不打扰（Tier-1/Tier-2 增量沉淀 + 30d 死规则归档全自动执行）\n"
+            f"- **Execution Architecture**: `Layer 0 Weekly Declutter Auto-Apply & 60d Zombie Scan -> Layer 1 Jev -> Layer 2 Digest / Whole-Skill Gate ({spec.delivery_mode})`\n\n"
+            "## Execution Protocol (`05:00` CST Sunday Weekly Skill Declutter)\n\n"
+            "1. **Step 1 · Auto-Apply Intra-Skill Refinements + 30d Deadwood Archive + 60d Whole-Skill Zombie Scan**:\n"
+            "   ```bash\n"
+            f'   python3 "{skill_retro_rel}" weekly-declutter --apply --json\n'
+            f'   python3 "{runner_rel}" run-loop --loop "{spec.loop_id}" --json\n'
+            "   ```\n"
+        )
     if spec.loop_id == "design-taste-evolution":
         execution_note = (
             "   Run this collector on the Mac node with access to the local handoff receipts; "
@@ -1643,6 +1668,46 @@ def _default_loop_collector(spec: LoopSpec, *, target_date: date, dry_run: bool 
             "raw": {"topics": topics},
         }
 
+    if spec.loop_id == "weekly-skill-declutter":
+        declutter_mod = _load_module(
+            "loop_weekly_skill_declutter",
+            SKILLS_ROOT / "skill-retro" / "scripts" / "retro_core" / "weekly_declutter.py",
+        )
+        res = declutter_mod.run_weekly_declutter(
+            apply=not dry_run,
+            dry_run=dry_run,
+            now=f"{date_str}T05:00:00+08:00",
+        )
+        zombies = list((res.get("whole_skill_zombie_scan") or {}).get("zombie_candidates") or [])
+        auto_cnt = int(res.get("auto_applied_or_silent_count") or 0)
+        owner_cnt = int(res.get("owner_approval_cards_count") or 0)
+        sig = _compute_digest_signature({"date": date_str, "zombies": [z.get("skill") for z in zombies], "auto": auto_cnt, "owner": owner_cnt})
+        items = [
+            {
+                "what": f"拍板整包去留：`{z.get('skill')}`（60d loads={z.get('loads_60d', 0)}，0 脚本/0 后台绑定）",
+                "why": "符合 60 天整包僵尸判定阈值，需 Owner 确认合并或退休",
+            }
+            for z in zombies[:5]
+        ] or [
+            {
+                "what": f"周度自动断舍离完成（静默自动沉淀/归档 {auto_cnt} 项）",
+                "why": "删增整个 Skill 才打扰 Owner，技能内增量精炼与死规则归档已自动完成",
+            }
+        ]
+        return {
+            "loop_id": spec.loop_id,
+            "date": date_str,
+            "has_delta": bool(owner_cnt > 0 or auto_cnt > 0),
+            "delta_count": owner_cnt + auto_cnt,
+            "severity": "medium" if owner_cnt > 0 else "low",
+            "watermark": f"weekly-skill-declutter:{date_str}:{sig}",
+            "cursor": f"weekly-skill-declutter-{date_str}",
+            "title": spec.issue_title_template.format(date=date_str),
+            "summary": f"周度技能断舍离：静默自动处理 {auto_cnt} 项，待 Owner 拍板整包增删 {owner_cnt} 项。",
+            "items": items,
+            "raw": res,
+        }
+
     # aidash-retro-delta or custom loop
     proposals_path = Path.home() / "Development" / "AIDash" / "aidata" / "L5_apps" / "digest" / "state" / "proposals.jsonl"
     pending_rows: list[dict[str, Any]] = []
@@ -2061,6 +2126,7 @@ def _find_autopilot_id(
             or (spec.loop_id == "backlog-grooming-and-push" and "Backlog Grooming & Top-3 Push" in t)
             or (spec.loop_id == "design-taste-evolution" and ("UI Design Taste Evolution" in t or "Taste Evolution" in t))
             or (spec.loop_id == "autopilot-health-watchdog" and "Autopilot Health Watchdog" in t)
+            or (spec.loop_id == "weekly-skill-declutter" and "Weekly Skill Declutter" in t)
         ):
             return ap_id or None
     return None
@@ -2346,7 +2412,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p_run.add_argument(
         "--loop",
         required=True,
-        help="Loop ID (daily-brief, skill-retro-diagnostic / skills-roi-diagnostic, daily-learn-recommend, skill-agent-daily-research, aidash-retro-delta, local-herdr-worktree-gc, spec-code-drift-patrol, backlog-grooming-and-push, design-taste-evolution, autopilot-health-watchdog)",
+        help="Loop ID (daily-brief, skill-retro-diagnostic / skills-roi-diagnostic, daily-learn-recommend, skill-agent-daily-research, aidash-retro-delta, local-herdr-worktree-gc, spec-code-drift-patrol, backlog-grooming-and-push, design-taste-evolution, autopilot-health-watchdog, weekly-skill-declutter)",
     )
     p_run.add_argument("--date", default="today")
     p_run.add_argument("--state-file", type=Path, default=None)

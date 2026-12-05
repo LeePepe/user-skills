@@ -2456,55 +2456,89 @@ class BuddiesSecretaryTests(unittest.TestCase):
                     "id": "inst-low-rec",
                     "status": "ready_for_review",
                     "polarity": "positive_co_creation",
-                    "rule_summary": "低频高置信度候选规则不应挤掉高频复现项",
+                    "rule_summary": "低频高置信度整包候选不应挤掉高频复现项",
                     "evidence_refs": ["sess-a1"],
                     "recurrence_count": 2,
                     "domain_hint": "howto",
-                    "sink_verdict": {"tier": "tier_2_existing_skill_drawer", "target_path": "skills/howto/references/flow.md", "confidence": 0.99},
-                    "target_hint": "skills/howto/references/flow.md",
+                    "sink_verdict": {"tier": "tier_3_new_skill", "target_path": "skills/new-howto-helper/SKILL.md", "confidence": 0.99},
+                    "target_hint": "skills/new-howto-helper/SKILL.md",
                     "expires_at": "2026-12-15T00:00:00+08:00",
                 },
                 {
                     "id": "inst-top-1",
                     "status": "ready_for_review",
                     "polarity": "positive_co_creation",
-                    "rule_summary": f"正向共创收敛后将多轮比较表自动提炼为三行防阉割规则（来自 {private_prefix}/work 与 TIA-501）",
+                    "rule_summary": f"正向共创收敛后提议独立新技能（来自 {private_prefix}/work 与 TIA-501）",
                     "evidence_refs": ["handoff/us-wave28", "sess-b2", "sess-b3"],
                     "recurrence_count": 4,
                     "domain_hint": "skill-retro",
                     "sink_verdict": {
-                        "tier": "tier_2_existing_skill_drawer",
-                        "target_path": "skills/skill-retro/references/positive-distill.md",
+                        "tier": "tier_3_new_skill",
+                        "target_path": "skills/skill-retro-new/SKILL.md",
                         "confidence": 0.88,
                     },
-                    "target_hint": "skills/skill-retro/references/positive-distill.md",
+                    "target_hint": "skills/skill-retro-new/SKILL.md",
                     "expires_at": "2026-12-15T00:00:00+08:00",
                 },
                 {
                     "id": "inst-top-2",
                     "status": "ready_for_review",
                     "polarity": "repeated_improvisation",
-                    "rule_summary": "裸聊跨会话重复执行相同检查命令时提名为既有技能脚本入口（附 ghp_secret123456）",
+                    "rule_summary": "60d 零脚本零后台绑定僵尸技能整包退休提案（附 ghp_secret123456）",
                     "evidence_refs": ["sess-c1", "sess-c2", "sess-c3"],
                     "recurrence_count": 3,
                     "confidence": 0.92,
                     "domain_hint": "skill-contract",
+                    "action_kind": "whole_skill_retire_merge",
+                    "requires_owner_approval": True,
                     "sink_verdict": None,
-                    "target_hint": "skills/skill-contract/references/valves-and-metabolism.md",
+                    "target_hint": "skills/legacy-stub/SKILL.md",
                     "expires_at": "2026-12-15T00:00:00+08:00",
                 },
                 {
                     "id": "inst-top-3",
                     "status": "ready_for_review",
                     "polarity": "positive_co_creation",
-                    "rule_summary": "同复现次数下按 confidence 降序排列卡片（参考 LeePepe/user-skills#355 快照）",
+                    "rule_summary": "同复现次数下按 confidence 降序排列整包卡片（参考 LeePepe/user-skills#355 快照）",
                     "evidence_refs": ["sess-d1", "sess-d2"],
                     "recurrence_count": 3,
                     "domain_hint": "workflow-hub",
                     "sink_verdict": {
+                        "tier": "tier_3_new_skill_or_shared",
+                        "target_path": "skills/shared-hub-new/SKILL.md",
+                        "confidence": 0.75,
+                    },
+                    "target_hint": "skills/shared-hub-new/SKILL.md",
+                    "expires_at": "2026-12-15T00:00:00+08:00",
+                },
+                {
+                    "id": "inst-tier2-silent",
+                    "status": "ready_for_review",
+                    "polarity": "positive_co_creation",
+                    "rule_summary": "Tier-2 既有技能抽屉增量沉淀全自动执行不打扰 Owner",
+                    "evidence_refs": ["sess-t2a", "sess-t2b"],
+                    "recurrence_count": 9,
+                    "domain_hint": "skill-retro",
+                    "sink_verdict": {
+                        "tier": "tier_2_existing_skill_drawer",
+                        "target_path": "skills/skill-retro/references/progressive-evolution-playbook.md",
+                        "confidence": 0.99,
+                    },
+                    "target_hint": "skills/skill-retro/references/progressive-evolution-playbook.md",
+                    "expires_at": "2026-12-15T00:00:00+08:00",
+                },
+                {
+                    "id": "inst-tier1-silent",
+                    "status": "ready_for_review",
+                    "polarity": "positive_co_creation",
+                    "rule_summary": "Tier-1 仓库级规则增量沉淀全自动执行不打扰 Owner",
+                    "evidence_refs": ["sess-t1a", "sess-t1b"],
+                    "recurrence_count": 8,
+                    "domain_hint": "workflow-hub",
+                    "sink_verdict": {
                         "tier": "tier_1_repo_agents_or_test",
                         "target_path": "AGENTS.md",
-                        "confidence": 0.75,
+                        "confidence": 0.98,
                     },
                     "target_hint": "AGENTS.md",
                     "expires_at": "2026-12-15T00:00:00+08:00",
@@ -2542,10 +2576,15 @@ class BuddiesSecretaryTests(unittest.TestCase):
             self.assertEqual(daily_brief.validate_markdown(plan_a), [])
             self.assertIn("## 正向讨论主动沉淀候选（Top-3/4 待拍板）", plan_a)
             self.assertNotIn("inst-low-rec", plan_a)
+            self.assertNotIn("inst-tier2-silent", plan_a)
+            self.assertNotIn("inst-tier1-silent", plan_a)
             self.assertNotIn("inst-staging-ignored", plan_a)
             self.assertNotIn(private_prefix, plan_a)
             self.assertNotIn("ghp_secret123456", plan_a)
             self.assertIn("<redacted>", plan_a)
+            loaded_res = daily_brief.load_proactive_distillation_cards(pool_path, reference_now=TODAY)
+            self.assertEqual(loaded_res.auto_applied_or_silent_count, 2)
+            self.assertTrue(all(c.get("auto_applied_or_silent_count") == 2 for c in cards))
 
             for card in cards:
                 self.assertEqual(len(card["lines"]), 3)

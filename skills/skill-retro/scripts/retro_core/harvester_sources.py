@@ -18,7 +18,7 @@ from skill_runtime.cli_contract import (
 from .instinct_pool import scrub_zero_pii_text
 
 CONVERGENCE_SIGNAL_RE = re.compile(
-    r"(?:按这个方案|拍板|铁律|以后都按|定死|/grilling|\bRedlines?\b|\bHard\s+Guardrails?\b"
+    r"(?:按这个方案|拍板|铁律|以后都按|定死|/grill-me|\bRedlines?\b|\bHard\s+Guardrails?\b"
     r"|\bIron\s+Laws?\b|选\s*(?:方向|方案|Option)\s*[A-D1-3]|(?:方向|方案|\bOption)\s*[A-D1-3]\s*(?:拍板|优先|胜出|定案))",
     re.I,
 )
@@ -29,7 +29,7 @@ EXPLICIT_RULING_SIGNAL_RE = re.compile(
 SKILL_MENTION_RE = re.compile(
     r"(?:<skill-context\s+name=[\"'](?P<ctx>[a-z0-9][a-z0-9_-]*)[\"']"
     r"|(?:^|[\s\"'/`])skills/(?P<path>[a-z0-9][a-z0-9_-]*)/(?:SKILL\.md|references/|scripts/)"
-    r"|(?:^|\s)/(?P<slash>howto|grilling|skill-retro|skill-contract|team-lead|linear-board|workflow-hub|"
+    r"|(?:^|\s)/(?P<slash>howto|grill-me|skill-retro|skill-contract|team-lead|linear-board|workflow-hub|"
     r"code-review|my-designer|design-studio|xcode-cli|repo-kit|retro-loop|story-craft|save-tool|deep-research)\b)",
     re.I,
 )

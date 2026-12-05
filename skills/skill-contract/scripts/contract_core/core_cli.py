@@ -105,7 +105,11 @@ def parser() -> argparse.ArgumentParser:
     _add_output_flags(target_p)
 
     desc_p = sub.add_parser("description-eval")
-    desc_p.add_argument("--skill", required=True)
+    desc_group = desc_p.add_mutually_exclusive_group(required=False)
+    desc_group.add_argument("--all", action="store_true")
+    desc_group.add_argument("--skill", action="append", default=None)
+    desc_p.add_argument("--skills", action="append", default=None)
+    desc_p.add_argument("target_arg", nargs="?")
     _add_repo_aliases(desc_p)
     desc_p.add_argument("--mock-jev-json", default=None)
     desc_p.add_argument("--strict", action="store_true")
