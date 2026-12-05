@@ -308,14 +308,15 @@ def _validate_herdr_list(raw: Any, key: str, id_keys: tuple[str, ...]) -> list[d
 
 
 def _load_herdr_census(
-    *, herdr_json: Path | Mapping[str, Any] | None = None, runner: Runner = _default_runner,
+    *, herdr_json: Path | Mapping[str, Any] | None = None, runner: Runner = _default_runner, allow_missing_workspaces: bool = False,
 ) -> tuple[bool, list[dict[str, Any]], list[dict[str, Any]]]:
     if herdr_json is not None:
         try:
             payload = dict(herdr_json) if isinstance(herdr_json, Mapping) else json.loads(Path(herdr_json).expanduser().read_text(encoding="utf-8"))
         except (OSError, ValueError, TypeError):
             return False, [], []
-        ws_list = [] if (isinstance(payload, Mapping) and "workspaces" not in payload and "workspaces" not in (payload.get("result") if isinstance(payload.get("result"), Mapping) else {})) else _validate_herdr_list(payload, "workspaces", ("workspace_id", "id"))
+        missing_ws = isinstance(payload, Mapping) and "workspaces" not in payload and "workspaces" not in (payload.get("result") if isinstance(payload.get("result"), Mapping) else {})
+        ws_list = [] if (allow_missing_workspaces and missing_ws) else _validate_herdr_list(payload, "workspaces", ("workspace_id", "id"))
         ag_list = _validate_herdr_list(payload, "agents", ("pane_id",))
         if ws_list is None or ag_list is None:
             return False, [], []
@@ -593,7 +594,7 @@ def _match_agent_to_goal(
 def scan_herdr_panes(
     *, handoff_root: Path, herdr_json: Path | Mapping[str, Any] | None = None, runner: Runner = _default_runner,
 ) -> dict[str, Any]:
-    census_ok, workspaces, agents = _load_herdr_census(herdr_json=herdr_json, runner=runner)
+    census_ok, workspaces, agents = _load_herdr_census(herdr_json=herdr_json, runner=runner, allow_missing_workspaces=True)
     if not census_ok:
         return {"reclaimable_panes": [], "zombie_panes": [], "active_m1_panes": [], "protected_count": 0}
     workspaces_by_id = {str(ws["workspace_id"]).strip(): ws for ws in workspaces}
@@ -852,7 +853,10 @@ def scan_worktrees(
         if cached is not None:
             return cached
     git_gc = _load_git_gc()
-    _, agents = _load_herdr_snapshot(herdr_json=herdr_json, runner=runner)
+    census_ok, _, agents = _load_herdr_census(herdr_json=herdr_json, runner=runner, allow_missing_workspaces=True)
+    if not census_ok and herdr_json is None and runner is not _default_runner:
+        probe_ag = runner(["herdr", "agent", "list"], check=False)
+        census_ok = probe_ag.returncode == 0 and not (probe_ag.stdout or "").strip() and not (probe_ag.stderr or "").strip()
     active_cwds = _active_pane_cwds(agents, dev_root=dev_root)
     ledgers = _scan_handoff_ledgers(handoff_root)
     held_goals = {name for name, meta in ledgers.items() if meta.get("is_held")}
@@ -886,7 +890,7 @@ def scan_worktrees(
                 and not _is_known_runtime_cache_status_line(ln)
             ]
             is_dirty = int(len(dirty_lines) > 0)
-            active_detected = _path_has_active_pane(wt_path, active_cwds)
+            active_detected = (not census_ok) or _path_has_active_pane(wt_path, active_cwds)
             if not active_detected and herdr_json is None and not agents:
                 active_detected = git_gc.has_active_herdr_pane(
                     wt_path,
@@ -1449,12 +1453,14 @@ def run_safe_gc(
         kill_fn=kill_fn,
     )
 
+    wt_census_ok = census_pre_ok or (scan_result is not None and dry_run)
     if not dry_run and (closed_panes or reclaimed_processes):
         updated_herdr = (
             {"workspaces": workspaces_pre, "agents": [a for a in agents_pre if str(a.get("pane_id") or "") not in closed_pane_id_set]}
             if herdr_json is not None
             else None
         )
+        wt_census_ok, _, _ = _load_herdr_census(herdr_json=updated_herdr, runner=runner)
         snapshot["worktrees"] = scan_worktrees(
             dev_root=resolved_dev, handoff_root=resolved_handoff, repos=repos,
             herdr_json=updated_herdr, runner=runner, merge_checker=merge_checker, use_cache=False,
@@ -1463,7 +1469,7 @@ def run_safe_gc(
     git_gc = _load_git_gc()
     reclaimed_worktrees: list[dict[str, Any]] = []
     worktree_errors: list[dict[str, Any]] = []
-    for wt_entry in snapshot["worktrees"]["clean_merged_worktrees"]:
+    for wt_entry in (snapshot["worktrees"]["clean_merged_worktrees"] if wt_census_ok else ()):
         if wt_entry.get("is_dirty") != 0 or wt_entry.get("is_merged_to_default") != 1 or wt_entry.get("has_active_pane") != 0 or wt_entry.get("is_held") != 0:
             continue
         repo_path = Path(str(wt_entry["repo_path"]))

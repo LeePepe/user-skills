@@ -1410,6 +1410,71 @@ class LocalHygienePatrolTests(unittest.TestCase):
         )
         self.assertEqual(ws_closes_ok, ["wDone"])
 
+        # R12-F1: Agents-only snapshot (`{"agents":[...]}` without `"workspaces"`) MUST NOT authorize pane closure in `run_safe_gc(dry_run=False)`,
+        # while full snapshot with Owner workspace protects Owner pane and dedicated completed-Goal workspace closes cleanly!
+        ag_only_closes: list[str] = []
+        patrol.run_safe_gc(
+            dev_root=dev_root, handoff_root=handoff_root, state_dir=dev_root / ".gc-state",
+            repos=("user-skills",),
+            herdr_json={"agents": [{"pane_id": "wOwner:p1", "workspace_id": "wOwner", "name": "goal-clean-merged-tl-r1", "agent_status": "idle"}]},
+            dry_run=False,
+            runner=lambda cmd, **kw: (ag_only_closes.append(cmd[3]) or subprocess.CompletedProcess(cmd, 0, "{}", "")) if list(cmd)[:3] == ["herdr", "pane", "close"] else r3_runner(cmd, **kw),
+            merge_checker=lambda _r, _b: False,
+        )
+        self.assertEqual(ag_only_closes, [])
+
+        # R12-F2: Unavailable live Herdr census (`124` timeout) MUST veto production patch-equivalent worktree reclamation (`merge_checker=None`),
+        # whereas valid active `w1` cwd preserves it and valid detached empty census reclaims it!
+        g_r12_cherry = "goal-r12-cherry-active"
+        wt_r12_cherry = wt_root / g_r12_cherry
+        base_r12 = _git(["git", "-C", str(repo_dir), "rev-parse", "origin/main"]).stdout.strip()
+        _git(["git", "-C", str(repo_dir), "worktree", "add", "-q", "-b", f"feat/{g_r12_cherry}", str(wt_r12_cherry), base_r12])
+        (wt_r12_cherry / "r12_sq.txt").write_text("r12 squash\n", encoding="utf-8")
+        _git(["git", "-C", str(wt_r12_cherry), "add", "r12_sq.txt"])
+        _git(["git", "-C", str(wt_r12_cherry), "commit", "-qm", "feat: r12 sq"])
+        r12_clone = dev_root.parent / "r12-clone"
+        _git(["git", "clone", "-q", str(dev_root.parent / "remotes" / "user-skills.git"), str(r12_clone)])
+        _git(["git", "-C", str(r12_clone), "config", "user.email", "test@example.com"])
+        _git(["git", "-C", str(r12_clone), "config", "user.name", "Test"])
+        (r12_clone / "r12_sq.txt").write_text("r12 squash\n", encoding="utf-8")
+        _git(["git", "-C", str(r12_clone), "add", "r12_sq.txt"])
+        _git(["git", "-C", str(r12_clone), "commit", "-qm", "feat: r12 sq (#501)"])
+        _git(["git", "-C", str(r12_clone), "push", "-q", "origin", "main"])
+        _git(["git", "-C", str(repo_dir), "fetch", "-q", "origin"])
+        (handoff_root / g_r12_cherry).mkdir()
+        (handoff_root / g_r12_cherry / "ledger.md").write_text(
+            f"# Goal: {g_r12_cherry}\n## Events\n- 2029-12-05T18:00:00+08:00 | EVT=GOAL_DONE | id=E1 | note=done\n",
+            encoding="utf-8",
+        )
+
+        def r12_herdr_timeout_runner(cmd, *, cwd=None, check=False):
+            c = list(cmd)
+            if c and c[0] == "herdr":
+                return subprocess.CompletedProcess(c, 124, "", "command timed out")
+            return r3_runner(c, cwd=cwd, check=check)
+
+        gc_r12_timeout = patrol.run_safe_gc(
+            dev_root=dev_root, handoff_root=handoff_root, state_dir=dev_root / ".gc-state",
+            repos=("user-skills",), herdr_json=None, dry_run=False,
+            runner=r12_herdr_timeout_runner, merge_checker=None,
+        )
+        self.assertEqual(gc_r12_timeout["reclaimed_worktrees"], [])
+        self.assertTrue(wt_r12_cherry.is_dir())
+
+        # Positive contrast 1: Valid census with protected `w1` pane rooted in `wt_r12_cherry` preserves `wt_r12_cherry` (using a scoped merge_checker for non-r12 worktrees so `g_hist_unm` & `g_closed_then_fixed` stay untouched until final GC)!
+        patrol.run_safe_gc(
+            dev_root=dev_root, handoff_root=handoff_root, state_dir=dev_root / ".gc-state",
+            repos=("user-skills",),
+            herdr_json={
+                "workspaces": [{"workspace_id": "w1", "label": "Owner"}],
+                "agents": [{"pane_id": "w1:p1", "workspace_id": "w1", "agent_status": "idle", "cwd": str(wt_r12_cherry)}],
+            },
+            dry_run=False, runner=r3_runner,
+            merge_checker=lambda r_dir, br: patrol._is_positively_merged(r_dir, wt_r12_cherry, br, ledgers=patrol._scan_handoff_ledgers(handoff_root), git_gc=git_gc_mod, runner=r3_runner) if br == f"feat/{g_r12_cherry}" else False,
+        )
+        self.assertTrue(wt_r12_cherry.is_dir())
+
+        # Positive contrast 2: Valid detached empty census reclaims `wt_r12_cherry` (along with `g_hist_unm` & `g_closed_then_fixed`) while preserving all counter-cases!
         killed_gc: list[int] = []
         gc_r2 = patrol.run_safe_gc(
             dev_root=dev_root, handoff_root=handoff_root, state_dir=dev_root / ".gc-state",
@@ -1418,6 +1483,8 @@ class LocalHygienePatrolTests(unittest.TestCase):
             ps_runner=fake_ps_f5, kill_fn=lambda pid, _sig: killed_gc.append(pid),
         )
         reclaimed_r2 = {Path(w["worktree"]).name for w in gc_r2["reclaimed_worktrees"]}
+        self.assertIn(g_r12_cherry, reclaimed_r2)
+        self.assertFalse(wt_r12_cherry.exists())
         self.assertIn(g_hist_unm, reclaimed_r2)
         self.assertIn(g_closed_then_fixed, reclaimed_r2)
         self.assertFalse(wt_hist_unm.exists())
