@@ -1362,18 +1362,77 @@ assert.equal(await handlers.get("before_agent_start")?.({ prompt: "/grilling" },
         # and expands the 6 universal shortcut macros (/m2, /status, /ingest, /learn, /dash, /retro).
         node_probe = r"""
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import skillSlashExpander, {
   FOREGROUND_TO_BACKGROUND_5S_RULE_DIRECTIVE,
   FOREGROUND_TO_BACKGROUND_5S_THRESHOLD_SEC,
   UNIVERSAL_SHORTCUT_MACROS,
+  discoverSkills,
   expandShortcutMacros,
   extractShortcutInvocations,
+  extractSkillTokens,
+  isExplicitBuddyM2Text,
   isLikelyImageArgument,
   isLikelySlowForegroundCommand,
+  isM2DispatcherMainSession,
   isM2StatusSubcommand,
+  isPersonalProjectDirectory,
+  shouldAutoAttachM2Dispatcher,
 } from "./skills/m2-dispatcher/scripts/skill-slash-expander.ts";
 
-async function runCase(envOverrides) {
+const fakeHome = fs.mkdtempSync(path.join(os.tmpdir(), "m2-scope-home-"));
+const fakeDev = path.join(fakeHome, "Development");
+const fakeDomainMap = path.join(fakeHome, "m2-domain-map.json");
+fs.mkdirSync(path.join(fakeDev, "user-skills"), { recursive: true });
+fs.mkdirSync(path.join(fakeDev, "AIDash"), { recursive: true });
+fs.mkdirSync(path.join(fakeDev, "cindy-plugins"), { recursive: true });
+fs.mkdirSync(path.join(fakeDev, "bing-growth-sapphire-app"), { recursive: true });
+fs.mkdirSync(path.join(fakeDev, "handoff", "demo"), { recursive: true });
+fs.writeFileSync(fakeDomainMap, JSON.stringify({
+  groups: [
+    { group: "work-business", topics: [{ cwd: "~/Development/bing-growth-sapphire-app" }] },
+    { group: "user-skills", topics: [{ cwd: "~/Development/user-skills" }] },
+    { group: "personal-core-gateways", topics: [{ cwd: "~/Development/AIDash" }] },
+  ],
+}));
+
+// Scope checks: ONLY Buddy-dispatched explicit M2 sessions OR personal project directories
+assert.equal(isPersonalProjectDirectory(path.join(fakeDev, "user-skills"), { homeDir: fakeHome, domainMapPath: fakeDomainMap }), true);
+assert.equal(isPersonalProjectDirectory(path.join(fakeDev, "AIDash", "Sources"), { homeDir: fakeHome, domainMapPath: fakeDomainMap }), true);
+assert.equal(isPersonalProjectDirectory(path.join(fakeDev, "cindy-plugins"), { homeDir: fakeHome, domainMapPath: fakeDomainMap }), true);
+assert.equal(isPersonalProjectDirectory(fakeDev, { homeDir: fakeHome, domainMapPath: fakeDomainMap }), false);
+assert.equal(isPersonalProjectDirectory(path.join(fakeDev, "handoff", "demo"), { homeDir: fakeHome, domainMapPath: fakeDomainMap }), false);
+assert.equal(isPersonalProjectDirectory(path.join(fakeDev, "bing-growth-sapphire-app"), { homeDir: fakeHome, domainMapPath: fakeDomainMap }), false);
+assert.equal(isPersonalProjectDirectory(path.join(fakeHome, "Library/Application Support/CindyGlobal/owners/owner1/dialogues/2026-12-05/uuid"), { homeDir: fakeHome, domainMapPath: fakeDomainMap }), false);
+assert.equal(isPersonalProjectDirectory(path.join(fakeHome, "Library/Application Support/CindyGlobal/owners/owner1/bots/bot_123/workspace"), { homeDir: fakeHome, domainMapPath: fakeDomainMap }), false);
+assert.equal(isPersonalProjectDirectory(os.tmpdir(), { homeDir: fakeHome, domainMapPath: fakeDomainMap }), false);
+
+assert.equal(isExplicitBuddyM2Text("/skill:m2-dispatcher\n\n【M3 正式派发 · Wave 1A】"), true);
+assert.equal(isExplicitBuddyM2Text("", "[M2] Cindy 双端插件"), true);
+assert.equal(isExplicitBuddyM2Text("[消息来源] 本条由伙伴「全局视图」(bot_id: bot_123) 通过任务发送。\n请通过 ~/Development/handoff/demo/spec.md 在独立 worktree 创建分支"), true);
+assert.equal(isExplicitBuddyM2Text("[消息来源] 本条由伙伴「每日秘书」(bot_id: bot_123) 通过任务发送。\n今天天气不错"), false);
+assert.equal(isExplicitBuddyM2Text("请诊断为什么 `/m2-dispatcher` 和 `/grill-me` 被注入 SESSION_REFERENCE_DATA_V1\n/m2-dispatcher /grill-me\nEND_SESSION_REFERENCE_DATA_V1"), false);
+
+const catalog = discoverSkills(process.cwd());
+assert.deepEqual(
+  extractSkillTokens("为什么 `/grill-me` 和 `/m2-dispatcher` 会触发？\nSESSION_REFERENCE_DATA_V1\n/grill-me\n/m2-dispatcher\nEND_SESSION_REFERENCE_DATA_V1\n```ts\n/grill-me\n```", catalog),
+  [],
+);
+assert.deepEqual(
+  extractShortcutInvocations("不要触发 `/m2` 或 `/retro`\nSESSION_REFERENCE_DATA_V1\n/m2 demo\nEND_SESSION_REFERENCE_DATA_V1"),
+  [],
+);
+
+assert.equal(shouldAutoAttachM2Dispatcher({ cwd: path.join(fakeHome, "Library/Application Support/CindyGlobal/owners/o1/dialogues/2026-12-05/s1"), env: {}, homeDir: fakeHome, domainMapPath: fakeDomainMap }), false);
+assert.equal(shouldAutoAttachM2Dispatcher({ cwd: path.join(fakeHome, "Library/Application Support/CindyGlobal/owners/o1/bots/bot_1/workspace"), env: {}, homeDir: fakeHome, domainMapPath: fakeDomainMap }), false);
+assert.equal(shouldAutoAttachM2Dispatcher({ cwd: path.join(fakeDev, "bing-growth-sapphire-app"), env: {}, homeDir: fakeHome, domainMapPath: fakeDomainMap }), false);
+assert.equal(shouldAutoAttachM2Dispatcher({ cwd: path.join(fakeDev, "bing-growth-sapphire-app"), env: {}, homeDir: fakeHome, domainMapPath: fakeDomainMap, sessionTitle: "[M2] Sapphire Notification" }), true);
+assert.equal(shouldAutoAttachM2Dispatcher({ cwd: path.join(fakeDev, "AIDash"), env: {}, homeDir: fakeHome, domainMapPath: fakeDomainMap }), true);
+assert.equal(isM2DispatcherMainSession({ HERDR_ENV: "1" }, { cwd: path.join(fakeDev, "AIDash"), homeDir: fakeHome, domainMapPath: fakeDomainMap }), false);
+
+async function runCase(envOverrides, opts = {}) {
   const prevHerdr = process.env.HERDR_ENV;
   const prevSub = process.env.CINDY_PI_SUBAGENT_RUN_DIR;
   try {
@@ -1388,11 +1447,19 @@ async function runCase(envOverrides) {
       appendEntry() {},
     };
     skillSlashExpander(pi);
-    const ctx = { cwd: process.cwd() };
+    const ctx = {
+      cwd: opts.cwd ?? process.cwd(),
+      sessionManager: opts.entries || opts.header ? {
+        getHeader: () => opts.header,
+        getBranch: () => opts.entries ?? [],
+        getEntries: () => opts.entries ?? [],
+      } : undefined,
+    };
     await handlers.get("session_start")?.({}, ctx);
-    const startRes = await handlers.get("before_agent_start")?.({ prompt: "hello world without slash token" }, ctx);
+    const startRes = await handlers.get("before_agent_start")?.({ prompt: opts.prompt ?? "hello world without slash token" }, ctx);
     const bashRes = await handlers.get("tool_call")?.({ toolName: "bash", input: { command: "git status" } }, ctx);
-    return { startRes, bashRes, handlers, ctx };
+    const editRes = await handlers.get("tool_call")?.({ toolName: "edit", input: { path: "src/app.ts" } }, ctx);
+    return { startRes, bashRes, editRes, handlers, ctx };
   } finally {
     if (prevHerdr === undefined) delete process.env.HERDR_ENV;
     else process.env.HERDR_ENV = prevHerdr;
@@ -1401,11 +1468,38 @@ async function runCase(envOverrides) {
   }
 }
 
-const m2Res = await runCase({});
-assert.ok(m2Res.startRes?.message, "Expected M2 main session to auto-inject m2-dispatcher");
+// 1) Personal project session -> auto-injects m2-dispatcher & enforces spec-only edit guard
+const m2Res = await runCase({}, { cwd: path.join(os.homedir(), "Development", "user-skills") });
+assert.equal(isPersonalProjectDirectory(path.join(fakeDev, "worktrees", "feature-branch"), { homeDir: fakeHome, domainMapPath: fakeDomainMap }), false);
+assert.ok(m2Res.startRes?.message, "Expected personal project session to auto-inject m2-dispatcher");
 const m2Text = m2Res.startRes.message.content[0].text;
-assert.ok(m2Text.includes('<skill-context name="m2-dispatcher"'), "Expected <skill-context name=\"m2-dispatcher\"> in M2 session");
+assert.ok(m2Text.includes('<skill-context name="m2-dispatcher"'), "Expected <skill-context name=\"m2-dispatcher\"> in personal project session");
 assert.equal(m2Res.bashRes, undefined, "Expected local git/bash tool calls not to be blocked");
+assert.equal(m2Res.editRes?.block, true, "Expected non-spec edit in active M2 session to be blocked");
+
+// 2) Ordinary Cindy dialogue & Buddy bot workspace -> NO auto-inject, NO write block, NO false positive on quoted /grill-me
+const dialogueRes = await runCase({}, {
+  cwd: path.join(fakeHome, "Library/Application Support/CindyGlobal/owners/o1/dialogues/2026-12-05/d1"),
+  prompt: "为什么 `/grill-me` 和 `/m2-dispatcher` 会触发？ SESSION_REFERENCE_DATA_V1 /grill-me /m2-dispatcher END_SESSION_REFERENCE_DATA_V1",
+  entries: [{ type: "custom", customType: "skill-slash-expanded-state", data: { skills: ["m2-dispatcher"], shortcuts: [] } }],
+});
+assert.equal(dialogueRes.startRes, undefined, "Expected ordinary Cindy dialogue not to auto-inject m2-dispatcher or quoted /grill-me");
+assert.equal(dialogueRes.editRes, undefined, "Expected ordinary Cindy dialogue not to block edit tool");
+
+const botWorkspaceRes = await runCase({}, {
+  cwd: path.join(fakeHome, "Library/Application Support/CindyGlobal/owners/o1/bots/bot_123/workspace"),
+});
+assert.equal(botWorkspaceRes.startRes, undefined, "Expected Buddy workspace session not to auto-inject m2-dispatcher");
+assert.equal(botWorkspaceRes.editRes, undefined, "Expected Buddy workspace session not to block edit tool");
+
+// 3) Explicit Buddy-dispatched M2 session outside personal project (e.g. ~/Development root or work repo) -> auto-injects m2-dispatcher
+const buddyM2Res = await runCase({}, {
+  cwd: os.tmpdir(),
+  header: { title: "[M2] Sapphire Notification" },
+  prompt: "[消息来源] 本条由伙伴「全局视图」(bot_id: bot_123) 通过任务发送。\n请先对齐 spec.md",
+});
+assert.ok(buddyM2Res.startRes?.message?.content?.[0]?.text?.includes('<skill-context name="m2-dispatcher"'), "Expected Buddy-dispatched [M2] session to auto-inject m2-dispatcher");
+assert.equal(buddyM2Res.editRes?.block, true, "Expected Buddy-dispatched [M2] session to enforce M2 spec-only guard");
 
 const herdrRes = await runCase({ HERDR_ENV: "1" });
 assert.equal(herdrRes.startRes, undefined, "Expected HERDR_ENV=1 worker session not to auto-inject m2-dispatcher");

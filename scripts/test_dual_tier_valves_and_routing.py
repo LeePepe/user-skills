@@ -113,7 +113,7 @@ class DualTierValvesAndRoutingTests(unittest.TestCase):
         python_script = "skills/code-review/scripts/discover_review_context.py"
         legacy_caps = {
             "skills/team-lead/scripts/herdr-dispatch.sh": 1269,
-            "skills/m2-dispatcher/scripts/skill-slash-expander.ts": 1058,
+            "skills/m2-dispatcher/scripts/skill-slash-expander.ts": 928,
             python_script: core_facts.LEGACY_SCRIPT_LINE_CAPS[python_script],
         }
         for relative, cap in legacy_caps.items():
