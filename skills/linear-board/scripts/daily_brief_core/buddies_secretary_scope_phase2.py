@@ -122,3 +122,119 @@ def _hub_structured_rows(hub: dict[str, Any]) -> list[dict[str, Any]]:
     return rows
 def _low_signal_summary(text: str) -> bool:
     return bool(re.search(r"(?i)(?:tl 已在 herdr|live work-status\.json refreshed|rebuilt & reinstalled|刷新 work-status 实时数仓快照|完成本地应用重编译安装|skill-retro-[\w-]+|apple-qa-explorer skill built|3 regex boundary findings|merged pr|pr\s+#?\d*\s*merged|all tasks done|r10 at receipts/|quiet-monitor:|status=(?:FIXED_AND_MERGED|HEALTHY_NO_ISSUES|PR_MERGED)|writer\s+r\d+\s+commit|(?:^|[;\s])commit\s+[0-9a-f]{6,}|pre-review-check,\s*audit,\s*eval,\s*verify|strict\s+audit/eval\s+\d+\s+advisories|historical\s+zombie\s+goal\s+cleaned\s+up|zombie\s+goal\s+cleaned\s+up|^\s*\.\s*$)", text))
+
+_PERSONAL_SECRETARY_WORK_RE = re.compile(
+    r"(?i)(?:@microsoft\.com|微软必应|必应\s*itms|bingchina|\bmbp-[a-z0-9-]+|\bwat[-_ ]\w*|job[-_ ]skills|intern-recruiting|teams-digest|pr-auto-review|my-pr-supervisor)"
+)
+_DISPLAY_JOB_NAMES = {"local-herdr-worktree-gc": "local-worktree-gc"}
+
+
+def _is_personal_secretary_work_todo(item: dict[str, Any]) -> bool:
+    probe = " ".join(str(item.get(k) or "") for k in ("summary", "full_summary", "text", "action", "ref", "url", "m3_topic", "m3_pane"))
+    return bool(WORK_RE.search(probe) or _PERSONAL_SECRETARY_WORK_RE.search(probe))
+
+
+def _cindy_session_guide(item: dict[str, Any]) -> str:
+    topic = _plain(item.get("m3_topic") or "").strip()
+    pane_or_session = _plain(item.get("m3_pane") or item.get("session_id") or "").strip()
+    candidate = re.sub(r"(?i)\bherdr\b", "Cindy", topic or (pane_or_session if not re.fullmatch(r"w[A-Za-z0-9]+:p\d+", pane_or_session) else "")).strip()
+    if candidate:
+        return f"👉 在 Cindy「{candidate}」会话继续跟进"
+    return "👉 在 Cindy 对应会话跟进或点单据查看"
+
+
+def _closed_items_for_secretary(
+    yesterday: date,
+    linear_rows: list[dict[str, Any]],
+    pr_rows: list[dict[str, Any]],
+    buddies: list[dict[str, Any]],
+    issue_urls: dict[str, str],
+    goal_objectives: dict[str, dict[str, Any]],
+    linear_titles: dict[str, str],
+) -> list[dict[str, Any]]:
+    items: list[dict[str, Any]] = []
+    seen_keys: set[str] = set()
+    for pr in pr_rows:
+        if (pr.get("merged_at") and not _on_date(pr.get("merged_at"), yesterday)) or _is_superseded_or_noise(str(pr.get("title") or "")):
+            continue
+        raw_space = _space(pr)
+        if not raw_space:
+            continue
+        space = _consolidate_buddy_space(raw_space)
+        refs = _refs(pr, issue_urls)[:3]
+        key = f"pr:{pr.get('repo')}:{pr.get('number')}"
+        if key.casefold() in seen_keys:
+            continue
+        seen_keys.add(key.casefold())
+        for tok in re.findall(r"\[(TIA-\d+|#\d+)\]", " ".join(refs)):
+            seen_keys.add(tok.casefold())
+        summary = _humanize_summary(str(pr.get("title") or ""), _objective_for(pr, goal_objectives, linear_titles), limit=58)
+        items.append({"space": space, "summary": summary, "refs": refs, "status": "已关单"})
+    for iss in linear_rows:
+        if not _is_linear_done(iss, yesterday) or _is_m3_hub_issue(iss) or _is_superseded_or_noise(f"{iss.get('title') or ''} {iss.get('description') or ''}") or re.match(r"^\s*\[(?:Epic|Root|M2-Sync)\]", str(iss.get("title") or ""), re.I):
+            continue
+        raw_space = _space(iss)
+        if not raw_space:
+            continue
+        ident = str(iss.get("identifier") or "")
+        if ident and ident.casefold() in seen_keys:
+            continue
+        if ident:
+            seen_keys.add(ident.casefold())
+        space = _consolidate_buddy_space(raw_space)
+        refs = _refs(iss, issue_urls)[:3]
+        summary = _humanize_summary(str(iss.get("title") or ident), _objective_for(iss, goal_objectives, linear_titles), limit=58)
+        items.append({"space": space, "summary": summary, "refs": refs, "status": "已关单"})
+    for row in buddies:
+        space = str(row.get("space") or "").strip()
+        row_refs = [str(r) for r in (row.get("refs") or []) if str(r).strip()]
+        tokens = [m.casefold() for m in re.findall(r"\[(TIA-\d+|#\d+)\]", " ".join(row_refs))]
+        if tokens and all(t in seen_keys for t in tokens):
+            continue
+        for t in tokens:
+            seen_keys.add(t)
+        if not tokens and f"space:{space.casefold()}" in seen_keys:
+            continue
+        seen_keys.add(f"space:{space.casefold()}")
+        items.append({"space": space or "Personal", "summary": _plain(row.get("summary") or "完成交付"), "refs": row_refs[:3], "status": "已关单"})
+    return items
+
+
+def _parse_legacy_buddies_section(buddies_section: str) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
+    closed: list[dict[str, Any]] = []
+    jobs: list[dict[str, Any]] = []
+    learning: list[dict[str, Any]] = []
+    if not buddies_section:
+        return closed, jobs, learning
+    mode = ""
+    for raw_line in buddies_section.splitlines():
+        line = raw_line.strip()
+        if line.startswith("**🤖 各 Buddy 工作日报"):
+            mode = "buddies"
+            continue
+        if line.startswith("**🧭 /workflow-hub"):
+            mode = "radar"
+            continue
+        if line.startswith("**⏱️ 本机定时任务体检"):
+            mode = "jobs"
+            continue
+        if line.startswith("**📚 今日学习链接"):
+            mode = "learning"
+            continue
+        if mode == "buddies" and line.startswith("| `"):
+            cells = [c.strip() for c in line.strip("|").split("|")]
+            if len(cells) == 3:
+                refs = [r.strip() for r in cells[1].split(" / ") if r.strip() and r.strip() != "—"]
+                closed.append({"space": cells[0].strip("` "), "refs": refs, "summary": cells[2], "status": "已关单"})
+        elif mode == "jobs":
+            m_all = re.search(r"全部正常（(\d+)/(\d+)\s*项通过）", line)
+            if m_all:
+                total = int(m_all.group(2))
+                jobs = [{"job": f"job-{i + 1}", "status": "✅ 成功", "summary": "正常"} for i in range(total)]
+            elif line.startswith("| `"):
+                cells = [c.strip() for c in line.strip("|").split("|")]
+                if len(cells) == 3:
+                    jobs.append({"job": cells[0].strip("` "), "status": cells[1], "summary": cells[2]})
+        elif mode == "learning" and line.startswith("- **"):
+            learning.append({"title": _plain(line.lstrip("- ").strip())})
+    return closed, jobs, learning

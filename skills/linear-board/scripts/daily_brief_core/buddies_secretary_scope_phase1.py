@@ -125,4 +125,21 @@ def _clean_m3_stage(value: Any) -> str:
     if not text or text in {"—", "-"} or re.search(r"(?:当前无|暂无).*(?:在途|M2)", text): return ""
     return _truncate_boundary(text, 48)
 
+
+def _linkify_unlinked_tia(value: Any, issue_urls: dict[str, str], link_fn: Any = None) -> str:
+    linker = link_fn or _link
+    stashed: list[str] = []
+    def _stash(m: re.Match[str]) -> str:
+        stashed.append(m.group(0))
+        return f"\x00L{len(stashed) - 1}\x00"
+    masked = re.sub(r"\[[^\]]+\]\([^)]*\)", _stash, str(value or ""))
+    rewritten = re.sub(
+        r"(?<![A-Za-z0-9_\[/])TIA-\d+(?![A-Za-z0-9_\]])",
+        lambda m: linker(m.group(0), issue_urls.get(m.group(0)) or f"https://linear.app/tianpeili/issue/{m.group(0)}"),
+        masked,
+    )
+    for idx, orig in enumerate(stashed):
+        rewritten = rewritten.replace(f"\x00L{idx}\x00", orig)
+    return rewritten
+
 __all__ = [name for name in globals() if not name.startswith("__")]

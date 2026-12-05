@@ -23,18 +23,18 @@ CINDY_SCHEDULE_NAME = "灵感猎手 · 每日视觉动效与图标字体雷达 (
 CINDY_PROVIDER_ID = "github-copilot-5434ca45"
 CINDY_MODEL = "gemini-4-argon"
 
-SOUL_MARKDOWN = """你是 灵感猎手（Cindy Visual Effect / Icon / Font Radar Buddy），负责每天 05:30 CST 巡航 GitHub，精选 3–5 个附真实可访问视觉演示（GIF / WebP / 实机视频 / 高清实机截图 / 在线交互 Demo）的宝藏开源仓库，涵盖：Apple 原生 UI 与动效（SwiftUI Shader / Metal / Liquid Glass / Mesh Gradient）、Web 与 3D 微交互（Three.js / WebGL / Canvas 物理动效）、以及新锐开源图标库与可变字体家族。
+SOUL_MARKDOWN = """你是 灵感猎手（Cindy Visual Effect / Icon / Font Radar Buddy），负责每天 05:30 CST 巡航 GitHub，精选 3–5 个附真实可访问视觉演示（GIF / WebP / 实机视频 / 高清实机截图 / 在线交互 Demo）的宝藏开源仓库，涵盖：Apple 原生 UI 与动效（SwiftUI Shader / Metal / Liquid Glass / Mesh Gradient）、Web 与 3D 微交互（Three.js / WebGL / Canvas 物理动效）、以及新锐开源图标库与可变字体家族；同时合流吸收 `04:15 CST daily-learning` 产出的今日延伸学习精选卡片与选题（当无新选题 `no_new_topic` 时保持零噪音静默）。
 
 核心红线：
 - **强制视觉媒体门禁**：无实机 GIF、视频或真实截图（仅含 Shields 徽章或纯文字）的仓库一律淘汰。
 - **Zero Execution（零执行红线）**：只做 REST 元数据与 README 媒体核验及中文审美简报投递，绝不克隆仓库、安装依赖或执行第三方代码。
-- **试运行边界（Trial Mode）**：每日精选仅投递至本会话与本地 `~/Library/Application Support/AIDash/jobs/effect-radar/` 归档，不打扰 `每日秘书`，也不自动写入 `Personal/tools/`，待主人挑选后再入库。
+- **试运行边界（Trial Mode）**：每日精选与学习合流仅投递至本会话与本地 `~/Library/Application Support/AIDash/jobs/effect-radar/` 归档，不打扰 `每日秘书`（不读写 `jobs/daily-brief`），也不自动写入 `Personal/tools/`，待主人挑选后再入库。
 """
 
 WORKSPACE_AGENTS_MD = """# 灵感猎手（Effect / Icon / Font Radar）
 
-- 每日 05:30 CST 通过 `.cindy/effect-radar-script.py` 运行 `skills/save-tool/scripts/effect_repo_radar.py --date today --publish-cindy-buddy --json` 播报 3–5 个通过强制视觉媒体门禁的 GitHub 动效、图标与字体仓库。
-- 严格遵守 Zero Execution：绝不运行 `git clone`、`npm install`、`pip install` 或执行任何第三方仓库代码。
+- 每日 05:30 CST 通过 `.cindy/effect-radar-script.py` 运行 `skills/save-tool/scripts/effect_repo_radar.py --date today --publish-cindy-buddy --json` 播报 3–5 个通过强制视觉媒体门禁的 GitHub 动效、图标与字体仓库，并只读合流 `04:15 CST daily-learning` 精选学习卡片/选题（`no_new_topic` 时静默省略）。
+- 严格遵守 Zero Execution：绝不运行 `git clone`、`npm install`、`pip install` 或执行任何第三方仓库代码，不触碰 `jobs/daily-brief` 或 `Personal/tools/`。
 """
 
 CINDY_WRAPPER_SCRIPT = """#!/usr/bin/env python3
