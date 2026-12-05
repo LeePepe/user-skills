@@ -1256,6 +1256,9 @@ class LocalHygienePatrolTests(unittest.TestCase):
             (subprocess.CompletedProcess(["herdr", "workspace", "list"], 0, valid_ws_out, ""), subprocess.CompletedProcess(["herdr", "agent", "list"], 0, '{"agents":null}', "")),
             (subprocess.CompletedProcess(["herdr", "workspace", "list"], 0, valid_ws_out, ""), subprocess.CompletedProcess(["herdr", "agent", "list"], 0, "[null]", "")),
             (subprocess.CompletedProcess(["herdr", "workspace", "list"], 0, '{"workspaces":[{}]}', ""), subprocess.CompletedProcess(["herdr", "agent", "list"], 0, valid_ag_out, "")),
+            # R10-F1: Non-string / container `pane_id` or `workspace_id` inside accepted mapping records -> MUST REJECT census!
+            (subprocess.CompletedProcess(["herdr", "workspace", "list"], 0, valid_ws_out, ""), subprocess.CompletedProcess(["herdr", "agent", "list"], 0, '{"agents":[{"pane_id":["wM2X:p1"],"workspace_id":"wM2X","name":"m2-skills-hub-r1","agent_status":"idle"}]}', "")),
+            (subprocess.CompletedProcess(["herdr", "workspace", "list"], 0, '{"workspaces":[{"workspace_id":["wM2X"],"label":"skills-hub"}]}', ""), subprocess.CompletedProcess(["herdr", "agent", "list"], 0, valid_ag_out, "")),
         ):
             killed_r8: list[int] = []
 
@@ -1300,6 +1303,70 @@ class LocalHygienePatrolTests(unittest.TestCase):
             ps_runner=fake_ps_r8, kill_fn=lambda pid, _sig: killed_valid_census.append(pid),
         )
         self.assertEqual(killed_valid_census, [62003])
+
+        # R10-F2: Mixed M1+M2 workspace (`wDone:p1` completed M1 + `wDone:p2` protected M2):
+        # if post-close `herdr agent list` fails/malforms, workspace `wDone` MUST NOT be closed!
+        # And when empty workspace lacks `pane_count`, `herdr pane list --workspace` must confirm 0 panes before closing!
+        ws_mixed = json.dumps({"workspaces": [{"workspace_id": "wDone", "label": "goal-clean-merged"}]})
+        ag_mixed_pre = json.dumps({"agents": [
+            {"pane_id": "wDone:p1", "workspace_id": "wDone", "name": "clean-mrg-goal-tl-r1", "agent_status": "idle"},
+            {"pane_id": "wDone:p2", "workspace_id": "wDone", "name": "m2-skills-hub-r1", "agent_status": "idle"},
+        ]})
+        for post_ag_proc in (
+            subprocess.CompletedProcess(["herdr", "agent", "list"], 124, "", "command timed out"),
+            subprocess.CompletedProcess(["herdr", "agent", "list"], 0, '{"agents":null}', ""),
+        ):
+            ws_closes_fail: list[str] = []
+            pane_closed_flag = {"done": False}
+
+            def mixed_ws_fail_runner(cmd, *, cwd=None, check=False, _post=post_ag_proc, _st=pane_closed_flag, _wc=ws_closes_fail):
+                c = list(cmd)
+                if c[:3] == ["herdr", "workspace", "list"]:
+                    return subprocess.CompletedProcess(c, 0, ws_mixed, "")
+                if c[:3] == ["herdr", "agent", "list"]:
+                    return _post if _st["done"] else subprocess.CompletedProcess(c, 0, ag_mixed_pre, "")
+                if c[:3] == ["herdr", "pane", "close"]:
+                    _st["done"] = True
+                    return subprocess.CompletedProcess(c, 0, '{"ok":true}', "")
+                if c[:3] == ["herdr", "workspace", "close"]:
+                    _wc.append(c[3])
+                    return subprocess.CompletedProcess(c, 0, '{"ok":true}', "")
+                return r3_runner(c, cwd=cwd, check=check)
+
+            patrol.run_safe_gc(
+                dev_root=dev_root, handoff_root=handoff_root, state_dir=dev_root / ".gc-state",
+                repos=("user-skills",), herdr_json=None, dry_run=False,
+                runner=mixed_ws_fail_runner, merge_checker=lambda _r, _b: False,
+            )
+            self.assertEqual(ws_closes_fail, [])
+
+        # Positive contrast for R10-F2: dedicated completed Goal workspace becomes genuinely empty (`agents:[]` + `panes:[]`) -> closed!
+        ws_closes_ok: list[str] = []
+        empty_state = {"done": False}
+
+        def empty_ws_ok_runner(cmd, *, cwd=None, check=False):
+            c = list(cmd)
+            if c[:3] == ["herdr", "workspace", "list"]:
+                return subprocess.CompletedProcess(c, 0, ws_mixed, "")
+            if c[:3] == ["herdr", "agent", "list"]:
+                out = '{"agents":[]}' if empty_state["done"] else json.dumps({"agents": [{"pane_id": "wDone:p1", "workspace_id": "wDone", "name": "clean-mrg-goal-tl-r1", "agent_status": "idle"}]})
+                return subprocess.CompletedProcess(c, 0, out, "")
+            if c[:3] == ["herdr", "pane", "close"]:
+                empty_state["done"] = True
+                return subprocess.CompletedProcess(c, 0, '{"ok":true}', "")
+            if c[:3] == ["herdr", "pane", "list"]:
+                return subprocess.CompletedProcess(c, 0, '{"panes":[]}', "")
+            if c[:3] == ["herdr", "workspace", "close"]:
+                ws_closes_ok.append(c[3])
+                return subprocess.CompletedProcess(c, 0, '{"ok":true}', "")
+            return r3_runner(c, cwd=cwd, check=check)
+
+        patrol.run_safe_gc(
+            dev_root=dev_root, handoff_root=handoff_root, state_dir=dev_root / ".gc-state",
+            repos=("user-skills",), herdr_json=None, dry_run=False,
+            runner=empty_ws_ok_runner, merge_checker=lambda _r, _b: False,
+        )
+        self.assertEqual(ws_closes_ok, ["wDone"])
 
         killed_gc: list[int] = []
         gc_r2 = patrol.run_safe_gc(

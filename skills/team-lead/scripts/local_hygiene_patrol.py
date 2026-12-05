@@ -258,6 +258,13 @@ def _parse_herdr_workspaces(raw: Any) -> list[dict[str, Any]]:
     return []
 
 
+def _valid_str_id(val: Any, *, need_colon: bool = False) -> bool:
+    if not isinstance(val, str):
+        return False
+    s = val.strip()
+    return bool(s) and not any(ch.isspace() for ch in s) and (":" in s if need_colon else ":" not in s)
+
+
 def _validate_herdr_list(raw: Any, key: str, id_keys: tuple[str, ...]) -> list[dict[str, Any]] | None:
     items: Any = None
     if isinstance(raw, list):
@@ -266,15 +273,17 @@ def _validate_herdr_list(raw: Any, key: str, id_keys: tuple[str, ...]) -> list[d
         if raw.get("error") is not None or raw.get("ok") is False:
             return None
         res = raw.get("result")
-        if isinstance(res, Mapping) and key in res:
-            items = res.get(key)
-        elif key in raw:
-            items = raw.get(key)
+        items = res.get(key) if (isinstance(res, Mapping) and key in res) else (raw.get(key) if key in raw else None)
     if not isinstance(items, list):
         return None
     out: list[dict[str, Any]] = []
+    need_colon = key == "agents"
     for item in items:
-        if not isinstance(item, Mapping) or not any(str(item.get(k) or "").strip() for k in id_keys):
+        if not isinstance(item, Mapping) or not any(_valid_str_id(item.get(k), need_colon=need_colon) for k in id_keys):
+            return None
+        if need_colon and item.get("workspace_id") is not None and not _valid_str_id(item.get("workspace_id")):
+            return None
+        if item.get("tty") is not None and not isinstance(item.get("tty"), str):
             return None
         out.append(dict(item))
     return out
@@ -1362,16 +1371,19 @@ def run_safe_gc(
     closed_workspaces: list[dict[str, Any]] = []
     cur_ws_id = os.environ.get("HERDR_WORKSPACE_ID", "").strip()
     if touched_ws_goals:
-        ws_after, ag_after = (
-            (workspaces_pre, [a for a in agents_pre if str(a.get("pane_id") or "") not in closed_pane_id_set])
+        census_after_ok, ws_after, ag_after = (
+            _load_herdr_census(
+                herdr_json={"workspaces": workspaces_pre, "agents": [a for a in agents_pre if str(a.get("pane_id") or "") not in closed_pane_id_set]},
+                runner=runner,
+            )
             if (dry_run or herdr_json is not None)
-            else _load_herdr_snapshot(runner=runner)
+            else _load_herdr_census(runner=runner)
         )
         ws_after_map = {str(w.get("workspace_id") or w.get("id") or ""): w for w in ws_after if w.get("workspace_id") or w.get("id")}
-        for ws_id, pane_goal in touched_ws_goals.items():
+        for ws_id, pane_goal in (touched_ws_goals.items() if census_after_ok else ()):
             if ws_id in PROTECTED_WORKSPACE_IDS or ws_id == cur_ws_id:
                 continue
-            ws_meta = ws_after_map.get(ws_id) or ws_by_id.get(ws_id)
+            ws_meta = ws_after_map.get(ws_id) or (ws_by_id.get(ws_id) if (dry_run or herdr_json is not None) else None)
             if not ws_meta:
                 continue
             ws_lbl = str(ws_meta.get("label") or "").strip()
@@ -1385,8 +1397,16 @@ def run_safe_gc(
                 if (str(a.get("workspace_id") or "") == ws_id or str(a.get("pane_id") or "").startswith(f"{ws_id}:"))
             ]
             pane_cnt = ws_meta.get("pane_count")
-            if rem_agents or (not dry_run and herdr_json is None and isinstance(pane_cnt, int) and pane_cnt > 0):
+            if rem_agents:
                 continue
+            if not dry_run and herdr_json is None and (isinstance(pane_cnt, bool) or not isinstance(pane_cnt, int) or pane_cnt != 0):
+                pane_ls = runner(["herdr", "pane", "list", "--workspace", ws_id], check=False)
+                try:
+                    panes_list = _validate_herdr_list(json.loads(pane_ls.stdout), "panes", ("pane_id",)) if (pane_ls.returncode == 0 and (pane_ls.stdout or "").strip()) else None
+                except ValueError:
+                    panes_list = None
+                if panes_list is None or len(panes_list) > 0:
+                    continue
             if dry_run:
                 closed_workspaces.append({"workspace_id": ws_id, "label": ws_lbl, "goal": ws_goal, "action": "dry_run_close"})
                 continue
@@ -1637,77 +1657,34 @@ def run_loop_check(
     items = _build_human_items(scan_report, gc_report)
 
     issue_brief = _load_issue_brief()
+    auto_gc_summary = {
+        "closed_panes": gc_report.get("closed_panes", []),
+        "reclaimed_worktrees": gc_report.get("reclaimed_worktrees", []),
+        "fast_forwarded_repos": gc_report.get("fast_forwarded_repos", []),
+        "excluded_runtime_cache_repos": gc_report.get("excluded_runtime_cache_repos", []),
+        "preserved_worktrees_count": gc_report.get("preserved_worktrees_count", 0),
+    }
     dual_zone_md = issue_brief.render_dual_zone_issue(
-        tldr=summary,
-        items=items,
-        cursor=cursor,
-        ai_payload={
-            "loop_id": LOOP_ID,
-            "date": date_str,
-            "watermark": watermark,
-            "auto_gc": {
-                "closed_panes": gc_report.get("closed_panes"),
-                "reclaimed_worktrees": gc_report.get("reclaimed_worktrees"),
-                "fast_forwarded_repos": gc_report.get("fast_forwarded_repos"),
-                "excluded_runtime_cache_repos": gc_report.get("excluded_runtime_cache_repos"),
-                "preserved_worktrees_count": gc_report.get("preserved_worktrees_count"),
-            },
-            "anomalies": anomalies,
-            "jev": jev_verdict,
-        },
+        tldr=summary, items=items, cursor=cursor,
+        ai_payload={"loop_id": LOOP_ID, "date": date_str, "watermark": watermark, "auto_gc": auto_gc_summary, "anomalies": anomalies, "jev": jev_verdict},
     )
     verification = issue_brief.verify_dual_zone_issue(dual_zone_md)
     if not verification["ok"]:
         raise ValueError(f"Dual-Zone hygiene issue failed verification: {verification['violations']}")
 
-    severity = "high" if any(a.get("kind") in {"dirty_main_checkout", "zombie_herdr_pane"} for a in anomalies) else (
-        "medium" if anomalies else "low"
-    )
+    severity = "high" if any(a.get("kind") in {"dirty_main_checkout", "zombie_herdr_pane"} for a in anomalies) else ("medium" if anomalies else "low")
     actionable = bool(jev_verdict.get("actionable"))
+    alert_obj = {
+        "title": title, "priority": "medium", "status": "todo", "assignee_email": "lee@multica.local",
+        "cursor": cursor, "markdown": dual_zone_md, "dual_zone_ok": verification["ok"],
+    } if actionable else None
 
     return {
-        "ok": True,
-        "loop_id": LOOP_ID,
-        "date": date_str,
-        "has_delta": len(anomalies) > 0,
-        "delta_count": len(anomalies),
-        "anomalies": anomalies,
-        "anomaly_count": len(anomalies),
-        "auto_gc": {
-            "closed_panes": gc_report.get("closed_panes", []),
-            "reclaimed_worktrees": gc_report.get("reclaimed_worktrees", []),
-            "fast_forwarded_repos": gc_report.get("fast_forwarded_repos", []),
-            "excluded_runtime_cache_repos": gc_report.get("excluded_runtime_cache_repos", []),
-            "preserved_worktrees_count": gc_report.get("preserved_worktrees_count", 0),
-        },
-        "actionable": actionable,
-        "severity": severity,
-        "watermark": watermark,
-        "cursor": cursor,
-        "title": title,
-        "summary": summary,
-        "items": items,
-        "dual_zone_markdown": dual_zone_md if actionable else "",
-        "alert_issue": {
-            "title": title,
-            "priority": "medium",
-            "status": "todo",
-            "assignee_email": "lee@multica.local",
-            "cursor": cursor,
-            "markdown": dual_zone_md,
-            "dual_zone_ok": verification["ok"],
-        }
-        if actionable
-        else None,
-        "jev": jev_verdict,
-        "gc": gc_report,
-        "scan": scan_report,
-        "raw": {
-            "anomaly_count": len(anomalies),
-            "closed_panes_count": closed_n,
-            "reclaimed_worktrees_count": reclaimed_n,
-            "preserved_worktrees_count": gc_report.get("preserved_worktrees_count", 0),
-        },
+        "ok": True, "loop_id": LOOP_ID, "date": date_str, "has_delta": len(anomalies) > 0, "delta_count": len(anomalies),
+        "anomalies": anomalies, "anomaly_count": len(anomalies), "auto_gc": auto_gc_summary, "actionable": actionable,
+        "severity": severity, "watermark": watermark, "cursor": cursor, "title": title, "summary": summary, "items": items,
+        "dual_zone_markdown": dual_zone_md if actionable else "", "alert_issue": alert_obj, "jev": jev_verdict, "gc": gc_report, "scan": scan_report,
+        "raw": {"anomaly_count": len(anomalies), "closed_panes_count": closed_n, "reclaimed_worktrees_count": reclaimed_n, "preserved_worktrees_count": gc_report.get("preserved_worktrees_count", 0)},
     }
 
 
