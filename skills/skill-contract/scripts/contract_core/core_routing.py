@@ -206,6 +206,33 @@ def _json_value(value: Any) -> Any:
 
 
 def sync_jev_stars(args: argparse.Namespace) -> int:
+    if getattr(args, "auto_harvest", False):
+        from .core_auto_loopback import auto_harvest_jev
+        return auto_harvest_jev(args)
+    if getattr(args, "all", False) and not getattr(args, "skill", None):
+        repo_root = Path(args.repo).expanduser().resolve() if getattr(args, "repo", None) else ROOT
+        pkgs = _discover_packages(repo=repo_root)
+        total_added, total_evicted, malformed_all, per_skill = 0, 0, [], {}
+        for pkg in pkgs:
+            sub_args = argparse.Namespace(**{**vars(args), "skill": pkg.name, "all": False})
+            rc, skill_payload = _sync_single_skill_stars(sub_args)
+            if not skill_payload.get("ok"):
+                if rc != 0 and "database not found" in str(skill_payload.get("error", "")):
+                    _emit_json(skill_payload, args)
+                    return rc
+                malformed_all.extend(f"{pkg.name}:{m}" for m in (skill_payload.get("malformed") or [skill_payload.get("error")]))
+            total_added += int(skill_payload.get("added") or 0)
+            total_evicted += len(skill_payload.get("evicted") or [])
+            per_skill[pkg.name] = skill_payload
+        agg = {"ok": not malformed_all, "dry_run": bool(args.dry_run), "all": True, "skills_scanned": len(pkgs), "added": total_added, "evicted_count": total_evicted, "malformed": malformed_all, "skills": per_skill}
+        _emit_json(agg, args)
+        return 1 if malformed_all else 0
+    rc, single_payload = _sync_single_skill_stars(args)
+    _emit_json(single_payload, args)
+    return rc
+
+
+def _sync_single_skill_stars(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
     target = _resolve_skill_dir(args.skill, repo=getattr(args, "repo", None), create=False)
     drawer = target / "references" / "eval-cases.json"
     original = drawer.read_text(encoding="utf-8") if drawer.is_file() else None
@@ -213,7 +240,7 @@ def sync_jev_stars(args: argparse.Namespace) -> int:
     entries = [item for item in doc.get("active_cases", []) if isinstance(item, dict)]
     db_path = Path(args.db_path).expanduser() if args.db_path else Path.home() / "Library/Application Support/Falcon/falcon.sqlite"
     if not db_path.is_file():
-        _emit_json({"ok": False, "error": f"database not found: {db_path}"}, args); return 1
+        return 1, {"ok": False, "error": f"database not found: {db_path}"}
     try:
         con = sqlite3.connect(db_path.resolve().as_uri() + "?mode=ro", uri=True); con.row_factory = sqlite3.Row
         try:
@@ -225,7 +252,7 @@ def sync_jev_stars(args: argparse.Namespace) -> int:
         finally:
             con.close()
     except sqlite3.Error as exc:
-        _emit_json({"ok": False, "error": f"database query failed: {exc}"}, args); return 1
+        return 1, {"ok": False, "error": f"database query failed: {exc}"}
     fallbacks = {"team-lead": {"goal-task"}, "personal-m2-assistant": {"team-lead", "goal-task"}, "m2-dispatcher": {"team-lead", "goal-task"}, "writer": {"team-lead", "goal-task"}, "reviewer": {"team-lead", "goal-task"}, "explorer": {"team-lead", "goal-task"}, "knowledge-digest": {"deep-research"}, "design-studio": {"my-designer"}, "retro-loop": {"shared-ci", "team-lead", "goal-task"}, "howto": {"goal-task", "team-lead"}}
     requested = args.source_name
     allowed = {requested} if requested else {args.skill} | fallbacks.get(args.skill, set())
@@ -321,7 +348,7 @@ def sync_jev_stars(args: argparse.Namespace) -> int:
     payload = {"ok": not malformed, "dry_run": bool(args.dry_run), "skill": args.skill, "planned": len(planned), "added": added, "evicted": evicted, "skipped": skips, "malformed": malformed, "active": len(entries)}
     if not args.dry_run and not malformed:
         doc["active_cases"] = entries; doc["archived_cases"] = archived; doc["updated"] = date.today().isoformat(); drawer.parent.mkdir(parents=True, exist_ok=True); drawer.write_text(json.dumps(doc, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    _emit_json(payload, args); return 1 if malformed else 0
+    return (1 if malformed else 0), payload
 
 
 def uptake_eval(args: argparse.Namespace) -> int:

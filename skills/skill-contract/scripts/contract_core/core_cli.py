@@ -5,6 +5,7 @@ from .core_eval import *
 from .core_facts import *
 from .core_routing import *
 from .core_jev_calibrate import *
+from .core_auto_loopback import *
 
 def _add_output_flags(command: argparse.ArgumentParser) -> None:
     command.add_argument("--json", action="store_true", help="Emit machine-readable JSON (the default output format).")
@@ -111,14 +112,43 @@ def parser() -> argparse.ArgumentParser:
     _add_output_flags(desc_p)
 
     star_p = sub.add_parser("sync-jev-stars")
-    star_p.add_argument("--skill", required=True)
+    star_group = star_p.add_mutually_exclusive_group(required=True)
+    star_group.add_argument("--skill", default=None)
+    star_group.add_argument("--all", action="store_true")
     _add_repo_aliases(star_p)
     star_p.add_argument("--db-path", "--falcon-db", dest="db_path", default=None)
+    star_p.add_argument("--state-file", default=None)
+    star_p.add_argument("--max-per-skill", type=int, default=15)
     star_p.add_argument("--source-name", default=None)
     star_p.add_argument("--cmd-template", default=None)
     star_p.add_argument("--include-anomalies", action="store_true")
+    star_p.add_argument("--auto-harvest", action="store_true")
     star_p.add_argument("--dry-run", action="store_true")
     _add_output_flags(star_p)
+
+    harvest_p = sub.add_parser("auto-harvest-jev")
+    harvest_group = harvest_p.add_mutually_exclusive_group(required=False)
+    harvest_group.add_argument("--all", action="store_true")
+    harvest_group.add_argument("--skill", action="append", default=None)
+    harvest_p.add_argument("--skills", action="append", default=None)
+    _add_repo_aliases(harvest_p)
+    harvest_p.add_argument("--db-path", "--falcon-db", dest="db_path", default=None)
+    harvest_p.add_argument("--state-file", default=None)
+    harvest_p.add_argument("--max-per-skill", type=int, default=15)
+    harvest_p.add_argument("--dry-run", action="store_true")
+    _add_output_flags(harvest_p)
+
+    evo_p = sub.add_parser("enqueue-evolution")
+    evo_p.add_argument("--skill", default=None)
+    evo_p.add_argument("--reason", default="")
+    evo_p.add_argument("--metric-key", default="degradation")
+    evo_p.add_argument("--metric-value", type=float, default=0.0)
+    evo_p.add_argument("--consecutive-breaches", type=int, default=2)
+    evo_p.add_argument("--min-breaches", type=int, default=2)
+    evo_p.add_argument("--from-roi-report", default=None)
+    evo_p.add_argument("--queue-path", default=None)
+    _add_repo_aliases(evo_p)
+    _add_output_flags(evo_p)
 
     calibrate_p = sub.add_parser("calibrate-jev", aliases=["replay-jev"])
     calibrate_p.add_argument("--skill", default=None)
@@ -298,6 +328,8 @@ def main() -> int:
         "eval-target": run_eval_target,
         "description-eval": description_eval,
         "sync-jev-stars": sync_jev_stars,
+        "auto-harvest-jev": auto_harvest_jev,
+        "enqueue-evolution": enqueue_evolution,
         "calibrate-jev": calibrate_jev,
         "replay-jev": calibrate_jev,
         "uptake-eval": uptake_eval,

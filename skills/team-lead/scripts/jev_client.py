@@ -19,23 +19,10 @@ from pathlib import Path
 from typing import Any
 
 
-AUTH_ENV_VARS = (
-    "FALCON_SOURCE_KEY",
-    "FALCON_API_KEY",
-    "JEV_API_KEY",
-    "RAVEN_API_KEY",
-    "RAVEN_INTERNAL_API_KEY",
-)
+AUTH_ENV_VARS = ("FALCON_SOURCE_KEY", "FALCON_API_KEY", "JEV_API_KEY", "RAVEN_API_KEY", "RAVEN_INTERNAL_API_KEY")
 AUTH_KEY_NAMES = {
-    "api_key",
-    "apikey",
-    "authorization",
-    "bearer_token",
-    "client_key",
-    "key",
-    "local_gateway_client_key",
-    "source_key",
-    "token",
+    "api_key", "apikey", "authorization", "bearer_token", "client_key",
+    "key", "local_gateway_client_key", "source_key", "token",
 }
 DEFAULT_SCORE_CRITERIA = ("none", "low", "medium", "high")
 FALCON_SKILL_SOURCES = (
@@ -133,6 +120,106 @@ def _normalize_role(role: str) -> str:
     return str(role or "").strip().casefold().replace("_", "-")
 
 
+def _score_tier_label(norm_score: float) -> str:
+    idx = min(3, max(0, int(round(norm_score * 3.0))))
+    return DEFAULT_SCORE_CRITERIA[idx]
+
+
+def extract_orthogonal_tags(decision_payload: Any, *, agent_role: str = "") -> dict[str, Any]:
+    """Normalize a jev_decide response into deterministic orthogonal tags, confidence, and band."""
+    role = _normalize_role(agent_role)
+    answers: Any = None
+    if isinstance(decision_payload, dict):
+        if not role:
+            role = _normalize_role(str(decision_payload.get("agent_role") or decision_payload.get("agent") or ""))
+        answers = decision_payload.get("answers", decision_payload)
+    if not isinstance(answers, dict) or not answers:
+        return {"agent_role": role, "tags": [], "confidence": 0.0, "band": "low_confidence", "needs_fallback": True}
+
+    tags: list[str] = []
+    confidences: list[float] = []
+    needs_fallback = False
+    in_grey_zone = False
+
+    for q_id, raw_ans in answers.items():
+        if q_id in {"model", "usage", "agent", "agent_role", "ok", "status"}:
+            continue
+        ans_type = str(raw_ans.get("type") or "").lower() if isinstance(raw_ans, dict) else ""
+        if (ans_type == "choice" or (isinstance(raw_ans, dict) and "choice" in raw_ans)
+                or (q_id == "choice" and isinstance(raw_ans, (str, bool)))):
+            label = str(raw_ans.get("choice") if isinstance(raw_ans, dict) else raw_ans).strip()
+            tags.append(f"{q_id}:{label}")
+            raw_conf = raw_ans.get("confidence") if isinstance(raw_ans, dict) else None
+            probs = raw_ans.get("probabilities") if isinstance(raw_ans, dict) else None
+            margin = raw_ans.get("margin") if isinstance(raw_ans, dict) else None
+            if margin is None and isinstance(probs, dict) and len(probs) >= 2:
+                vals = sorted((float(v) for v in probs.values() if isinstance(v, (int, float)) and not isinstance(v, bool)), reverse=True)
+                margin = (vals[0] - vals[1]) if len(vals) >= 2 else None
+            margin_f = float(margin) if isinstance(margin, (int, float)) and not isinstance(margin, bool) else None
+            conf_f = float(raw_conf) if isinstance(raw_conf, (int, float)) and not isinstance(raw_conf, bool) else (
+                min(1.0, max(0.0, 0.5 + 0.5 * margin_f)) if margin_f is not None else 0.5
+            )
+            confidences.append(min(1.0, max(0.0, conf_f)))
+            if margin_f is not None and margin_f < 0.25:
+                needs_fallback, in_grey_zone = True, True
+            if 0.30 <= conf_f <= 0.70:
+                needs_fallback, in_grey_zone = True, True
+            elif conf_f < 0.30:
+                needs_fallback = True
+        elif ans_type == "noul" or (isinstance(raw_ans, dict) and "noul" in raw_ans) or q_id == "noul":
+            raw_val = raw_ans.get("noul", raw_ans.get("value")) if isinstance(raw_ans, dict) else raw_ans
+            if isinstance(raw_val, bool):
+                needs_fallback = True
+                continue
+            try:
+                val = float(raw_val)
+            except (TypeError, ValueError):
+                needs_fallback = True
+                continue
+            if val != val or val < 0.0 or val > 1.0:
+                tags.append(f"{q_id}:invalid")
+                confidences.append(0.0)
+                needs_fallback = True
+                continue
+            tier = "yes" if val > 0.70 else ("no" if val < 0.30 else "grey")
+            tags.append(f"{q_id}:{tier}")
+            if 0.30 <= val <= 0.70:
+                needs_fallback, in_grey_zone = True, True
+                confidences.append(round(0.30 + abs(val - 0.5) * 1.0, 6))
+            else:
+                confidences.append(round(abs(val - 0.5) * 2.0, 6))
+        else:
+            norm_s = normalize_score(raw_ans)
+            if norm_s is None:
+                continue
+            tags.append(f"{q_id}:{_score_tier_label(norm_s)}")
+            raw_conf = raw_ans.get("confidence") if isinstance(raw_ans, dict) else None
+            conf_f = float(raw_conf) if isinstance(raw_conf, (int, float)) and not isinstance(raw_conf, bool) else norm_s
+            confidences.append(min(1.0, max(0.0, conf_f)))
+            if 0.30 <= norm_s <= 0.70:
+                needs_fallback, in_grey_zone = True, True
+
+    if not confidences:
+        return {"agent_role": role, "tags": tags, "confidence": 0.0, "band": "low_confidence", "needs_fallback": True}
+    agg_conf = round(sum(confidences) / len(confidences), 4)
+    if 0.30 <= agg_conf <= 0.70 or in_grey_zone:
+        needs_fallback = True
+    if in_grey_zone or (needs_fallback and agg_conf >= 0.30):
+        band = "grey_zone"
+    elif agg_conf > 0.70 and not needs_fallback:
+        band = "high_confidence"
+    else:
+        band = "low_confidence"
+        needs_fallback = True
+    return {
+        "agent_role": role,
+        "tags": tags,
+        "confidence": agg_conf,
+        "band": band,
+        "needs_fallback": needs_fallback,
+    }
+
+
 def _read_skill_source_key(directory: Path, agent_role: str) -> str | None:
     path = directory / "source-keys.json"
     try:
@@ -168,12 +255,9 @@ def _resolve_auth_token(
         token = token or resolved_source_key
         return token, resolved_source_key
 
-    token = next(
-        (env.get(name) for name in ("RAVEN_API_KEY", "RAVEN_INTERNAL_API_KEY", "JEV_API_KEY") if env.get(name)),
-        None,
-    )
+    tokens = next((env.get(name) for name in ("RAVEN_API_KEY", "RAVEN_INTERNAL_API_KEY", "JEV_API_KEY") if env.get(name)), None)
     values = _read_local_auth_values(Path.home() / ".config" / "raven")
-    token = token or values.get("api_key") or values.get("apikey") or values.get("local_gateway_client_key")
+    token = tokens or values.get("api_key") or values.get("apikey") or values.get("local_gateway_client_key")
     token = token or values.get("client_key") or values.get("token")
     if token is None:
         magpie_values = _read_local_auth_values(Path.home() / ".config" / "magpie")
@@ -194,12 +278,7 @@ def _unittest_active() -> bool:
     if any(name in sys.modules for name in ("unittest", "pytest", "_pytest")):
         return True
     try:
-        parent = subprocess.run(
-            ["ps", "-p", str(os.getppid()), "-o", "command="],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
+        parent = subprocess.run(["ps", "-p", str(os.getppid()), "-o", "command="], capture_output=True, text=True, check=False)
     except OSError:
         return False
     try:
@@ -348,43 +427,25 @@ def _migrate_uppercase_uuids(connection: sqlite3.Connection) -> tuple[int, int]:
                 target_id = canonical_by_name[name]
                 if sid == target_id:
                     continue
-                target_exists = (
-                    connection.execute("SELECT 1 FROM sources WHERE id = ?", (target_id,)).fetchone()
-                    is not None
-                )
+                target_exists = connection.execute("SELECT 1 FROM sources WHERE id = ?", (target_id,)).fetchone() is not None
                 if target_exists and sid.upper() != target_id:
                     if "source_keys" in tables:
-                        if target_exists:
-                            target_has_active = (
-                                connection.execute(
-                                    "SELECT 1 FROM source_keys WHERE source_id = ? AND revoked_at IS NULL LIMIT 1",
-                                    (target_id,),
-                                ).fetchone()
-                                is not None
+                        target_has_active = connection.execute(
+                            "SELECT 1 FROM source_keys WHERE source_id = ? AND revoked_at IS NULL LIMIT 1", (target_id,),
+                        ).fetchone() is not None
+                        if target_has_active:
+                            connection.execute(
+                                "UPDATE source_keys SET revoked_at = COALESCE(revoked_at, ?) WHERE source_id = ?", (time.time(), sid),
                             )
-                            if target_has_active:
-                                connection.execute(
-                                    "UPDATE source_keys SET revoked_at = COALESCE(revoked_at, ?) WHERE source_id = ?",
-                                    (time.time(), sid),
-                                )
-                        connection.execute(
-                            "UPDATE source_keys SET source_id = ? WHERE source_id = ?",
-                            (target_id, sid),
-                        )
+                        connection.execute("UPDATE source_keys SET source_id = ? WHERE source_id = ?", (target_id, sid))
                     if "source_icons" in tables:
                         connection.execute(
                             "DELETE FROM source_icons WHERE source_id = ? AND EXISTS (SELECT 1 FROM source_icons WHERE source_id = ?)",
                             (sid, target_id),
                         )
-                        connection.execute(
-                            "UPDATE source_icons SET source_id = ? WHERE source_id = ?",
-                            (target_id, sid),
-                        )
+                        connection.execute("UPDATE source_icons SET source_id = ? WHERE source_id = ?", (target_id, sid))
                     if "requests" in tables:
-                        connection.execute(
-                            "UPDATE requests SET source_id = ? WHERE source_id = ?",
-                            (target_id, sid),
-                        )
+                        connection.execute("UPDATE requests SET source_id = ? WHERE source_id = ?", (target_id, sid))
                     connection.execute("DELETE FROM sources WHERE id = ?", (sid,))
                 else:
                     if target_exists and sid != target_id:
@@ -392,20 +453,11 @@ def _migrate_uppercase_uuids(connection: sqlite3.Connection) -> tuple[int, int]:
                     else:
                         connection.execute("UPDATE sources SET id = ? WHERE id = ?", (target_id, sid))
                     if "source_keys" in tables:
-                        connection.execute(
-                            "UPDATE source_keys SET source_id = ? WHERE source_id = ?",
-                            (target_id, sid),
-                        )
+                        connection.execute("UPDATE source_keys SET source_id = ? WHERE source_id = ?", (target_id, sid))
                     if "source_icons" in tables:
-                        connection.execute(
-                            "UPDATE source_icons SET source_id = ? WHERE source_id = ?",
-                            (target_id, sid),
-                        )
+                        connection.execute("UPDATE source_icons SET source_id = ? WHERE source_id = ?", (target_id, sid))
                     if "requests" in tables:
-                        connection.execute(
-                            "UPDATE requests SET source_id = ? WHERE source_id = ?",
-                            (target_id, sid),
-                        )
+                        connection.execute("UPDATE requests SET source_id = ? WHERE source_id = ?", (target_id, sid))
                 migrated_sources += 1
 
             if "source_keys" in tables:
@@ -496,18 +548,9 @@ def sync_falcon_source_keys(
     connection.close()
     key_path.write_text(json.dumps(source_keys, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     os.chmod(key_path, 0o600)
-    return {
-        "ok": True,
-        "falcon_db": str(db_path),
-        "source_keys_file": str(key_path),
-        "skills": list(FALCON_SKILL_SOURCES),
-        "source_count": len(FALCON_SKILL_SOURCES),
-        "created_sources": created_sources,
-        "issued_keys": issued_keys,
-        "migrated_sources": migrated_sources,
-        "migrated_keys": migrated_keys,
-        "mode": oct(key_path.stat().st_mode & 0o777),
-    }
+    return {"ok": True, "falcon_db": str(db_path), "source_keys_file": str(key_path), "skills": list(FALCON_SKILL_SOURCES),
+            "source_count": len(FALCON_SKILL_SOURCES), "created_sources": created_sources, "issued_keys": issued_keys,
+            "migrated_sources": migrated_sources, "migrated_keys": migrated_keys, "mode": oct(key_path.stat().st_mode & 0o777)}
 
 
 DEFAULT_RUNTIME_PROFILES = (
@@ -533,12 +576,7 @@ def parse_gateway_spec_from_profiles(profiles_path: str | Path | None = None) ->
     """Extract canonical gateway groups and Raven default chain from runtime-profiles.yaml."""
     path = Path(profiles_path or DEFAULT_RUNTIME_PROFILES).expanduser()
     text = path.read_text(encoding="utf-8")
-    raven_chain = _parse_inline_list(text, "raven_default_chain") or [
-        "gpt-6-luna",
-        "gpt-5.6-luna",
-        "gpt-6.2-sol",
-        "gpt-6.1-sol",
-    ]
+    raven_chain = _parse_inline_list(text, "raven_default_chain") or ["gpt-6-luna", "gpt-5.6-luna", "gpt-6.2-sol", "gpt-6.1-sol"]
     groups_section = text.split("\n  groups:\n", 1)[1].split("\ntiers:\n", 1)[0] if "\n  groups:\n" in text else text
 
     def group_models(block_key: str, default: list[str]) -> list[str]:
@@ -565,30 +603,15 @@ def parse_gateway_spec_from_profiles(profiles_path: str | Path | None = None) ->
     return {"profiles_path": str(path), "raven_default_chain": raven_chain, "jevs_models": jevs_models, "magpie_groups": magpie_groups, "all_referenced_models": all_referenced}
 
 
-def sync_gateway_config(
-    *,
-    profiles_path: str | Path | None = None,
-    magpie_dir: str | Path | None = None,
-    copilot_providers_path: str | Path | None = None,
-    raven_db: str | Path | None = None,
-    falcon_db: str | Path | None = None,
-    check_only: bool = False,
-) -> dict[str, Any]:
-    """Synchronize runtime-profiles.yaml into local Magpie, Copilot, Raven, and Falcon runtime state.
-
-    Secret keys in providers.json and SQLite tables are strictly preserved in-place and never returned.
-    """
+def sync_gateway_config(*, profiles_path: str | Path | None = None, magpie_dir: str | Path | None = None,
+                        copilot_providers_path: str | Path | None = None, raven_db: str | Path | None = None,
+                        falcon_db: str | Path | None = None, check_only: bool = False) -> dict[str, Any]:
+    """Synchronize runtime-profiles.yaml into local Magpie, Copilot, Raven, and Falcon runtime state."""
     spec = parse_gateway_spec_from_profiles(profiles_path)
     resolved_magpie_dir = Path(magpie_dir or (Path.home() / ".config" / "magpie")).expanduser()
-    resolved_copilot_path = Path(
-        copilot_providers_path or (Path.home() / ".copilot" / "providers.json")
-    ).expanduser()
-    resolved_raven_db = Path(
-        raven_db or (Path.home() / "Library" / "Application Support" / "raven" / "raven.db")
-    ).expanduser()
-    resolved_falcon_db = Path(
-        falcon_db or (Path.home() / "Library" / "Application Support" / "Falcon" / "falcon.sqlite")
-    ).expanduser()
+    resolved_copilot_path = Path(copilot_providers_path or (Path.home() / ".copilot" / "providers.json")).expanduser()
+    resolved_raven_db = Path(raven_db or (Path.home() / "Library" / "Application Support" / "raven" / "raven.db")).expanduser()
+    resolved_falcon_db = Path(falcon_db or (Path.home() / "Library" / "Application Support" / "Falcon" / "falcon.sqlite")).expanduser()
 
     drift: list[str] = []
     updated_targets: list[str] = []
@@ -676,18 +699,13 @@ def sync_gateway_config(
     if resolved_raven_db.is_file():
         rconn = sqlite3.connect(resolved_raven_db)
         try:
-            row = rconn.execute(
-                "SELECT default_chain FROM routing_rules WHERE id = 'builtin:copilot'"
-            ).fetchone()
+            row = rconn.execute("SELECT default_chain FROM routing_rules WHERE id = 'builtin:copilot'").fetchone()
             current_chain = json.loads(row[0]) if row and row[0] else []
             if current_chain != expected_chain:
                 drift.append("raven.builtin:copilot.default_chain")
                 if not check_only:
                     with rconn:
-                        rconn.execute(
-                            "UPDATE routing_rules SET default_chain = ? WHERE id = 'builtin:copilot'",
-                            (json.dumps(expected_chain),),
-                        )
+                        rconn.execute("UPDATE routing_rules SET default_chain = ? WHERE id = 'builtin:copilot'", (json.dumps(expected_chain),))
                     updated_targets.append("raven")
         finally:
             rconn.close()
@@ -696,34 +714,21 @@ def sync_gateway_config(
     if resolved_falcon_db.is_file():
         fconn = sqlite3.connect(resolved_falcon_db)
         try:
-            tables = {
-                str(r[0])
-                for r in fconn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
-            }
+            tables = {str(r[0]) for r in fconn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
             if "upstream_profiles" in tables:
                 rows = fconn.execute("SELECT default_model FROM upstream_profiles").fetchall()
                 if any(str(r[0]) != expected_jev_model for r in rows):
                     drift.append("falcon.upstream_profiles.default_model")
                     if not check_only:
                         with fconn:
-                            fconn.execute(
-                                "UPDATE upstream_profiles SET default_model = ?",
-                                (expected_jev_model,),
-                            )
+                            fconn.execute("UPDATE upstream_profiles SET default_model = ?", (expected_jev_model,))
                         updated_targets.append("falcon")
         finally:
             fconn.close()
 
-    return {
-        "ok": len(drift) == 0 if check_only else True,
-        "in_sync": len(drift) == 0,
-        "check_only": check_only,
-        "drift": drift,
-        "updated_targets": updated_targets,
-        "raven_default_chain": spec["raven_default_chain"],
-        "jevs_default_model": expected_jev_model,
-        "group_ids": [g["id"] for g in spec["magpie_groups"]],
-    }
+    return {"ok": len(drift) == 0 if check_only else True, "in_sync": len(drift) == 0, "check_only": check_only,
+            "drift": drift, "updated_targets": updated_targets, "raven_default_chain": spec["raven_default_chain"],
+            "jevs_default_model": expected_jev_model, "group_ids": [g["id"] for g in spec["magpie_groups"]]}
 
 
 def main() -> None:
@@ -733,6 +738,8 @@ def main() -> None:
     parser.add_argument("--state")
     parser.add_argument("--questions")
     parser.add_argument("--mock-jev-json")
+    parser.add_argument("--agent-role", default="team-lead")
+    parser.add_argument("--orthogonal-tags", action="store_true")
     parser.add_argument("--json", action="store_true")
     parser.add_argument("--sync-source-keys", action="store_true")
     parser.add_argument("--sync-gateway-config", action="store_true")
@@ -760,9 +767,20 @@ def main() -> None:
             sys.exit(1)
         return
     else:
-        if not args.state or not args.questions:
-            parser.error("--state and --questions are required unless --sync-source-keys or --sync-gateway-config is used")
-        result = jev_decide(args.state, _json_value(args.questions), mock_response=args.mock_jev_json)
+        if args.orthogonal_tags and args.mock_jev_json and not args.state and not args.questions:
+            raw_decision = _json_value(args.mock_jev_json)
+            result = extract_orthogonal_tags(raw_decision, agent_role=args.agent_role)
+        else:
+            if not args.state or not args.questions:
+                parser.error("--state and --questions are required unless --sync-source-keys or --sync-gateway-config is used")
+            raw_decision = jev_decide(
+                args.state, _json_value(args.questions), agent_role=args.agent_role, mock_response=args.mock_jev_json
+            )
+            result = (
+                extract_orthogonal_tags(raw_decision, agent_role=args.agent_role)
+                if args.orthogonal_tags
+                else raw_decision
+            )
     print(json.dumps(result, sort_keys=True))
 
 
