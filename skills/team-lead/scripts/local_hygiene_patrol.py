@@ -258,6 +258,28 @@ def _parse_herdr_workspaces(raw: Any) -> list[dict[str, Any]]:
     return []
 
 
+def _validate_herdr_list(raw: Any, key: str, id_keys: tuple[str, ...]) -> list[dict[str, Any]] | None:
+    items: Any = None
+    if isinstance(raw, list):
+        items = raw
+    elif isinstance(raw, Mapping):
+        if raw.get("error") is not None or raw.get("ok") is False:
+            return None
+        res = raw.get("result")
+        if isinstance(res, Mapping) and key in res:
+            items = res.get(key)
+        elif key in raw:
+            items = raw.get(key)
+    if not isinstance(items, list):
+        return None
+    out: list[dict[str, Any]] = []
+    for item in items:
+        if not isinstance(item, Mapping) or not any(str(item.get(k) or "").strip() for k in id_keys):
+            return None
+        out.append(dict(item))
+    return out
+
+
 def _load_herdr_census(
     *, herdr_json: Path | Mapping[str, Any] | None = None, runner: Runner = _default_runner,
 ) -> tuple[bool, list[dict[str, Any]], list[dict[str, Any]]]:
@@ -266,16 +288,21 @@ def _load_herdr_census(
             payload = dict(herdr_json) if isinstance(herdr_json, Mapping) else json.loads(Path(herdr_json).expanduser().read_text(encoding="utf-8"))
         except (OSError, ValueError, TypeError):
             return False, [], []
-        return True, _parse_herdr_workspaces(payload), _parse_herdr_agents(payload)
+        ws_list = _validate_herdr_list(payload, "workspaces", ("workspace_id", "id"))
+        ag_list = _validate_herdr_list(payload, "agents", ("pane_id",))
+        if ws_list is None or ag_list is None:
+            return False, [], []
+        return True, ws_list, ag_list
     try:
         ws_proc = runner(["herdr", "workspace", "list"], check=False)
         ag_proc = runner(["herdr", "agent", "list"], check=False)
         if ws_proc.returncode != 0 or ag_proc.returncode != 0 or not (ws_proc.stdout or "").strip() or not (ag_proc.stdout or "").strip():
             return False, [], []
-        ws_raw, ag_raw = json.loads(ws_proc.stdout), json.loads(ag_proc.stdout)
-        if not isinstance(ws_raw, (Mapping, list)) or not isinstance(ag_raw, (Mapping, list)):
+        ws_list = _validate_herdr_list(json.loads(ws_proc.stdout), "workspaces", ("workspace_id", "id"))
+        ag_list = _validate_herdr_list(json.loads(ag_proc.stdout), "agents", ("pane_id",))
+        if ws_list is None or ag_list is None:
             return False, [], []
-        return True, _parse_herdr_workspaces(ws_raw), _parse_herdr_agents(ag_raw)
+        return True, ws_list, ag_list
     except (OSError, ValueError, TypeError):
         return False, [], []
 
@@ -284,8 +311,8 @@ def _load_herdr_snapshot(
     *, herdr_json: Path | Mapping[str, Any] | None = None, runner: Runner = _default_runner,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     if herdr_json is not None:
-        _, ws, ag = _load_herdr_census(herdr_json=herdr_json, runner=runner)
-        return ws, ag
+        payload = dict(herdr_json) if isinstance(herdr_json, Mapping) else json.loads(Path(herdr_json).expanduser().read_text(encoding="utf-8"))
+        return _parse_herdr_workspaces(payload), _parse_herdr_agents(payload)
     workspaces: list[dict[str, Any]] = []
     agents: list[dict[str, Any]] = []
     try:

@@ -1224,9 +1224,13 @@ class LocalHygienePatrolTests(unittest.TestCase):
         )
         self.assertEqual(killed_r6f2, [61003])
 
-        # R8-F1: Abort process reclamation whenever Herdr workspace/agent census times out or returns malformed JSON!
+        # R8-F1 & R9-F1: Abort process reclamation whenever Herdr workspace/agent census times out, returns malformed JSON,
+        # or returns syntactically valid JSON with missing/null/corrupt schema (`{}`, `{"agents":null}`, `[null]`, `{}` workspace list),
+        # while also proving valid active M1 / protected M2 censuses preserve their PIDs and valid empty census reclaims detached completed Goal PID!
         ps_r8 = "\n".join([
             f"  62001 02:00:00 ttys095 copilot --model magpie/group/steering --add-dir {dev_root}/worktrees/goal-clean-merged",
+            f"  62002 02:00:00 ttys096 copilot --model magpie/group/steering --add-dir {dev_root}/worktrees/goal-clean-merged",
+            f"  62003 02:00:00 ttys097 copilot --model magpie/group/steering --add-dir {dev_root}/worktrees/goal-clean-merged",
         ])
 
         def fake_ps_r8(cmd, *, cwd=None, check=False):
@@ -1234,23 +1238,33 @@ class LocalHygienePatrolTests(unittest.TestCase):
             if c[:2] == ["ps", "-axo"]:
                 return subprocess.CompletedProcess(c, 0, ps_r8, "")
             if c[:2] == ["ps", "-p"]:
-                return subprocess.CompletedProcess(c, 0, f"{ps_r8.strip().split(None, 3)[3]} PATH=/usr/bin HERDR_WORKSPACE_ID=wAct HERDR_PANE_ID=wAct:p1", "")
+                env_id = {"62001": ("wAct", "wAct:p1"), "62002": ("wM2X", "wM2X:p1"), "62003": ("wDead", "wDead:p1")}[c[2]]
+                return subprocess.CompletedProcess(c, 0, f"copilot --model magpie/group/steering PATH=/usr/bin HERDR_WORKSPACE_ID={env_id[0]} HERDR_PANE_ID={env_id[1]}", "")
             if c[0] == "lsof":
-                return subprocess.CompletedProcess(c, 0, "p62001\nn/tmp\n", "")
+                return subprocess.CompletedProcess(c, 0, f"p{c[3]}\nn/tmp\n", "")
             return subprocess.CompletedProcess(c, 0, "", "")
 
-        for bad_agent_proc in (
-            subprocess.CompletedProcess(["herdr", "agent", "list"], 124, "", "command timed out"),
-            subprocess.CompletedProcess(["herdr", "agent", "list"], 0, "{not-json", ""),
+        valid_ws_out = json.dumps({"result": {"workspaces": [{"workspace_id": "wAct", "label": "release.v2"}, {"workspace_id": "wM2X", "label": "skills-hub"}]}})
+        valid_ag_out = json.dumps({"result": {"agents": [
+            {"pane_id": "wAct:p1", "workspace_id": "wAct", "name": "release-v2-tl-r1", "agent_status": "idle", "cwd": f"{dev_root}/worktrees/release.v2"},
+            {"pane_id": "wM2X:p1", "workspace_id": "wM2X", "name": "m2-skills-hub-r1", "agent_status": "idle"},
+        ]}})
+        for bad_ws_proc, bad_ag_proc in (
+            (subprocess.CompletedProcess(["herdr", "workspace", "list"], 0, valid_ws_out, ""), subprocess.CompletedProcess(["herdr", "agent", "list"], 124, "", "command timed out")),
+            (subprocess.CompletedProcess(["herdr", "workspace", "list"], 0, valid_ws_out, ""), subprocess.CompletedProcess(["herdr", "agent", "list"], 0, "{not-json", "")),
+            (subprocess.CompletedProcess(["herdr", "workspace", "list"], 0, valid_ws_out, ""), subprocess.CompletedProcess(["herdr", "agent", "list"], 0, "{}", "")),
+            (subprocess.CompletedProcess(["herdr", "workspace", "list"], 0, valid_ws_out, ""), subprocess.CompletedProcess(["herdr", "agent", "list"], 0, '{"agents":null}', "")),
+            (subprocess.CompletedProcess(["herdr", "workspace", "list"], 0, valid_ws_out, ""), subprocess.CompletedProcess(["herdr", "agent", "list"], 0, "[null]", "")),
+            (subprocess.CompletedProcess(["herdr", "workspace", "list"], 0, '{"workspaces":[{}]}', ""), subprocess.CompletedProcess(["herdr", "agent", "list"], 0, valid_ag_out, "")),
         ):
             killed_r8: list[int] = []
 
-            def census_fail_runner(cmd, *, cwd=None, check=False, _bad=bad_agent_proc):
+            def census_fail_runner(cmd, *, cwd=None, check=False, _bws=bad_ws_proc, _bag=bad_ag_proc):
                 c = list(cmd)
                 if c[:3] == ["herdr", "workspace", "list"]:
-                    return subprocess.CompletedProcess(c, 0, json.dumps({"workspaces": [{"workspace_id": "wAct", "label": "release.v2"}, {"workspace_id": "wM2X", "label": "skills-hub"}]}), "")
+                    return _bws
                 if c[:3] == ["herdr", "agent", "list"]:
-                    return _bad
+                    return _bag
                 return r3_runner(c, cwd=cwd, check=check)
 
             self.assertEqual(
@@ -1267,6 +1281,25 @@ class LocalHygienePatrolTests(unittest.TestCase):
                 ps_runner=fake_ps_r8, kill_fn=lambda pid, _sig: killed_r8.append(pid),
             )
             self.assertEqual(killed_r8, [])
+
+        # Positive contrast with valid census: active M1 (62001) and M2 (62002) survive; only detached completed Goal (62003) is terminated!
+        killed_valid_census: list[int] = []
+
+        def census_ok_runner(cmd, *, cwd=None, check=False):
+            c = list(cmd)
+            if c[:3] == ["herdr", "workspace", "list"]:
+                return subprocess.CompletedProcess(c, 0, valid_ws_out, "")
+            if c[:3] == ["herdr", "agent", "list"]:
+                return subprocess.CompletedProcess(c, 0, valid_ag_out, "")
+            return r3_runner(c, cwd=cwd, check=check)
+
+        patrol.run_safe_gc(
+            dev_root=dev_root, handoff_root=handoff_root, state_dir=dev_root / ".gc-state",
+            repos=("user-skills",), herdr_json=None, dry_run=False,
+            runner=census_ok_runner, merge_checker=lambda _r, _b: False,
+            ps_runner=fake_ps_r8, kill_fn=lambda pid, _sig: killed_valid_census.append(pid),
+        )
+        self.assertEqual(killed_valid_census, [62003])
 
         killed_gc: list[int] = []
         gc_r2 = patrol.run_safe_gc(
