@@ -9,7 +9,8 @@ from skill_runtime import (SelfDisclosingArgumentParser, atomic_write_json, comp
 from m2_ledger_delta import _event_id, _render_output, build_delta  # noqa: E402
 from m2_facts import add_compat, facts  # noqa: E402
 from m2_layer1_gate import run_check_layer1_gate  # noqa: E402
-from m2_skill_scope import check_skill_scope  # noqa: E402
+from m2_read_budget import check_read_budget, register_read_budget_parser  # noqa: E402
+from m2_skill_scope import check_skill_scope, register_skill_scope_parser  # noqa: E402
 REFERENCE = "skills/m2-dispatcher/references/pr-dag-auto-heal.md"; EVAL_REFERENCE = "skills/m2-dispatcher/references/eval-cases.json"
 _TERMINAL = {"done", "cancelled"}; _EVENT_RE = re.compile(r"\|\s*EVT=([^|\s]+)")
 TRACKED_TASK_FIELDS = {"feedback_ids", "acceptance_mapping", "acceptance_evidence", "superseded_by", "cancellation_authorization", "replacement_of"}; _ID_RE = re.compile(r"(?:^|\|\s*)id=([A-Za-z]+\d+)(?:\s*\||$)"); SCRIPT_REPO_ROOT = SCRIPT_DIR.parents[2].resolve()
@@ -26,7 +27,7 @@ def _fail(message: str) -> int:
 def _emit(payload: dict, as_json: bool) -> None:
     text = _render_output(payload, as_json)
     if len(text.encode("utf-8")) > 3900:
-        safe = json.loads(compact_json_dumps(payload, max_bytes=3700, preserve_keys=("ok", "goal", "old_goal", "new_goal", "cancelled_tasks", "error_code", "required_event", "missing", "guidance", "reference", "code", "skills", "skill_count", "max_skills", "excess_skills", "wave_split", "recommended_action", "polluted")))
+        safe = json.loads(compact_json_dumps(payload, max_bytes=3700, preserve_keys=("ok", "goal", "old_goal", "new_goal", "cancelled_tasks", "error_code", "required_event", "missing", "guidance", "reference", "code", "skills", "skill_count", "max_skills", "excess_skills", "wave_split", "recommended_action", "polluted", "gate_tier", "exceeded", "direct_read_count", "max_direct_reads", "recommendation")))
         text = _render_output(safe, as_json)
     print(text)
 def _split_row(line: str) -> list[str] | None:
@@ -196,11 +197,7 @@ def _supersede_goal(args: argparse.Namespace) -> int:
     ledger_reconciled = not ledger_tasks and not any(re.match(r"(?i)^\s*[-*]?\s*(?:goal\s+)?status\s*:\s*(?:in_progress|active|planning)\b", line) for line in lines[:tasks_heading])
     queue_reconciled = queue is None or (queue.get("status") == "cancelled" and queue.get("superseded_by_goal") == args.new_goal and not queue_tasks)
     existing = has_superseded and has_done and ledger_reconciled and queue_reconciled
-    missing_events = []
-    if not has_superseded:
-        missing_events.append("EVT=GOAL_SUPERSEDED")
-    if not has_done:
-        missing_events.append("EVT=GOAL_DONE")
+    missing_events = ([] if has_superseded else ["EVT=GOAL_SUPERSEDED"]) + ([] if has_done else ["EVT=GOAL_DONE"])
     payload = {"ok": True, "applied": bool(args.apply), "old_goal": old.name, "new_goal": args.new_goal,
                "cancelled_tasks": cancelled, "events_appended": missing_events, "already_superseded": existing}
     if args.apply:
@@ -251,12 +248,10 @@ def _safe_allowlist_root(root: Path, zone: str) -> bool:
         if root.is_symlink():
             target = root.resolve(strict=False)
             if _has_git_root(target) or target == SCRIPT_REPO_ROOT or SCRIPT_REPO_ROOT in target.parents: return False
-        check_parents = [root.parent] if zone == "handoff" else [root.parent]
-        return not any(parent.is_symlink() for parent in check_parents)
+        return not any(parent.is_symlink() for parent in [root.parent])
     except OSError: return False
 def _write_zone(raw: str) -> str | None:
-    if ".." in Path(raw.replace("\\", "/")).parts:
-        return None
+    if ".." in Path(raw.replace("\\", "/")).parts: return None
     expanded = Path(raw).expanduser()
     candidate = expanded if expanded.is_absolute() else Path.cwd() / expanded
     roots = [(Path.cwd() / "handoff", "handoff"), (Path.home() / "Development" / "handoff", "handoff"),
@@ -266,15 +261,10 @@ def _write_zone(raw: str) -> str | None:
              (Path("/var/folders"), "tmp"), (Path("/private/var/folders"), "tmp")]
     for root, zone in roots:
         if zone == "tmp" and not expanded.is_absolute(): continue
-        if not _inside(candidate, root) or not _safe_allowlist_root(root, zone):
-            continue
-        try:
-            canonical = root.resolve(strict=False)
-            resolved = candidate.resolve(strict=False)
-        except OSError:
-            continue
-        if _inside(resolved, canonical):
-            return zone
+        if not _inside(candidate, root) or not _safe_allowlist_root(root, zone): continue
+        try: canonical, resolved = root.resolve(strict=False), candidate.resolve(strict=False)
+        except OSError: continue
+        if _inside(resolved, canonical): return zone
     return None
 def _check_write_path(args: argparse.Namespace) -> int:
     role = (args.dispatch_role or "").strip().lower()
@@ -327,6 +317,11 @@ def _parser() -> argparse.ArgumentParser:
     skill_scope.add_argument("--events-jsonl", "--events", dest="events_jsonl", default=argparse.SUPPRESS)
     skill_scope.add_argument("--session-dir", "--dir", "--handoff-dir", "--handoff-root", dest="session_dir", default=argparse.SUPPRESS)
     skill_scope.add_argument("--max-skills", type=int, default=3); skill_scope.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
+    read_budget = sub.add_parser("check-read-budget", aliases=["check-context-read-budget"]); add_compat(read_budget, suppress=True)
+    read_budget.add_argument("--events-jsonl", "--events", dest="events_jsonl", default=argparse.SUPPRESS)
+    read_budget.add_argument("--session-dir", "--dir", "--handoff-dir", "--handoff-root", dest="session_dir", default=argparse.SUPPRESS)
+    read_budget.add_argument("--direct-reads", type=int, dest="direct_reads", default=argparse.SUPPRESS)
+    read_budget.add_argument("--max-direct-reads", type=int, default=8); read_budget.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
     return parser
 def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
@@ -345,6 +340,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.command in {"check-layer1-gate", "check-taste-gate"}: return run_check_layer1_gate(args, _emit, _fail)
     if args.command in {"facts", "inspect-facts"}: return facts(args, _emit, _cli_fail)
     if args.command in {"check-skill-scope", "check-session-skills"}: return check_skill_scope(args, _emit)
+    if args.command in {"check-read-budget", "check-context-read-budget"}: return check_read_budget(args, _emit)
     return _check_write_path(args)
 if __name__ == "__main__":
     raise SystemExit(main())
