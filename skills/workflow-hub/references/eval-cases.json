@@ -109,5 +109,27 @@
       "cmd": "python3 -m unittest scripts.test_capability_radar.ProfileTests -v",
       "expect_exit": 0
     }
+  ],
+  "trigger_evals": [
+    {
+      "query": "inspect the open workflow capability graph, run capability_radar inventory, and map 6DQ ladder & How-To node routing",
+      "should_trigger": true,
+      "near_miss_skill": ""
+    },
+    {
+      "query": "查看总工作流开放能力图谱与能力雷达盘点，串联 Linear Idea、共创、Goal/Task 开发与双路复盘闭环",
+      "should_trigger": true,
+      "near_miss_skill": ""
+    },
+    {
+      "query": "evaluate and screen gold ETFs and bond funds with Morningstar ratings",
+      "should_trigger": false,
+      "near_miss_skill": "asset-screener"
+    },
+    {
+      "query": "帮我检查夸克到媒体库的 Alist 增量同步配置",
+      "should_trigger": false,
+      "near_miss_skill": "nas-smart-home"
+    }
   ]
 }

@@ -108,9 +108,9 @@ _CONTEXT_PERCENT_RE = re.compile(
 _SKILL_SLUG_RE = re.compile(
     r"\b(?:my-designer|design-studio|personal-m2-assistant|m2-dispatcher|team-lead|linear-board|"
     r"issue-brief|skill-contract|skill-retro|agent-retro|retro-loop|story-craft|knowledge-digest|"
-    r"deep-research|save-tool|howto|grilling|grill-me|code-review|codebase-design|repo-kit|"
+    r"deep-research|save-tool|howto|grill-me|code-review|codebase-design|repo-kit|"
     r"xcode-cli|apple-qa-explorer|ios-concurrency-swiftui|ios-debugging-performance|"
-    r"ios-architecture-testing|aidash-metrics|layered-data-warehouse|asset-screener|"
+    r"ios-architecture-testing|aidash-metrics|asset-screener|"
     r"portfolio-advisor|agent-bootstrap|nas-smart-home)\b"
     r"|skills/([a-z0-9][a-z0-9_-]+)",
     re.I,

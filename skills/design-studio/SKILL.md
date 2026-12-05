@@ -1,6 +1,6 @@
 ---
 name: design-studio
-description: "Entry A of Dual-Entry Design Flow: ingest, classify, stockpile design vault inspirations, 60-30-10 measured hex palettes (--measure-palette), cross-domain ref_role (Ref A/Ref B), 8D taxonomy-v2 cards, Layer 1 html-explore + Web galleries, and Remotion video. Not for design.md/spec.md or Visual Traceback (my-designer)."
+description: "Entry A of Dual-Entry Design Flow (设计灵感入库、色板测量提取、移动端筛选恢复与组件模式检索 catalog pattern / mobile filter recovery、Web 组件画廊与演示视频生成): ingest/classify UI inspiration into design vault, --measure-palette, 8D taxonomy-v2, Remotion video. Not for design.md/spec.md or Visual Traceback."
 allowed-tools: Read, Write, Edit, Bash, Skill
 ---
 

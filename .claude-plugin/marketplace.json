@@ -13,193 +13,187 @@
       "name": "workflow-hub",
       "source": "./skills/workflow-hub",
       "category": "workflow",
-      "description": "总工作流开放能力图谱：把 Idea、共创、Goal/Task 开发、PR、产品交付、复盘与叙事连接成可验收闭环。"
+      "description": "总工作流开放能力图谱与能力雷达盘点 (open workflow capability graph, capability_radar inventory, 6DQ ladder & How-To node routing)：把 Linear Idea、Phase 0 共创、Goal/Task 开发、PR 交付、产品发布、双路复盘与叙事产出连接成可验收闭环。Not for single-app UI implementation or portfolio screening."
     },
     {
       "name": "aidash-metrics",
       "source": "./skills/aidash-metrics",
       "category": "workflow",
-      "description": "凡涉及新增、修改、诊断或重设计 AIDash 的 AI 指标、Skills 效能/ROI、Token/Context 消耗、工具调用或遥测看板卡片时必须加载；强制先探查与扩展 aidata (L1_raw -> L2_clean -> L3_model -> L4_serve SQL -> L5_apps Snapshot)，严禁跳过 aidata 直接在 UI 层硬编码或堆砌无意义的学术编号。"
+      "description": "凡涉及新增、修改、诊断或重设计 AIDash 的 AI 指标、Skills 效能/ROI、Token/Context 消耗、工具调用或遥测看板卡片 (add AI metrics card to AIDash, diagnose Skills ROI) 时必须加载；强制先探查与扩展 aidata (L1_raw -> L2_clean -> L3_model -> L4_serve SQL -> L5_apps Snapshot)，严禁跳过 aidata 在 UI 硬编码。Not for generic UI or standalone warehouse SCD."
     },
     {
       "name": "linear-board",
       "source": "./skills/linear-board",
       "category": "workflow",
-      "description": "TIA Idea Inbox、Global Goal Status Board、每日 06:00 Daily Brief（四桶与 Jev 顺推）、Linear @bot 双向桥接与 Project Root Tracker。"
+      "description": "管理 Linear TIA Idea Inbox 与 Global Goal Status Board；把 Idea 提升为 Linear Goal 并同步 ledger.md，运行每日 06:00 Daily Brief（生成今日 Daily Brief 昨日汇总与今日 Todo 四桶、Jev 顺推）、评论 @bot 派发双向桥接和 Project Root Tracker。Not for AIDash SQL or Xcode signing."
     },
     {
       "name": "issue-brief",
       "source": "./skills/issue-brief",
       "category": "workflow",
-      "description": "Format, render, and verify Multica and Linear issue bodies using the Dual-Zone Issue Format Contract (<=15 plain-Chinese human lines with TL;DR + checkable items above a collapsible AI context <details> block and <!-- multica-cursor:... --> watermark). Not for codebase PR reviews, UI design specs, or blog HTML."
+      "description": "Format, render, and verify Multica and Linear issue bodies using Dual-Zone Issue Format Contract (Multica/Linear 双区 Issue 格式化渲染与 <=45 行人类摘要校验; <=15/<=45 Chinese human lines, TL;DR, checkable items, collapsible AI details, multica-cursor watermark). Not for codebase PR reviews."
     },
     {
       "name": "retro-loop",
       "source": "./skills/retro-loop",
       "category": "workflow",
-      "description": "双路复盘与三道物理锁：把 Telemetry/Crash 与 Workflow/PR/Infra 证据转成可验收 Task、底座升级和回流 Idea。"
+      "description": "结合 aidata 数仓（L1–L4）发现产品与工程异常 (discover product/engineering anomalies & ROI from aidata warehouse)，定位 H1–H5 根因与 3 Physical Locks，导出 trace backfill 并写入 proposals.jsonl 展示在 AIDash 上，经 Star/Done 回流 Linear TIA。Not for standalone skill-retro or UI coding."
     },
     {
       "name": "story-craft",
       "source": "./skills/story-craft",
       "category": "workflow",
-      "description": "4-Element Narrative Extraction、跨 Handoff Hybrid RAG 叙事链检索、脱敏与 Story Series/Tech Blog/Deck 发布读回。"
+      "description": "从已验收项目与工程证据抽取四元素叙事素材（4-Element Narrative Extraction、跨 Handoff Hybrid RAG 叙事链检索），完成脱敏、Story Series/Tech Deep-Dive Blog/Deck 与发布读回；亦用于查询未发博客草稿、盘点待发 blog 清单、博客排期与发布状态。Not for unverified telemetry or direct coding."
     },
     {
       "name": "team-lead",
       "source": "./skills/team-lead",
       "category": "workflow",
-      "description": "Goal/Task work must load this skill: coordinate Steering -> Writer -> Reviewer through repo-local handoff/briefs/ and ~/Development/handoff/<goal>/{spec.md,design.md,ledger.md,briefs/*.md}, receipts/R10, worktrees/, goal-supervisor.py, goal-queue.py, herdr-dispatch.sh, feedback_guard.py, and ci-monitor.py."
+      "description": "Goal/Task 多智能体编排、独立 Worktree 修 Bug、pre-review-check 与 ci-monitor.py 收口: plan/execute multi-task Goals (Steering -> Writer -> Reviewer, PR delivery) or implement bug fixes in isolated worktrees via handoff/{spec.md,ledger.md,briefs/*.md}, R10, goal-supervisor.py, feedback_guard.py."
     },
     {
       "name": "m2-dispatcher",
       "source": "./skills/m2-dispatcher",
       "category": "workflow",
-      "description": "M2-Dispatcher（常驻域主 Bot、Cindy 与交互式 CLI 入口）编排后台 Herdr Goal Steering (TL) 的生命周期合同：开 TL、Layer 1 Owner Taste Gate、热追加、巡检解卡与完结回收。"
+      "description": "M2-Dispatcher 编排内核：管理交互式入口（M2）与后台 Herdr Goal Steering（M1 TL）生命周期合同，涵盖 Phase 0 Spec 对齐、写入边界检查 (check M2 write boundary before editing handoff)、ledger delta / supersede pivoted goal、preflight locks & counter-case evaluation、开 TL、热追加与回收。Not for app business logic."
     },
     {
       "name": "personal-m2-assistant",
       "source": "./skills/personal-m2-assistant",
       "category": "workflow",
-      "description": "个人跨 M2 唯一入口：语义拆解、话题映射、Owner 拍板与安全派发。"
+      "description": "个人跨 M2 唯一入口 (/m2)：拆解派发任务到 M2 窗口，跨 M2 巡检在途任务与同步 TIA-463 看板，展示 Owner Gate 按 wave 派发或清理。Not for Xcode."
     },
     {
       "name": "code-review",
       "source": "./skills/code-review",
       "category": "repo",
-      "description": "Review a branch, PR, worktree, or handoff against repository standards and feature intent. Use for independent two-axis review with cited findings. Not for editing code."
+      "description": "Review a branch, PR, worktree, or handoff against repository standards and feature intent (代码审查、PR/分支双轴检视与缺陷审查; independent two-axis review with cited findings, Visual Traceback [IMPL_BUG]/[SPEC_GAP]). Not for editing code."
     },
     {
       "name": "xcode-cli",
       "source": "./skills/xcode-cli",
       "category": "repo",
-      "description": "Use when editing .swift, .entitlements, .xcodeproj or Package.swift; running swift build, swift test or xcodebuild; triaging Apple pre-push verify gates; or inspecting simulator/xcresult output. Classify scope first: SwiftPM for packages, Xcode for app integration. Not for Xcode GUI automation."
+      "description": "Swift/Xcode 编译构建测试、Simulator 模拟器排障与预提交门禁: use when editing .swift, .entitlements, .xcodeproj or Package.swift; running swift build, swift test or xcodebuild; triaging Apple pre-push verify gates; or inspecting simulator/xcresult output (SwiftPM vs Xcode scope). Not for Xcode GUI automation."
     },
     {
       "name": "repo-kit",
       "source": "./skills/repo-kit",
       "category": "repo",
-      "description": "用 shared-ci 模板与检查器治理 repo 合同；当任务涉及 tech-context.md、.github/repo-contract.json、scripts/verify、.githooks/pre-push、core.hooksPath、RG-001..RG-006 或 repo_gate_auditor.py 时触发。支持 init、adopt、split、sync-all。"
+      "description": "用 shared-ci 模板与检查器治理 repo 合同 (init repository contract, audit cross-repo pre-push hook drift and slow scripts/verify bottlenecks)；当任务涉及 tech-context.md、.github/repo-contract.json、scripts/verify、.githooks/pre-push、RG-001..RG-006 或 repo_gate_auditor.py 时触发。Not for portfolio rebalancing."
     },
     {
       "name": "ios-concurrency-swiftui",
       "source": "./skills/ios-concurrency-swiftui",
       "category": "repo",
-      "description": "Audit Swift 6/6.2 isolation, TaskGroup cancellation, AsyncStream buffering/lifetimes, SwiftUI geometry/state ownership, animators and native interaction source contracts. Not for Instruments capture, persistence migrations or App Store submission."
+      "description": "Audit Swift 6/6.2 strict concurrency (Swift 6 并发隔离 Sendable/actor、Task 取消生命周期与 SwiftUI 状态动效契约): TaskGroup cancellation, AsyncStream lifetimes, Observation state/layout identity, spring/haptic/Liquid Glass interaction feel. Not for Instruments capture, migrations, or App Store gates."
     },
     {
       "name": "ios-debugging-performance",
       "source": "./skills/ios-debugging-performance",
       "category": "repo",
-      "description": "Isolate reproducible iOS/macOS bugs with multi-role review swarms, profile SwiftUI hitches in Instruments, package signed/notarized pure-SwiftPM macOS MenuBar apps, and enforce pre-submission App Store privacy/rejection gates. Not for SwiftData schema modeling or Swift 6 Sendable design."
+      "description": "Isolate reproducible iOS/macOS bugs with review swarms, profile SwiftUI hitches in Instruments, package signed/notarized pure-SwiftPM macOS MenuBar apps, and enforce App Store privacy rejection gates (iOS/macOS 缺陷定位、Instruments 掉帧性能剖析、SwiftPM 签名公证与上架隐私门禁). Not for SwiftData or Sendable design."
     },
     {
       "name": "ios-architecture-testing",
       "source": "./skills/ios-architecture-testing",
       "category": "repo",
-      "description": "Design state-driven iOS navigation/migrations, SwiftData VersionedSchema contracts, Swift Testing parameterized evals, behavior/regression gates, bounded refactors, CloudKit/Push/HealthKit seams, and Apple Intelligence/multi-platform fallbacks. Not for Instruments profiling or App Store submission gates."
+      "description": "Design state-driven iOS navigation, SwiftData VersionedSchema contracts, Swift Testing parameterized evals, bounded refactors, CloudKit/Push/HealthKit seams, and Apple Intelligence multi-platform fallbacks (iOS 状态驱动导航、SwiftData 迁移契约、参数化测试与 CloudKit/HealthKit 边界). Not for Instruments or App Store gates."
     },
     {
       "name": "deep-research",
       "source": "./skills/deep-research",
       "category": "research",
-      "description": "Use for deep, multi-source research with citations and adversarial verification. Break questions into subproblems, cross-check sources, grade confidence, and synthesize disagreements. Not for quick factual lookups."
+      "description": "Use for deep, multi-source research with citations and adversarial verification (多源深度调研、交叉核查与引用验证; break questions into subproblems, cross-check primary sources, grade confidence, R09/R06 Jev checks). Not for quick factual lookups, knowledge-vault digest cards, or ETF/fund Morningstar/Graham screening."
     },
     {
       "name": "asset-screener",
       "source": "./skills/asset-screener",
       "category": "research",
-      "description": "Evaluate, screen, and compare objective investment assets (funds, ETFs, gold, bonds, broad beta) via 1 universal base + 4 category plugins with Morningstar, WGC, Graham ERP, AkShare f-fund-screener, and Fuli Time consensus/divergence citations. Not for personal ledger holdings, FIFO windows, or portfolio rebalancing."
+      "description": "Evaluate, screen, and compare objective investment assets (funds, ETFs, gold, bonds, broad beta; 客观基金/ETF/黄金/债券筛选对比、估值分位与晨星评级) via Morningstar, WGC, Graham ERP, AkShare factors, style drift, and Fuli Time citations. Not for personal ledger holdings, FIFO windows, or portfolio rebalancing."
     },
     {
       "name": "portfolio-advisor",
       "source": "./skills/portfolio-advisor",
       "category": "workflow",
-      "description": "Diagnose personal investment portfolios and generate rebalancing plans from Financial CLI/JSON ledgers: invokes asset-screener for objective scores, computes All-Weather Barbell weights, FIFO 30/180/365d fee-free redemption windows, top-10 track overlap, and monthly DCA cashflow switches. Not for ledgerless screening."
+      "description": "Diagnose personal investment portfolios and generate rebalancing plans from Financial CLI/JSON ledgers (持仓体检、资产配置调仓、定投、止盈赎回费率窗口、租售比/个人账本诊断): invokes asset-screener, computes All-Weather Barbell DCA, FIFO 30/180/365d fee-free redemption windows, top-10 track overlap, monthly DCA switches. Not for ledgerless screening."
     },
     {
       "name": "codebase-design",
       "source": "./skills/codebase-design",
       "category": "repo",
-      "description": "Design deep modules and sharpen domain models: interfaces, seams, ubiquitous language, CONTEXT.md, and ADRs. Use when improving architecture or testability. Not for implementation by itself."
+      "description": "Design deep modules and sharpen domain models (深模块架构设计、领域建模 CONTEXT.md/ADR 与分层数仓建模 ODS/DWD/DWS/ADS; multi-grain star schema, SCD, incremental idempotence, interfaces, seams, testability). Not for implementation by itself."
     },
     {
       "name": "my-designer",
       "source": "./skills/my-designer",
       "category": "design",
-      "description": "Entry B of the Dual-Entry Design Flow: SwiftUI View; UI redesign; layout/density/whitespace; PreviewHostKit/#Preview; Liquid Glass; design.md/spec.md; Visual Traceback [IMPL_BUG]/[SPEC_GAP]. Not for external inspiration vault ingestion (use design-studio), backend telemetry readers, entitlements, or non-UI unit tests."
+      "description": "Entry B of the Dual-Entry Design Flow:SwiftUI View,UI redesign,界面重设计/留白走查/视觉还原,layout/density/whitespace,PreviewHostKit/#Preview,Liquid Glass,design.md/spec.md,Visual Traceback [IMPL_BUG]/[SPEC_GAP].Not for external inspiration vault ingestion (use design-studio),backend telemetry readers,entitlements,non-UI unit tests"
     },
     {
       "name": "design-studio",
       "source": "./skills/design-studio",
       "category": "design",
-      "description": "Entry A 设计与交互参考资料库：摄取与检索灵感卡片 (vault-ingest/vault-search)、60-30-10 色相独立与二级材质实测色板 (--measure-palette)、交互联动 (IP-*)、微交互动效 (MP-*)、8 维分类、Web 画廊脚手架与 Remotion 视频工具链 (T-*)。不负责编写 design.md/spec.md 或 Visual Traceback（请用 my-designer）。"
+      "description": "Entry A of Dual-Entry Design Flow (设计灵感入库、色板测量提取、移动端筛选恢复与组件模式检索 catalog pattern / mobile filter recovery、Web 组件画廊与演示视频生成): ingest/classify UI inspiration into design vault, --measure-palette, 8D taxonomy-v2, Remotion video. Not for design.md/spec.md or Visual Traceback."
     },
     {
       "name": "skill-contract",
       "source": "./skills/skill-contract",
       "category": "meta",
-      "description": "Audit and evolve skills with bounded contracts, shared runtime modules, eval drawers, and script modularity valves."
+      "description": "Audit and evolve progressive disclosure skill package budgets and contracts (技能包契约审计与演进、eval-cases 评测抽屉 evaluate skill contract drawer 与四道防爆阀门) via SKILL.md, eval-cases.json, plugin.json, references/*.md, skill_contract.py, hygiene-facts, and Valve 1–4. Not for Xcode simulator builds."
     },
     {
       "name": "agent-bootstrap",
       "source": "./skills/agent-bootstrap",
       "category": "meta",
-      "description": "Self-mounting guide and canonical asset catalog for any new Agent or ADE (Cindy, Claude Code, Codex, Copilot, Cursor). Mounts ~/.agents/{AGENT_PROFILE.md,skills,shared,vault} and routes across 3-tier assets (Global Taste vs Repo-Local Project Taste vs On-Demand Vault). Not for product implementation."
+      "description": "Self-mounting guide and canonical asset catalog for any new Agent or ADE (Cindy, Claude Code, Codex, Copilot, Cursor): 新客户端/Agent 挂载 ~/.agents、安装配置 Cindy/Copilot/Codex/Claude 接入模型网关与三层资产目录 (AGENT_PROFILE.md, skills, shared, vault; heal symlinks). Not for product implementation."
     },
     {
       "name": "save-tool",
       "source": "./skills/save-tool",
       "category": "meta",
-      "description": "Use when users share skills, tools, repositories, or links to save for later, query collected tools, or run the 灵感猎手 visual effect/icon/font repo radar. Deduplicates notes, searches collected-tools via Hybrid RAG, and enforces Zero Execution."
+      "description": "Use when users share skills, tools, GitHub repositories, or links to save for later (收藏保存工具/仓库/链接、灵感猎手雷达与已收集工具检索), search/deduplicate collected-tools notes via Hybrid RAG, or run 灵感猎手 visual effect/icon/font repo radar with Zero Execution. Not for knowledge-vault concept cards or UI design."
     },
     {
       "name": "knowledge-digest",
       "source": "./skills/knowledge-digest",
       "category": "research",
-      "description": "面向日常学习、知识获取与好内容拆解沉淀的通用技能：支持「通道 A 主动求知（问题/概念 -> 快速多维检索四要素）」与「通道 B 素材拆解（视频总结/脚本/文章/URL -> 知识卡 + 制作技巧）」双通道输入，统一以「极简 TL;DR + 核心痛点问答（3–5 问）+ 立即可用清单 + 可选脚本/表达技巧拆解」直击痛点，并分类沉淀到 ~/Development/Personal/knowledge-vault/。"
-    },
-    {
-      "name": "layered-data-warehouse",
-      "source": "./skills/layered-data-warehouse",
-      "category": "repo",
-      "description": "Use to design or refine a project data warehouse from real models and pipelines using ODS/DWD/DIM/DWS/ADS or bronze/silver/gold layers, with metrics, lineage, SCD, incremental idempotence, red lines, gaps, and rollout phases."
-    },
-    {
-      "name": "grilling",
-      "source": "./skills/grilling",
-      "category": "workflow",
-      "description": "Grill the user relentlessly about a plan, decision, or idea through a frontier-first design tree interview. Use when the user wants to stress-test their thinking or uses any 'grill' trigger phrases."
+      "description": "面向日常学习、知识获取与好内容拆解沉淀的通用技能。当用户想快速搞懂一个知识/概念/原理、拆解科普/技术视频脚本或痛点问答与制作技巧、或说「帮我讲懂 / 拆解这篇内容 / 沉淀这个知识点到 knowledge-vault / knowledge digest」时使用；输出极简 TL;DR + FAQ + 清单。Not for saving GitHub tool links."
     },
     {
       "name": "grill-me",
       "source": "./skills/grill-me",
       "category": "workflow",
-      "description": "A relentless interview to sharpen a plan or design through frontier-first questioning (delegates to grilling)."
+      "description": "Grill the user relentlessly about a plan, decision, or idea through a frontier-first design tree interview (显式 /grill-me 前沿决策树深挖追问与方案拷问、压力测试想法). Not for autonomous background execution without user confirmation."
     },
     {
       "name": "howto",
       "source": "./skills/howto",
       "category": "workflow",
-      "description": "梳理、细化、复盘、串联或新增个人与工作 How-To 流程的统一入口；复用 workflow-hub 节点图谱，保持 M2 五元组视角，并将 Jev/Falcon 判断、Skill 评测与 M1 细节实现按需路由。"
+      "description": "How-To 流程梳理/细化/复盘入口：fix bug list、check teams、classify email、build feature、make skill、add AI metrics to AIDash / extend aidata L1–L5、use Jev / Falcon / System One、跨平台移植。复用 workflow-hub 图谱；M2 五元组，M1 实现。Not for UI design or tool bookmarking."
     },
     {
       "name": "apple-qa-explorer",
       "source": "./skills/apple-qa-explorer",
       "category": "repo",
-      "description": "Drive macOS apps and iOS simulators non-intrusively via AXUIElement, ScreenCaptureKit, simctl, and runtime introspection; detect cross-surface, performance, behavior-state, interaction-loop, No-Walkthrough 3s discoverability, and UI defects (QA-001..QA-009). Not for SwiftData modeling or App Store privacy manifests."
+      "description": "Drive macOS apps and iOS simulators non-intrusively via AXUIElement, ScreenCaptureKit, simctl, and runtime introspection (macOS/iOS 模拟器无侵入运行态 QA 探查、遮挡截断与交互缺陷检测; No-Walkthrough 3s discoverability, QA-001..QA-009). Not for SwiftData modeling or App Store privacy manifests."
     },
     {
       "name": "skill-retro",
       "source": "./skills/skill-retro",
       "category": "meta",
-      "description": "3-stage Skill Progressive Self-Evolution: sub-second wide-probe script + Jev fast-thinking triage into single-skill Partial (--aspects l0,l1,l2,l3,creative,eval) or Full 6-Dimension deep reasoning via M1 TL -> Writer -> Reviewer."
+      "description": "3-stage Skill Progressive Self-Evolution (技能复盘、查看昨天/近期 skill retro 做了什么、Skill 自演进与正向讨论沉淀): fast wide-probe + Jev triage into K (0..3) parallel per-skill M1 TL investigations, weekly declutter, and M2 receipt rollup. Not for crash telemetry or blog extraction."
     },
     {
       "name": "agent-retro",
       "source": "./skills/agent-retro",
       "category": "meta",
-      "description": "v2.1.3 6-layer agent trajectory retro (role, handoff, invoke, exec, friction, horizon): bounded zero-token probe, post-fix watermark triage, Jev fallback, inspect-json soft/hard replay locks, and M2-to-M1 rollup. Not for product crash telemetry or blog extraction."
+      "description": "v2.1.3 6-layer Multi-Agent Trajectory Retro (多智能体轨迹复盘、查看昨天/近期 agent retro 报告、工具报错死循环与摩擦归因): R10 receipts/handoff loss across agent sessions, probe, Jev triage, M2-to-M1 rollup. Not for crash telemetry or blog."
+    },
+    {
+      "name": "nas-smart-home",
+      "source": "./skills/nas-smart-home",
+      "category": "workflow",
+      "description": "Sanitized operational reference plugin for NAS architecture/storage config, Quark-to-library Alist sync, and smart-home/HomeConnect topology (NAS 配置检查与扩容优化、夸克/Alist 增量媒体同步、智能家居拓扑与 HomeConnect 自动化参考). Private SSH credentials stay outside repo. Not for unapproved device control or media deletion."
     }
   ]
 }

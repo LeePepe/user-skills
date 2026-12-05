@@ -1,6 +1,6 @@
 {
   "name": "design-studio",
-  "description": "Entry A 设计与交互参考资料库：摄取与检索灵感卡片 (vault-ingest/vault-search)、60-30-10 色相独立与二级材质实测色板 (--measure-palette)、交互联动 (IP-*)、微交互动效 (MP-*)、8 维分类、Web 画廊脚手架与 Remotion 视频工具链 (T-*)。不负责编写 design.md/spec.md 或 Visual Traceback（请用 my-designer）。",
+  "description": "Entry A of Dual-Entry Design Flow (设计灵感入库、色板测量提取、移动端筛选恢复与组件模式检索 catalog pattern / mobile filter recovery、Web 组件画廊与演示视频生成): ingest/classify UI inspiration into design vault, --measure-palette, 8D taxonomy-v2, Remotion video. Not for design.md/spec.md or Visual Traceback.",
   "version": "1.1.0",
   "category": "design"
 }

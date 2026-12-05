@@ -1,6 +1,6 @@
 {
   "name": "personal-m2-assistant",
-  "description": "个人跨 M2 唯一入口：语义拆解、话题映射、Owner 拍板与安全派发。",
+  "description": "个人跨 M2 唯一入口 (/m2)：拆解派发任务到 M2 窗口，跨 M2 巡检在途任务与同步 TIA-463 看板，展示 Owner Gate 按 wave 派发或清理。Not for Xcode.",
   "version": "2.0.4",
   "category": "workflow"
 }

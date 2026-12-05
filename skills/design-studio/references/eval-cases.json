@@ -22,6 +22,11 @@
       "query": "rebalance my personal ETF holdings",
       "should_trigger": false,
       "near_miss_skill": "portfolio-advisor"
+    },
+    {
+      "query": "把这张设计灵感入库并做色板测量提取与移动端筛选恢复组件模式检索",
+      "should_trigger": true,
+      "near_miss_skill": ""
     }
   ],
   "active_cases": [

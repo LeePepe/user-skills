@@ -17,6 +17,11 @@
       "query": "save this GitHub CLI repository to collected-tools for later",
       "should_trigger": false,
       "near_miss_skill": "save-tool"
+    },
+    {
+      "query": "evaluate dividend ETFs and gold funds with Morningstar MRAR and Graham ERP",
+      "should_trigger": false,
+      "near_miss_skill": "asset-screener"
     }
   ],
   "active_cases": [

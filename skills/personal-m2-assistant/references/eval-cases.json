@@ -324,6 +324,11 @@
     {
       "query": "跨 M2 巡检当前所有在途任务并同步 TIA-463 看板",
       "should_trigger": true
+    },
+    {
+      "query": "design a native SwiftUI view with Liquid Glass navigation",
+      "should_trigger": false,
+      "near_miss_skill": "my-designer"
     }
   ]
 }

@@ -56,7 +56,7 @@ L1 只写节点独有 Internal；复用走 Calls，交接走 PointsTo（`Inbound
 | P6 Public Story | Manual/P1/P5 | 完结 Goal 四元素脱敏自动入 `candidates.jsonl`（禁外发） | I4, E9 | I5 | TK-13 |
 | P7 Make Skill | Manual/P1/Q3 | 四层归位、预算门禁、sink-rule、audit/eval 与 S1/S2/S3 共享 | E4, E9, E10 | I5, E9 | TK-15 |
 | P8 Standardize Repo | Manual/P3/Q3 | repo-kit init/adopt/split、AGENTS、verify 与 shared-ci 对齐 | E4, E9, E10 | E9, E10 | TK-15 |
-| P9 Layered Warehouse | Manual | 真实模型与管线分层建模（ODS/DWD/DIM/DWS/ADS）及血缘门禁 | E5, E6 | G1, P2, E1 | — |
+| P9 Layered Warehouse | Manual | `codebase-design` 多粒度星型建模（ODS/DWD/DIM/DWS/ADS）+ `aidash-metrics` 血缘 | E5, E6 | G1, P2, E1 | — |
 | O1 Cloud Cost | Manual/Pulse | 云资源账单巡检、异常消耗归因与配额告警 | E8 | G1, E4 | 按需调用 |
 | O2 Cloud Observability | Manual/Pulse | 云端服务健康度、延迟/错误率监控与故障升级 | E8 | G1, Q3 | 按需调用 |
 | O3 Cloud RBAC | Manual/Pulse | 最小权限审计、密钥轮换与访问控制边界核验 | — | G1, E4 | 按需调用 |

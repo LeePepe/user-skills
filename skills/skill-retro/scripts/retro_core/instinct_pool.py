@@ -20,8 +20,30 @@ DEFAULT_INSTINCT_POOL_PATH = Path("~/.local/state/skill-retro/candidate-instinct
 INSTINCT_POOL_ENV_VAR = "SKILL_RETRO_INSTINCT_POOL_PATH"
 INSTINCT_TTL_DAYS = 30
 
-VALID_STATUSES = frozenset({"staging", "ready_for_review", "approved", "rejected", "expired"})
+VALID_STATUSES = frozenset({"staging", "ready_for_review", "approved", "auto_applied", "rejected", "expired"})
 VALID_POLARITIES = frozenset({"positive_co_creation", "repeated_improvisation"})
+WHOLE_SKILL_APPROVAL_TIERS = frozenset({"tier_3_new_skill", "tier_3_new_skill_or_shared", "whole_skill_retire_merge"})
+
+
+def requires_owner_approval_card(record: Mapping[str, Any]) -> bool:
+    """Return True ONLY when a candidate proposes whole-skill creation or whole-skill deletion/merge."""
+    if not isinstance(record, Mapping):
+        return False
+    if record.get("requires_owner_approval") is True:
+        return True
+    action_kind = str(record.get("action_kind") or "").strip().lower()
+    tier_top = str(record.get("tier") or "").strip().lower()
+    if action_kind in WHOLE_SKILL_APPROVAL_TIERS or tier_top in WHOLE_SKILL_APPROVAL_TIERS:
+        return True
+    verdict = record.get("sink_verdict")
+    if isinstance(verdict, Mapping):
+        if verdict.get("requires_owner_approval") is True:
+            return True
+        v_tier = str(verdict.get("tier") or "").strip().lower()
+        v_action = str(verdict.get("action_kind") or "").strip().lower()
+        if v_tier in WHOLE_SKILL_APPROVAL_TIERS or v_action in WHOLE_SKILL_APPROVAL_TIERS:
+            return True
+    return False
 
 _WHITESPACE_RE = re.compile(r"\s+")
 _NORM_KEY_STRIP_RE = re.compile(r"[^\w\u4e00-\u9fff/-]+")
@@ -362,6 +384,10 @@ def upsert_candidates(
                 "sink_verdict": sanitized_verdict,
                 "target_hint": target_hint,
             }
+            if raw.get("action_kind"):
+                record["action_kind"] = str(raw["action_kind"]).strip()
+            if raw.get("requires_owner_approval") is not None:
+                record["requires_owner_approval"] = bool(raw["requires_owner_approval"])
             by_id[inst_id] = record
             order.append(inst_id)
             created_ids.append(inst_id)
@@ -387,6 +413,10 @@ def upsert_candidates(
             prev["updated_at"] = now_iso
             if sanitized_verdict is not None:
                 prev["sink_verdict"] = sanitized_verdict
+            if raw.get("action_kind"):
+                prev["action_kind"] = str(raw["action_kind"]).strip()
+            if raw.get("requires_owner_approval") is not None:
+                prev["requires_owner_approval"] = bool(raw["requires_owner_approval"])
             if raw.get("target_hint"):
                 prev["target_hint"] = target_hint
             if prev_status in {"staging", "expired"}:
@@ -676,6 +706,7 @@ __all__ = [
     "INSTINCT_TTL_DAYS",
     "VALID_POLARITIES",
     "VALID_STATUSES",
+    "WHOLE_SKILL_APPROVAL_TIERS",
     "build_sink_rule_command",
     "compute_instinct_id",
     "format_iso_utc",
@@ -684,6 +715,7 @@ __all__ = [
     "parse_iso_utc",
     "prune_instincts",
     "read_raw_instincts",
+    "requires_owner_approval_card",
     "resolve_instinct_pool_path",
     "scrub_zero_pii_text",
     "transition_instinct",

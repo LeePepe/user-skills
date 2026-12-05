@@ -344,5 +344,27 @@
       ]
     }
   ],
-  "archived_cases": []
+  "archived_cases": [],
+  "trigger_evals": [
+    {
+      "query": "classify .swift and Package.swift changes to run swift build, swift test, or xcodebuild and triage Apple pre-push verify gates",
+      "should_trigger": true,
+      "near_miss_skill": ""
+    },
+    {
+      "query": "帮我跑一下 Swift/Xcode 编译构建测试，排查 Simulator 模拟器 xcresult 报错和预提交门禁",
+      "should_trigger": true,
+      "near_miss_skill": ""
+    },
+    {
+      "query": "automate clicking buttons inside the Xcode GUI window with AppleScript",
+      "should_trigger": false,
+      "near_miss_skill": ""
+    },
+    {
+      "query": "帮我看看个人账本持仓怎么调仓并计算止盈赎回费率窗口",
+      "should_trigger": false,
+      "near_miss_skill": "portfolio-advisor"
+    }
+  ]
 }

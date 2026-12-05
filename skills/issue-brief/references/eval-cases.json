@@ -111,6 +111,11 @@
       "query": "design a SwiftUI mobile navigation gallery",
       "should_trigger": false,
       "near_miss_skill": "my-designer"
+    },
+    {
+      "query": "帮我做 Multica/Linear 双区 Issue 格式化渲染与 <=45 行人类摘要校验",
+      "should_trigger": true,
+      "near_miss_skill": ""
     }
   ]
 }

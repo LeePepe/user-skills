@@ -26,6 +26,11 @@
       "query": "diagnose personal portfolio FIFO redemption windows and monthly DCA rebalancing",
       "should_trigger": false,
       "near_miss_skill": "portfolio-advisor"
+    },
+    {
+      "query": "审查 Swift 6 并发隔离 Sendable/actor、Task 取消生命周期与 SwiftUI 状态动效契约",
+      "should_trigger": true,
+      "near_miss_skill": ""
     }
   ],
   "active_cases": [

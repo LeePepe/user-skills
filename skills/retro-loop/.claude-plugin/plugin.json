@@ -1,6 +1,6 @@
 {
   "name": "retro-loop",
-  "description": "双路复盘与三道物理锁：把 Telemetry/Crash 与 Workflow/PR/Infra 证据转成可验收 Task、底座升级和回流 Idea。",
+  "description": "结合 aidata 数仓（L1–L4）发现产品与工程异常 (discover product/engineering anomalies & ROI from aidata warehouse)，定位 H1–H5 根因与 3 Physical Locks，导出 trace backfill 并写入 proposals.jsonl 展示在 AIDash 上，经 Star/Done 回流 Linear TIA。Not for standalone skill-retro or UI coding.",
   "version": "2.0.2",
   "category": "workflow"
 }

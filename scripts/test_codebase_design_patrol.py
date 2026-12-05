@@ -20,6 +20,7 @@ EXPECTED_DRAWERS = (
     "skills/codebase-design/references/CONTEXT-FORMAT.md",
     "skills/codebase-design/references/DEEPENING.md",
     "skills/codebase-design/references/DESIGN-IT-TWICE.md",
+    "skills/codebase-design/references/DATA-WAREHOUSE-MODELING.md",
     "skills/codebase-design/references/PHASE0-PROPOSAL-CHECKPOINT.md",
 )
 

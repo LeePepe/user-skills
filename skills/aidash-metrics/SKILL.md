@@ -1,6 +1,6 @@
 ---
 name: aidash-metrics
-description: "凡涉及新增、修改、诊断或重设计 AIDash 的 AI 指标、Skills 效能/ROI、Token/Context 消耗、工具调用或遥测看板卡片时必须加载；强制先探查与扩展 aidata (L1_raw -> L2_clean -> L3_model -> L4_serve SQL -> L5_apps Snapshot)，严禁跳过 aidata 直接在 UI 层硬编码或堆砌无意义的学术编号。"
+description: "凡涉及新增、修改、诊断或重设计 AIDash 的 AI 指标、Skills 效能/ROI、Token/Context 消耗、工具调用或遥测看板卡片 (add AI metrics card to AIDash, diagnose Skills ROI) 时必须加载；强制先探查与扩展 aidata (L1_raw -> L2_clean -> L3_model -> L4_serve SQL -> L5_apps Snapshot)，严禁跳过 aidata 在 UI 硬编码。Not for generic UI or standalone warehouse SCD."
 ---
 
 # aidash-metrics
@@ -15,7 +15,7 @@ Use this skill for any AIDash AI-metric or telemetry-card change. It is an evide
 | Deterministic discovery | `python3 skills/aidash-metrics/scripts/inspect_aidata_pipeline.py --aidata-root <root> --metrics <csv> --json` |
 | Compact discovery aliases | `--root`, `--dir`, and `--aidata-dir` alias `--aidata-root`; default/`--summary` bounds oversized JSON, while `--full` restores raw lists |
 | Metric acceptance cases | [`references/eval-cases.json`](references/eval-cases.json) |
-| Layered model design | `/layered-data-warehouse` and its `SKILL.md` |
+| Layered model design | `/codebase-design` → [`skills/codebase-design/references/DATA-WAREHOUSE-MODELING.md`](../codebase-design/references/DATA-WAREHOUSE-MODELING.md) |
 | Product/UI flow | UI handoff contract (consume `design.md`, no skill hop) |
 
 ## Four mandatory gates

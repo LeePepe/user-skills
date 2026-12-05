@@ -254,7 +254,7 @@ _DOMAIN_HINTS: tuple[tuple[str, Callable[[set[str], set[str]], bool]], ...] = (
         lambda files, cmds: any("story-craft" in f or "narrative" in f.lower() for f in files),
     ),
     (
-        "layered-data-warehouse",
+        "codebase-design",
         lambda files, cmds: any(any(layer in f for layer in ("L1_raw", "L2_clean", "L3_model", "L4_serve")) for f in files),
     ),
     (

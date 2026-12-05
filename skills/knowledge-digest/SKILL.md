@@ -1,6 +1,6 @@
 ---
 name: knowledge-digest
-description: 面向日常学习、知识获取与好内容拆解沉淀的通用技能。当用户想快速搞懂一个知识/概念/原理、拆解一段优质科普/技术视频脚本或文章、或说「帮我讲懂 / 了解一下 / 拆解这篇内容 / 沉淀这个知识点 / knowledge digest」时使用。内置双通道自适应信息获取与「极简 TL;DR + FAQ + 立即可用清单」输出。
+description: "面向日常学习、知识获取与好内容拆解沉淀的通用技能。当用户想快速搞懂一个知识/概念/原理、拆解科普/技术视频脚本或痛点问答与制作技巧、或说「帮我讲懂 / 拆解这篇内容 / 沉淀这个知识点到 knowledge-vault / knowledge digest」时使用；输出极简 TL;DR + FAQ + 清单。Not for saving GitHub tool links."
 user-invocable: true
 ---
 

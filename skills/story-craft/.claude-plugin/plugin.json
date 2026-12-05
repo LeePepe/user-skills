@@ -1,6 +1,6 @@
 {
   "name": "story-craft",
-  "description": "4-Element Narrative Extraction、跨 Handoff Hybrid RAG 叙事链检索、脱敏与 Story Series/Tech Blog/Deck 发布读回。",
+  "description": "从已验收项目与工程证据抽取四元素叙事素材（4-Element Narrative Extraction、跨 Handoff Hybrid RAG 叙事链检索），完成脱敏、Story Series/Tech Deep-Dive Blog/Deck 与发布读回；亦用于查询未发博客草稿、盘点待发 blog 清单、博客排期与发布状态。Not for unverified telemetry or direct coding.",
   "version": "1.0.1",
   "category": "workflow"
 }

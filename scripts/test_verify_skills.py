@@ -675,6 +675,43 @@ class VerifySkillsTests(unittest.TestCase):
             )
             self.assertTrue(isinstance(manifest.get("category"), str) and manifest["category"])
 
+    def test_grill_me_alias_loads_canonical_interview(self) -> None:
+        node_probe = r"""
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import skillSlashExpander, { discoverSkills, extractSkillTokens } from "./skills/m2-dispatcher/scripts/skill-slash-expander.ts";
+const catalog = discoverSkills(process.cwd());
+const canonical = catalog.get("grill-me");
+assert.ok(canonical);
+assert.equal(catalog.get("grilling"), canonical);
+assert.equal(canonical.skillMdPath, fs.realpathSync("skills/grill-me/SKILL.md"));
+assert.equal(fs.existsSync("skills/grilling/SKILL.md"), false);
+assert.deepEqual(extractSkillTokens("/GRILLING /grill-me /skill:grilling", catalog), ["grill-me"]);
+const staleCatalog = new Map([["grill-me", canonical], ["grilling", { name: "grilling" }]]);
+assert.deepEqual(extractSkillTokens("/grilling", staleCatalog), ["grill-me"]);
+assert.deepEqual(extractSkillTokens("/grilling", new Map()), []);
+assert.deepEqual(extractSkillTokens("https://example.com/grilling /grilling-extra", catalog), []);
+process.env.HERDR_ENV = "1";
+const handlers = new Map();
+skillSlashExpander({ on(event, fn) { handlers.set(event, fn); }, appendEntry() {} });
+const ctx = { cwd: process.cwd() };
+await handlers.get("session_start")?.({}, ctx);
+assert.equal(await handlers.get("before_agent_start")?.({ prompt: "plain plan discussion" }, ctx), undefined);
+const result = await handlers.get("before_agent_start")?.({ prompt: "/grilling /grill-me /skill:grilling" }, ctx);
+const text = result?.message?.content?.[0]?.text ?? "";
+assert.equal((text.match(/<skill-context name="grill-me"/g) ?? []).length, 1);
+for (const token of ["disable-model-invocation: true", "design tree", "frontier", "❓ **Q1**", "➡️", "Do not act on it until the user confirms"]) assert.ok(text.includes(token), token);
+assert.equal(text.includes('<skill-context name="grilling"'), false);
+assert.equal(text.includes('Call the Skill tool with'), false);
+assert.equal(await handlers.get("before_agent_start")?.({ prompt: "/grilling" }, ctx), undefined);
+"""
+        proc = subprocess.run(
+            ["node", "--experimental-strip-types", "--input-type=module", "-e", node_probe],
+            cwd=REPO_ROOT, capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+
     def test_personal_m2_assistant_is_registered_with_canonical_router(self) -> None:
         skill_dir = SKILLS_DIR / "personal-m2-assistant"
         self.assertTrue((skill_dir / "SKILL.md").is_file())
@@ -878,7 +915,7 @@ class VerifySkillsTests(unittest.TestCase):
                     path_part = target.split("#", 1)[0]
                     if not path_part:
                         continue
-                    resolved = (md_path.parent / path_part).resolve()
+                    resolved = (md_path.resolve().parent / path_part).resolve()
                     self.assertTrue(
                         resolved.is_relative_to(REPO_ROOT),
                         f"Link {raw_target!r} in {md_path} escapes repository root",
@@ -1233,11 +1270,11 @@ class VerifySkillsTests(unittest.TestCase):
             self.assertTrue(m2_script.exists(), f"Missing shared script in m2-dispatcher: {m2_script}")
             self.assertEqual(m2_script.resolve(), m1_script.resolve())
 
-        shared_m2_refs = (
-            "runtime-profiles.yaml",
-            "bots-and-agents.md",
-            "ledger.md",
-        )
+        shared_m2_refs = ("bots-and-agents.md",)
+        for ref_name in ("ledger.md", "runtime-profiles.yaml"):
+            self.assertFalse((skill_dir / "references" / ref_name).is_symlink())
+            self.assertFalse((skill_dir / "references" / ref_name).exists())
+            self.assertTrue((SKILLS_DIR / "team-lead" / "references" / ref_name).is_file())
         for ref_name in shared_m2_refs:
             m2_ref = skill_dir / "references" / ref_name
             m1_ref = SKILLS_DIR / "team-lead" / "references" / ref_name

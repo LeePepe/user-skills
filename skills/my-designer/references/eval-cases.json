@@ -1,1 +1,629 @@
-{"schema":"skill-eval-cases/v1","version":1,"updated":"2026-12-03","trigger_evals":[{"query":"progressive-disclosure product design UI modernization and post-implementation Visual Traceback for desktop mobile and web","should_trigger":true,"near_miss_skill":""},{"query":"author design.md spec.md handoff and run Visual Traceback IMPL_BUG vs SPEC_GAP for macOS and iOS UI modernization","should_trigger":true,"near_miss_skill":""},{"query":"diagnose personal Financial ledger FIFO 30d redemption windows and DCA switches","should_trigger":false,"near_miss_skill":"portfolio-advisor"},{"query":"design bronze silver gold data warehouse SCD lineage and incremental idempotence","should_trigger":false,"near_miss_skill":"layered-data-warehouse"}],"active_cases":[{"id":"EV-001","title":"Web Platform Equal First-Class Routing & Native-Only Source Firewall","platforms":["web"],"dimensions":["visual-style","motion-interaction"],"containers":["WebViewport"],"cmd":"python3 skills/my-designer/scripts/verify_design_cases.py route --platform web --dimensions visual-style,motion-interaction","expect_exit":0,"expect_stdout_contains":["\"allowed_web\"","\"blocked_native_only_sources\""],"expect_json_subset":{"ok":true,"platform":"web"},"registered_at":"2026-11-10"},{"id":"EV-002","title":"Desktop Platform Native-Only Routing & Web-Only Source Firewall","platforms":["desktop"],"dimensions":["layout-navigation","component"],"containers":["NavigationSplitView"],"cmd":"python3 skills/my-designer/scripts/verify_design_cases.py route --platform desktop --dimensions layout-navigation,component","expect_exit":0,"expect_stdout_contains":["\"allowed_native\"","\"blocked_web_only_sources\""],"expect_json_subset":{"ok":true,"platform":"desktop"},"registered_at":"2026-11-10"},{"id":"EV-003","title":"Dual-Entry Flow-Map & Anti-Explosion L1 Budget Health Check","platforms":["desktop","mobile","web"],"dimensions":["layout-navigation"],"containers":["NavigationSplitView","NavigationStack","WebViewport"],"cmd":"python3 skills/my-designer/scripts/verify_design_cases.py flow-map","expect_exit":0,"expect_json_subset":{"ok":true,"anti_explosion_valves.all_l1_docs_within_budget":true},"file":"skills/my-designer/SKILL.md","must_contain":["Visual Traceback","[IMPL_BUG]","[SPEC_GAP]","No Code Demo","PreviewHostKit","#Preview","r5-todo-swiftui-preview"],"registered_at":"2026-11-10"},{"id":"EV-006","title":"SwiftUI Native Audit, Scan Manifest & Genjutsu Tiers","platforms":["desktop","mobile","web"],"dimensions":["layout-navigation","glass-material","motion-interaction"],"containers":["NavigationStack","TabView","WebViewport"],"cmd":"python3 skills/my-designer/scripts/verify_design_cases.py audit-code --platform mobile --path skills/my-designer/scripts --snippet 'Text(\"x\").padding().glassEffect(.prominent)'","expect_exit":1,"expect_stdout_contains":["DC-011","findings"],"registered_at":"2026-11-15"},{"id":"EV-007","title":"P0 Native Fidelity Gates: DC-012 Nested Button & AABB Collision","platforms":["desktop","mobile"],"dimensions":["component","layout-navigation","motion-interaction"],"containers":["NavigationSplitView","NavigationStack","VStack"],"cmd":"python3 skills/my-designer/scripts/verify_design_cases.py audit-code --platform desktop --path skills/my-designer/scripts --snippet 'Button { select() } label: { VStack { if expanded { Button(\"Run\") {} } }.frame(minHeight: 36) }.buttonStyle(.plain)'","expect_exit":1,"expect_stdout_contains":["DC-012","findings"],"registered_at":"2026-11-16"},{"id":"EV-013","title":"Subtractive Mandate Gate: Negative DOM/View Assertions & Concrete Obsolete Test Manifest","platforms":["desktop","mobile","web"],"dimensions":["layout-navigation","component"],"containers":["NavigationStack","ScrollView"],"cmd":"python3 skills/my-designer/scripts/verify_design_cases.py audit-code --platform mobile --path skills/my-designer/scripts --snippet 'struct IOSDualButtonSlideDock: View { var body: some View { EmptyView().frame(minHeight: 148) } }'","expect_exit":1,"expect_stdout_contains":["DC-015","findings"],"target_phase":"spec","target_cmd":"python3 skills/my-designer/scripts/verify_design_cases.py audit-spec --spec-file {HANDOFF_DIR}/design.md","target_expect_exit":0,"registered_at":"2026-11-16"},{"id":"EV-014","title":"Anti-Instructional Micro-Copy & Scroll Prompt Gate (DC-014)","platforms":["desktop","mobile","web"],"dimensions":["typography-copy","visual-style","motion-interaction"],"containers":["NavigationStack","ScrollView","WebViewport"],"cmd":"python3 skills/my-designer/scripts/verify_design_cases.py audit-code --platform mobile --path skills/my-designer/scripts --snippet 'VStack { Text(\"⌄ 下拉查看分项指标与详情\"); Text(\"点击任务置顶聚焦 · 标题与属性展示处直接点按修改\") }'","expect_exit":1,"expect_stdout_contains":["DC-014","UI_SCROLL_PROMPT_CLUTTER","findings"],"target_phase":"code","target_cmd":"python3 skills/my-designer/scripts/verify_design_cases.py audit-code --platform mobile --path {WORKTREE}","target_expect_exit":0,"registered_at":"2026-11-16"},{"id":"EV-015","title":"Top-Stacked Duplicate Focus Card & Dock Chrome Gate (DC-015)","platforms":["desktop","mobile"],"dimensions":["layout-navigation","motion-interaction","component"],"containers":["NavigationStack","ScrollView","LazyVStack"],"cmd":"python3 skills/my-designer/scripts/verify_design_cases.py audit-code --platform mobile --path skills/my-designer/scripts --snippet 'VStack { IOSTopFocusTodoCard(todo: focused); ForEach(viewModel.companionTodos) { t in Row(t) } }'","expect_exit":1,"expect_stdout_contains":["DC-015","findings"],"target_phase":"code","target_cmd":"python3 skills/my-designer/scripts/verify_design_cases.py audit-code --platform desktop --path {WORKTREE}","target_expect_exit":0,"registered_at":"2026-11-16"},{"id":"EV-016","title":"Expand-State Pill/Header/Unclipped Overlap Gate (DC-016)","platforms":["desktop","mobile","web"],"dimensions":["motion-interaction","component","layout-navigation"],"containers":["NavigationStack","ScrollView","LazyVStack","VStack"],"forbidden_regex":"\\bshowLabel\\s*:\\s*\\b(?:isExpanded|expanded)\\b|\\b(?:minHeight|height)\\s*:\\s*[^\\n,)]*\\b(?:isExpanded|expanded)\\s*\\?|\\b\\w*TitleHeaderRow\\b[\\s;]+if\\s+(?:isExpanded|expanded)\\b|\\.move\\s*\\(\\s*edge\\s*:\\s*\\.top\\s*\\)\\s*\\)*+(?!\\s*\\.(?:clipped|clipShape)\\s*\\()","bad_snippet":"VStack {\n    unifiedTitleHeaderRow\n    if isExpanded { editableDescriptionBlock }\n    unifiedMetadataStatusPriorityTimestampRow\n    compactStatusCapsule(showLabel: isExpanded)\n}","good_snippet":"VStack {\n    unifiedTitleHeaderRow\n    unifiedMetadataStatusPriorityTimestampRow\n    TodoExpandRevealLayout { editableDescriptionBlock }.clipped()\n    compactStatusCapsule(showLabel: false)\n}","cmd":"python3 skills/my-designer/scripts/design_cases_core/eval_probes.py ev016-neg","expect_exit":1,"expect_stdout_contains":["DC-016","UI_EXPAND_STATE_MUTATION","UI_HEADER_INTERLEAVED_INSERTION","UI_UNCLIPPED_PANEL_OVERLAP"],"target_phase":"code","target_cmd":"python3 skills/my-designer/scripts/verify_design_cases.py audit-code --platform mobile --path {WORKTREE}","target_expect_exit":0,"target_assertions":[{"phase":"code","cmd":"python3 skills/my-designer/scripts/verify_design_cases.py audit-code --platform mobile --path {WORKTREE}","expect_exit":0},{"phase":"code","cmd":"python3 skills/my-designer/scripts/verify_design_cases.py audit-code --platform desktop --path {WORKTREE}","expect_exit":0}],"registered_at":"2026-11-17"},{"id":"EV-019","title":"3-Tier 2+1+1 Spectrum & Self-Disclosing Guidance Gate","platforms":["desktop","mobile","web"],"dimensions":["layout-navigation","visual-style","motion-interaction"],"containers":["NavigationSplitView","NavigationStack","WebViewport"],"cmd":"python3 skills/my-designer/scripts/design_cases_core/eval_probes.py ev019-pos","expect_exit":0,"expect_stdout_contains":["OK"],"negative_cmd":"python3 skills/my-designer/scripts/design_cases_core/eval_probes.py ev019-neg","expect_fail_exit":1,"negative_stdout_contains":["REJECT_STATIC_PLACEHOLDER","skills/my-designer/references/interaction-layering.md"],"file":"skills/my-designer/SKILL.md","must_contain":["Design-vs-Worker Skill Boundary","Tier 1 · Universal Invariants","Tier 2 · Product Persona & Intent Weighting","Tier 3 · Controlled Exploration","2+1+1"],"must_not_contain":["ENABLE_DEBUG_DYLIB","xcodegen","project.yml",".xcodeproj"],"registered_at":"2026-11-20"},{"id":"EV-020","title":"OS-Native Dynamic Appearance Gate (DC-020 / UI_CUSTOM_THEME_PLUMBING)","platforms":["desktop","mobile"],"dimensions":["color-palette","visual-style","component"],"containers":["NavigationSplitView","NavigationStack","TabView","Sheet"],"tags":["system-theme","counter-case","valve-1"],"forbidden_regex":"\\.\\s*designTheme\\s*\\(|\\.\\s*environment\\s*\\(\\s*\\\\\\.\\s*theme\\s*,\\s*Theme\\s*\\([^)]*\\bisDark\\s*:","bad_snippet":"ContentView().designTheme(theme).environment(\\.theme, Theme(isDark: true))","good_snippet":"struct ContentView: View {\n    @Environment(\\.colorScheme) private var colorScheme\n\n    var body: some View {\n        Text(\"ContentView\")\n            .foregroundStyle(colorScheme == .dark ? Color.white : Color.primary)\n            .background(Color(.systemBackground))\n    }\n}","cmd":"python3 skills/my-designer/scripts/design_cases_core/eval_probes.py ev020-pos","expect_exit":0,"expect_json_subset":{"ok":true},"file":"references/appearance-ledger.md","must_contain":["OS-Native Dynamic Appearance Rule","UI-Agnostic Token Vocabulary vs. Repo-Local Card Master","Tonal Vitality Without Rainbow Noise","Tonal Surface & Graphic Hierarchy","UI_CJK_FONT_DESIGN_MISUSE"],"negative_cmd":"python3 skills/my-designer/scripts/design_cases_core/eval_probes.py ev020-neg","expect_fail_exit":1,"negative_stdout_contains":["UI_CUSTOM_THEME_PLUMBING","SPEC_GAP_CUSTOM_THEME_TOGGLE","appearance-ledger.md"],"registered_at":"2026-11-27"},{"id":"EV-021","title":"Visual Semiotics & UI-Agnostic Typography Gate (UI_CJK_FONT_DESIGN_MISUSE)","platforms":["desktop","mobile"],"dimensions":["typography-copy","visual-style","chart-dataviz","layout-navigation"],"containers":["NavigationStack","NavigationSplitView","ScrollView"],"tags":["visual-semiotics","semantic-tokens","counter-case"],"forbidden_regex":"\\b(?:Text|Label)\\s*\\(\\s*\\\"[^\\n\\\"]*(?:\\b[A-D]\\d{1,2}\\s*[·:：]|\\[\\s*\\d+\\s*/\\s*\\d+\\s*格\\s*\\])[^\\n\\\"]*\\\"|\\bdesign\\s*:\\s*\\.(?:monospaced|rounded)\\b","bad_snippet":"CyclingCardScaffold(title: \"黄金骑行时间窗\") {\n    Text(\"A5 · 黄金骑行时间窗\").font(.system(size: 13, design: .monospaced))\n}","good_snippet":"CyclingCardScaffold(title: \"黄金骑行时间窗\") {\n    Text(\"黄金骑行时间窗\").strataTextStyle(.footnote, monospacedDigits: true)\n}","file":"skills/my-designer/references/breathing-and-clarity.md","must_contain":["Jacques Bertin","Edward Tufte","Stephen Few","Don Norman","Ben Shneiderman","Synchronized Small Multiples","Tonal Surface & Graphic Hierarchy","UI-Agnostic Token Vocabulary vs. Repo-Local Card Master","UI_CJK_FONT_DESIGN_MISUSE"],"registered_at":"2026-12-01","cmd":"python3 skills/my-designer/scripts/design_cases_core/eval_probes.py ev021-pos","expect_exit":0,"expect_json_subset":{"ok":true},"negative_cmd":"python3 skills/my-designer/scripts/design_cases_core/eval_probes.py ev021-neg","expect_fail_exit":1,"negative_stdout_contains":["UI_CJK_FONT_DESIGN_MISUSE","UI_SPEC_ID_DEBUG_LEAK","appearance-ledger.md","breathing-and-clarity.md"]},{"id":"EV-022","title":"Three-Layer Orthogonal Allocation & Card-Peek Gate (UI_CROSS_LAYER_METRIC_ECHO)","platforms":["desktop","mobile"],"dimensions":["layout-navigation","motion-interaction","chart-dataviz","typography-copy"],"containers":["NavigationStack","NavigationSplitView","ScrollView"],"tags":["orthogonal-layers","card-peek","counter-case","valve-1"],"forbidden_regex":"\\b(?:Text|Label)\\s*\\(\\s*\\\"[^\\n\\\"]*(?:下拉查看分项指标|点击卡片展开详情)[^\\n\\\"]*\\\"","bad_snippet":"VStack {\n    Text(\"⌄ 下拉查看分项指标与详情\")\n    Text(\"点击卡片展开详情\")\n}","good_snippet":"VStack {\n    Text(\"86 · 极佳适宜\")\n    Label(\"分项指标概览\", systemImage: \"chart.bar\")\n}","cmd":"python3 skills/my-designer/scripts/design_cases_core/eval_probes.py ev022-pos","expect_exit":0,"expect_json_subset":{"ok":true},"file":"skills/my-designer/references/interaction-layering.md","must_contain":["Three-Layer Orthogonal Information Allocation Case (L1 Hero Verdict ➔ L2 Metric Tiles ➔ L3 Expanded Detail)","UI_CROSS_LAYER_METRIC_ECHO","UI_SCROLL_PROMPT_CLUTTER","Card Peek","55%–60%"],"negative_cmd":"python3 skills/my-designer/scripts/design_cases_core/eval_probes.py ev022-neg","expect_fail_exit":1,"negative_stdout_contains":["UI_CROSS_LAYER_METRIC_ECHO","UI_SCROLL_PROMPT_CLUTTER","SPEC_GAP_INSTRUCTIONAL_SCROLL_PROMPT","interaction-layering.md","breathing-and-clarity.md"],"registered_at":"2026-11-28"},{"id":"EV-023","title":"Saber Recipe / Dual-Track / Funnel & Preservation Gates","platforms":["desktop","mobile","web"],"dimensions":["visual-style","color-palette","typography-copy","motion-interaction","layout-navigation"],"containers":["NavigationStack","NavigationSplitView","WebViewport"],"tags":["saber-speak-design","9-row-recipe","counter-case"],"cmd":"python3 skills/my-designer/scripts/design_cases_core/eval_probes.py ev023-saber-pos","expect_exit":0,"expect_stdout_contains":["OK"],"negative_cmd":"python3 skills/my-designer/scripts/design_cases_core/eval_probes.py ev023-saber-neg","expect_fail_exit":1,"negative_stdout_contains":["SABER_HARD_STYLE_MASHUP_CONFLICT","SABER_HARD_FULLSCREEN_LINEAR_EASING","SABER_HARD_MATERIAL_SEPARATION","SABER_HARD_NO_DEBUG_JARGON_IN_UI","SABER_HARD_NO_HERO_OR_CHART_COMPRESSION","SABER_POSE_CHANGE_THROUGH_MOVEMENT","SABER_ICON_FAMILY_AND_SCALE","SABER_ROOMY_SCENE_COMPOSITION"],"file":"skills/my-designer/references/design-flow-architecture.md","must_contain":["9-Row Recipe","Ref A","Ref B","Preserve","3-Layer Progressive Prototype Funnel","--skip-layer2-native-demo","Expose -> Tune -> Save -> Lock in"],"registered_at":"2026-12-02"},{"id":"EV-024","title":"Apple Motion 3-Column Spec, Emil Choreography, DC-022, SWR & Vision Vetoes","platforms":["desktop","mobile","web"],"dimensions":["motion-interaction","layout-navigation","visual-style"],"containers":["NavigationStack","NavigationSplitView","Sheet","WebViewport"],"tags":["apple-motion","emil-choreography","false-friends","vision-grader"],"forbidden_regex":"(?:\\.\\s*onHover\\s*(?:\\(|\\{)|\\bscale\\s*\\(\\s*0(?:\\.[0-8]\\d*)?\\s*\\))","bad_snippet":"struct DrawerCardView: View {\n    @State private var isHovered = false\n    var body: some View {\n        Button(\"Inspect\") { inspect() }.onHover { isHovered = $0 }\n    }\n}","good_snippet":"struct DrawerCardView: View {\n    @State private var isPressed = false\n    var body: some View {\n        Button(\"Inspect\") { inspect() }.scaleEffect(isPressed ? 0.96 : 1.0)\n    }\n}","cmd":"python3 skills/my-designer/scripts/design_cases_core/eval_probes.py ev023-pos","expect_exit":0,"expect_json_subset":{"ok":true},"negative_cmd":"python3 skills/my-designer/scripts/design_cases_core/eval_probes.py ev023-neg","expect_fail_exit":1,"negative_stdout_contains":["SPEC_GAP_MOTION_CONTRACT_COLUMNS","SPEC_GAP_LOOP_OR_VESTIBULAR_HAZARD","SPEC_GAP_HIGH_FREQ_OR_BALLOON_MOTION","SPEC_GAP_SWR_SPINNER_WIPE","DC-022","UI_MOTION_CHOREOGRAPHY_SLOP"],"file":"skills/my-designer/references/interaction-layering.md","must_contain":["目的","可取消性","Reduce Motion 替代表现","0.2 Hz","cubic-bezier(0.22, 1, 0.36, 1)","0.95–0.97","10x rapid tap"],"registered_at":"2026-12-02"}],"archived_cases":[{"id":"EV-004","title":"Platform-Split Jev Gate & Mobile Native Firewall","registered_at":"2026-11-14"},{"id":"EV-005","title":"Standalone PNG, Geometry and Clause-Polarity Deterministic Evidence Gate","registered_at":"2026-11-14"},{"id":"EV-018","title":"Deterministic Loop 5 Taste Evidence Proposal CLI","registered_at":"2026-11-19"},{"id":"EV-017","title":"PreviewHost Selection Artifact Fact Replay & macOS vs iOS Navigation Contract (AT-011)","registered_at":"2026-11-19"}]}
+{
+  "schema": "skill-eval-cases/v1",
+  "version": 1,
+  "updated": "2026-12-03",
+  "trigger_evals": [
+    {
+      "query": "progressive-disclosure product design UI modernization and post-implementation Visual Traceback for desktop mobile and web",
+      "should_trigger": true,
+      "near_miss_skill": ""
+    },
+    {
+      "query": "author design.md spec.md handoff and run Visual Traceback IMPL_BUG vs SPEC_GAP for macOS and iOS UI modernization",
+      "should_trigger": true,
+      "near_miss_skill": ""
+    },
+    {
+      "query": "diagnose personal Financial ledger FIFO 30d redemption windows and DCA switches",
+      "should_trigger": false,
+      "near_miss_skill": "portfolio-advisor"
+    },
+    {
+      "query": "design bronze silver gold data warehouse SCD lineage and incremental idempotence",
+      "should_trigger": false,
+      "near_miss_skill": "codebase-design"
+    },
+    {
+      "query": "帮我做 SwiftUI 界面重设计与 UI 排版留白走查，落地 design.md 并对比截图视觉还原",
+      "should_trigger": true,
+      "near_miss_skill": ""
+    }
+  ],
+  "active_cases": [
+    {
+      "id": "EV-001",
+      "title": "Web Platform Equal First-Class Routing & Native-Only Source Firewall",
+      "platforms": [
+        "web"
+      ],
+      "dimensions": [
+        "visual-style",
+        "motion-interaction"
+      ],
+      "containers": [
+        "WebViewport"
+      ],
+      "cmd": "python3 skills/my-designer/scripts/verify_design_cases.py route --platform web --dimensions visual-style,motion-interaction",
+      "expect_exit": 0,
+      "expect_stdout_contains": [
+        "\"allowed_web\"",
+        "\"blocked_native_only_sources\""
+      ],
+      "expect_json_subset": {
+        "ok": true,
+        "platform": "web"
+      },
+      "registered_at": "2026-11-10"
+    },
+    {
+      "id": "EV-002",
+      "title": "Desktop Platform Native-Only Routing & Web-Only Source Firewall",
+      "platforms": [
+        "desktop"
+      ],
+      "dimensions": [
+        "layout-navigation",
+        "component"
+      ],
+      "containers": [
+        "NavigationSplitView"
+      ],
+      "cmd": "python3 skills/my-designer/scripts/verify_design_cases.py route --platform desktop --dimensions layout-navigation,component",
+      "expect_exit": 0,
+      "expect_stdout_contains": [
+        "\"allowed_native\"",
+        "\"blocked_web_only_sources\""
+      ],
+      "expect_json_subset": {
+        "ok": true,
+        "platform": "desktop"
+      },
+      "registered_at": "2026-11-10"
+    },
+    {
+      "id": "EV-003",
+      "title": "Dual-Entry Flow-Map & Anti-Explosion L1 Budget Health Check",
+      "platforms": [
+        "desktop",
+        "mobile",
+        "web"
+      ],
+      "dimensions": [
+        "layout-navigation"
+      ],
+      "containers": [
+        "NavigationSplitView",
+        "NavigationStack",
+        "WebViewport"
+      ],
+      "cmd": "python3 skills/my-designer/scripts/verify_design_cases.py flow-map",
+      "expect_exit": 0,
+      "expect_json_subset": {
+        "ok": true,
+        "anti_explosion_valves.all_l1_docs_within_budget": true
+      },
+      "file": "skills/my-designer/SKILL.md",
+      "must_contain": [
+        "Visual Traceback",
+        "[IMPL_BUG]",
+        "[SPEC_GAP]",
+        "No Code Demo",
+        "PreviewHostKit",
+        "#Preview",
+        "r5-todo-swiftui-preview"
+      ],
+      "registered_at": "2026-11-10"
+    },
+    {
+      "id": "EV-006",
+      "title": "SwiftUI Native Audit, Scan Manifest & Genjutsu Tiers",
+      "platforms": [
+        "desktop",
+        "mobile",
+        "web"
+      ],
+      "dimensions": [
+        "layout-navigation",
+        "glass-material",
+        "motion-interaction"
+      ],
+      "containers": [
+        "NavigationStack",
+        "TabView",
+        "WebViewport"
+      ],
+      "cmd": "python3 skills/my-designer/scripts/verify_design_cases.py audit-code --platform mobile --path skills/my-designer/scripts --snippet 'Text(\"x\").padding().glassEffect(.prominent)'",
+      "expect_exit": 1,
+      "expect_stdout_contains": [
+        "DC-011",
+        "findings"
+      ],
+      "registered_at": "2026-11-15"
+    },
+    {
+      "id": "EV-007",
+      "title": "P0 Native Fidelity Gates: DC-012 Nested Button & AABB Collision",
+      "platforms": [
+        "desktop",
+        "mobile"
+      ],
+      "dimensions": [
+        "component",
+        "layout-navigation",
+        "motion-interaction"
+      ],
+      "containers": [
+        "NavigationSplitView",
+        "NavigationStack",
+        "VStack"
+      ],
+      "cmd": "python3 skills/my-designer/scripts/verify_design_cases.py audit-code --platform desktop --path skills/my-designer/scripts --snippet 'Button { select() } label: { VStack { if expanded { Button(\"Run\") {} } }.frame(minHeight: 36) }.buttonStyle(.plain)'",
+      "expect_exit": 1,
+      "expect_stdout_contains": [
+        "DC-012",
+        "findings"
+      ],
+      "registered_at": "2026-11-16"
+    },
+    {
+      "id": "EV-013",
+      "title": "Subtractive Mandate Gate: Negative DOM/View Assertions & Concrete Obsolete Test Manifest",
+      "platforms": [
+        "desktop",
+        "mobile",
+        "web"
+      ],
+      "dimensions": [
+        "layout-navigation",
+        "component"
+      ],
+      "containers": [
+        "NavigationStack",
+        "ScrollView"
+      ],
+      "cmd": "python3 skills/my-designer/scripts/verify_design_cases.py audit-code --platform mobile --path skills/my-designer/scripts --snippet 'struct IOSDualButtonSlideDock: View { var body: some View { EmptyView().frame(minHeight: 148) } }'",
+      "expect_exit": 1,
+      "expect_stdout_contains": [
+        "DC-015",
+        "findings"
+      ],
+      "target_phase": "spec",
+      "target_cmd": "python3 skills/my-designer/scripts/verify_design_cases.py audit-spec --spec-file {HANDOFF_DIR}/design.md",
+      "target_expect_exit": 0,
+      "registered_at": "2026-11-16"
+    },
+    {
+      "id": "EV-014",
+      "title": "Anti-Instructional Micro-Copy & Scroll Prompt Gate (DC-014)",
+      "platforms": [
+        "desktop",
+        "mobile",
+        "web"
+      ],
+      "dimensions": [
+        "typography-copy",
+        "visual-style",
+        "motion-interaction"
+      ],
+      "containers": [
+        "NavigationStack",
+        "ScrollView",
+        "WebViewport"
+      ],
+      "cmd": "python3 skills/my-designer/scripts/verify_design_cases.py audit-code --platform mobile --path skills/my-designer/scripts --snippet 'VStack { Text(\"⌄ 下拉查看分项指标与详情\"); Text(\"点击任务置顶聚焦 · 标题与属性展示处直接点按修改\") }'",
+      "expect_exit": 1,
+      "expect_stdout_contains": [
+        "DC-014",
+        "UI_SCROLL_PROMPT_CLUTTER",
+        "findings"
+      ],
+      "target_phase": "code",
+      "target_cmd": "python3 skills/my-designer/scripts/verify_design_cases.py audit-code --platform mobile --path {WORKTREE}",
+      "target_expect_exit": 0,
+      "registered_at": "2026-11-16"
+    },
+    {
+      "id": "EV-015",
+      "title": "Top-Stacked Duplicate Focus Card & Dock Chrome Gate (DC-015)",
+      "platforms": [
+        "desktop",
+        "mobile"
+      ],
+      "dimensions": [
+        "layout-navigation",
+        "motion-interaction",
+        "component"
+      ],
+      "containers": [
+        "NavigationStack",
+        "ScrollView",
+        "LazyVStack"
+      ],
+      "cmd": "python3 skills/my-designer/scripts/verify_design_cases.py audit-code --platform mobile --path skills/my-designer/scripts --snippet 'VStack { IOSTopFocusTodoCard(todo: focused); ForEach(viewModel.companionTodos) { t in Row(t) } }'",
+      "expect_exit": 1,
+      "expect_stdout_contains": [
+        "DC-015",
+        "findings"
+      ],
+      "target_phase": "code",
+      "target_cmd": "python3 skills/my-designer/scripts/verify_design_cases.py audit-code --platform desktop --path {WORKTREE}",
+      "target_expect_exit": 0,
+      "registered_at": "2026-11-16"
+    },
+    {
+      "id": "EV-016",
+      "title": "Expand-State Pill/Header/Unclipped Overlap Gate (DC-016)",
+      "platforms": [
+        "desktop",
+        "mobile",
+        "web"
+      ],
+      "dimensions": [
+        "motion-interaction",
+        "component",
+        "layout-navigation"
+      ],
+      "containers": [
+        "NavigationStack",
+        "ScrollView",
+        "LazyVStack",
+        "VStack"
+      ],
+      "forbidden_regex": "\\bshowLabel\\s*:\\s*\\b(?:isExpanded|expanded)\\b|\\b(?:minHeight|height)\\s*:\\s*[^\\n,)]*\\b(?:isExpanded|expanded)\\s*\\?|\\b\\w*TitleHeaderRow\\b[\\s;]+if\\s+(?:isExpanded|expanded)\\b|\\.move\\s*\\(\\s*edge\\s*:\\s*\\.top\\s*\\)\\s*\\)*+(?!\\s*\\.(?:clipped|clipShape)\\s*\\()",
+      "bad_snippet": "VStack {\n    unifiedTitleHeaderRow\n    if isExpanded { editableDescriptionBlock }\n    unifiedMetadataStatusPriorityTimestampRow\n    compactStatusCapsule(showLabel: isExpanded)\n}",
+      "good_snippet": "VStack {\n    unifiedTitleHeaderRow\n    unifiedMetadataStatusPriorityTimestampRow\n    TodoExpandRevealLayout { editableDescriptionBlock }.clipped()\n    compactStatusCapsule(showLabel: false)\n}",
+      "cmd": "python3 skills/my-designer/scripts/design_cases_core/eval_probes.py ev016-neg",
+      "expect_exit": 1,
+      "expect_stdout_contains": [
+        "DC-016",
+        "UI_EXPAND_STATE_MUTATION",
+        "UI_HEADER_INTERLEAVED_INSERTION",
+        "UI_UNCLIPPED_PANEL_OVERLAP"
+      ],
+      "target_phase": "code",
+      "target_cmd": "python3 skills/my-designer/scripts/verify_design_cases.py audit-code --platform mobile --path {WORKTREE}",
+      "target_expect_exit": 0,
+      "target_assertions": [
+        {
+          "phase": "code",
+          "cmd": "python3 skills/my-designer/scripts/verify_design_cases.py audit-code --platform mobile --path {WORKTREE}",
+          "expect_exit": 0
+        },
+        {
+          "phase": "code",
+          "cmd": "python3 skills/my-designer/scripts/verify_design_cases.py audit-code --platform desktop --path {WORKTREE}",
+          "expect_exit": 0
+        }
+      ],
+      "registered_at": "2026-11-17"
+    },
+    {
+      "id": "EV-019",
+      "title": "3-Tier 2+1+1 Spectrum & Self-Disclosing Guidance Gate",
+      "platforms": [
+        "desktop",
+        "mobile",
+        "web"
+      ],
+      "dimensions": [
+        "layout-navigation",
+        "visual-style",
+        "motion-interaction"
+      ],
+      "containers": [
+        "NavigationSplitView",
+        "NavigationStack",
+        "WebViewport"
+      ],
+      "cmd": "python3 skills/my-designer/scripts/design_cases_core/eval_probes.py ev019-pos",
+      "expect_exit": 0,
+      "expect_stdout_contains": [
+        "OK"
+      ],
+      "negative_cmd": "python3 skills/my-designer/scripts/design_cases_core/eval_probes.py ev019-neg",
+      "expect_fail_exit": 1,
+      "negative_stdout_contains": [
+        "REJECT_STATIC_PLACEHOLDER",
+        "skills/my-designer/references/interaction-layering.md"
+      ],
+      "file": "skills/my-designer/SKILL.md",
+      "must_contain": [
+        "Design-vs-Worker Skill Boundary",
+        "Tier 1 · Universal Invariants",
+        "Tier 2 · Product Persona & Intent Weighting",
+        "Tier 3 · Controlled Exploration",
+        "2+1+1"
+      ],
+      "must_not_contain": [
+        "ENABLE_DEBUG_DYLIB",
+        "xcodegen",
+        "project.yml",
+        ".xcodeproj"
+      ],
+      "registered_at": "2026-11-20"
+    },
+    {
+      "id": "EV-020",
+      "title": "OS-Native Dynamic Appearance Gate (DC-020 / UI_CUSTOM_THEME_PLUMBING)",
+      "platforms": [
+        "desktop",
+        "mobile"
+      ],
+      "dimensions": [
+        "color-palette",
+        "visual-style",
+        "component"
+      ],
+      "containers": [
+        "NavigationSplitView",
+        "NavigationStack",
+        "TabView",
+        "Sheet"
+      ],
+      "tags": [
+        "system-theme",
+        "counter-case",
+        "valve-1"
+      ],
+      "forbidden_regex": "\\.\\s*designTheme\\s*\\(|\\.\\s*environment\\s*\\(\\s*\\\\\\.\\s*theme\\s*,\\s*Theme\\s*\\([^)]*\\bisDark\\s*:",
+      "bad_snippet": "ContentView().designTheme(theme).environment(\\.theme, Theme(isDark: true))",
+      "good_snippet": "struct ContentView: View {\n    @Environment(\\.colorScheme) private var colorScheme\n\n    var body: some View {\n        Text(\"ContentView\")\n            .foregroundStyle(colorScheme == .dark ? Color.white : Color.primary)\n            .background(Color(.systemBackground))\n    }\n}",
+      "cmd": "python3 skills/my-designer/scripts/design_cases_core/eval_probes.py ev020-pos",
+      "expect_exit": 0,
+      "expect_json_subset": {
+        "ok": true
+      },
+      "file": "references/appearance-ledger.md",
+      "must_contain": [
+        "OS-Native Dynamic Appearance Rule",
+        "UI-Agnostic Token Vocabulary vs. Repo-Local Card Master",
+        "Tonal Vitality Without Rainbow Noise",
+        "Tonal Surface & Graphic Hierarchy",
+        "UI_CJK_FONT_DESIGN_MISUSE"
+      ],
+      "negative_cmd": "python3 skills/my-designer/scripts/design_cases_core/eval_probes.py ev020-neg",
+      "expect_fail_exit": 1,
+      "negative_stdout_contains": [
+        "UI_CUSTOM_THEME_PLUMBING",
+        "SPEC_GAP_CUSTOM_THEME_TOGGLE",
+        "appearance-ledger.md"
+      ],
+      "registered_at": "2026-11-27"
+    },
+    {
+      "id": "EV-021",
+      "title": "Visual Semiotics & UI-Agnostic Typography Gate (UI_CJK_FONT_DESIGN_MISUSE)",
+      "platforms": [
+        "desktop",
+        "mobile"
+      ],
+      "dimensions": [
+        "typography-copy",
+        "visual-style",
+        "chart-dataviz",
+        "layout-navigation"
+      ],
+      "containers": [
+        "NavigationStack",
+        "NavigationSplitView",
+        "ScrollView"
+      ],
+      "tags": [
+        "visual-semiotics",
+        "semantic-tokens",
+        "counter-case"
+      ],
+      "forbidden_regex": "\\b(?:Text|Label)\\s*\\(\\s*\\\"[^\\n\\\"]*(?:\\b[A-D]\\d{1,2}\\s*[·:：]|\\[\\s*\\d+\\s*/\\s*\\d+\\s*格\\s*\\])[^\\n\\\"]*\\\"|\\bdesign\\s*:\\s*\\.(?:monospaced|rounded)\\b",
+      "bad_snippet": "CyclingCardScaffold(title: \"黄金骑行时间窗\") {\n    Text(\"A5 · 黄金骑行时间窗\").font(.system(size: 13, design: .monospaced))\n}",
+      "good_snippet": "CyclingCardScaffold(title: \"黄金骑行时间窗\") {\n    Text(\"黄金骑行时间窗\").strataTextStyle(.footnote, monospacedDigits: true)\n}",
+      "file": "skills/my-designer/references/breathing-and-clarity.md",
+      "must_contain": [
+        "Jacques Bertin",
+        "Edward Tufte",
+        "Stephen Few",
+        "Don Norman",
+        "Ben Shneiderman",
+        "Synchronized Small Multiples",
+        "Tonal Surface & Graphic Hierarchy",
+        "UI-Agnostic Token Vocabulary vs. Repo-Local Card Master",
+        "UI_CJK_FONT_DESIGN_MISUSE"
+      ],
+      "registered_at": "2026-12-01",
+      "cmd": "python3 skills/my-designer/scripts/design_cases_core/eval_probes.py ev021-pos",
+      "expect_exit": 0,
+      "expect_json_subset": {
+        "ok": true
+      },
+      "negative_cmd": "python3 skills/my-designer/scripts/design_cases_core/eval_probes.py ev021-neg",
+      "expect_fail_exit": 1,
+      "negative_stdout_contains": [
+        "UI_CJK_FONT_DESIGN_MISUSE",
+        "UI_SPEC_ID_DEBUG_LEAK",
+        "appearance-ledger.md",
+        "breathing-and-clarity.md"
+      ]
+    },
+    {
+      "id": "EV-022",
+      "title": "Three-Layer Orthogonal Allocation & Card-Peek Gate (UI_CROSS_LAYER_METRIC_ECHO)",
+      "platforms": [
+        "desktop",
+        "mobile"
+      ],
+      "dimensions": [
+        "layout-navigation",
+        "motion-interaction",
+        "chart-dataviz",
+        "typography-copy"
+      ],
+      "containers": [
+        "NavigationStack",
+        "NavigationSplitView",
+        "ScrollView"
+      ],
+      "tags": [
+        "orthogonal-layers",
+        "card-peek",
+        "counter-case",
+        "valve-1"
+      ],
+      "forbidden_regex": "\\b(?:Text|Label)\\s*\\(\\s*\\\"[^\\n\\\"]*(?:下拉查看分项指标|点击卡片展开详情)[^\\n\\\"]*\\\"",
+      "bad_snippet": "VStack {\n    Text(\"⌄ 下拉查看分项指标与详情\")\n    Text(\"点击卡片展开详情\")\n}",
+      "good_snippet": "VStack {\n    Text(\"86 · 极佳适宜\")\n    Label(\"分项指标概览\", systemImage: \"chart.bar\")\n}",
+      "cmd": "python3 skills/my-designer/scripts/design_cases_core/eval_probes.py ev022-pos",
+      "expect_exit": 0,
+      "expect_json_subset": {
+        "ok": true
+      },
+      "file": "skills/my-designer/references/interaction-layering.md",
+      "must_contain": [
+        "Three-Layer Orthogonal Information Allocation Case (L1 Hero Verdict ➔ L2 Metric Tiles ➔ L3 Expanded Detail)",
+        "UI_CROSS_LAYER_METRIC_ECHO",
+        "UI_SCROLL_PROMPT_CLUTTER",
+        "Card Peek",
+        "55%–60%"
+      ],
+      "negative_cmd": "python3 skills/my-designer/scripts/design_cases_core/eval_probes.py ev022-neg",
+      "expect_fail_exit": 1,
+      "negative_stdout_contains": [
+        "UI_CROSS_LAYER_METRIC_ECHO",
+        "UI_SCROLL_PROMPT_CLUTTER",
+        "SPEC_GAP_INSTRUCTIONAL_SCROLL_PROMPT",
+        "interaction-layering.md",
+        "breathing-and-clarity.md"
+      ],
+      "registered_at": "2026-11-28"
+    },
+    {
+      "id": "EV-023",
+      "title": "Saber Recipe / Dual-Track / Funnel & Preservation Gates",
+      "platforms": [
+        "desktop",
+        "mobile",
+        "web"
+      ],
+      "dimensions": [
+        "visual-style",
+        "color-palette",
+        "typography-copy",
+        "motion-interaction",
+        "layout-navigation"
+      ],
+      "containers": [
+        "NavigationStack",
+        "NavigationSplitView",
+        "WebViewport"
+      ],
+      "tags": [
+        "saber-speak-design",
+        "9-row-recipe",
+        "counter-case"
+      ],
+      "cmd": "python3 skills/my-designer/scripts/design_cases_core/eval_probes.py ev023-saber-pos",
+      "expect_exit": 0,
+      "expect_stdout_contains": [
+        "OK"
+      ],
+      "negative_cmd": "python3 skills/my-designer/scripts/design_cases_core/eval_probes.py ev023-saber-neg",
+      "expect_fail_exit": 1,
+      "negative_stdout_contains": [
+        "SABER_HARD_STYLE_MASHUP_CONFLICT",
+        "SABER_HARD_FULLSCREEN_LINEAR_EASING",
+        "SABER_HARD_MATERIAL_SEPARATION",
+        "SABER_HARD_NO_DEBUG_JARGON_IN_UI",
+        "SABER_HARD_NO_HERO_OR_CHART_COMPRESSION",
+        "SABER_POSE_CHANGE_THROUGH_MOVEMENT",
+        "SABER_ICON_FAMILY_AND_SCALE",
+        "SABER_ROOMY_SCENE_COMPOSITION"
+      ],
+      "file": "skills/my-designer/references/design-flow-architecture.md",
+      "must_contain": [
+        "9-Row Recipe",
+        "Ref A",
+        "Ref B",
+        "Preserve",
+        "3-Layer Progressive Prototype Funnel",
+        "--skip-layer2-native-demo",
+        "Expose -> Tune -> Save -> Lock in"
+      ],
+      "registered_at": "2026-12-02"
+    },
+    {
+      "id": "EV-024",
+      "title": "Apple Motion 3-Column Spec, Emil Choreography, DC-022, SWR & Vision Vetoes",
+      "platforms": [
+        "desktop",
+        "mobile",
+        "web"
+      ],
+      "dimensions": [
+        "motion-interaction",
+        "layout-navigation",
+        "visual-style"
+      ],
+      "containers": [
+        "NavigationStack",
+        "NavigationSplitView",
+        "Sheet",
+        "WebViewport"
+      ],
+      "tags": [
+        "apple-motion",
+        "emil-choreography",
+        "false-friends",
+        "vision-grader"
+      ],
+      "forbidden_regex": "(?:\\.\\s*onHover\\s*(?:\\(|\\{)|\\bscale\\s*\\(\\s*0(?:\\.[0-8]\\d*)?\\s*\\))",
+      "bad_snippet": "struct DrawerCardView: View {\n    @State private var isHovered = false\n    var body: some View {\n        Button(\"Inspect\") { inspect() }.onHover { isHovered = $0 }\n    }\n}",
+      "good_snippet": "struct DrawerCardView: View {\n    @State private var isPressed = false\n    var body: some View {\n        Button(\"Inspect\") { inspect() }.scaleEffect(isPressed ? 0.96 : 1.0)\n    }\n}",
+      "cmd": "python3 skills/my-designer/scripts/design_cases_core/eval_probes.py ev023-pos",
+      "expect_exit": 0,
+      "expect_json_subset": {
+        "ok": true
+      },
+      "negative_cmd": "python3 skills/my-designer/scripts/design_cases_core/eval_probes.py ev023-neg",
+      "expect_fail_exit": 1,
+      "negative_stdout_contains": [
+        "SPEC_GAP_MOTION_CONTRACT_COLUMNS",
+        "SPEC_GAP_LOOP_OR_VESTIBULAR_HAZARD",
+        "SPEC_GAP_HIGH_FREQ_OR_BALLOON_MOTION",
+        "SPEC_GAP_SWR_SPINNER_WIPE",
+        "DC-022",
+        "UI_MOTION_CHOREOGRAPHY_SLOP"
+      ],
+      "file": "skills/my-designer/references/interaction-layering.md",
+      "must_contain": [
+        "目的",
+        "可取消性",
+        "Reduce Motion 替代表现",
+        "0.2 Hz",
+        "cubic-bezier(0.22, 1, 0.36, 1)",
+        "0.95–0.97",
+        "10x rapid tap"
+      ],
+      "registered_at": "2026-12-02"
+    }
+  ],
+  "archived_cases": [
+    {
+      "id": "EV-004",
+      "title": "Platform-Split Jev Gate & Mobile Native Firewall",
+      "registered_at": "2026-11-14"
+    },
+    {
+      "id": "EV-005",
+      "title": "Standalone PNG, Geometry and Clause-Polarity Deterministic Evidence Gate",
+      "registered_at": "2026-11-14"
+    },
+    {
+      "id": "EV-018",
+      "title": "Deterministic Loop 5 Taste Evidence Proposal CLI",
+      "registered_at": "2026-11-19"
+    },
+    {
+      "id": "EV-017",
+      "title": "PreviewHost Selection Artifact Fact Replay & macOS vs iOS Navigation Contract (AT-011)",
+      "registered_at": "2026-11-19"
+    }
+  ]
+}

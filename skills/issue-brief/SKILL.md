@@ -1,6 +1,6 @@
 ---
 name: issue-brief
-description: "Format, render, and verify Multica and Linear issue bodies using the Dual-Zone Issue Format Contract (<=45 concrete human lines with TL;DR, rich numbers/tables, and anti-boilerplate checkable items above a collapsible AI context <details> block and <!-- multica-cursor:... --> watermark). Not for codebase PR reviews."
+description: "Format, render, and verify Multica and Linear issue bodies using Dual-Zone Issue Format Contract (Multica/Linear 双区 Issue 格式化渲染与 <=45 行人类摘要校验; <=15/<=45 Chinese human lines, TL;DR, checkable items, collapsible AI details, multica-cursor watermark). Not for codebase PR reviews."
 ---
 
 # issue-brief

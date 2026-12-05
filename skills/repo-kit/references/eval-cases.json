@@ -187,21 +187,40 @@
     {
       "id": "EV-RK-007",
       "title": "Positive replay: shared-ci self-provider exemption and consumer RG-002 counter-case are covered",
-      "tags": ["replay", "positive", "counter-case", "RG-002"],
+      "tags": [
+        "replay",
+        "positive",
+        "counter-case",
+        "RG-002"
+      ],
       "file": "scripts/test_repo_kit_gate_auditor.py",
       "must_contain": [
         "test_shared_provider_rg002_exemption_has_consumer_counter_case",
         "self-provider",
         "self.assertIn(\"RG-002\", consumer_report[\"triggered_rules\"])"
       ],
-      "verify_lines": ["Positive and neighboring consumer replay cases cover the RG-002 scenario-conditioned branch."],
-      "assertions": [{"severity": "hard", "fatal": true, "passed": true, "check": "RG-002 provider exemption and consumer counter-case are present"}],
+      "verify_lines": [
+        "Positive and neighboring consumer replay cases cover the RG-002 scenario-conditioned branch."
+      ],
+      "assertions": [
+        {
+          "severity": "hard",
+          "fatal": true,
+          "passed": true,
+          "check": "RG-002 provider exemption and consumer counter-case are present"
+        }
+      ],
       "registered_at": "2026-11-27"
     },
     {
       "id": "EV-RK-008",
       "title": "Positive replay: upstream/profile exemption still catches owned engineering RG-001",
-      "tags": ["replay", "positive", "counter-case", "RG-001"],
+      "tags": [
+        "replay",
+        "positive",
+        "counter-case",
+        "RG-001"
+      ],
       "file": "scripts/test_repo_kit_gate_auditor.py",
       "must_contain": [
         "test_scope_conditioned_rg001_exempts_upstream_but_catches_owned_engineering",
@@ -209,77 +228,204 @@
         "exempt_third_party_upstream",
         "self.assertIn(\"RG-001\", owned_report[\"triggered_rules\"])"
       ],
-      "verify_lines": ["Positive upstream/profile and owned-engineering replay cases cover RG-001 scope triage."],
-      "assertions": [{"severity": "hard", "fatal": true, "passed": true, "check": "RG-001 upstream exemption and owned-engineering counter-case are present"}],
+      "verify_lines": [
+        "Positive upstream/profile and owned-engineering replay cases cover RG-001 scope triage."
+      ],
+      "assertions": [
+        {
+          "severity": "hard",
+          "fatal": true,
+          "passed": true,
+          "check": "RG-001 upstream exemption and owned-engineering counter-case are present"
+        }
+      ],
       "registered_at": "2026-11-27"
     },
     {
       "id": "EV-RK-009",
       "title": "Positive replay: pr-facts and pr-status are visible read-only CLI entrypoints",
-      "tags": ["cli", "positive", "pr-facts", "facts-only"],
+      "tags": [
+        "cli",
+        "positive",
+        "pr-facts",
+        "facts-only"
+      ],
       "cmd": "python3 skills/repo-kit/scripts/repo_gate_auditor.py --help",
       "expect_exit": 0,
-      "expect_stdout_contains": ["pr-facts", "pr-status"],
-      "verify_lines": ["Top-level help exposes the facts-only PR subcommand and alias."],
-      "assertions": [{"severity": "hard", "fatal": true, "passed": true, "check": "Help exposes pr-facts and pr-status"}],
+      "expect_stdout_contains": [
+        "pr-facts",
+        "pr-status"
+      ],
+      "verify_lines": [
+        "Top-level help exposes the facts-only PR subcommand and alias."
+      ],
+      "assertions": [
+        {
+          "severity": "hard",
+          "fatal": true,
+          "passed": true,
+          "check": "Help exposes pr-facts and pr-status"
+        }
+      ],
       "registered_at": "2026-11-27"
     },
     {
       "id": "EV-RK-010",
       "title": "Counter-case: invalid pr-facts number exits 2 with bounded guidance",
-      "tags": ["cli", "negative", "counter-case", "pr-facts", "self-disclosing"],
+      "tags": [
+        "cli",
+        "negative",
+        "counter-case",
+        "pr-facts",
+        "self-disclosing"
+      ],
       "negative_cmd": "python3 skills/repo-kit/scripts/repo_gate_auditor.py pr-facts --pr not-a-number --repo org/repo",
       "expect_fail_exit": 2,
-      "negative_stderr_contains": ["skills/repo-kit/references/repo-bound-skills-and-gates.md"],
+      "negative_stderr_contains": [
+        "skills/repo-kit/references/repo-bound-skills-and-gates.md"
+      ],
       "negative_stderr_max_lines": 3,
-      "verify_lines": ["Invalid pr-facts arguments return exit 2 with a short reference pointer."],
-      "assertions": [{"severity": "hard", "fatal": true, "passed": true, "check": "Invalid pr-facts number returns bounded exit 2 guidance"}],
+      "verify_lines": [
+        "Invalid pr-facts arguments return exit 2 with a short reference pointer."
+      ],
+      "assertions": [
+        {
+          "severity": "hard",
+          "fatal": true,
+          "passed": true,
+          "check": "Invalid pr-facts number returns bounded exit 2 guidance"
+        }
+      ],
       "registered_at": "2026-11-27"
     },
     {
       "id": "EV-RK-011",
       "title": "Positive command: worktree-facts emits deterministic worktree facts",
-      "tags": ["cli", "positive", "worktree-facts", "facts-only"],
+      "tags": [
+        "cli",
+        "positive",
+        "worktree-facts",
+        "facts-only"
+      ],
       "cmd": "python3 skills/repo-kit/scripts/repo_gate_auditor.py worktree-facts --repo . --json",
       "expect_exit": 0,
-      "expect_json_subset": {"ok": true, "schema": "repo-kit-worktree-facts/v1", "gate_tier": "soft_advisory_exit_0", "skill": "repo-kit"},
-      "verify_lines": ["worktree-facts returns the repo-kit worktree facts schema without hard-locking advisory states."],
-      "assertions": [{"severity": "hard", "fatal": true, "passed": true, "check": "worktree-facts --repo . returns the facts schema"}],
+      "expect_json_subset": {
+        "ok": true,
+        "schema": "repo-kit-worktree-facts/v1",
+        "gate_tier": "soft_advisory_exit_0",
+        "skill": "repo-kit"
+      },
+      "verify_lines": [
+        "worktree-facts returns the repo-kit worktree facts schema without hard-locking advisory states."
+      ],
+      "assertions": [
+        {
+          "severity": "hard",
+          "fatal": true,
+          "passed": true,
+          "check": "worktree-facts --repo . returns the facts schema"
+        }
+      ],
       "registered_at": "2026-12-01"
     },
     {
       "id": "EV-RK-012",
       "title": "Counter-case: invalid worktree-facts repository exits 2 with bounded guidance",
-      "tags": ["cli", "negative", "counter-case", "worktree-facts", "self-disclosing"],
+      "tags": [
+        "cli",
+        "negative",
+        "counter-case",
+        "worktree-facts",
+        "self-disclosing"
+      ],
       "negative_cmd": "python3 skills/repo-kit/scripts/repo_gate_auditor.py worktree-facts --repo /nonexistent-repo-kit-path",
       "expect_fail_exit": 2,
-      "negative_stderr_contains": ["skills/repo-kit/references/repo-bound-skills-and-gates.md"],
+      "negative_stderr_contains": [
+        "skills/repo-kit/references/repo-bound-skills-and-gates.md"
+      ],
       "negative_stderr_max_lines": 3,
-      "verify_lines": ["Invalid worktree-facts repositories fail closed with a short reference pointer."],
-      "assertions": [{"severity": "hard", "fatal": true, "passed": true, "check": "Invalid worktree-facts repository returns bounded exit 2 guidance"}],
+      "verify_lines": [
+        "Invalid worktree-facts repositories fail closed with a short reference pointer."
+      ],
+      "assertions": [
+        {
+          "severity": "hard",
+          "fatal": true,
+          "passed": true,
+          "check": "Invalid worktree-facts repository returns bounded exit 2 guidance"
+        }
+      ],
       "registered_at": "2026-12-01"
     },
     {
       "id": "EV-RK-013",
       "title": "Positive command: shared-dedup reports canonical kits and remediation fields",
-      "tags": ["cli", "positive", "shared-dedup", "canonical-sources"],
+      "tags": [
+        "cli",
+        "positive",
+        "shared-dedup",
+        "canonical-sources"
+      ],
       "cmd": "python3 skills/repo-kit/scripts/repo_gate_auditor.py shared-dedup --dev-root ~/Development --json",
       "expect_exit": 0,
-      "expect_json_subset": {"ok": true, "schema": "repo-kit-shared-dedup/v1", "skill": "repo-kit"},
-      "expect_stdout_contains": ["canonical_sources", "duplicate_packages", "local_bridge_copies", "dedup_plan", "remediation_plan"],
-      "verify_lines": ["shared-dedup emits canonical source, duplicate package, local bridge, and remediation sections."],
-      "assertions": [{"severity": "hard", "fatal": true, "passed": true, "check": "shared-dedup returns the structured dedup contract"}],
+      "expect_json_subset": {
+        "ok": true,
+        "schema": "repo-kit-shared-dedup/v1",
+        "skill": "repo-kit"
+      },
+      "expect_stdout_contains": [
+        "canonical_sources",
+        "duplicate_packages",
+        "local_bridge_copies",
+        "dedup_plan",
+        "remediation_plan"
+      ],
+      "verify_lines": [
+        "shared-dedup emits canonical source, duplicate package, local bridge, and remediation sections."
+      ],
+      "assertions": [
+        {
+          "severity": "hard",
+          "fatal": true,
+          "passed": true,
+          "check": "shared-dedup returns the structured dedup contract"
+        }
+      ],
       "registered_at": "2026-12-03"
     },
     {
       "id": "EV-RK-014",
       "title": "Positive replay: scan exposes the shared kit source map",
-      "tags": ["scan", "positive", "shared-dedup", "canonical-sources"],
+      "tags": [
+        "scan",
+        "positive",
+        "shared-dedup",
+        "canonical-sources"
+      ],
       "cmd": "python3 skills/repo-kit/scripts/repo_gate_auditor.py scan --repo . --json",
       "expect_exit": 0,
-      "expect_json_subset": {"ok": true, "schema": "repo-gate-audit/v1", "canonical_shared_kits": {"LokiKit": "shared-telemetry", "PreviewHostKit": "shared-swift-kits", "VoxPocketKit": "shared-swift-kits", "DesignKit": "shared-design-system", "Strata": "shared-design-system"}},
-      "verify_lines": ["scan and shared-dedup share the CANONICAL_SHARED_KITS mapping."],
-      "assertions": [{"severity": "hard", "fatal": true, "passed": true, "check": "scan exposes canonical shared kit ownership"}],
+      "expect_json_subset": {
+        "ok": true,
+        "schema": "repo-gate-audit/v1",
+        "canonical_shared_kits": {
+          "LokiKit": "shared-telemetry",
+          "PreviewHostKit": "shared-swift-kits",
+          "VoxPocketKit": "shared-swift-kits",
+          "DesignKit": "shared-design-system",
+          "Strata": "shared-design-system"
+        }
+      },
+      "verify_lines": [
+        "scan and shared-dedup share the CANONICAL_SHARED_KITS mapping."
+      ],
+      "assertions": [
+        {
+          "severity": "hard",
+          "fatal": true,
+          "passed": true,
+          "check": "scan exposes canonical shared kit ownership"
+        }
+      ],
       "registered_at": "2026-12-03"
     },
     {
@@ -319,6 +465,11 @@
       "query": "rebalance my personal bond and gold ETF portfolio",
       "should_trigger": false,
       "near_miss_skill": "portfolio-advisor"
+    },
+    {
+      "query": "帮我治理仓库合同 tech-context.md、scripts/verify 与 pre-push 门禁漂移",
+      "should_trigger": true,
+      "near_miss_skill": ""
     }
   ]
 }

@@ -1,6 +1,6 @@
 {
   "name": "save-tool",
-  "description": "Use when users share skills, tools, repositories, or links to save for later, query collected tools, or run the 灵感猎手 visual effect/icon/font repo radar. Deduplicates notes, searches collected-tools via Hybrid RAG, and enforces Zero Execution.",
+  "description": "Use when users share skills, tools, GitHub repositories, or links to save for later (收藏保存工具/仓库/链接、灵感猎手雷达与已收集工具检索), search/deduplicate collected-tools notes via Hybrid RAG, or run 灵感猎手 visual effect/icon/font repo radar with Zero Execution. Not for knowledge-vault concept cards or UI design.",
   "version": "1.1.0",
   "category": "meta"
 }

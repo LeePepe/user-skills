@@ -1,6 +1,6 @@
 ---
 name: agent-bootstrap
-description: "Self-mounting guide and canonical asset catalog for any new Agent or ADE (Cindy, Claude Code, Codex, Copilot, Cursor). Mounts ~/.agents/{AGENT_PROFILE.md,skills,shared,vault} and routes across 3-tier assets (Global Taste vs Repo-Local Project Taste vs On-Demand Vault). Not for product implementation."
+description: "Self-mounting guide and canonical asset catalog for any new Agent or ADE (Cindy, Claude Code, Codex, Copilot, Cursor): 新客户端/Agent 挂载 ~/.agents、安装配置 Cindy/Copilot/Codex/Claude 接入模型网关与三层资产目录 (AGENT_PROFILE.md, skills, shared, vault; heal symlinks). Not for product implementation."
 user-invocable: true
 ---
 

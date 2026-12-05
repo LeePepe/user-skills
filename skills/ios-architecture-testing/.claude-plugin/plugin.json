@@ -1,6 +1,6 @@
 {
   "name": "ios-architecture-testing",
-  "description": "Design state-driven iOS navigation/migrations, SwiftData VersionedSchema contracts, Swift Testing parameterized evals, behavior/regression gates, bounded refactors, CloudKit/Push/HealthKit seams, and Apple Intelligence/multi-platform fallbacks. Not for Instruments profiling or App Store submission gates.",
+  "description": "Design state-driven iOS navigation, SwiftData VersionedSchema contracts, Swift Testing parameterized evals, bounded refactors, CloudKit/Push/HealthKit seams, and Apple Intelligence multi-platform fallbacks (iOS 状态驱动导航、SwiftData 迁移契约、参数化测试与 CloudKit/HealthKit 边界). Not for Instruments or App Store gates.",
   "version": "1.2.0",
   "category": "repo"
 }

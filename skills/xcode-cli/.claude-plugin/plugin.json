@@ -1,6 +1,6 @@
 {
   "name": "xcode-cli",
-  "description": "Use when editing .swift, .entitlements, .xcodeproj or Package.swift; running swift build, swift test or xcodebuild; triaging Apple pre-push verify gates; or inspecting simulator/xcresult output. Classify scope first: SwiftPM for packages, Xcode for app integration. Not for Xcode GUI automation.",
+  "description": "Swift/Xcode 编译构建测试、Simulator 模拟器排障与预提交门禁: use when editing .swift, .entitlements, .xcodeproj or Package.swift; running swift build, swift test or xcodebuild; triaging Apple pre-push verify gates; or inspecting simulator/xcresult output (SwiftPM vs Xcode scope). Not for Xcode GUI automation.",
   "version": "1.0.5",
   "category": "repo"
 }

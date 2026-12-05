@@ -1,6 +1,6 @@
 ---
 name: linear-board
-description: 管理 Linear TIA Idea Inbox 与 Global Goal Status Board；运行每日 06:00 Daily Brief（昨日汇总、今日 Todo 四桶与 Jev 顺推）、@bot 双向桥接和 Project Root Tracker。
+description: "管理 Linear TIA Idea Inbox 与 Global Goal Status Board；把 Idea 提升为 Linear Goal 并同步 ledger.md，运行每日 06:00 Daily Brief（生成今日 Daily Brief 昨日汇总与今日 Todo 四桶、Jev 顺推）、评论 @bot 派发双向桥接和 Project Root Tracker。Not for AIDash SQL or Xcode signing."
 ---
 # Linear Board
 

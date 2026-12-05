@@ -297,7 +297,57 @@ def sink_rule(args: argparse.Namespace) -> int:
     return 0
 
 
-def _audit_drawer(skill: str, path: Path, findings: list[dict[str, Any]], pkg_dir: Path | None = None) -> None:
+def _has_valid_trigger_evals(doc: Any) -> bool:
+    if not isinstance(doc, Mapping):
+        return False
+    triggers = doc.get("trigger_evals")
+    if not isinstance(triggers, list) or len(triggers) < 2:
+        return False
+    has_pos = any(
+        isinstance(item, Mapping)
+        and isinstance(item.get("query"), str)
+        and bool(item["query"].strip())
+        and item.get("should_trigger") is True
+        for item in triggers
+    )
+    has_neg = any(
+        isinstance(item, Mapping)
+        and isinstance(item.get("query"), str)
+        and bool(item["query"].strip())
+        and item.get("should_trigger") is False
+        for item in triggers
+    )
+    return has_pos and has_neg
+
+
+def _is_disable_model_invocation(md: Path) -> bool:
+    raw = _frontmatter_fields(md).get("disable-model-invocation")
+    if isinstance(raw, bool):
+        return raw
+    return str(raw or "").strip().lower() == "true"
+
+
+def _wave29_canonical_migration_complete(skills_dir: Path) -> bool:
+    if (skills_dir / "grilling").is_dir() or (skills_dir / "layered-data-warehouse").is_dir():
+        return False
+    cr_eval = skills_dir / "code-review" / "references" / "eval-cases.json"
+    if not cr_eval.is_file():
+        return False
+    try:
+        return bool(json.loads(cr_eval.read_text(encoding="utf-8")).get("trigger_evals"))
+    except (OSError, json.JSONDecodeError):
+        return False
+
+
+def _audit_drawer(
+    skill: str,
+    path: Path,
+    findings: list[dict[str, Any]],
+    pkg_dir: Path | None = None,
+    *,
+    require_trigger_evals: bool = False,
+    exempt_trigger_evals: bool = False,
+) -> None:
     try:
         rel = str(path.relative_to(ROOT / "skills"))
     except ValueError:
@@ -314,6 +364,13 @@ def _audit_drawer(skill: str, path: Path, findings: list[dict[str, Any]], pkg_di
         except (OSError, json.JSONDecodeError):
             findings.append({"skill": skill, "code": "invalid-drawer", "file": rel})
             return
+        if (
+            suffix == "eval-cases.json"
+            and not exempt_trigger_evals
+            and (require_trigger_evals or (isinstance(doc, Mapping) and "trigger_evals" in doc))
+            and not _has_valid_trigger_evals(doc)
+        ):
+            findings.append({"skill": skill, "code": "missing-trigger-evals", "file": rel})
         entries = doc.get(key, [])
         if not isinstance(entries, list):
             findings.append({"skill": skill, "code": "drawer-not-list", "file": rel})
@@ -533,12 +590,17 @@ def audit_package(path: Path, design: bool = False, repo_bound: bool = False, si
     text = md.read_text(encoding="utf-8")
     for err in _frontmatter_errors(md):
         findings.append({"skill": skill, "code": "invalid-frontmatter", "file": str(md), "detail": err})
+    is_canonical_root_skill = path.parent.resolve() == (ROOT / "skills").resolve()
+    migration_complete = _wave29_canonical_migration_complete(path.parent) if is_canonical_root_skill else True
+    if not is_canonical_root_skill or migration_complete or skill not in {"ios-concurrency-swiftui", "grill-me"}:
+        findings.extend(detect_duplicate_frontmatter(md, skill=skill))
+        findings.extend(detect_two_hop_skill_stub(path, md_path=md))
     desc = _frontmatter_description(md)
     if not desc or len(desc) > 320:
         findings.append({"skill": skill, "code": "description-length", "value": len(desc), "cap": 320})
     manifest = path / ".claude-plugin" / "plugin.json"
     require_manifest = not repo_bound and (
-        path.parent.resolve() == (ROOT / "skills").resolve()
+        is_canonical_root_skill
         or (
             path.parent.is_dir()
             and any(
@@ -546,6 +608,11 @@ def audit_package(path: Path, design: bool = False, repo_bound: bool = False, si
                 for sib in path.parent.iterdir()
             )
         )
+    )
+    exempt_trigger_evals = _is_disable_model_invocation(md)
+    require_trigger_evals = (
+        (migration_complete if is_canonical_root_skill else (not repo_bound and manifest.is_file()))
+        and not exempt_trigger_evals
     )
     if manifest.is_file():
         try:
@@ -608,16 +675,29 @@ def audit_package(path: Path, design: bool = False, repo_bound: bool = False, si
                     findings.append({"skill": skill, "code": "fenced-code-lines", "file": str(ref)})
                     break
         if ref.suffix == ".json":
-            _audit_drawer(skill, ref, findings, pkg_dir=path)
+            _audit_drawer(
+                skill,
+                ref,
+                findings,
+                pkg_dir=path,
+                require_trigger_evals=require_trigger_evals,
+                exempt_trigger_evals=exempt_trigger_evals,
+            )
         local_link = re.search(rf"(?<![A-Za-z0-9_-])(?:references/)?{re.escape(ref.name)}(?![A-Za-z0-9_.-])", all_md)
         canonical_link = re.search(rf"(?:\.\./)?{re.escape(skill)}/references/{re.escape(ref.name)}", sibling_corpus)
         if not local_link and not canonical_link:
             findings.append({"skill": skill, "code": "orphan-reference", "file": str(ref)})
+    eval_drawer = refs / "eval-cases.json"
+    if require_trigger_evals and not eval_drawer.is_file():
+        findings.append({"skill": skill, "code": "missing-trigger-evals", "file": f"{skill}/references/eval-cases.json"})
     data_defect = path / "scripts" / "data" / "defect-cases" / "index.json"
     if data_defect.is_file():
         _audit_drawer(skill, data_defect, findings, pkg_dir=path)
     findings.extend(scan_package_zero_pii(path))
     return [_enrich_finding(item) for item in findings]
+
+
+_DEFAULT_DISCOVER_PACKAGES = _discover_packages
 
 
 def audit(args: argparse.Namespace, discover_packages=None) -> int:
@@ -626,7 +706,8 @@ def audit(args: argparse.Namespace, discover_packages=None) -> int:
     if not skill_names and not getattr(args, "all", False) and not repo_arg:
         args.all = True
     args_key = {"skills": skill_names, "all": bool(getattr(args, "all", False)), "repo": str(repo_arg or "")}
-    cached = _cache_read("audit", repo_arg, args_key, no_cache=bool(getattr(args, "no_cache", False)))
+    custom_discover = discover_packages is not None or _discover_packages is not _DEFAULT_DISCOVER_PACKAGES
+    cached = None if custom_discover else _cache_read("audit", repo_arg, args_key, no_cache=bool(getattr(args, "no_cache", False)))
     if isinstance(cached, dict):
         _emit_json(cached, args)
         return 1 if not cached.get("ok") and getattr(args, "strict", False) else 0
@@ -682,7 +763,8 @@ def audit(args: argparse.Namespace, discover_packages=None) -> int:
                 f"[skill-contract] {len(findings)} valve finding(s) detected. "
                 f"Read {', '.join(refs[:3])} for remediation rules.\n"
             )
-    _cache_write("audit", repo_arg, args_key, result)
+    if not custom_discover:
+        _cache_write("audit", repo_arg, args_key, result)
     _emit_json(result, args)
     return 1 if findings and args.strict else 0
 

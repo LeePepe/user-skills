@@ -309,5 +309,27 @@
       ],
       "registered_at": "2026-12-04"
     }
+  ],
+  "trigger_evals": [
+    {
+      "query": "review this PR branch and worktree diff against repository standards and feature intent with two-axis cited findings",
+      "should_trigger": true,
+      "near_miss_skill": ""
+    },
+    {
+      "query": "帮我做一下这个 PR 和分支的双轴代码审查，看看有没有逻辑缺陷或 [IMPL_BUG]",
+      "should_trigger": true,
+      "near_miss_skill": ""
+    },
+    {
+      "query": "write new Swift application source files and commit them directly",
+      "should_trigger": false,
+      "near_miss_skill": "team-lead"
+    },
+    {
+      "query": "帮我筛选对比黄金 ETF 与红利基金的晨星评级和估值分位",
+      "should_trigger": false,
+      "near_miss_skill": "asset-screener"
+    }
   ]
 }

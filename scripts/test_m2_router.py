@@ -598,6 +598,25 @@ class M2RouterTests(unittest.TestCase):
             json.loads(canonical_path.read_text(encoding="utf-8")),
         )
 
+    def test_nas_aliases_route_to_home_domain(self):
+        domain_map = self.router.load_domain_map()
+        for query in (
+            "检查 HomeConnect 状态", "inspect homeconnect topology",
+            "检查夸克增量同步", "inspect Alist copy queue", "检查 NAS 扩容",
+            "检查存储配置", "梳理智能家居拓扑", "inspect nas capacity",
+        ):
+            with self.subTest(query=query):
+                plan = self.router.build_plan(
+                    query, [], domain_map=domain_map, mock_jev={},
+                    mock_magpie={"route": "ROUTE_SINGLE", "targets": []},
+                )
+                self.assertEqual(len(plan["targets"]), 1)
+                target = plan["targets"][0]
+                self.assertEqual(target["topic_id"], "nas-smart-home")
+                self.assertEqual(target["target_repo"], "Nas")
+                self.assertEqual(target["space"], "家庭智能")
+                self.assertFalse(plan["approval"]["approved"])
+
     def test_pew_telemetry_routes_independently_from_aidash(self):
         domain_map = self.router.load_domain_map()
         raw_map = json.loads(self.router.DEFAULT_DOMAIN_MAP_PATH.read_text(encoding="utf-8"))
@@ -4214,7 +4233,7 @@ class M2RouterTests(unittest.TestCase):
         self.assertEqual(neg_mode.returncode, 2)
         self.assertIn("skills/m2-dispatcher/references/bots-and-agents.md", neg_mode.stderr)
         self.assertIn("skills/m2-dispatcher/references/pr-dag-auto-heal.md", neg_mode.stderr)
-        self.assertIn("skills/m2-dispatcher/references/runtime-profiles.yaml", neg_mode.stderr)
+        self.assertIn("skills/team-lead/references/runtime-profiles.yaml", neg_mode.stderr)
 
         neg_apply = subprocess.run(
             ["python3", str(ROUTER_PATH), "--apply"],

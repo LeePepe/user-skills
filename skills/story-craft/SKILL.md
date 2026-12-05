@@ -1,6 +1,6 @@
 ---
 name: story-craft
-description: 从已验收项目与工程证据抽取四元素叙事素材（含跨 Handoff Hybrid RAG 叙事链检索），完成脱敏、Story Series/Tech Deep-Dive Blog/Deck 与发布读回；亦用于查询未发博客草稿、盘点待发 blog 清单、博客排期与站点发布状态。Not for unverified raw telemetry, secret-bearing dumps, or direct code implementation.
+description: "从已验收项目与工程证据抽取四元素叙事素材（4-Element Narrative Extraction、跨 Handoff Hybrid RAG 叙事链检索），完成脱敏、Story Series/Tech Deep-Dive Blog/Deck 与发布读回；亦用于查询未发博客草稿、盘点待发 blog 清单、博客排期与发布状态。Not for unverified telemetry or direct coding."
 ---
 # Story Craft
 

@@ -1,6 +1,6 @@
 ---
 name: m2-dispatcher
-description: M2-Dispatcher 编排内核：管理交互式入口（M2）与后台 Herdr Goal Steering（M1 TL）的生命周期合同，涵盖 Phase 0 简单 Spec 对齐、开 TL、热追加、巡检解卡与 Goal/Task 完结回收。
+description: "M2-Dispatcher 编排内核：管理交互式入口（M2）与后台 Herdr Goal Steering（M1 TL）生命周期合同，涵盖 Phase 0 Spec 对齐、写入边界检查 (check M2 write boundary before editing handoff)、ledger delta / supersede pivoted goal、preflight locks & counter-case evaluation、开 TL、热追加与回收。Not for app business logic."
 ---
 
 # m2-dispatcher ↔ M1-Steering (TL)
@@ -65,4 +65,4 @@ fi
 
 Writer/Reviewer → TL → M2-Dispatcher → Owner is the only escalation chain; 每次只沟通一层. After `PR_MERGED`, clean the child with `git worktree remove`; after `GOAL_DONE`, close only the Goal pane/workspace. `未合并／暂停（HOLD）` worktrees stay preserved and never block pane close. `pr_monitor` and `ci-monitor.py` provide Layer 0 status; do not treat idle as completion.
 
-M2’s local harness remains [`skill-slash-expander.ts`](scripts/skill-slash-expander.ts) and [`install-pi-harness.sh`](scripts/install-pi-harness.sh); canonical shared orchestration stays in the team-lead paths above.
+M2’s local harness remains [`skill-slash-expander.ts`](scripts/skill-slash-expander.ts) and [`install-pi-harness.sh`](scripts/install-pi-harness.sh); canonical shared orchestration stays in the team-lead paths above. Explicit `/grilling` (also `/skill:grilling`) is a backward-compatible alias for the self-contained `/grill-me` interview; no automatic model invocation or second skill hop.

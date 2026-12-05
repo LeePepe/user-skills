@@ -1,16 +1,30 @@
 ---
 name: nas-smart-home
-description: Sanitized operational reference for an approved NAS Quark-to-library incremental download service. Not the private household-control skill or a marketplace plugin.
+description: "Sanitized operational reference plugin for NAS architecture/storage config, Quark-to-library Alist sync, and smart-home/HomeConnect topology (NAS 配置检查与扩容优化、夸克/Alist 增量媒体同步、智能家居拓扑与 HomeConnect 自动化参考). Private SSH credentials stay outside repo. Not for unapproved device control or media deletion."
 ---
 
-# NAS media-sync reference entry
+# NAS & Smart-Home Operational Reference
 
-This public entry only routes to the
-[media-sync operational reference](references/topology-and-backlog.md).
-It is not registered as a marketplace plugin and must not replace an existing
-private `nas-smart-home` installation. Household inventory, SSH identities,
-authentication, and smart-home control contracts belong to the owner's private
-skill source, not this directory.
+This is a sanitized operational reference plugin registered in `user-skills`.
+Use it for NAS architecture/config inspection, capacity planning (扩容 / 存储配置),
+Quark (夸克) → local library Alist incremental media sync, and sanitized smart-home /
+HomeConnect topology reference (智能家居拓扑). It does not grant household-control authority.
+Private SSH credentials, authentication tokens, household/device inventories,
+and concrete private topology stay outside the public repo in the owner's private skill source.
+Do not overwrite an existing private skill installation with this public plugin.
+
+## Read-only discovery before approved changes
+
+- Inspect redacted NAS storage, volume/capacity, compose/service dependencies,
+  and backup/restore contracts before recommending configuration or expansion.
+- Describe smart-home/HomeConnect connections by roles (gateway, bridge,
+  appliance, controller), not real device IDs, hostnames, household inventories,
+  or cloud credentials. Private access and control require their own explicit approval.
+- Use the [media-sync operational reference](references/topology-and-backlog.md)
+  for the already-approved deployment contract only. Its legacy deployment-only
+  publication disclaimer does not define this plugin's registration or broader read-only scope.
+- Run [eval-cases.json](references/eval-cases.json) through `skill_contract.py eval`;
+  it is a Script-Only Regression Drawer, not material to load into model context.
 
 Use the reference when checking an already-approved `quark-library-sync`
 deployment: startup execution, hourly-after-completion scheduling, Alist native
@@ -28,4 +42,4 @@ services. Keep private verification evidence outside the public repository.
 | Trigger | Single L1 drawer | Single L2 CLI |
 |---|---|---|
 | primary task | `references/topology-and-backlog.md` | `skill_contract.py eval --skill nas-smart-home --strict` |
-| verification | `references/topology-and-backlog.md` | `skill_contract.py eval --skill nas-smart-home --strict` |
+| verification | [eval-cases.json](references/eval-cases.json) (Script-Only Regression Drawer: run via `skill_contract.py eval`, do not view) | `python3 skills/skill-contract/scripts/skill_contract.py eval --skill nas-smart-home --strict` |

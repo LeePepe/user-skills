@@ -1,6 +1,6 @@
 ---
 name: team-lead
-description: "Goal/Task work must load this skill: coordinate Steering -> Writer -> Reviewer through repo-local handoff/briefs/ and ~/Development/handoff/<goal>/{spec.md,design.md,ledger.md,briefs/*.md}, receipts/R10, worktrees/, goal-supervisor.py, goal-queue.py, herdr-dispatch.sh, feedback_guard.py, and ci-monitor.py."
+description: "Goal/Task 多智能体编排、独立 Worktree 修 Bug、pre-review-check 与 ci-monitor.py 收口: plan/execute multi-task Goals (Steering -> Writer -> Reviewer, PR delivery) or implement bug fixes in isolated worktrees via handoff/{spec.md,ledger.md,briefs/*.md}, R10, goal-supervisor.py, feedback_guard.py."
 ---
 # Goal -> Task 执行合同（`team-lead`）
 

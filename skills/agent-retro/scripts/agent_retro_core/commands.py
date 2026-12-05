@@ -99,14 +99,26 @@ def _selected(scan: dict[str, Any], pick_top: int = 3, skill: str | None = None,
     return chosen
 
 
+def _m1_boot_prompt(skill: str, root: Path) -> str:
+    spec_path = root / "spec.md"
+    brief_path = root / "briefs" / "agent-retro.md"
+    ledger_path = root / "ledger.md"
+    return (
+        f"/team-lead Load /team-lead and /agent-retro. Execute the M1-TL brief at {spec_path} "
+        f"(Writer brief: {brief_path}, ledger: {ledger_path}) for `{skill}`."
+    )
+
+
 def _brief_text(skill: str, item: dict[str, Any], root: Path) -> tuple[str, str, str]:
     owned = f"skills/{skill}/**\nscripts/test_{skill.replace('-', '_')}*.py"
+    boot_prompt = _m1_boot_prompt(skill, root)
     spec = (f"# Agent Retro remediation: {skill}\n\nGoal: address `{item['metric']}` using the first-fault evidence below.\n\n"
+            f"- **M1 Boot Prompt**: `{boot_prompt}`\n\n"
             f"## Owned Paths\n- {owned}\n\n## Interfaces\n- Consumes: events.jsonl, handoff receipts, optional aidata (read-only).\n"
             "- Produces: one physical lock, positive replay, counter-case replay, and R10 receipt.\n\n"
-            f"## Acceptance\n- Preserve progressive disclosure exemption when applicable.\n- Attribute the first upstream skill, not downstream symptoms.\n- Run targeted tests and a strict skill-contract audit.\n\n## M1 dispatch guardrails\n- Do not pre-read full target scripts before dispatching Writer.\n- Require an explicit coding or cross-vendor model; never inherit `group/steering`.\n- Expand absolute owned paths before Writer source inspection.\n\nEvidence: {json.dumps(item, ensure_ascii=False)}\n")
+            f"## Acceptance\n- Preserve progressive disclosure exemption when applicable.\n- Attribute the first upstream skill, not downstream symptoms.\n- Run targeted tests and a strict skill-contract audit.\n\n## M1 dispatch guardrails\n- Prefix M1 TL boot prompt with `/team-lead` (`{boot_prompt}`).\n- Do not pre-read full target scripts before dispatching Writer.\n- Require an explicit coding or cross-vendor model; never inherit `group/steering`.\n- Expand absolute owned paths before Writer source inspection.\n\nEvidence: {json.dumps(item, ensure_ascii=False)}\n")
     skill_tests = f"test_{skill.replace('-', '_')}*.py"
-    brief = (f"# Writer brief — agent-retro remediation for {skill}\n\n## Owned Paths\n- {owned}\n- {root}/receipts/* (R10 only)\n\n## Required behavior\nImplement the smallest physical lock for `{item['metric']}`. Do not change unrelated skills, CI policy, or public secrets. Add positive and counter-case fixtures.\n\n## M1 dispatch guardrails\n- Do not pre-read full target scripts in M1 before dispatching Writer; the Writer owns source inspection.\n- Dispatch Writer with an explicit coding or cross-vendor model; never inherit `group/steering`.\n- Expand and pass absolute owned paths before source inspection.\n\n## Verification\n- Run targeted-first checks: `python3 -m unittest discover -s scripts -p \"{skill_tests}\"`.\n- Run strict skill checks: `python3 skills/skill-contract/scripts/skill_contract.py audit --skill {skill} --strict` and `python3 skills/skill-contract/scripts/skill_contract.py eval --skill {skill} --strict`.\n- Only after targeted checks pass, run any final full-suite gate such as `./scripts/verify`; never run `--all` or `./scripts/verify` mid-flight.\n- Record exact exit codes in R10.\n")
+    brief = (f"# Writer brief — agent-retro remediation for {skill}\n\n- **M1 Boot Prompt**: `{boot_prompt}`\n\n## Owned Paths\n- {owned}\n- {root}/receipts/* (R10 only)\n\n## Required behavior\nImplement the smallest physical lock for `{item['metric']}`. Do not change unrelated skills, CI policy, or public secrets. Add positive and counter-case fixtures.\n\n## M1 dispatch guardrails\n- Prefix M1 TL boot prompt with `/team-lead` (`{boot_prompt}`).\n- Do not pre-read full target scripts in M1 before dispatching Writer; the Writer owns source inspection.\n- Dispatch Writer with an explicit coding or cross-vendor model; never inherit `group/steering`.\n- Expand and pass absolute owned paths before source inspection.\n\n## Verification\n- Run targeted-first checks: `python3 -m unittest discover -s scripts -p \"{skill_tests}\"`.\n- Run strict skill checks: `python3 skills/skill-contract/scripts/skill_contract.py audit --skill {skill} --strict` and `python3 skills/skill-contract/scripts/skill_contract.py eval --skill {skill} --strict`.\n- Only after targeted checks pass, run any final full-suite gate such as `./scripts/verify`; never run `--all` or `./scripts/verify` mid-flight.\n- Record exact exit codes in R10.\n")
     ledger = (f"# Goal: agent-retro-{skill}\n\nstatus: ready\n\n## Owned Paths\n- {owned}\n\n## Interfaces\n- Consumes: events.jsonl, handoff receipts, optional aidata.\n- Produces: physical lock, positive/counter replay, R10 receipt.\n\n## Acceptance\n- Exact targeted test and strict audit exit 0.\n- No live issue publication or schedule mutation during validation.\n")
     return spec, brief, ledger
 
@@ -430,13 +442,25 @@ def command_triage(args: argparse.Namespace) -> dict[str, Any]:
     mock = _mock_jev(args.mock_jev_json)
     jev = _run_jev(selected, enabled=bool(args.use_jev), mock=mock)
     root = Path(args.emit_briefs).expanduser() if args.emit_briefs else None
+    plan_root = root or Path(getattr(args, "handoff_root", None) or "~/Development/handoff").expanduser()
     emitted = []
-    if root:
-        for item in selected:
-            skill = re.sub(r"[^A-Za-z0-9_-]+", "-", str(item.get("upstream_skill", "unknown"))).strip("-")
-            target = root / f"agent-retro-{skill}"
+    parallel_m1_dispatches = []
+    for item in selected:
+        skill = re.sub(r"[^A-Za-z0-9_-]+", "-", str(item.get("upstream_skill", "unknown"))).strip("-")
+        target = (root or plan_root) / f"agent-retro-{skill}"
+        boot_prompt = _m1_boot_prompt(skill, target)
+        parallel_m1_dispatches.append({
+            "skill": skill,
+            "goal_id": f"agent-retro-{skill}",
+            "spec_md": str(target / "spec.md"),
+            "brief_md": str(target / "briefs" / "agent-retro.md"),
+            "ledger_md": str(target / "ledger.md"),
+            "m1_boot_prompt": boot_prompt,
+        })
+        if root:
             spec, brief, ledger = _brief_text(skill, item, target)
-            emitted.append({"skill": skill, "spec": _safe_write(target / "spec.md", spec), "brief": _safe_write(target / "briefs" / "agent-retro.md", brief), "ledger": _safe_write(target / "ledger.md", ledger), "path": str(target)})
+            emitted.append({"skill": skill, "spec": _safe_write(target / "spec.md", spec), "brief": _safe_write(target / "briefs" / "agent-retro.md", brief), "ledger": _safe_write(target / "ledger.md", ledger), "path": str(target), "m1_boot_prompt": boot_prompt})
+    default_boot = parallel_m1_dispatches[0]["m1_boot_prompt"] if parallel_m1_dispatches else f"/team-lead Load /team-lead and /agent-retro. Execute the M1-TL brief at {plan_root}/agent-retro-<skill>/spec.md."
     return {"schema": "agent-retro-triage/v1", "ok": True, "picked": selected, "picked_count": len(selected), "healthy_no_issues": not selected,
             "excluded_by_active_lease": sorted(scan.get("excluded_by_active_lease", [])),
             "soft_session_quality_advisories": scan.get("soft_session_quality_advisories", {
@@ -446,7 +470,8 @@ def command_triage(args: argparse.Namespace) -> dict[str, Any]:
             "worker_role_slot": {"role": "explorer", "tier": "worker", "tokens": 0},
             "jev": {**jev, "mock": bool(mock), "mock_payload": mock},
             "emitted": emitted, "m2_dispatch_plan": {"schema": "agent-retro-m2-dispatch-plan/v1", "m2_coordinator_count": 1,
-                "k": len(selected), "skills": [x.get("upstream_skill") for x in selected], "honest_cap": 3}}
+                "k": len(selected), "skills": [x.get("upstream_skill") for x in selected], "honest_cap": 3,
+                "m1_boot_prompt": default_boot, "parallel_m1_dispatches": parallel_m1_dispatches}}
 
 
 def command_record_receipt(args: argparse.Namespace) -> dict[str, Any]:
@@ -521,12 +546,18 @@ def command_emit(args: argparse.Namespace) -> dict[str, Any]:
     selected = _selected(scan, 1 if args.pick_one else 3, args.skill)
     root = Path(args.emit_briefs or "~/Development/handoff").expanduser()
     emitted = []
+    parallel_m1_dispatches = []
     for item in selected:
         skill = str(item.get("upstream_skill", "unknown"))
         target = root / f"agent-retro-{skill}"
+        boot_prompt = _m1_boot_prompt(skill, target)
         spec, brief, ledger = _brief_text(skill, item, target)
-        emitted.append({"skill": skill, "path": str(target), "spec_created": _safe_write(target / "spec.md", spec), "brief_created": _safe_write(target / "briefs" / "agent-retro.md", brief), "ledger_created": _safe_write(target / "ledger.md", ledger)})
+        emitted.append({"skill": skill, "path": str(target), "m1_boot_prompt": boot_prompt, "spec_created": _safe_write(target / "spec.md", spec), "brief_created": _safe_write(target / "briefs" / "agent-retro.md", brief), "ledger_created": _safe_write(target / "ledger.md", ledger)})
+        parallel_m1_dispatches.append({"skill": skill, "goal_id": f"agent-retro-{skill}", "spec_md": str(target / "spec.md"), "brief_md": str(target / "briefs" / "agent-retro.md"), "ledger_md": str(target / "ledger.md"), "m1_boot_prompt": boot_prompt})
+    default_boot = parallel_m1_dispatches[0]["m1_boot_prompt"] if parallel_m1_dispatches else f"/team-lead Load /team-lead and /agent-retro. Execute the M1-TL brief at {root}/agent-retro-<skill>/spec.md."
     return {"schema": "agent-retro-emit-briefs/v1", "ok": True, "k": len(emitted), "emitted": emitted, "honest_cap": 3,
+            "m1_boot_prompt": default_boot, "parallel_m1_dispatches": parallel_m1_dispatches,
+            "m2_dispatch_plan": {"schema": "agent-retro-m2-dispatch-plan/v1", "m2_coordinator_count": 1, "k": len(emitted), "skills": [x["skill"] for x in emitted], "honest_cap": 3, "m1_boot_prompt": default_boot, "parallel_m1_dispatches": parallel_m1_dispatches},
             "excluded_by_active_lease": sorted(scan.get("excluded_by_active_lease", []))}
 
 

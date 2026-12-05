@@ -660,14 +660,27 @@
             "绿联",
             "Home Assistant",
             "Node-RED",
-            "米家"
+            "米家",
+            "HomeConnect",
+            "homeconnect",
+            "夸克",
+            "Alist",
+            "扩容",
+            "存储配置",
+            "智能家居拓扑"
           ],
           "aliases": [
             "nas",
             "smart home",
             "home assistant",
             "node red",
-            "mijia"
+            "mijia",
+            "homeconnect",
+            "quark",
+            "alist",
+            "nas capacity",
+            "storage configuration",
+            "smart-home topology"
           ],
           "space": "家庭智能",
           "space_aliases": [

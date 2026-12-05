@@ -92,6 +92,18 @@ VALVE_FINDING_GUIDANCE: dict[str, tuple[str, str]] = {
         f"{VALVE_REFERENCE_BASE}#valve-3--budgets",
         "Ensure SKILL.md starts with valid YAML frontmatter (--- ... ---) and double-quote scalar values containing ': ', trailing ':', ' #', or leading YAML indicators.",
     ),
+    "duplicate-frontmatter": (
+        f"{VALVE_REFERENCE_BASE}#valve-3--budgets",
+        "Keep exactly one opening YAML frontmatter block in SKILL.md; merge or remove any second '---' frontmatter block.",
+    ),
+    "missing-trigger-evals": (
+        f"{VALVE_REFERENCE_BASE}#valve-2--coordinate-and-eval-drawers",
+        "Include >= 2 trigger_evals (at least 1 should_trigger: true and 1 should_trigger: false) in references/eval-cases.json unless disable-model-invocation: true is set.",
+    ),
+    "two-hop-skill-stub": (
+        f"{VALVE_REFERENCE_BASE}#valve-4--sharing-and-metabolism",
+        "Inline the target skill protocol into SKILL.md or retire the <15-line scriptless 2-hop redirect stub ('Call the Skill tool with \"<other>\"').",
+    ),
     "description-length": (
         f"{VALVE_REFERENCE_BASE}#valve-3--budgets",
         "Keep SKILL.md and plugin.json description non-empty and <= 320 characters.",
@@ -239,10 +251,26 @@ def _emit_json(payload: Mapping[str, Any], args: argparse.Namespace | None = Non
             "reference": payload.get("reference"),
             "count": payload.get("count"),
             "skills": payload.get("skills"),
+            "total": payload.get("total"),
             "drawers_evaluated": payload.get("drawers_evaluated"),
             "cases_run": payload.get("cases_run"),
             "passed": payload.get("passed"),
+            "precision": payload.get("precision"),
+            "recall": payload.get("recall"),
             "skill_eval_summary": payload.get("skill_eval_summary"),
+            "results": (
+                [
+                    {
+                        k: item.get(k)
+                        for k in ("skill", "ok", "exempt", "total", "passed", "precision", "recall")
+                        if item.get(k) is not None
+                    }
+                    for item in payload["results"]
+                    if isinstance(item, Mapping)
+                ]
+                if isinstance(payload.get("results"), list)
+                else payload.get("results")
+            ),
             "failures": payload.get("failures") if isinstance(payload.get("failures"), list) else payload.get("failures"),
             "findings": len(payload.get("findings", [])) if isinstance(payload.get("findings"), list) else payload.get("findings"),
             "advisories": len(payload.get("advisories", [])) if isinstance(payload.get("advisories"), list) else payload.get("advisories"),

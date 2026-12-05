@@ -206,7 +206,11 @@
     {
       "id": "EV-012",
       "title": "L2 diagnostics surface silent handoff drops and router parameter traps",
-      "tags": ["handoff", "l2", "counter-case"],
+      "tags": [
+        "handoff",
+        "l2",
+        "counter-case"
+      ],
       "cmd": "python3 -m unittest scripts/test_retro_handoff_drop_probe.py",
       "expect_exit": 0,
       "registered_at": "2026-11-28"
@@ -214,7 +218,12 @@
     {
       "id": "EV-013",
       "title": "Positive replay: diagnose keeps actionable proposals bounded; handoff-distill/effectiveness-audit support summary aliases with key schema intact",
-      "tags": ["positive-replay", "bounded-output", "aliases", "watermark"],
+      "tags": [
+        "positive-replay",
+        "bounded-output",
+        "aliases",
+        "watermark"
+      ],
       "cmd": "python3 -c \"import json, shutil, subprocess, sys, pathlib; root=pathlib.Path('skills/skill-retro/references/eval-fixtures-runtime'); handoff=root/'handoff'; goal=handoff/'demo-goal'; goal.mkdir(parents=True, exist_ok=True); (goal/'spec.md').write_text('# spec\\n', encoding='utf-8'); (goal/'ledger.md').write_text('status: done\\n', encoding='utf-8'); d=subprocess.run([sys.executable,'skills/skill-retro/scripts/skill_retro.py','diagnose','--skill','team-lead','--mode','full','--json'],capture_output=True,text=True,check=True); dj=json.loads(d.stdout); assert isinstance(dj.get('aspects'), list); assert isinstance(dj.get('proposals'), list); assert not isinstance(dj.get('proposals'), dict); assert len(d.stdout.encode('utf-8')) <= 12000; hd=subprocess.run([sys.executable,'skills/skill-retro/scripts/skill_retro.py','handoff-distill','--summary','--dir',str(handoff),'--json'],capture_output=True,text=True,check=True); h=json.loads(hd.stdout); assert h.get('subcommand')=='handoff-distill' and 'tier_counts' in h and len(hd.stdout.encode('utf-8'))<=16000; rules=json.dumps({'rules':[{'rule_id':'r1','skill':'skill-retro','recurrence_rate_before':0.4,'recurrence_rate_after':0.2,'pass_rate_before':0.6,'pass_rate_after':0.7,'hit_count_30d':2}]}); ef=subprocess.run([sys.executable,'skills/skill-retro/scripts/skill_retro.py','effectiveness-audit','--summary','--watermark-json',rules,'--json'],capture_output=True,text=True,check=True); e=json.loads(ef.stdout); assert e.get('subcommand')=='effectiveness-audit' and 'verdict_counts' in e and len(ef.stdout.encode('utf-8'))<=16000; shutil.rmtree(root, ignore_errors=True)\"",
       "expect_exit": 0,
       "expect_stdout_contains": [],
@@ -223,10 +232,16 @@
     {
       "id": "EV-014",
       "title": "Counter-case: watermark subcommands fail closed with exit=2 and playbook pointer on invalid flag",
-      "tags": ["negative", "counter-case", "watermark"],
+      "tags": [
+        "negative",
+        "counter-case",
+        "watermark"
+      ],
       "negative_cmd": "python3 skills/skill-retro/scripts/skill_retro.py handoff-distill --definitely-invalid-flag",
       "expect_fail_exit": 2,
-      "negative_stderr_contains": ["progressive-evolution-playbook.md"],
+      "negative_stderr_contains": [
+        "progressive-evolution-playbook.md"
+      ],
       "registered_at": "2026-12-02"
     },
     {
@@ -253,6 +268,28 @@
         "--archive-tier-c"
       ],
       "registered_at": "2026-12-03"
+    }
+  ],
+  "trigger_evals": [
+    {
+      "query": "run 3-stage Skill Progressive Self-Evolution wide-probe and Jev triage into parallel per-skill M1 TL investigations",
+      "should_trigger": true,
+      "near_miss_skill": ""
+    },
+    {
+      "query": "帮我做一下技能复盘，查看昨天和近期 skill retro 都做了什么以及正向讨论沉淀",
+      "should_trigger": true,
+      "near_miss_skill": ""
+    },
+    {
+      "query": "extract sanitized 4-element narrative material for a public Tech Deep-Dive Blog",
+      "should_trigger": false,
+      "near_miss_skill": "story-craft"
+    },
+    {
+      "query": "分析产品线上 Crash 堆栈并打包签名 macOS MenuBar 应用",
+      "should_trigger": false,
+      "near_miss_skill": "ios-debugging-performance"
     }
   ]
 }
