@@ -1410,18 +1410,63 @@ class LocalHygienePatrolTests(unittest.TestCase):
         )
         self.assertEqual(ws_closes_ok, ["wDone"])
 
-        # R12-F1: Agents-only snapshot (`{"agents":[...]}` without `"workspaces"`) MUST NOT authorize pane closure in `run_safe_gc(dry_run=False)`,
-        # while full snapshot with Owner workspace protects Owner pane and dedicated completed-Goal workspace closes cleanly!
-        ag_only_closes: list[str] = []
+        # R12-F1 & R13-F1: Missing `"workspaces"` key, unjoined `"workspaces":[]`, or missing `"label"` on workspace row MUST NOT authorize pane closure,
+        # while joined `"label":"Owner"` protects `wOwner:p1` and joined dedicated completed-Goal workspace closes cleanly!
+        for incomplete_herdr in (
+            {"agents": [{"pane_id": "wOwner:p1", "workspace_id": "wOwner", "name": "goal-clean-merged-tl-r1", "agent_status": "idle"}]},
+            {"workspaces": [], "agents": [{"pane_id": "wOwner:p1", "workspace_id": "wOwner", "name": "goal-clean-merged-tl-r1", "agent_status": "idle"}]},
+            {"workspaces": [{"workspace_id": "wOwner"}], "agents": [{"pane_id": "wOwner:p1", "workspace_id": "wOwner", "name": "goal-clean-merged-tl-r1", "agent_status": "idle"}]},
+            {"workspaces": [{"workspace_id": "wOwner", "label": "Owner"}], "agents": [{"pane_id": "wOwner:p1", "workspace_id": "wOwner", "name": "goal-clean-merged-tl-r1", "agent_status": "idle"}]},
+        ):
+            ag_only_closes: list[str] = []
+            patrol.run_safe_gc(
+                dev_root=dev_root, handoff_root=handoff_root, state_dir=dev_root / ".gc-state",
+                repos=("user-skills",), herdr_json=incomplete_herdr, dry_run=False,
+                runner=lambda cmd, _ac=ag_only_closes, **kw: (_ac.append(cmd[3]) or subprocess.CompletedProcess(cmd, 0, "{}", "")) if list(cmd)[:3] == ["herdr", "pane", "close"] else r3_runner(cmd, **kw),
+                merge_checker=lambda _r, _b: False,
+            )
+            self.assertEqual(ag_only_closes, [])
+
+        joined_done_closes: list[str] = []
         patrol.run_safe_gc(
             dev_root=dev_root, handoff_root=handoff_root, state_dir=dev_root / ".gc-state",
             repos=("user-skills",),
-            herdr_json={"agents": [{"pane_id": "wOwner:p1", "workspace_id": "wOwner", "name": "goal-clean-merged-tl-r1", "agent_status": "idle"}]},
+            herdr_json={"workspaces": [{"workspace_id": "wG1", "label": "goal-clean-merged"}], "agents": [{"pane_id": "wG1:p1", "workspace_id": "wG1", "name": "goal-clean-merged-tl-r1", "agent_status": "idle"}]},
             dry_run=False,
-            runner=lambda cmd, **kw: (ag_only_closes.append(cmd[3]) or subprocess.CompletedProcess(cmd, 0, "{}", "")) if list(cmd)[:3] == ["herdr", "pane", "close"] else r3_runner(cmd, **kw),
+            runner=lambda cmd, **kw: (joined_done_closes.append(cmd[3]) or subprocess.CompletedProcess(cmd, 0, "{}", "")) if list(cmd)[:3] == ["herdr", "pane", "close"] else r3_runner(cmd, **kw),
             merge_checker=lambda _r, _b: False,
         )
-        self.assertEqual(ag_only_closes, [])
+        self.assertEqual(joined_done_closes, ["wG1:p1"])
+
+        # R13-F2: Repeated `EVT=GOAL_DONE` confirmations in the same cycle (without an intervening reopening event) MUST retain `EVT=PR_MERGED` squash provenance!
+        g_rep_done = "goal-repeated-done-squash"
+        wt_rep_done = wt_root / g_rep_done
+        base_rep = _git(["git", "-C", str(repo_dir), "rev-parse", "origin/main"]).stdout.strip()
+        _git(["git", "-C", str(repo_dir), "worktree", "add", "-q", "-b", f"feat/{g_rep_done}", str(wt_rep_done), base_rep])
+        (wt_rep_done / "rep1.txt").write_text("rep1\n", encoding="utf-8")
+        _git(["git", "-C", str(wt_rep_done), "add", "rep1.txt"])
+        _git(["git", "-C", str(wt_rep_done), "commit", "-qm", "rep 1"])
+        (wt_rep_done / "rep2.txt").write_text("rep2\n", encoding="utf-8")
+        _git(["git", "-C", str(wt_rep_done), "add", "rep2.txt"])
+        _git(["git", "-C", str(wt_rep_done), "commit", "-qm", "rep 2"])
+        rep_clone = dev_root.parent / "rep-clone"
+        _git(["git", "clone", "-q", str(dev_root.parent / "remotes" / "user-skills.git"), str(rep_clone)])
+        _git(["git", "-C", str(rep_clone), "config", "user.email", "test@example.com"])
+        _git(["git", "-C", str(rep_clone), "config", "user.name", "Test"])
+        (rep_clone / "rep1.txt").write_text("rep1\n", encoding="utf-8")
+        (rep_clone / "rep2.txt").write_text("rep2\n", encoding="utf-8")
+        _git(["git", "-C", str(rep_clone), "add", "rep1.txt", "rep2.txt"])
+        _git(["git", "-C", str(rep_clone), "commit", "-qm", "feat: squash rep1+rep2 (#601)"])
+        _git(["git", "-C", str(rep_clone), "push", "-q", "origin", "main"])
+        _git(["git", "-C", str(repo_dir), "fetch", "-q", "origin"])
+        (handoff_root / g_rep_done).mkdir()
+        (handoff_root / g_rep_done / "ledger.md").write_text(
+            f"# Goal: {g_rep_done}\n## Events\n"
+            "- 2029-12-05T12:00:00+08:00 | EVT=PR_MERGED | id=E1 | note=squash-merged\n"
+            "- 2029-12-05T12:01:00+08:00 | EVT=GOAL_DONE | id=E2 | note=done\n"
+            "- 2029-12-05T12:02:00+08:00 | EVT=GOAL_DONE | id=E3 | note=completion confirmed\n",
+            encoding="utf-8",
+        )
 
         # R12-F2: Unavailable live Herdr census (`124` timeout) MUST veto production patch-equivalent worktree reclamation (`merge_checker=None`),
         # whereas valid active `w1` cwd preserves it and valid detached empty census reclaims it!
@@ -1485,6 +1530,8 @@ class LocalHygienePatrolTests(unittest.TestCase):
         reclaimed_r2 = {Path(w["worktree"]).name for w in gc_r2["reclaimed_worktrees"]}
         self.assertIn(g_r12_cherry, reclaimed_r2)
         self.assertFalse(wt_r12_cherry.exists())
+        self.assertIn(g_rep_done, reclaimed_r2)
+        self.assertFalse(wt_rep_done.exists())
         self.assertIn(g_hist_unm, reclaimed_r2)
         self.assertIn(g_closed_then_fixed, reclaimed_r2)
         self.assertFalse(wt_hist_unm.exists())

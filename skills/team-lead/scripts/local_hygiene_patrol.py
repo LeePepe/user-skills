@@ -258,6 +258,11 @@ def _parse_herdr_workspaces(raw: Any) -> list[dict[str, Any]]:
     return []
 
 
+def _has_joined_ws_label(ws_id: str, workspaces_by_id: Mapping[str, Mapping[str, Any]]) -> bool:
+    meta = workspaces_by_id.get(ws_id)
+    return bool(isinstance(meta, Mapping) and "label" in meta and isinstance(meta.get("label"), str))
+
+
 def _valid_str_id(val: Any, *, need_colon: bool = False) -> bool:
     if not isinstance(val, str):
         return False
@@ -435,15 +440,13 @@ def _scan_handoff_ledgers(handoff_root: Path) -> dict[str, dict[str, Any]]:
             except OSError:
                 goal_done_epoch = None
         cycle_start = 0
-        if len(done_records) >= 2:
-            prev_s, prev_e, prev_tok = done_records[-2]
-            curr_s = done_records[-1][0]
-            reopen_m = POST_DONE_REOPEN_PATTERN.search(text[prev_e:curr_s])
+        for i in range(len(done_records) - 1, 0, -1):
+            prev_e = done_records[i - 1][1]
+            reopen_m = POST_DONE_REOPEN_PATTERN.search(text[prev_e:done_records[i][0]])
             if reopen_m:
                 cycle_start = text.rfind("\n", prev_e, prev_e + reopen_m.start())
                 cycle_start = (cycle_start + 1) if cycle_start >= prev_e else prev_e
-            else:
-                cycle_start = prev_s if "GOAL_SUPERSEDED" in prev_tok else prev_e
+                break
         latest_cycle = text[cycle_start:]
         last_pos_merge = -1
         for m in POSITIVE_MERGE_LEDGER_PATTERN.finditer(latest_cycle):
@@ -1264,7 +1267,7 @@ def reclaim_orphan_goal_processes(
         ws_id = str(ag.get("workspace_id") or (pid_str.split(":", 1)[0] if ":" in pid_str else "")).strip()
         tty_val = str(ag.get("tty") or "").strip().removeprefix("/dev/")
         is_prot, _ = _is_protected_or_m2_agent(ag, ws_by_id, resolved_ledgers)
-        if is_prot or pid_str == cur_pane:
+        if is_prot or pid_str == cur_pane or not _has_joined_ws_label(ws_id, ws_by_id):
             if pid_str:
                 protected_pane_ids.add(pid_str)
             if tty_val:
@@ -1375,8 +1378,14 @@ def run_safe_gc(
     for pane in (snapshot["herdr"]["reclaimable_panes"] if (census_pre_ok or (scan_result is not None and dry_run)) else ()):
         pane_id = str(pane.get("pane_id") or "")
         ws_id = str(pane.get("workspace_id") or (pane_id.split(":", 1)[0] if ":" in pane_id else ""))
+        pane_ws_prefix = pane_id.split(":", 1)[0] if ":" in pane_id else ""
         if not pane_id or ws_id in PROTECTED_WORKSPACE_IDS or pane_id.startswith(("w1:", "w2J:")):
             continue
+        if not (scan_result is not None and dry_run):
+            if not ws_id or (pane_ws_prefix and pane_ws_prefix != ws_id) or not _has_joined_ws_label(ws_id, ws_by_id):
+                continue
+            if str(ws_by_id[ws_id].get("label") or "").strip() in {"大总管", "Owner", "main"}:
+                continue
         if dry_run:
             closed_panes.append({**pane, "action": "dry_run_close"})
             closed_pane_id_set.add(pane_id)
@@ -1787,43 +1796,21 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
 
     if ns.subcommand == "scan":
-        payload = scan_environment(
-            dev_root=ns.dev_root,
-            handoff_root=ns.handoff_root,
-            repos=repos,
-            herdr_json=ns.herdr_json,
-            fetch_remote=ns.fetch_remote,
-            use_cache=not ns.no_cache,
-        )
+        payload = scan_environment(dev_root=ns.dev_root, handoff_root=ns.handoff_root, repos=repos, herdr_json=ns.herdr_json, fetch_remote=ns.fetch_remote, use_cache=not ns.no_cache)
         print(json.dumps(payload, ensure_ascii=False, indent=2))
         return 0
 
     if ns.subcommand == "run-gc":
-        payload = run_safe_gc(
-            dev_root=ns.dev_root,
-            handoff_root=ns.handoff_root,
-            state_dir=ns.state_dir,
-            repos=repos,
-            herdr_json=ns.herdr_json,
-            dry_run=ns.dry_run,
-        )
+        payload = run_safe_gc(dev_root=ns.dev_root, handoff_root=ns.handoff_root, state_dir=ns.state_dir, repos=repos, herdr_json=ns.herdr_json, dry_run=ns.dry_run)
         print(json.dumps(payload, ensure_ascii=False, indent=2))
         return 0
 
     if ns.subcommand in {"collect", "loop-check"}:
         target = datetime.now(CST).date() if ns.date == "today" else date.fromisoformat(ns.date)
         payload = run_loop_check(
-            dev_root=ns.dev_root,
-            handoff_root=ns.handoff_root,
-            state_dir=ns.state_dir,
-            target_date=target,
-            repos=repos,
-            herdr_json=ns.herdr_json,
-            fetch_remote=ns.fetch_remote,
-            auto_gc=not ns.no_gc,
-            dry_run=ns.dry_run,
-            mock_jev_json=ns.mock_jev_json,
-            use_cache=not ns.no_cache,
+            dev_root=ns.dev_root, handoff_root=ns.handoff_root, state_dir=ns.state_dir, target_date=target,
+            repos=repos, herdr_json=ns.herdr_json, fetch_remote=ns.fetch_remote, auto_gc=not ns.no_gc,
+            dry_run=ns.dry_run, mock_jev_json=ns.mock_jev_json, use_cache=not ns.no_cache,
         )
         print(json.dumps(payload, ensure_ascii=False, indent=2))
         return 0 if payload["ok"] else 1
