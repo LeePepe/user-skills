@@ -18,6 +18,7 @@ if str(CONTRACT_SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(CONTRACT_SCRIPTS_DIR))
 from skill_runtime.cli_contract import redact_obj, redact_text  # noqa: E402
 from howto_sink_scope import SINK_TIER_VALID_CRITERIA, is_cross_app_mechanism as _is_cross_app_mechanism
+from howto_positive_sink import blind_obviousness_check, triage_positive_sink, main as _sink_main
 
 JEV_CLIENT_PATH = SKILLS_ROOT / "team-lead" / "scripts" / "jev_client.py"
 DEFAULT_MAP_OUTPUT = Path("/tmp/howto-flow-map.html")
@@ -104,16 +105,12 @@ SINK_TRIAGE_QUESTIONS: dict[str, dict[str, Any]] = {
 _TIER_TO_LEVEL: dict[str, int] = {item["tier"]: item["level"] for item in CRYSTALLIZATION_TIER_OPTIONS}
 _LEVEL_TO_TIER: dict[int, str] = {item["level"]: item["tier"] for item in CRYSTALLIZATION_TIER_OPTIONS}
 
-_TYPO_RE = re.compile(
-    r"(?i)(?:\btypo\b|\btypos\b|\bspelling\b|\bone[-_\s]?off\b|笔误|拼写|打错字|手误|偶发笔误|一次性偶发|文案错字)"
-)
+_TYPO_RE = re.compile(r"(?i)(?:\btypo\b|\btypos\b|\bspelling\b|\bone[-_\s]?off\b|笔误|拼写|打错字|手误|偶发笔误|一次性偶发|文案错字)")
 _MULTI_REPO_CUE_RE = re.compile(
     r"(?i)(?:多个仓库|两个仓库|多仓库|多仓|跨仓|各仓库|所有仓库|全仓|(?:>=?\s*)?(?:[2-9]|[1-9]\d+)\s*个?\s*(?:仓库|repo)|"
     r"\bmultiple\s+repos(?:itories)?\b|\bcross[-_\s]?repo\b|\bacross\s+repos(?:itories)?\b)"
 )
-_KNOWN_REPO_NAME_RE = re.compile(
-    r"(?i)\b(?:vitalstride|financial|aidash|voxpocket|user-skills|shared-[a-z0-9_*-]+)\b"
-)
+_KNOWN_REPO_NAME_RE = re.compile(r"(?i)\b(?:vitalstride|financial|aidash|voxpocket|user-skills|shared-[a-z0-9_*-]+)\b")
 _SHARED_DRIFT_ASSET_RE = re.compile(
     r"(?i)(?:scripts/verify|\bverify\b|\.githooks|pre-push|\bhooks?\b|repo-contract\.json|"
     r"\brg-00[1-6]\b|shared-ci|sync-all|shared-[\w*-]+|提交检查|门禁|共用脚本|通用配置|共用组件|shared\s+(?:scripts?|components?|gates?))"
@@ -791,10 +788,12 @@ def build_reuse_manifest(
         f"- **一句盲测法与事后审计**：{blind_critique['rule']}（{blind_critique['post_flight_audit']}）。",
     ]
     reuse_markdown = "\n".join(md_lines)
-
     return redact_obj({
         "ok": True, "mode": "reuse-manifest", "query": clean_query, "task_query": clean_query,
         "must_reuse_skills": matched_skills, "must_reuse_shared_kits": matched_kits,
         "must_reuse_scripts": matched_scripts, "zero_hint_blind_critique": blind_critique,
         "post_flight_audit": blind_critique["post_flight_audit"], "reuse_manifest_markdown": reuse_markdown,
     })
+
+if __name__ == "__main__":
+    raise SystemExit(_sink_main())

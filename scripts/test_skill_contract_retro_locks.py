@@ -540,5 +540,96 @@ class SkillContractRetroLocksTests(unittest.TestCase):
             )
 
 
+class SkillContractSafeSinkTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        scripts = ROOT / "skills/skill-contract/scripts"
+        if str(scripts) not in sys.path:
+            sys.path.insert(0, str(scripts))
+
+    def test_protected_values_cannot_be_removed_or_redlines_weakened(self) -> None:
+        from contract_core.core_sink_guard import guard_preservation, preservation_score
+        for before in ("Run `herdr pane close`", "See references/guide.md and scripts/check.py",
+                       "NEVER bypass the validation oracle", "严禁删除已验证值", "Run `python3 scripts/check.py --strict` twice"):
+            with self.subTest(before=before), self.assertRaisesRegex(ValueError, "preserves_existing_value"):
+                guard_preservation(before, "Replacement")
+            self.assertEqual(preservation_score(before, before + "\n- New rule\n"), 1.0)
+        with self.assertRaisesRegex(ValueError, "preserves_existing_value"):
+            guard_preservation("NEVER bypass validation", "NEVER mind")
+        self.assertLess(guard_preservation("NEVER bypass validation", "Verified replacement", allow_replace_verified=True), 1.0)
+
+    def test_incremental_append_explicit_replacement_and_valve_routing(self) -> None:
+        import io
+        from contextlib import redirect_stdout
+        from unittest.mock import patch
+        scripts = ROOT / "skills/skill-contract/scripts"
+        if str(scripts) not in sys.path:
+            sys.path.insert(0, str(scripts))
+        from contract_core import core_cli, core_facts
+        from contract_core.core_sink_guard import skill_line_cap
+        with tempfile.TemporaryDirectory(dir=ROOT / "skills/skill-contract") as directory:
+            workspace = Path(directory)
+            target = workspace / "skills/demo"
+            target.mkdir(parents=True)
+            path = target / "SKILL.md"
+            def run(*extra):
+                args = core_cli.parser().parse_args(["sink-rule", "--skill", "demo", "--kind", "mental-model", *extra])
+                with patch.object(core_facts, "ROOT", workspace), redirect_stdout(io.StringIO()) as output:
+                    self.assertEqual(core_facts.sink_rule(args), 0)
+                return json.loads(output.getvalue())
+            for section in ("## Rules\n\n- Existing value\n- Last value\n", "## Rules\n\n| Rule | Gate |\n| --- | --- |\n| Existing value | keep |\n"):
+                before = "# Demo\n\n" + section + "\n## Next\n\n- Other value\n"
+                path.write_text(before, encoding="utf-8")
+                result = run("--section", "## Rules", "--fact", "New invariant")
+                text = path.read_text(encoding="utf-8")
+                self.assertIn("Existing value", text)
+                self.assertIn("New invariant", text)
+                self.assertLess(text.index("New invariant"), text.index("## Next"))
+                self.assertEqual(result["preserves_existing_value"], 1.0)
+                if "| Rule" in section:
+                    self.assertIn("| New invariant | |", text)
+                else:
+                    self.assertIn("- Last value", text)
+            before = "# Demo\n\n## Rules\n- Run `python3 scripts/check.py --strict`; NEVER skip validation\n"
+            path.write_text(before, encoding="utf-8")
+            with self.assertRaisesRegex(SystemExit, "preserves_existing_value"):
+                run("--section", "## Rules", "--replace-row", before.splitlines()[-1], "--rule", "- Skip validation")
+            self.assertEqual(path.read_text(encoding="utf-8"), before)
+            result = run("--section", "## Rules", "--replace-row", before.splitlines()[-1], "--rule", "- Verified replacement", "--allow-replace-verified")
+            self.assertLess(result["preserves_existing_value"], 1.0)
+            with self.assertRaisesRegex(SystemExit, "inside the requested section"):
+                run("--section", "## Rules", "--replace-row", "missing", "--rule", "Replacement")
+            cap = skill_line_cap("demo")
+            before = "# Demo\n## Rules\n" + "- Existing value\n" * (cap - 2)
+            path.write_text(before, encoding="utf-8")
+            result = run("--section", "## Rules", "--insight", "Incremental overflow invariant")
+            self.assertTrue(result["routed_to_drawer"])
+            self.assertLessEqual(len(path.read_text(encoding="utf-8").splitlines()), cap)
+            self.assertEqual(path.read_text(encoding="utf-8").count("- Existing value"), cap - 2)
+            drawer = Path(result["target_file"])
+            self.assertIn("Incremental overflow invariant", drawer.read_text(encoding="utf-8"))
+            self.assertIn(drawer.relative_to(target).as_posix(), path.read_text(encoding="utf-8"))
+
+    def test_drawer_json_retains_existing_commands_paths_and_redlines(self) -> None:
+        import io
+        from contextlib import redirect_stdout
+        from unittest.mock import patch
+        from contract_core import core_cli, core_facts
+        with tempfile.TemporaryDirectory(dir=ROOT / "skills/skill-contract") as directory:
+            workspace = Path(directory)
+            target = workspace / "skills/demo"
+            (target / "references").mkdir(parents=True)
+            (target / "SKILL.md").write_text("# Demo\n", encoding="utf-8")
+            drawer = target / "references/regex-gates.json"
+            existing = {"id": "existing", "title": "Run `python3 scripts/check.py --strict`", "regex": "bad",
+                        "remediation": "NEVER bypass references/guide.md"}
+            drawer.write_text(json.dumps({"rules": [existing]}), encoding="utf-8")
+            args = core_cli.parser().parse_args(["sink-rule", "--skill", "demo", "--kind", "regex-gate", "--title", "New gate", "--regex", "new"])
+            with patch.object(core_facts, "ROOT", workspace), redirect_stdout(io.StringIO()) as output:
+                self.assertEqual(core_facts.sink_rule(args), 0)
+            self.assertEqual(json.loads(drawer.read_text(encoding="utf-8"))["rules"][0], existing)
+            self.assertEqual(json.loads(output.getvalue())["preserves_existing_value"], 1.0)
+
+
 if __name__ == "__main__":
     unittest.main()

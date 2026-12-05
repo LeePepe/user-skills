@@ -214,6 +214,31 @@ def _iter_skill_auditable_files(pkg_path: Path) -> list[tuple[Path, str]]:
     return targets
 
 
+def scan_text_for_pii(text: str, *, sensitive_terms: list[str] | None = None,
+                      env: Mapping[str, str] | None = None) -> list[dict[str, Any]]:
+    """Scan incoming sink text using the same privacy policy as package auditing."""
+    terms = load_private_relation_terms(env=env) if sensitive_terms is None else sensitive_terms
+    findings: list[dict[str, Any]] = []
+    for term in terms:
+        hit = _compile_sensitive_term_regex(term).search(text)
+        if hit:
+            findings.append({"code": "private-relation-term", "line": text.count("\n", 0, hit.start()) + 1})
+            break
+    for match in EMAIL_CANDIDATE_RE.finditer(text):
+        if _is_forbidden_non_example_email(match.group("local"), match.group("domain"), text, match.start()):
+            findings.append({"code": "non-example-email", "line": text.count("\n", 0, match.start()) + 1})
+            break
+    return findings
+
+
+def assert_zero_pii(text: str, *, sensitive_terms: list[str] | None = None,
+                    env: Mapping[str, str] | None = None) -> None:
+    findings = scan_text_for_pii(text, sensitive_terms=sensitive_terms, env=env)
+    if findings:
+        raise ValueError("Zero-PII sink blocked: " + ", ".join(item["code"] for item in findings) +
+                         "; replace private values with semantic roles")
+
+
 def scan_package_zero_pii(
     pkg_path: Path,
     *,

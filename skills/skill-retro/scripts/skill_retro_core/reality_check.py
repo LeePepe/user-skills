@@ -198,16 +198,33 @@ def _extract_script_ast_cli_contract(script_path: Path) -> dict[str, Any] | None
         with contextlib.suppress(SyntaxError):
             facade_tree = ast.parse(src, filename=str(script_path))
             core_dirs: set[Path] = set()
+            if _safe_is_dir(script_path.parent / 'retro_core') and 'retro_core' in src:
+                core_dirs.add(script_path.parent / 'retro_core')
+            delegated_scripts: set[Path] = set()
             for node in ast.walk(facade_tree):
                 if isinstance(node, ast.Import):
                     for alias in node.names:
                         top = alias.name.split('.')[0]
                         if top.endswith('_core') and _safe_is_dir(script_path.parent / top):
                             core_dirs.add(script_path.parent / top)
+                        elif _safe_is_file(script_path.parent / f'{top}.py'):
+                            delegated_scripts.add(script_path.parent / f'{top}.py')
                 elif isinstance(node, ast.ImportFrom) and node.module:
                     top = node.module.split('.')[0]
                     if top.endswith('_core') and _safe_is_dir(script_path.parent / top):
                         core_dirs.add(script_path.parent / top)
+                    elif _safe_is_file(script_path.parent / f'{top}.py'):
+                        delegated_scripts.add(script_path.parent / f'{top}.py')
+            for d_script in sorted(delegated_scripts):
+                if d_script.resolve() == script_path.resolve():
+                    continue
+                d_contract = _extract_script_ast_cli_contract(d_script)
+                if d_contract:
+                    uses_argparse = uses_argparse or bool(d_contract.get('uses_argparse'))
+                    uses_parse_known = uses_parse_known or bool(d_contract.get('uses_parse_known'))
+                    flags.update(d_contract.get('flags') or ())
+                    subcommands.update(d_contract.get('subcommands') or ())
+                    has_subparsers = has_subparsers or bool(d_contract.get('has_subparsers'))
             core_sig_list: list[tuple[str, int, int]] = []
             for core_dir in sorted(core_dirs):
                 for core_py in _safe_glob(core_dir, '*.py'):

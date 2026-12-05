@@ -280,6 +280,41 @@ class LinearBoardRetroLocksTests(unittest.TestCase):
         self.assertNotEqual(proc.returncode, 0)
         self.assertIn("Markdown verification failed", proc.stderr)
 
+    def test_counter_case_daily_brief_verify_markdown_rejects_empty_or_oversized_proactive_cards(self) -> None:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("db_retro_lock_check", DAILY_BRIEF)
+        assert spec and spec.loader
+        db_mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(db_mod)
+        from datetime import date
+
+        base_md, _ = db_mod.render_brief(date(2026, 11, 15), [], [], [], [])
+        self.assertEqual(db_mod.validate_markdown(base_md), [])
+
+        empty_filler_md = base_md.replace(
+            "- 无已核实待办。",
+            "- 无已核实待办。\n\n---\n\n## 正向讨论主动沉淀候选（Top-0 待拍板）\n\n暂无候选",
+            1,
+        )
+        self.assertIn(
+            "proactive distillation section must omit empty filler when 0 cards",
+            db_mod.validate_markdown(empty_filler_md),
+        )
+
+        four_cards_block = "\n".join(
+            f"- **[inst-{i}] 规则/能力**：规则 {i}\n  - **来源证据**：2 次复现 · sess-{i}\n  - **建议落点**：`AGENTS.md`（批准：`python3 skills/skill-retro/scripts/skill_retro_probe.py instincts approve inst-{i}` ｜ 驳回：`python3 skills/skill-retro/scripts/skill_retro_probe.py instincts reject inst-{i}`）"
+            for i in range(1, 5)
+        )
+        four_cards_md = base_md.replace(
+            "- 无已核实待办。",
+            f"- 无已核实待办。\n\n---\n\n## 正向讨论主动沉淀候选（Top-4 待拍板）\n\n{four_cards_block}",
+            1,
+        )
+        self.assertIn(
+            "proactive distillation section exceeds 3 cards",
+            db_mod.validate_markdown(four_cards_md),
+        )
+
     def test_cli_output_bounded_json_retains_preview_items_and_hint_under_budget(self) -> None:
         import importlib.util
         spec = importlib.util.spec_from_file_location("cli_output_test", ROOT / "skills/linear-board/scripts/cli_output.py")

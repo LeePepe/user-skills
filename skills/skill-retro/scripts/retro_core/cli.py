@@ -8,8 +8,21 @@ from skill_runtime.cli_contract import SelfDisclosingArgumentParser, redact_payl
 from skill_retro_core.cli import _render_json_payload
 from .effectiveness import effectiveness_audit
 from .handoff_distill import DEFAULT_ARCHIVE_DIR, handoff_distill
+from .instinct_pool import (
+    VALID_STATUSES,
+    list_instincts,
+    prune_instincts,
+    transition_instinct,
+)
+from .positive_harvester import (
+    DEFAULT_AIDATA_CLEAN_DIR,
+    DEFAULT_COPILOT_DIR,
+    DEFAULT_HANDOFF_ROOT,
+    DEFAULT_PI_SESSIONS_DIR,
+    harvest_positive_discussions,
+)
 
-COMMANDS = ("handoff-distill", "effectiveness-audit")
+COMMANDS = ("handoff-distill", "effectiveness-audit", "harvest-positive", "instincts")
 _SUMMARY_MAX_BYTES = 8_000
 _DEFAULT_MAX_BYTES = 8_000
 _PLAYBOOK_REF = "skills/skill-retro/references/progressive-evolution-playbook.md"
@@ -19,50 +32,156 @@ class _RetroParser(SelfDisclosingArgumentParser):
 
     def error(self, message: str) -> None:
         sys.stderr.write(f"[skill-retro] CLI error: {message}\n")
-        sys.stderr.write("Fix: run `python3 skills/skill-retro/scripts/skill_retro.py handoff-distill --help` or `... effectiveness-audit --help`\n")
+        sys.stderr.write(
+            "Fix: run `python3 skills/skill-retro/scripts/skill_retro.py <handoff-distill|effectiveness-audit|harvest-positive|instincts> --help`\n"
+        )
         sys.stderr.write(f"Reference: {_PLAYBOOK_REF}\n")
         raise SystemExit(2)
+
+
+def _add_common_output_flags(parser: _RetroParser) -> None:
+    parser.add_argument("--summary", "--compact", action="store_true", default=False, help="Compact output with <=8KB UTF-8 budget.")
+    parser.add_argument("--full", "--no-truncate", "--verbose", dest="full_output", action="store_true", default=False, help="Disable bounded output and print full payload.")
+    parser.add_argument("--json", action="store_true", help="Emit structured JSON (also the default).")
+
+
+def _dispatch_instincts(sub_args: list[str]) -> tuple[dict, bool, bool]:
+    parser = _RetroParser(prog="skill_retro.py instincts")
+    _add_common_output_flags(parser)
+    sub = parser.add_subparsers(dest="instinct_action", parser_class=_RetroParser)
+
+    p_list = sub.add_parser("list", help="List candidate instincts in the 30-day staging pool.")
+    _add_common_output_flags(p_list)
+    p_list.add_argument("--status", choices=sorted(VALID_STATUSES), default=None, help="Filter by status.")
+    p_list.add_argument("--include-expired", action="store_true", default=False, help="Include expired records when --status is omitted.")
+    p_list.add_argument("--pool-path", "--instincts-pool", dest="pool_path", type=Path, default=None)
+    p_list.add_argument("--now", default=None, help="Optional ISO-8601 clock override.")
+
+    p_prune = sub.add_parser("prune", help="Auto-expire stale (>30d) staging/ready_for_review instincts.")
+    _add_common_output_flags(p_prune)
+    p_prune.add_argument("--pool-path", "--instincts-pool", dest="pool_path", type=Path, default=None)
+    p_prune.add_argument("--dry-run", action="store_true", default=False)
+    p_prune.add_argument("--now", default=None, help="Optional ISO-8601 clock override.")
+
+    p_approve = sub.add_parser("approve", help="Approve an instinct and optionally invoke skill_contract.py sink-rule.")
+    _add_common_output_flags(p_approve)
+    p_approve.add_argument("instinct_id", help="Instinct ID (e.g. inst-a1b2c3d4e5f6).")
+    p_approve.add_argument("--pool-path", "--instincts-pool", dest="pool_path", type=Path, default=None)
+    p_approve.add_argument("--no-sink", action="store_true", default=False, help="Mark approved without running sink-rule.")
+    p_approve.add_argument("--sink", action="store_true", default=False, help="Explicitly invoke sink-rule (enabled by default unless --no-sink).")
+    p_approve.add_argument("--dry-run", action="store_true", default=False)
+    p_approve.add_argument("--now", default=None, help="Optional ISO-8601 clock override.")
+
+    p_reject = sub.add_parser("reject", help="Reject an instinct candidate.")
+    _add_common_output_flags(p_reject)
+    p_reject.add_argument("instinct_id", help="Instinct ID (e.g. inst-a1b2c3d4e5f6).")
+    p_reject.add_argument("--pool-path", "--instincts-pool", dest="pool_path", type=Path, default=None)
+    p_reject.add_argument("--dry-run", action="store_true", default=False)
+    p_reject.add_argument("--now", default=None, help="Optional ISO-8601 clock override.")
+
+    ns = parser.parse_args(sub_args)
+    if not ns.instinct_action:
+        parser.error("missing instincts action (choose from: list, prune, approve, reject)")
+    if ns.instinct_action == "list":
+        payload = list_instincts(
+            status=ns.status,
+            include_expired=ns.include_expired,
+            now=ns.now,
+            pool_path=ns.pool_path,
+        )
+    elif ns.instinct_action == "prune":
+        payload = prune_instincts(now=ns.now, pool_path=ns.pool_path, dry_run=ns.dry_run)
+    elif ns.instinct_action == "approve":
+        payload = transition_instinct(
+            ns.instinct_id,
+            action="approve",
+            now=ns.now,
+            pool_path=ns.pool_path,
+            auto_sink=not ns.no_sink,
+            dry_run=ns.dry_run,
+        )
+    else:
+        payload = transition_instinct(
+            ns.instinct_id,
+            action="reject",
+            now=ns.now,
+            pool_path=ns.pool_path,
+            auto_sink=False,
+            dry_run=ns.dry_run,
+        )
+    return (payload, bool(ns.summary), bool(ns.full_output))
 
 
 def dispatch(argv: list[str] | None = None) -> int | None:
     args = list(sys.argv[1:] if argv is None else argv)
     if args and args[0] in {"-h", "--help"}:
-        print("Watermark subcommands: handoff-distill | effectiveness-audit\n")
+        print("Watermark & distillation subcommands: handoff-distill | effectiveness-audit | harvest-positive | instincts\n")
     if not args or args[0] not in COMMANDS:
         return None
-    parser = _RetroParser(prog=f"skill_retro.py {args[0]}")
-    parser.add_argument("--summary", "--compact", action="store_true", default=False, help="Compact output with <=8KB UTF-8 budget.")
-    parser.add_argument("--full", "--no-truncate", "--verbose", dest="full_output", action="store_true", default=False, help="Disable bounded output and print full payload.")
-    parser.add_argument("--json", action="store_true", help="Emit structured JSON (also the default).")
-    if args[0] == "handoff-distill":
-        parser.add_argument("--handoff-root", "--handoff-dir", "--dir", "--target-dir", "--cwd", "--repo", "--root", dest="handoff_root", type=Path, default=Path("~/Development/handoff"))
-        parser.add_argument("--domain", default=None, help="Filter the next batch only; scan coverage stays 100%%.")
-        parser.add_argument("--batch-size", type=int, default=20)
-        parser.add_argument("--write-ledger", type=Path, default=None, help="Write full ledger; reload existing distilled statuses.")
-        parser.add_argument("--archive-tier-c", action="store_true", default=False, help="Move idle (>24h, non-active) tier_c_ready_to_archive directories into --archive-dir.")
-        parser.add_argument("--archive-dir", type=Path, default=DEFAULT_ARCHIVE_DIR, help="Cold archive directory for --archive-tier-c.")
-        parser.add_argument("--min-idle-hours", type=float, default=24.0, help="Minimum idle hours before archiving Tier C directories (default 24h).")
-    else:
-        parser.add_argument("--watermark-json", "--watermark-file", "--input", "--file", dest="watermark_json", default=None, help="Inline rule array/object or path to a JSON file.")
-    ns = parser.parse_args(args[1:])
     try:
-        if args[0] == "handoff-distill":
-            payload = handoff_distill(
-                ns.handoff_root,
-                domain=ns.domain,
-                batch_size=ns.batch_size,
-                write_ledger=ns.write_ledger,
-                archive_tier_c=ns.archive_tier_c,
-                archive_dir=ns.archive_dir,
-                min_idle_hours=ns.min_idle_hours,
-            )
+        if args[0] == "instincts":
+            payload, is_summary, is_full = _dispatch_instincts(args[1:])
         else:
-            payload = effectiveness_audit(ns.watermark_json)
+            parser = _RetroParser(prog=f"skill_retro.py {args[0]}")
+            _add_common_output_flags(parser)
+            if args[0] == "handoff-distill":
+                parser.add_argument("--handoff-root", "--handoff-dir", "--dir", "--target-dir", "--cwd", "--repo", "--root", dest="handoff_root", type=Path, default=Path("~/Development/handoff"))
+                parser.add_argument("--domain", default=None, help="Filter the next batch only; scan coverage stays 100%%.")
+                parser.add_argument("--batch-size", type=int, default=20)
+                parser.add_argument("--write-ledger", type=Path, default=None, help="Write full ledger; reload existing distilled statuses.")
+                parser.add_argument("--archive-tier-c", action="store_true", default=False, help="Move idle (>24h, non-active) tier_c_ready_to_archive directories into --archive-dir.")
+                parser.add_argument("--archive-dir", type=Path, default=DEFAULT_ARCHIVE_DIR, help="Cold archive directory for --archive-tier-c.")
+                parser.add_argument("--min-idle-hours", type=float, default=24.0, help="Minimum idle hours before archiving Tier C directories (default 24h).")
+            elif args[0] == "harvest-positive":
+                parser.add_argument("--handoff-root", "--handoff-dir", dest="handoff_root", type=Path, default=DEFAULT_HANDOFF_ROOT)
+                parser.add_argument("--sessions-dir", "--pi-sessions-dir", dest="sessions_dir", type=Path, default=DEFAULT_PI_SESSIONS_DIR)
+                parser.add_argument("--copilot-dir", type=Path, default=DEFAULT_COPILOT_DIR)
+                parser.add_argument("--aidata-dir", type=Path, default=DEFAULT_AIDATA_CLEAN_DIR)
+                parser.add_argument("--pool-path", "--instincts-pool", dest="pool_path", type=Path, default=None)
+                parser.add_argument("--watermark-file", type=Path, default=None)
+                parser.add_argument("--dry-run", action="store_true", default=False)
+                parser.add_argument("--distill", action="store_true", default=False, help="Promote harvested explicit insights directly to ready_for_review.")
+                parser.add_argument("--force", action="store_true", default=False, help="Ignore existing watermark mtime/size signatures.")
+                parser.add_argument("--max-sessions", type=int, default=80)
+                parser.add_argument("--now", default=None, help="Optional ISO-8601 clock override.")
+            else:
+                parser.add_argument("--watermark-json", "--watermark-file", "--input", "--file", dest="watermark_json", default=None, help="Inline rule array/object or path to a JSON file.")
+            ns = parser.parse_args(args[1:])
+            is_summary = bool(ns.summary)
+            is_full = bool(ns.full_output)
+            if args[0] == "handoff-distill":
+                payload = handoff_distill(
+                    ns.handoff_root,
+                    domain=ns.domain,
+                    batch_size=ns.batch_size,
+                    write_ledger=ns.write_ledger,
+                    archive_tier_c=ns.archive_tier_c,
+                    archive_dir=ns.archive_dir,
+                    min_idle_hours=ns.min_idle_hours,
+                )
+            elif args[0] == "harvest-positive":
+                payload = harvest_positive_discussions(
+                    handoff_root=ns.handoff_root,
+                    sessions_dir=ns.sessions_dir,
+                    copilot_dir=ns.copilot_dir,
+                    aidata_dir=ns.aidata_dir,
+                    pool_path=ns.pool_path,
+                    watermark_file=ns.watermark_file,
+                    dry_run=ns.dry_run,
+                    manual_distill=ns.distill,
+                    force=ns.force,
+                    max_sessions=ns.max_sessions,
+                    now=ns.now,
+                )
+            else:
+                payload = effectiveness_audit(ns.watermark_json)
     except (OSError, ValueError) as exc:
-        sys.stderr.write(f"[skill-retro] {redact_text(str(exc))}\n"
-                         "Fix: pass valid input; see subcommand --help.\n"
-                         f"Reference: {_PLAYBOOK_REF}\n")
+        sys.stderr.write(
+            f"[skill-retro] {redact_text(str(exc))}\n"
+            "Fix: pass valid input; see subcommand --help.\n"
+            f"Reference: {_PLAYBOOK_REF}\n"
+        )
         return 2
-    max_bytes = _SUMMARY_MAX_BYTES if ns.summary else _DEFAULT_MAX_BYTES
-    print(_render_json_payload(redact_payload(payload), summary=ns.summary, force_full=ns.full_output, max_bytes=max_bytes))
+    max_bytes = _SUMMARY_MAX_BYTES if is_summary else _DEFAULT_MAX_BYTES
+    print(_render_json_payload(redact_payload(payload), summary=is_summary, force_full=is_full, max_bytes=max_bytes))
     return 0

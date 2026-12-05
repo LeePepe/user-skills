@@ -40,6 +40,20 @@ _FRICTION = re.compile(
 _ZERO_AFTER = re.compile(r"^[`*\s]*(?:[:=|×x][`*\s]*)?0(?:\.0+)?(?![\w.])")
 _ZERO_BEFORE = re.compile(r"(?<![\w.])0(?:\.0+)?\s*(?:[x×]\s*)?[`*]*$")
 _ARCH_HEADING = re.compile(r"^#{1,6}\s+.*(?:\b(?:ADR|architecture|architectural)\b|架构)", re.I | re.M)
+_OPTION_MATRIX_RE = re.compile(
+    r"(?:(?:\bOption|\bPlan|\bApproach|方向|方案|备选)\s*[A-D1-3]\b.*(?:\bOption|\bPlan|\bApproach|方向|方案|备选)\s*[B-D2-4]\b)"
+    r"|(?:^\s*\|[^\n]*(?:\btrade[- ]?offs?\b|\bpros?\b[^\n]*\bcons?\b|优缺点|取舍|对比|选型|维度)[^\n]*\|\s*$)",
+    re.I | re.M | re.S,
+)
+_EXPLICIT_RULING_RE = re.compile(
+    r"(?:\b(?:Redlines?|Hard\s+Guardrails?|Iron\s+Laws?|Crystallization)\b|铁律|拍板|演进方向|定死|以后都按)"
+    r"|(?:^#{1,6}\s+.*(?:严禁|红线|守则|边界|Contract|Guardrail|Invariants?))",
+    re.I | re.M,
+)
+_CONVERGED_CONTRACT_RE = re.compile(
+    r"^#{1,6}\s+.*(?:\b(?:Converged\s+Contract|Architectural\s+Contract|Design\s+Decision|Trade[- ]?offs?|Comparison\s+Matrix|Decision\s+Matrix)\b|收敛契约|架构契约|方案选型|决策矩阵)",
+    re.I | re.M,
+)
 _QUADRANT_HINTS = {
     "experience": re.compile(r"\b(?:product|ux|ui|cognitive|experience)\b|产品|认知|体验|审美", re.I),
     "skill": re.compile(r"skills/|references/|\b(?:skill|workflow)\b|技能|工作流", re.I),
@@ -68,6 +82,30 @@ def _text(path: Path) -> str:
     return path.read_text(encoding="utf-8", errors="replace")
 
 
+def _positive_crystallization_signals(texts: dict[str, str]) -> list[str]:
+    """Detect positive co-creation crystallization signals across spec, design, briefs, and receipts."""
+    signals: list[str] = []
+    candidate_texts = [
+        value
+        for key, value in texts.items()
+        if key in {"spec.md", "design.md"}
+        or key.startswith("briefs/")
+        or (key.startswith("receipts/") and key.lower().endswith(".md"))
+    ]
+    if not candidate_texts:
+        return signals
+    combined = "\n".join(candidate_texts)
+    if _OPTION_MATRIX_RE.search(combined):
+        signals.append("option_tradeoff_matrix")
+    if _EXPLICIT_RULING_RE.search(combined):
+        signals.append("explicit_ruling_or_redline")
+    if _CONVERGED_CONTRACT_RE.search(combined):
+        signals.append("converged_architectural_contract")
+    if signals:
+        signals.insert(0, "positive_co_creation_crystallization")
+    return signals
+
+
 def _classify(goal: Path) -> dict:
     files = {path.name: path for path in goal.iterdir()}
     texts = {name: _text(files[name]) for name in ("spec.md", "design.md", "ledger.md")
@@ -81,12 +119,9 @@ def _classify(goal: Path) -> dict:
         architecture.append("briefs>=3")
     for path in brief_files:
         texts[path.relative_to(goal).as_posix()] = _text(path)
-    if any(_ARCH_HEADING.search(value) for key, value in texts.items()
-           if key == "spec.md" or key.startswith("briefs/")):
-        architecture.append("architecture_or_ADR_section")
     friction = friction_signals(texts.get("ledger.md", ""))
     receipts = files.get("receipts")
-    # Friction needs one witness; quadrant projection needs every Markdown receipt,
+    # Friction needs one witness; quadrant projection and positive crystallization need every Markdown receipt,
     # even after a ledger/earlier receipt has already established the friction tier.
     if receipts and receipts.is_dir():
         for path in sorted(receipts.rglob("*.[mM][dD]")):
@@ -103,6 +138,12 @@ def _classify(goal: Path) -> dict:
                     if friction:
                         texts[path.relative_to(goal).as_posix()] = content
                         break
+    if any(_ARCH_HEADING.search(value) for key, value in texts.items()
+           if key == "spec.md" or key.startswith("briefs/") or (key.startswith("receipts/") and key.lower().endswith(".md"))):
+        architecture.append("architecture_or_ADR_section")
+    for sig in _positive_crystallization_signals(texts):
+        if sig not in architecture:
+            architecture.append(sig)
     tier = "tier_a" if architecture else "tier_b" if friction else "tier_c"
     quadrants = []
     if tier != "tier_c":

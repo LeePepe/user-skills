@@ -480,5 +480,116 @@ class NativePortingTests(unittest.TestCase):
         self.assertEqual(missing.returncode, 1)
 
 
+class HowtoPositiveDistillationTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.flow = _load_module("test_howto_positive_flow", HOWTO_FLOW)
+        import howto_positive_sink
+        cls.sink = howto_positive_sink
+
+    def test_truism_filter_does_not_discard_specific_rules(self) -> None:
+        from unittest.mock import patch
+        with patch.object(self.sink, "_falcon_nomination", side_effect=AssertionError("no model for truisms")):
+            for text in self.sink.TRUISMS + ("Please write clean code; add unit tests.",):
+                payload = self.sink.triage_positive_sink(text)
+                self.assertEqual(payload["tier"], "tier_0_none")
+                self.assertTrue(payload["obvious_truism"])
+        specific = self.sink.triage_positive_sink("Add unit tests for cancellation after an actor hop", offline=True)
+        self.assertEqual(specific["tier"], "tier_2_existing_skill_drawer")
+        one_off = self.sink.triage_positive_sink({"rule_summary": "Use the current session identifier", "scope": "session"}, offline=True)
+        self.assertEqual(one_off["tier"], "tier_0_none")
+
+    def test_both_cli_entrypoints_emit_exact_three_line_cards(self) -> None:
+        candidate = json.dumps({"rule_summary": "Preserve import watermark ordering", "repo": "demo",
+                                "id": "instinct-demo", "evidence_refs": ["session-a"], "recurrence_count": 2})
+        for entry in (HOWTO_FLOW, HOWTO_FLOW.with_name("howto_map_sink.py")):
+            for flags in (("--distill", candidate), ("--positive-discussion", candidate),
+                          ("--sink-triage", candidate, "--positive-discussion")):
+                proc = subprocess.run([sys.executable, str(entry), *flags, "--offline", "--json"],
+                                      cwd=ROOT, text=True, capture_output=True, check=False)
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                result = json.loads(proc.stdout)
+                self.assertEqual(result["tier"], "tier_1_repo_agents_or_test")
+                self.assertEqual(result["instinct_id"], "instinct-demo")
+                self.assertIn("demo/AGENTS.md", result["line3_target"])
+                self.assertEqual(len(result["proposal_card_markdown"].splitlines()), 3)
+                self.assertEqual(result["distillation_card"]["line1_rule"], result["line1_rule"])
+
+    def test_tier3_overlap_recurrence_and_unavailable_radar_locks(self) -> None:
+        with tempfile.TemporaryDirectory(dir=ROOT / "skills/howto/tests") as directory:
+            base = Path(directory)
+            package = base / "canonical"
+            (package / ".claude-plugin").mkdir(parents=True)
+            (package / "SKILL.md").write_text("actor cancellation watermark", encoding="utf-8")
+            (package / ".claude-plugin/plugin.json").write_text("{}", encoding="utf-8")
+            radar = base / "radar.json"
+            candidate = {"rule_summary": "quasar spectroscopy calibration", "domain_hint": "spectroscopy",
+                         "capability_gap": True, "recurrence_count": 1}
+            def route(**extra):
+                return self.sink.triage_positive_sink(candidate, skills_root=base, radar_json=radar,
+                                                     offline=True, **extra)
+            missing = route()
+            self.assertEqual(missing["radar_status"], "missing")
+            self.assertTrue(missing["downgraded_from_tier_3"])
+            for signal in ({"topic": "spectroscopy", "join_state": "gap"},
+                           {"topic": "spectroscopy", "status": "workflow_only"},
+                           {"mapped_topic_id": "spectroscopy", "orthogonal_candidate_signal": True}):
+                snapshot = {"schema_version": "capability-radar/v1", "topic_join_matrix": [signal],
+                            "bare_chat_gaps": {"hotspots": [signal]}}
+                radar.write_text(json.dumps(snapshot), encoding="utf-8")
+                before = radar.read_bytes()
+                self.assertEqual(route()["tier"], "tier_3_new_skill_or_shared")
+                self.assertEqual(radar.read_bytes(), before)
+                for key in ("status", "collection_status"):
+                    for state in ("unknown", "unavailable"):
+                        snapshot["surfaces"] = [{key: state, "count": None}]
+                        radar.write_text(json.dumps(snapshot), encoding="utf-8")
+                        degraded = route()
+                        self.assertEqual(degraded["radar_status"], "degraded_unavailable")
+                        self.assertEqual(degraded["tier"], "tier_2_existing_skill_drawer")
+                        self.assertIsNone(self.sink.read_radar(radar)["snapshot"]["surfaces"][0]["count"])
+            candidate["recurrence_count"] = 2
+            self.assertEqual(route()["tier"], "tier_3_new_skill_or_shared")
+            candidate["rule_summary"] = "actor cancellation watermark"
+            self.assertEqual(route()["tier"], "tier_2_existing_skill_drawer")
+            self.assertEqual(route()["downgrade_reason"], "canonical_overlap_not_low")
+            radar.write_text('{"schema_version":"incorrect"}', encoding="utf-8")
+            self.assertEqual(route()["radar_status"], "degraded_unavailable")
+
+    def test_falcon_chat_transport_and_matching_radar_only(self) -> None:
+        import io
+        from unittest.mock import patch
+        import howto_map_sink
+        response = io.StringIO(json.dumps({"choices": [{"message": {"content": json.dumps({"tier": "tier_2_existing_skill_drawer"})}}]}))
+        client = howto_map_sink._load_jev_client()
+        with patch.object(howto_map_sink, "_load_jev_client", return_value=client), patch.object(client, "_unittest_active", return_value=False), patch.object(client, "_resolve_auth_token", return_value=("fixture", "fixture")), patch.object(self.sink.urllib.request, "urlopen", return_value=response) as transport:
+            payload = self.sink.triage_positive_sink("Preserve cancellation identity before resuming an actor")
+            self.assertEqual(payload["jev_source"], "falcon")
+            self.assertEqual(payload["tier"], "tier_2_existing_skill_drawer")
+            request = transport.call_args.args[0]
+            self.assertEqual(request.full_url, "http://127.0.0.1:19823/v1/chat/completions")
+            self.assertIn("Preserve cancellation", json.loads(request.data)["messages"][-1]["content"])
+        with tempfile.TemporaryDirectory(dir=ROOT / "skills/howto/tests") as directory:
+            radar = Path(directory) / "radar.json"
+            radar.write_text(json.dumps({"schema_version": "capability-radar/v1", "topic_join_matrix": [{"topic": "unrelated", "status": "gap"}]}), encoding="utf-8")
+            with patch.dict(os.environ, {"WORKFLOW_HUB_CAPABILITY_RADAR_PATH": str(radar)}):
+                payload = self.sink.triage_positive_sink({"rule_summary": "quasar spectroscopy calibration", "capability_gap": True}, offline=True)
+                self.assertEqual(payload["radar_status"], "ok")
+                self.assertFalse(payload["radar_gap_confirmed"])
+                self.assertEqual(payload["tier"], "tier_2_existing_skill_drawer")
+
+    def test_falcon_nomination_and_offline_fallback(self) -> None:
+        from unittest.mock import patch
+        candidate = {"rule_summary": "Preserve cancellation identity before resuming an actor", "scope": "repo"}
+        with patch.object(self.sink, "_falcon_nomination", return_value={"tier": "tier_3_new_skill_or_shared"}):
+            result = self.sink.triage_positive_sink(candidate)
+            self.assertEqual(result["jev_source"], "falcon")
+            self.assertEqual(result["tier"], "tier_1_repo_agents_or_test")
+        with patch.object(self.sink.urllib.request, "urlopen", side_effect=OSError("offline")):
+            result = self.sink.triage_positive_sink("Preserve cancellation identity before resuming an actor")
+            self.assertEqual(result["jev_source"], "deterministic_fallback")
+            self.assertEqual(result["tier"], "tier_2_existing_skill_drawer")
+
+
 if __name__ == "__main__":
     unittest.main()
