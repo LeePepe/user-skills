@@ -31,8 +31,12 @@ issue_brief = _load("test_local_hygiene_issue_brief_mod", ISSUE_BRIEF_PATH)
 
 
 def _git(cmd, *, cwd=None, check=True):
+    argv = [str(x) for x in cmd]
+    exe = Path(argv[0]).name if argv else ""
+    if exe not in {"git", Path(sys.executable).name, "python", "python3"}:
+        raise AssertionError(f"Non-hermetic external command leaked into _git test helper: {argv}")
     clean_env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
-    return subprocess.run(cmd, cwd=cwd, env=clean_env, check=check, capture_output=True, text=True)
+    return subprocess.run(argv, cwd=cwd, env=clean_env, check=check, capture_output=True, text=True)
 
 
 class LocalHygienePatrolTests(unittest.TestCase):
@@ -220,12 +224,17 @@ class LocalHygienePatrolTests(unittest.TestCase):
         repo_dir = dev_root / "user-skills"
 
         closed_pane_cmds: list[str] = []
+        closed_ws_cmds: list[str] = []
 
         def fake_runner(cmd, *, cwd=None, check=False):
-            if list(cmd)[:3] == ["herdr", "pane", "close"]:
-                closed_pane_cmds.append(cmd[3])
-                return subprocess.CompletedProcess(list(cmd), 0, stdout='{"ok":true}', stderr="")
-            return _git(cmd, cwd=cwd, check=check)
+            c = list(cmd)
+            if c[:3] == ["herdr", "pane", "close"]:
+                closed_pane_cmds.append(c[3])
+                return subprocess.CompletedProcess(c, 0, stdout='{"ok":true}', stderr="")
+            if c[:3] == ["herdr", "workspace", "close"]:
+                closed_ws_cmds.append(c[3])
+                return subprocess.CompletedProcess(c, 0, stdout='{"ok":true}', stderr="")
+            return _git(c, cwd=cwd, check=check)
 
         def local_merge_checker(r_path: Path, branch: str | None) -> bool:
             if not branch:
@@ -272,6 +281,7 @@ class LocalHygienePatrolTests(unittest.TestCase):
         )
         self.assertTrue(gc_res["ok"])
         self.assertEqual(closed_pane_cmds, ["wC1:p1", "wC1:p2"])
+        self.assertEqual(closed_ws_cmds, ["wC1"])
         self.assertFalse((dev_root / "worktrees" / "goal-clean-merged").exists())
         # All 4 protected worktrees MUST still exist untouched on disk
         self.assertTrue((dev_root / "worktrees" / "goal-dirty-wt" / "uncommitted.txt").is_file())
@@ -290,11 +300,12 @@ class LocalHygienePatrolTests(unittest.TestCase):
         _git(["git", "-C", str(dev_root / "user-skills"), "worktree", "add", "-q", "-b", "feat/fresh-zero", str(wt_zero), "main"])
 
         def prod_runner(cmd, *, cwd=None, check=False):
-            if list(cmd)[:3] == ["herdr", "pane", "close"]:
-                return subprocess.CompletedProcess(list(cmd), 0, stdout='{"ok":true}', stderr="")
-            if list(cmd)[:3] == ["gh", "pr", "list"]:
-                return subprocess.CompletedProcess(list(cmd), 0, stdout="[]", stderr="")
-            return _git(cmd, cwd=cwd, check=check)
+            c = list(cmd)
+            if c[:3] in (["herdr", "pane", "close"], ["herdr", "workspace", "close"]):
+                return subprocess.CompletedProcess(c, 0, stdout='{"ok":true}', stderr="")
+            if c[:3] == ["gh", "pr", "list"]:
+                return subprocess.CompletedProcess(c, 0, stdout="[]", stderr="")
+            return _git(c, cwd=cwd, check=check)
 
         # Call run_safe_gc with merge_checker=None and dry_run=False (production path)
         gc_res = patrol.run_safe_gc(
@@ -554,6 +565,7 @@ class LocalHygienePatrolTests(unittest.TestCase):
             repos=("user-skills",),
             herdr_json={"workspaces": [], "agents": []},
             dry_run=False,
+            runner=lambda cmd, **kw: _git(cmd, cwd=kw.get("cwd"), check=kw.get("check", False)),
             jev_fn=lambda *a, **kw: None,
             merge_checker=lambda _r, _b: False,
         )
@@ -862,6 +874,127 @@ class LocalHygienePatrolTests(unittest.TestCase):
         self.assertEqual([r["pid"] for r in live], [50001])
         self.assertEqual(len(killed), 1)
         self.assertEqual(killed[0][0], 50001)
+
+    def test_v3_adversarial_counter_cases_f1_to_f6(self):
+        holder, dev_root, handoff_root = self._build_fixture_env()
+        self.addCleanup(holder.cleanup)
+        repo_dir = dev_root / "user-skills"
+        wt_root = dev_root / "worktrees"
+
+        # F1: Reopened Goal whose old feature branch is patch-equivalent to a squash commit on main -> MUST PRESERVE!
+        g_reop = "goal-reopened-patch-eq"
+        wt_reop = wt_root / g_reop
+        _git(["git", "-C", str(repo_dir), "worktree", "add", "-q", "-b", f"feat/{g_reop}", str(wt_reop), "main"])
+        (wt_reop / "reop.txt").write_text("squash v1\n", encoding="utf-8")
+        _git(["git", "-C", str(wt_reop), "add", "reop.txt"])
+        _git(["git", "-C", str(wt_reop), "commit", "-qm", "feat: reop v1"])
+        (repo_dir / "reop.txt").write_text("squash v1\n", encoding="utf-8")
+        _git(["git", "-C", str(repo_dir), "add", "reop.txt"])
+        _git(["git", "-C", str(repo_dir), "commit", "-qm", "feat: reop v1 (#201)"])
+        _git(["git", "-C", str(repo_dir), "push", "-q", "origin", "main"])
+        (handoff_root / g_reop).mkdir()
+        (handoff_root / g_reop / "ledger.md").write_text(
+            f"# Goal: {g_reop}\n## Events\n"
+            "- 2026-12-04T07:00:00+08:00 | EVT=GOAL_DONE | id=E1 | status=FIXED_AND_MERGED\n"
+            "- 2026-12-05T08:00:00+08:00 | EVT=DISPATCHED | id=E2 | task=TK2 | note=reopened\n",
+            encoding="utf-8",
+        )
+
+        # F2: Non-monotonic commit timestamps (newer 2026 parent + backdated 2019 tip) after 2020 GOAL_DONE -> MUST PRESERVE!
+        g_backdate = "goal-nonmonotonic-backdate"
+        wt_backdate = wt_root / g_backdate
+        _git(["git", "-C", str(repo_dir), "worktree", "add", "-q", "-b", f"feat/{g_backdate}", str(wt_backdate), "main"])
+        (wt_backdate / "newer_parent.txt").write_text("new unmerged\n", encoding="utf-8")
+        _git(["git", "-C", str(wt_backdate), "add", "newer_parent.txt"])
+        _git(["git", "-C", str(wt_backdate), "commit", "-qm", "newer parent"])
+        (wt_backdate / "backdated_tip.txt").write_text("backdated\n", encoding="utf-8")
+        _git(["git", "-C", str(wt_backdate), "add", "backdated_tip.txt"])
+        back_env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        back_env["GIT_AUTHOR_DATE"] = "2019-01-01T00:00:00+00:00"
+        back_env["GIT_COMMITTER_DATE"] = "2019-01-01T00:00:00+00:00"
+        subprocess.run(["git", "-C", str(wt_backdate), "commit", "-qm", "backdated tip"], env=back_env, check=True, capture_output=True)
+        (handoff_root / g_backdate).mkdir()
+        (handoff_root / g_backdate / "ledger.md").write_text(
+            f"# Goal: {g_backdate}\n## Events\n"
+            "- 2020-01-02T00:00:00+00:00 | EVT=PR_MERGED | id=E1 | note=PR_MERGED #50\n"
+            "- 2020-01-02T00:01:00+00:00 | EVT=GOAL_DONE | id=E2 | note=done\n",
+            encoding="utf-8",
+        )
+
+        # F3: Historical MERGED PR on same branch name + newer unpushed local commit after GOAL_DONE -> MUST PRESERVE!
+        g_hist_pr = "goal-historical-pr-new-commit"
+        wt_hist_pr = wt_root / g_hist_pr
+        _git(["git", "-C", str(repo_dir), "worktree", "add", "-q", "-b", f"feat/{g_hist_pr}", str(wt_hist_pr), "main"])
+        (wt_hist_pr / "post_pr.txt").write_text("new local work\n", encoding="utf-8")
+        _git(["git", "-C", str(wt_hist_pr), "add", "post_pr.txt"])
+        _git(["git", "-C", str(wt_hist_pr), "commit", "-qm", "post-PR commit"])
+        (handoff_root / g_hist_pr).mkdir()
+        (handoff_root / g_hist_pr / "ledger.md").write_text(
+            f"# Goal: {g_hist_pr}\n## Events\n"
+            "- 2020-01-02T00:00:00+00:00 | EVT=GOAL_DONE | id=E1 | note=merged old PR\n",
+            encoding="utf-8",
+        )
+
+        def f123_runner(cmd, *, cwd=None, check=False):
+            c = list(cmd)
+            if c[:3] in (["herdr", "pane", "close"], ["herdr", "workspace", "close"]):
+                return subprocess.CompletedProcess(c, 0, "{}", "")
+            if c[:3] == ["gh", "pr", "list"]:
+                if f"feat/{g_hist_pr}" in c:
+                    return subprocess.CompletedProcess(c, 0, '[{"number":12,"state":"MERGED","mergedAt":"2020-01-02T00:00:00Z","headRefOid":"0000000000000000000000000000000000000001"}]', "")
+                return subprocess.CompletedProcess(c, 0, "[]", "")
+            return _git(c, cwd=cwd, check=check)
+
+        gc_res = patrol.run_safe_gc(
+            dev_root=dev_root, handoff_root=handoff_root, state_dir=dev_root / ".gc-state",
+            repos=("user-skills",), herdr_json={"workspaces": [], "agents": []},
+            dry_run=False, runner=f123_runner, merge_checker=None,
+        )
+        reclaimed = {Path(w["worktree"]).name for w in gc_res["reclaimed_worktrees"]}
+        self.assertNotIn(g_reop, reclaimed)
+        self.assertNotIn(g_backdate, reclaimed)
+        self.assertNotIn(g_hist_pr, reclaimed)
+        self.assertTrue(wt_reop.is_dir())
+        self.assertTrue(wt_backdate.is_dir())
+        self.assertTrue(wt_hist_pr.is_dir())
+
+        # F4: Wildcard `-m2-` including embedded `personal-m2` (`hub-personal-m2-writer-r1`) -> MUST BE PROTECTED!
+        self.assertTrue(patrol._is_m2_agent_name("hub-personal-m2-writer-r1"))
+        pane_scan = patrol.scan_herdr_panes(
+            handoff_root=handoff_root,
+            herdr_json={
+                "workspaces": [{"workspace_id": "wMP", "label": "goal-clean-merged"}],
+                "agents": [{"pane_id": "wMP:p1", "workspace_id": "wMP", "name": "hub-personal-m2-writer-r1", "agent_status": "idle", "cwd": str(dev_root / "worktrees" / "goal-clean-merged")}],
+            },
+        )
+        self.assertEqual(pane_scan["reclaimable_panes"], [])
+        self.assertEqual(pane_scan["protected_count"], 1)
+
+        # F5: Non-Copilot wrapper/shell quoting `copilot --model magpie/group/steering` -> MUST REJECT!
+        ps_wrappers = "\n".join([
+            f"  60001 02:00:00 ttys041 /bin/zsh -c echo copilot --model magpie/group/steering --add-dir {handoff_root}/goal-clean-merged",
+            f"  60002 02:00:00 ttys042 rg copilot --model magpie/group/steering {handoff_root}/goal-clean-merged",
+            f"  60003 02:00:00 ttys043 copilot --model gemini-4-argon --prompt group/steering --add-dir {handoff_root}/goal-clean-merged",
+            f"  60004 02:00:00 ttys044 /opt/homebrew/bin/copilot --model magpie/group/steering --add-dir {handoff_root}/goal-clean-merged",
+        ])
+
+        def fake_ps_f5(cmd, *, cwd=None, check=False):
+            c = list(cmd)
+            if c[:2] == ["ps", "-axo"]:
+                return subprocess.CompletedProcess(c, 0, ps_wrappers, "")
+            if c[:2] == ["ps", "-p"]:
+                return subprocess.CompletedProcess(c, 0, "HERDR_WORKSPACE_ID=wZ9 HERDR_PANE_ID=wZ9:p1", "")
+            if c[0] == "lsof":
+                return subprocess.CompletedProcess(c, 0, "p60004\nn/tmp\n", "")
+            return subprocess.CompletedProcess(c, 0, "", "")
+
+        killed_f5: list[int] = []
+        res_f5 = patrol.reclaim_orphan_goal_processes(
+            handoff_root=handoff_root, herdr_json={"workspaces": [], "agents": []}, dry_run=False,
+            runner=fake_ps_f5, ps_runner=fake_ps_f5, kill_fn=lambda pid, _sig: killed_f5.append(pid),
+        )
+        self.assertEqual([r["pid"] for r in res_f5], [60004])
+        self.assertEqual(killed_f5, [60004])
 
 
 if __name__ == "__main__":

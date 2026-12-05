@@ -33,6 +33,7 @@ import math
 import os
 from pathlib import Path
 import re
+import shlex
 import signal
 import subprocess
 import sys
@@ -296,9 +297,7 @@ def _tl_stem(name: str) -> str:
 
 
 def _is_m2_agent_name(name: str) -> bool:
-    if name.startswith(("m2-", "personal-m2")):
-        return True
-    return "-m2-" in name and "personal-m2" not in name
+    return name.startswith(("m2-", "personal-m2")) or "-m2-" in name
 
 
 def _stem_matches_goal(stem: str, goal_name: str) -> bool:
@@ -608,6 +607,24 @@ def _default_ref_for_repo(repo_dir: Path, runner: Runner) -> str:
     return "HEAD"
 
 
+def _all_ahead_commits_within_epoch(repo_dir: Path, default_ref: str, branch: str, done_epoch: float | None, runner: Runner) -> bool:
+    if done_epoch is None:
+        return False
+    ts_proc = runner(["git", "-C", str(repo_dir), "log", "--format=%ct %at", f"{default_ref}..{branch}"], check=False)
+    if ts_proc.returncode != 0:
+        return False
+    lines = [ln.strip() for ln in (ts_proc.stdout or "").splitlines() if ln.strip()]
+    if not lines:
+        return True
+    for ln in lines:
+        parts = ln.split()
+        if len(parts) != 2 or not all(p.isdigit() for p in parts):
+            return False
+        if max(int(parts[0]), int(parts[1])) > float(done_epoch) + 300.0:
+            return False
+    return True
+
+
 def _is_positively_merged(
     repo_dir: Path,
     wt_path: Path,
@@ -617,11 +634,14 @@ def _is_positively_merged(
     git_gc: Any,
     runner: Runner,
 ) -> bool:
-    """Require positive merge evidence; never classify a fresh 0-commit branch as merged."""
+    """Require positive merge evidence; never classify a fresh 0-commit branch or active/reopened Goal as merged."""
     matched_goal = _match_worktree_to_goal(wt_path, ledgers)
     if matched_goal == "__ambiguous__":
         return False
     goal_meta = ledgers.get(matched_goal) if matched_goal else None
+
+    if goal_meta is not None and not goal_meta.get("goal_done"):
+        return False
 
     if not branch:
         return bool(goal_meta and goal_meta.get("goal_done") and not goal_meta.get("goal_superseded_unmerged"))
@@ -640,26 +660,24 @@ def _is_positively_merged(
         ahead_raw = (ahead_proc.stdout or "").strip()
         if ahead_proc.returncode == 0 and ahead_raw.isdigit() and int(ahead_raw) == 0:
             return True
+        if not _all_ahead_commits_within_epoch(repo_dir, default_ref, branch, goal_meta.get("goal_done_epoch"), runner):
+            return False
         if git_gc.is_merged(repo_dir, branch=branch, runner=lambda cmd, **kw: runner(cmd, check=kw.get("check", True))):
             return True
-        if goal_meta.get("has_positive_merge_provenance"):
-            done_epoch = goal_meta.get("goal_done_epoch")
-            ts_proc = runner(["git", "-C", str(repo_dir), "log", "-1", "--format=%ct", branch], check=False)
-            ts_raw = (ts_proc.stdout or "").strip()
-            if done_epoch is not None and ts_proc.returncode == 0 and ts_raw.isdigit():
-                if int(ts_raw) <= float(done_epoch) + 300.0:
-                    return True
-        return False
+        return bool(goal_meta.get("has_positive_merge_provenance"))
 
     if goal_meta and goal_meta.get("goal_superseded_unmerged"):
+        if not _all_ahead_commits_within_epoch(repo_dir, default_ref, branch, goal_meta.get("goal_done_epoch"), runner):
+            return False
         slug = git_gc._github_slug(repo_dir, runner=lambda cmd, **kw: runner(cmd, check=kw.get("check", True)))
         if slug:
             try:
-                pr_res = runner(["gh", "pr", "list", "--repo", slug, "--state", "all", "--head", branch, "--limit", "20", "--json", "number,state,mergedAt"], check=False)
+                pr_res = runner(["gh", "pr", "list", "--repo", slug, "--state", "all", "--head", branch, "--limit", "20", "--json", "number,state,mergedAt,headRefOid"], check=False)
                 rows = json.loads(pr_res.stdout or "[]")
                 if isinstance(rows, list) and rows:
                     return not any(str(r.get("state", "")).upper() == "OPEN" for r in rows) and any(
-                        r.get("mergedAt") or str(r.get("state", "")).upper() == "MERGED" for r in rows
+                        (r.get("mergedAt") or str(r.get("state", "")).upper() == "MERGED") and git_gc._pr_row_matches_tip(r, branch_sha)
+                        for r in rows
                     )
             except (OSError, ValueError, TypeError):
                 pass
@@ -678,14 +696,17 @@ def _is_positively_merged(
             return False
         try:
             pr_res = runner(
-                ["gh", "pr", "list", "--repo", slug, "--state", "all", "--head", branch, "--limit", "20", "--json", "number,state,mergedAt"],
+                ["gh", "pr", "list", "--repo", slug, "--state", "all", "--head", branch, "--limit", "20", "--json", "number,state,mergedAt,headRefOid"],
                 check=False,
             )
             rows = json.loads(pr_res.stdout or "[]")
             if isinstance(rows, list):
                 if any(str(r.get("state", "")).upper() == "OPEN" for r in rows):
                     return False
-                return any(r.get("mergedAt") or str(r.get("state", "")).upper() == "MERGED" for r in rows)
+                return any(
+                    (r.get("mergedAt") or str(r.get("state", "")).upper() == "MERGED") and git_gc._pr_row_matches_tip(r, branch_sha)
+                    for r in rows
+                )
         except (OSError, ValueError, TypeError):
             return False
         return False
@@ -1064,6 +1085,39 @@ def _parse_ps_etime_seconds(raw: str) -> int:
     return days * 86400 + hms
 
 
+def _is_copilot_steering_command(cmd: str) -> tuple[bool, list[str]]:
+    try:
+        tokens = shlex.split(cmd)
+    except ValueError:
+        return False, []
+    idx = 0
+    while idx < len(tokens) and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", tokens[idx]):
+        idx += 1
+    if idx < len(tokens) and Path(tokens[idx]).name == "env":
+        idx += 1
+        while idx < len(tokens) and (tokens[idx].startswith("-") or re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", tokens[idx])):
+            idx += 1
+    if idx >= len(tokens):
+        return False, []
+    exe_name = Path(tokens[idx]).name
+    args = tokens[idx + 1:]
+    if exe_name == "node" and args and Path(args[0]).name in {"copilot", "copilot-cli", "cli.js"}:
+        args = args[1:]
+    elif exe_name not in {"copilot", "copilot-cli"}:
+        return False, []
+    model_val = ""
+    for i, tok in enumerate(args):
+        if tok == "--model" and i + 1 < len(args):
+            model_val = args[i + 1]
+            break
+        if tok.startswith("--model="):
+            model_val = tok.split("=", 1)[1]
+            break
+    if model_val not in {"magpie/group/steering", "group/steering"}:
+        return False, []
+    return True, args
+
+
 def reclaim_orphan_goal_processes(
     *,
     handoff_root: Path,
@@ -1076,9 +1130,9 @@ def reclaim_orphan_goal_processes(
     kill_fn: Callable[[int, int], None] | None = None,
 ) -> list[dict[str, Any]]:
     resolved_ledgers = ledgers if ledgers is not None else _scan_handoff_ledgers(Path(handoff_root).expanduser())
-    exec_ps = ps_runner or runner
-    if exec_ps is not _default_runner and ps_runner is None:
+    if ps_runner is None and (herdr_json is not None or runner is not _default_runner):
         return []
+    exec_ps = ps_runner or runner
     workspaces, agents = _load_herdr_snapshot(herdr_json=herdr_json, runner=runner)
     ws_by_id = {str(w.get("workspace_id") or w.get("id") or ""): w for w in workspaces if w.get("workspace_id") or w.get("id")}
     protected_pane_ids: set[str] = set()
@@ -1122,7 +1176,8 @@ def reclaim_orphan_goal_processes(
         if pid in {self_pid, parent_pid}:
             continue
         etime_raw, tty_raw, cmd = parts[1], parts[2].removeprefix("/dev/"), parts[3]
-        if "copilot" not in cmd or "group/steering" not in cmd or cmd.lstrip().startswith(("/bin/bash", "sh ", "python")):
+        is_copilot_steering, parsed_args = _is_copilot_steering_command(cmd)
+        if not is_copilot_steering:
             continue
         age_sec = _parse_ps_etime_seconds(etime_raw)
         if age_sec < min_orphan_age_sec or tty_raw in protected_ttys:
@@ -1138,7 +1193,7 @@ def reclaim_orphan_goal_processes(
         lsof_proc = exec_ps(["lsof", "-a", "-p", str(pid), "-d", "cwd", "-Fn"], check=False)
         cwd_str = next((ln[1:].strip() for ln in (lsof_proc.stdout or "").splitlines() if ln.startswith("n")), "")
         candidates: set[str] = set()
-        for src in (cmd, cwd_str):
+        for src in (" ".join(parsed_args), cwd_str):
             for kind, slug in re.findall(r"/(worktrees|handoff)/([A-Za-z0-9_.-]+)", src):
                 mg = _match_goal_name(slug, resolved_ledgers, allow_task_only=(kind == "worktrees"))
                 if mg:
@@ -1284,26 +1339,13 @@ def run_safe_gc(
     reclaimed_worktrees: list[dict[str, Any]] = []
     worktree_errors: list[dict[str, Any]] = []
     for wt_entry in snapshot["worktrees"]["clean_merged_worktrees"]:
-        # Triple-check safety invariants before touching any worktree
-        if (
-            wt_entry.get("is_dirty") != 0
-            or wt_entry.get("is_merged_to_default") != 1
-            or wt_entry.get("has_active_pane") != 0
-            or wt_entry.get("is_held") != 0
-        ):
+        if wt_entry.get("is_dirty") != 0 or wt_entry.get("is_merged_to_default") != 1 or wt_entry.get("has_active_pane") != 0 or wt_entry.get("is_held") != 0:
             continue
         repo_path = Path(str(wt_entry["repo_path"]))
         wt_path = Path(str(wt_entry["worktree"]))
         branch = wt_entry.get("branch")
         if dry_run:
-            reclaimed_worktrees.append(
-                {
-                    "repo": wt_entry["repo"],
-                    "worktree": str(wt_path),
-                    "branch": branch,
-                    "action": "dry_run_reclaim",
-                }
-            )
+            reclaimed_worktrees.append({"repo": wt_entry["repo"], "worktree": str(wt_path), "branch": branch, "action": "dry_run_reclaim"})
             continue
         try:
             _remove_runtime_cache_in_merged_worktree(wt_path)
@@ -1313,60 +1355,23 @@ def run_safe_gc(
             if wt_rm.returncode == 0:
                 removed_items.append(str(wt_path))
                 runner(["git", "-C", str(repo_path), "worktree", "prune"], check=False)
-                if branch:
-                    br_rm = runner(["git", "-C", str(repo_path), "branch", "-D", str(branch)], check=False)
-                    if br_rm.returncode == 0:
-                        removed_items.append(f"local:{branch}")
+                if branch and runner(["git", "-C", str(repo_path), "branch", "-D", str(branch)], check=False).returncode == 0:
+                    removed_items.append(f"local:{branch}")
             else:
-                worktree_errors.append(
-                    {
-                        "repo": wt_entry["repo"],
-                        "worktree": str(wt_path),
-                        "branch": branch,
-                        "error": (wt_rm.stderr or wt_rm.stdout or "").strip()[:200],
-                    }
-                )
+                worktree_errors.append({"repo": wt_entry["repo"], "worktree": str(wt_path), "branch": branch, "error": (wt_rm.stderr or wt_rm.stdout or "").strip()[:200]})
                 continue
         except (OSError, subprocess.SubprocessError) as exc:
-            worktree_errors.append(
-                {
-                    "repo": wt_entry["repo"],
-                    "worktree": str(wt_path),
-                    "branch": branch,
-                    "error": str(exc),
-                }
-            )
+            worktree_errors.append({"repo": wt_entry["repo"], "worktree": str(wt_path), "branch": branch, "error": str(exc)})
             continue
         if removed_items:
-            reclaimed_worktrees.append(
-                {
-                    "repo": wt_entry["repo"],
-                    "worktree": str(wt_path),
-                    "branch": branch,
-                    "action": "reclaimed",
-                    "removed": removed_items,
-                }
-            )
+            reclaimed_worktrees.append({"repo": wt_entry["repo"], "worktree": str(wt_path), "branch": branch, "action": "reclaimed", "removed": removed_items})
 
-    # Always run git-gc.py daily-cleanup with --dry-run on the subprocess sweep so that
-    # unguarded sweep(apply_tier1=True) inside git-gc.py can NEVER delete held or active-pane
-    # worktrees; worktree reclamation is exclusively owned by the guarded loop above.
     daily_summary: dict[str, Any] = {}
     daily_cmd = [
-        sys.executable,
-        str(GIT_GC_SCRIPT_PATH),
-        "daily-cleanup",
-        "--dev-root",
-        str(resolved_dev),
-        "--worktrees-root",
-        str(resolved_dev / "worktrees"),
-        "--handoff-root",
-        str(resolved_handoff),
-        "--state-dir",
-        str(resolved_state),
-        "--repos",
-        ",".join(repos),
-        "--dry-run",
+        sys.executable, str(GIT_GC_SCRIPT_PATH), "daily-cleanup",
+        "--dev-root", str(resolved_dev), "--worktrees-root", str(resolved_dev / "worktrees"),
+        "--handoff-root", str(resolved_handoff), "--state-dir", str(resolved_state),
+        "--repos", ",".join(repos), "--dry-run",
     ]
     daily_proc = runner(daily_cmd, check=False)
     if daily_proc.returncode == 0 and (daily_proc.stdout or "").strip():
@@ -1376,14 +1381,9 @@ def run_safe_gc(
             daily_summary = {"raw_stdout": daily_proc.stdout[:200]}
 
     return {
-        "ok": True,
-        "dry_run": dry_run,
-        "closed_panes": closed_panes,
-        "closed_workspaces": closed_workspaces,
-        "reclaimed_processes": reclaimed_processes,
-        "pane_close_errors": pane_errors,
-        "reclaimed_worktrees": reclaimed_worktrees,
-        "worktree_reclaim_errors": worktree_errors,
+        "ok": True, "dry_run": dry_run, "closed_panes": closed_panes, "closed_workspaces": closed_workspaces,
+        "reclaimed_processes": reclaimed_processes, "pane_close_errors": pane_errors,
+        "reclaimed_worktrees": reclaimed_worktrees, "worktree_reclaim_errors": worktree_errors,
         "preserved_worktrees_count": len(snapshot["worktrees"]["preserved_worktrees"]),
         "fast_forwarded_repos": main_remediation["fast_forwarded_repos"],
         "fast_forward_errors": main_remediation["fast_forward_errors"],

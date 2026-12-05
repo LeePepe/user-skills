@@ -113,9 +113,7 @@ def _pr_state(repo: Path, pr: str, *, runner: Runner = _run) -> str | None:
             payload = _rest_json(f"https://api.github.com/repos/{slug}/pulls/{quote(value, safe='')}")
         except (OSError, ValueError, json.JSONDecodeError):
             return None
-    if payload.get("mergedAt") or str(payload.get("state", "")).upper() == "MERGED":
-        return "MERGED"
-    if payload.get("merged_at") or str(payload.get("state", "")).upper() == "MERGED":
+    if payload.get("mergedAt") or payload.get("merged_at") or str(payload.get("state", "")).upper() == "MERGED":
         return "MERGED"
     return str(payload.get("state") or "").upper() or None
 
@@ -151,23 +149,41 @@ def _is_patch_equivalent_merged(
         return False
 
 
+def _pr_row_matches_tip(row: Mapping[str, Any], branch_sha: str) -> bool:
+    head_oid = row.get("headRefOid") or ((row.get("head") or {}).get("sha") if isinstance(row.get("head"), Mapping) else None)
+    if head_oid and branch_sha:
+        return str(head_oid).strip() == branch_sha
+    return True
+
+
 def is_merged(repo: Path, *, branch: str | None = None, pr: str | None = None, runner: Runner = _run) -> bool:
     """Require positive merge evidence; never infer MERGED from a missing query."""
     if pr:
         return _pr_state(repo, pr, runner=runner) == "MERGED"
     if branch:
         slug = _github_slug(repo, runner=runner)
+        branch_sha = ""
+        try:
+            sha_res = runner(["git", "-C", str(repo), "rev-parse", "--verify", branch], check=False)
+            if sha_res.returncode == 0:
+                branch_sha = (sha_res.stdout or "").strip()
+        except (OSError, subprocess.SubprocessError, TypeError):
+            branch_sha = ""
         saw_closed_without_merge = False
         try:
             result = runner([
                 "gh", "pr", "list", "--repo", slug or str(repo), "--state", "all",
-                "--head", branch, "--limit", "20", "--json", "number,state,mergedAt",
+                "--head", branch, "--limit", "20", "--json", "number,state,mergedAt,headRefOid",
             ])
             rows = json.loads(result.stdout)
             if isinstance(rows, list):
                 if any(str(row.get("state", "")).upper() == "OPEN" for row in rows):
                     return False
-                if any(row.get("mergedAt") or str(row.get("state", "")).upper() == "MERGED" for row in rows):
+                if any(
+                    (row.get("mergedAt") or str(row.get("state", "")).upper() == "MERGED")
+                    and _pr_row_matches_tip(row, branch_sha)
+                    for row in rows
+                ):
                     return True
                 saw_closed_without_merge = bool(rows)
         except (OSError, subprocess.SubprocessError, ValueError, json.JSONDecodeError):
@@ -181,7 +197,11 @@ def is_merged(repo: Path, *, branch: str | None = None, pr: str | None = None, r
                     if isinstance(rows, list):
                         if any(str(row.get("state", "")).upper() == "OPEN" for row in rows):
                             return False
-                        if any(row.get("merged_at") or str(row.get("state", "")).upper() == "MERGED" for row in rows):
+                        if any(
+                            (row.get("merged_at") or str(row.get("state", "")).upper() == "MERGED")
+                            and _pr_row_matches_tip(row, branch_sha)
+                            for row in rows
+                        ):
                             return True
                         saw_closed_without_merge = bool(rows)
                 except (OSError, ValueError, json.JSONDecodeError):
