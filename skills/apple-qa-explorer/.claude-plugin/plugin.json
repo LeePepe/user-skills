@@ -1,6 +1,6 @@
 {
   "name": "apple-qa-explorer",
-  "description": "Drive macOS apps and iOS simulators non-intrusively via AXUIElement, ScreenCaptureKit, simctl, and runtime introspection; detect cross-surface, performance, behavior-state, interaction-loop, No-Walkthrough 3s discoverability, and UI defects (QA-001..QA-009). Not for SwiftData modeling or App Store privacy manifests.",
+  "description": "Drive macOS apps and iOS simulators non-intrusively via AXUIElement, ScreenCaptureKit, simctl, and runtime introspection (macOS/iOS 模拟器无侵入运行态 QA 探查、遮挡截断与交互缺陷检测; No-Walkthrough 3s discoverability, QA-001..QA-009). Not for SwiftData modeling or App Store privacy manifests.",
   "version": "1.4.0",
   "category": "repo"
 }

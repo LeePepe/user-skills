@@ -1,6 +1,6 @@
 ---
 name: retro-loop
-description: 结合 aidata 数仓（L1–L4）发现产品与工程异常，定位 H1–H5 根因与 3 Physical Locks，写入 proposals.jsonl 展示在 AIDash 上，并通过 Star/Done 事件回流 Linear TIA。
+description: "结合 aidata 数仓（L1–L4）发现产品与工程异常 (discover product/engineering anomalies & ROI from aidata warehouse)，定位 H1–H5 根因与 3 Physical Locks，导出 trace backfill 并写入 proposals.jsonl 展示在 AIDash 上，经 Star/Done 回流 Linear TIA。Not for standalone skill-retro or UI coding."
 ---
 # Retro Loop（aidata 发现 → AIDash 展示 → Linear 回流）
 

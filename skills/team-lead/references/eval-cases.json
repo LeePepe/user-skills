@@ -17,6 +17,11 @@
       "query": "save this GitHub tool repository for later reading",
       "should_trigger": false,
       "near_miss_skill": "save-tool"
+    },
+    {
+      "query": "帮我在独立 Worktree 实现修 Bug 并跑 pre-review-check 与 ci-monitor.py 收口",
+      "should_trigger": true,
+      "near_miss_skill": ""
     }
   ],
   "archived_cases": [

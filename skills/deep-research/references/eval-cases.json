@@ -22,6 +22,11 @@
       "query": "evaluate dividend ETFs and gold funds with Morningstar MRAR and Graham ERP",
       "should_trigger": false,
       "near_miss_skill": "asset-screener"
+    },
+    {
+      "query": "帮我做个多源深度调研，拆分子问题交叉核查并做引用验证",
+      "should_trigger": true,
+      "near_miss_skill": ""
     }
   ],
   "active_cases": [

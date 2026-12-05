@@ -1,6 +1,6 @@
 {
   "name": "asset-screener",
-  "description": "Evaluate, screen, and compare objective investment assets (funds, ETFs, gold, bonds, broad beta) via 1 universal base + 4 category plugins with Morningstar, WGC, Graham ERP, AkShare f-fund-screener, and Fuli Time consensus/divergence citations. Not for personal ledger holdings, FIFO windows, or portfolio rebalancing.",
+  "description": "Evaluate, screen, and compare objective investment assets (funds, ETFs, gold, bonds, broad beta; 客观基金/ETF/黄金/债券筛选对比、估值分位与晨星评级) via Morningstar, WGC, Graham ERP, AkShare factors, style drift, and Fuli Time citations. Not for personal ledger holdings, FIFO windows, or portfolio rebalancing.",
   "version": "1.0.0",
   "category": "research"
 }

@@ -1,6 +1,6 @@
 ---
 name: howto
-description: How-To 流程梳理/细化/复盘入口：fix bug / bug list、check teams、check/classify email、build feature、make a skill、AIDash AI metrics / aidata L1–L5、Jev / Falcon / System One、原生跨平台移植。复用 workflow-hub 图谱；M2 五元组，M1 细节实现。
+description: "How-To 流程梳理/细化/复盘入口：fix bug list、check teams、classify email、build feature、make skill、add AI metrics to AIDash / extend aidata L1–L5、use Jev / Falcon / System One、跨平台移植。复用 workflow-hub 图谱；M2 五元组，M1 实现。Not for UI design or tool bookmarking."
 ---
 
 # How-To 统一入口

@@ -1,6 +1,6 @@
 ---
 name: personal-m2-assistant
-description: 个人跨 M2 唯一入口：将自然语言拆解到业务话题 M2，展示 Owner Gate 计划，并在明确批准后按 wave 派发或安全清理旧 M2。
+description: "个人跨 M2 唯一入口 (/m2)：拆解派发任务到 M2 窗口，跨 M2 巡检在途任务与同步 TIA-463 看板，展示 Owner Gate 按 wave 派发或清理。Not for Xcode."
 ---
 # Personal M2 Assistant
 

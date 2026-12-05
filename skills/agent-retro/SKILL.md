@@ -1,6 +1,6 @@
 ---
 name: agent-retro
-description: v2.1.3 6-layer Multi-Agent Trajectory Retro (role, handoff, invoke, exec, friction, horizon) with zero-token probe, Cheap Worker/Jev triage, post-fix watermarks, bounded M2-to-M1 rollup, and inspect-json soft/hard replay locks. Not for product crash telemetry or blog extraction.
+description: "v2.1.3 6-layer Multi-Agent Trajectory Retro (多智能体轨迹复盘、查看昨天/近期 agent retro 报告、工具报错死循环与摩擦归因): R10 receipts/handoff loss across agent sessions, probe, Jev triage, M2-to-M1 rollup. Not for crash telemetry or blog."
 ---
 # Agent Retro v2.1.3（六层多智能体轨迹复盘与首错向上归因：`Probe -> Cheap Worker + Jev Triage -> 1 M2 -> K (0..3) Parallel M1 TLs -> M2 Rollup`）
 

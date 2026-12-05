@@ -22,6 +22,11 @@
       "query": "design a native SwiftUI screen with Liquid Glass navigation",
       "should_trigger": false,
       "near_miss_skill": "my-designer"
+    },
+    {
+      "query": "帮我收藏保存这个工具仓库链接，做已收集工具检索与灵感猎手雷达扫描",
+      "should_trigger": true,
+      "near_miss_skill": ""
     }
   ],
   "active_cases": [

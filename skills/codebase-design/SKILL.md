@@ -1,6 +1,6 @@
 ---
 name: codebase-design
-description: "Design deep modules and sharpen domain models: interfaces, seams, ubiquitous language, CONTEXT.md, and ADRs. Use when improving architecture or testability. Not for implementation by itself."
+description: "Design deep modules and sharpen domain models (深模块架构设计、领域建模 CONTEXT.md/ADR 与分层数仓建模 ODS/DWD/DWS/ADS; multi-grain star schema, SCD, incremental idempotence, interfaces, seams, testability). Not for implementation by itself."
 ---
 
 # Codebase Design & Domain Modeling

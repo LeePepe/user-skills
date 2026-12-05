@@ -26,6 +26,11 @@
       "query": "audit progressive disclosure skill budgets and eval drawers",
       "should_trigger": false,
       "near_miss_skill": "skill-contract"
+    },
+    {
+      "query": "帮我做客观基金与黄金 ETF 筛选对比，查看估值分位与晨星评级",
+      "should_trigger": true,
+      "near_miss_skill": ""
     }
   ],
   "active_cases": [

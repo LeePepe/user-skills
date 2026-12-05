@@ -1,6 +1,6 @@
 ---
 name: m2-dispatcher
-description: M2-Dispatcher 编排内核：管理交互式入口（M2）与后台 Herdr Goal Steering（M1 TL）的生命周期合同，涵盖 Phase 0 简单 Spec 对齐、开 TL、热追加、巡检解卡与 Goal/Task 完结回收。
+description: "M2-Dispatcher 编排内核：管理交互式入口（M2）与后台 Herdr Goal Steering（M1 TL）生命周期合同，涵盖 Phase 0 Spec 对齐、写入边界检查 (check M2 write boundary before editing handoff)、ledger delta / supersede pivoted goal、preflight locks & counter-case evaluation、开 TL、热追加与回收。Not for app business logic."
 ---
 
 # m2-dispatcher ↔ M1-Steering (TL)

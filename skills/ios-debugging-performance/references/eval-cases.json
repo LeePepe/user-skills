@@ -26,6 +26,11 @@
       "query": "evaluate dividend ETFs and gold funds using Morningstar and Graham ERP",
       "should_trigger": false,
       "near_miss_skill": "asset-screener"
+    },
+    {
+      "query": "定位 iOS/macOS 复现缺陷，用 Instruments 做掉帧性能剖析并检查 SwiftPM 签名公证与上架隐私门禁",
+      "should_trigger": true,
+      "near_miss_skill": ""
     }
   ],
   "active_cases": [

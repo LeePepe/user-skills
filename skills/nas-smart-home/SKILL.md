@@ -1,6 +1,6 @@
 ---
 name: nas-smart-home
-description: "Sanitized operational reference plugin for NAS architecture/config inspection, Quark-to-library Alist incremental media sync, and smart-home/HomeConnect topology. Private SSH credentials and inventories stay outside the public repo; not for unapproved device control or destructive operations."
+description: "Sanitized operational reference plugin for NAS architecture/storage config, Quark-to-library Alist sync, and smart-home/HomeConnect topology (NAS 配置检查与扩容优化、夸克/Alist 增量媒体同步、智能家居拓扑与 HomeConnect 自动化参考). Private SSH credentials stay outside repo. Not for unapproved device control or media deletion."
 ---
 
 # NAS & Smart-Home Operational Reference

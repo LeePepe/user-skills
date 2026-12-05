@@ -1,6 +1,6 @@
 ---
 name: skill-contract
-description: "Audit and evolve progressive skills through SKILL.md, eval-cases.json, plugin.json, references/*.md, skill_contract.py, hygiene-facts, and Valve 1–4 budgets."
+description: "Audit and evolve progressive disclosure skill package budgets and contracts (技能包契约审计与演进、eval-cases 评测抽屉 evaluate skill contract drawer 与四道防爆阀门) via SKILL.md, eval-cases.json, plugin.json, references/*.md, skill_contract.py, hygiene-facts, and Valve 1–4. Not for Xcode simulator builds."
 allowed-tools: Read, Write, Edit, Bash
 ---
 

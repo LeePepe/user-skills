@@ -26,6 +26,11 @@
       "query": "design a macOS toolbar layout with Liquid Glass",
       "should_trigger": false,
       "near_miss_skill": "my-designer"
+    },
+    {
+      "query": "帮我做持仓体检和资产配置调仓，看看定投、止盈赎回费率窗口与个人账本诊断",
+      "should_trigger": true,
+      "near_miss_skill": ""
     }
   ],
   "active_cases": [

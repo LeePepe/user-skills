@@ -26,6 +26,11 @@
       "query": "diagnose personal Financial ledger FIFO 30d redemption windows and DCA switches",
       "should_trigger": false,
       "near_miss_skill": "portfolio-advisor"
+    },
+    {
+      "query": "设计 iOS 状态驱动导航、SwiftData 迁移契约、参数化测试与 CloudKit/HealthKit 边界",
+      "should_trigger": true,
+      "near_miss_skill": ""
     }
   ],
   "active_cases": [

@@ -140,9 +140,35 @@
     {
       "id": "EV-011",
       "title": "Retro loop emits proposals for silent handoff parameter traps",
-      "tags": ["handoff", "proposal", "counter-case"],
+      "tags": [
+        "handoff",
+        "proposal",
+        "counter-case"
+      ],
       "cmd": "python3 -m unittest scripts/test_retro_handoff_drop_probe.py",
       "expect_exit": 0
+    }
+  ],
+  "trigger_evals": [
+    {
+      "query": "discover product and engineering anomalies & ROI from aidata warehouse L1-L4 and write proposals.jsonl with 3 Physical Locks",
+      "should_trigger": true,
+      "near_miss_skill": ""
+    },
+    {
+      "query": "结合 aidata 数仓发现近期产品与工程异常、定位 H1-H5 根因并展示在 AIDash 上回流 Linear TIA",
+      "should_trigger": true,
+      "near_miss_skill": ""
+    },
+    {
+      "query": "ingest UI inspiration screenshots and extract 60-30-10 measured hex palettes into design vault",
+      "should_trigger": false,
+      "near_miss_skill": "design-studio"
+    },
+    {
+      "query": "帮我收藏保存这个 GitHub 工具仓库链接到 collected-tools",
+      "should_trigger": false,
+      "near_miss_skill": "save-tool"
     }
   ]
 }

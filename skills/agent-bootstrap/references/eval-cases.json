@@ -22,6 +22,11 @@
       "query": "design a native SwiftUI view with Liquid Glass navigation",
       "should_trigger": false,
       "near_miss_skill": "my-designer"
+    },
+    {
+      "query": "给新客户端安装配置 Cindy 和 Copilot 挂载 ~/.agents 接入模型网关与三层资产目录",
+      "should_trigger": true,
+      "near_miss_skill": ""
     }
   ],
   "active_cases": [

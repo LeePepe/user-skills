@@ -109,53 +109,101 @@
     {
       "id": "AR-010",
       "title": "Horizon counter-case safely reports no synthetic findings",
-      "tags": ["horizon", "negative", "counter-case"],
+      "tags": [
+        "horizon",
+        "negative",
+        "counter-case"
+      ],
       "cmd": "python3 skills/agent-retro/scripts/agent_retro.py horizon --days 1 --json",
       "expect_exit": 0,
-      "expect_json_subset": {"ok": true, "schema": "agent-retro-horizon/v1"}
+      "expect_json_subset": {
+        "ok": true,
+        "schema": "agent-retro-horizon/v1"
+      }
     },
     {
       "id": "AR-011",
       "title": "v2 skill contract declares horizon and post-fix watermark rules",
-      "tags": ["docs", "counter-case"],
+      "tags": [
+        "docs",
+        "counter-case"
+      ],
       "file": "skills/agent-retro/SKILL.md",
-      "must_contain": ["post-fix", "HZN1", "HZN5", "record-m1-receipt"]
+      "must_contain": [
+        "post-fix",
+        "HZN1",
+        "HZN5",
+        "record-m1-receipt"
+      ]
     },
     {
       "id": "AR-012",
       "title": "Playbook documents zero-token AST and Jev fallback boundaries",
-      "tags": ["docs", "counter-case"],
+      "tags": [
+        "docs",
+        "counter-case"
+      ],
       "file": "skills/agent-retro/references/agent-retro-playbook.md",
-      "must_contain": ["AST", "warehouse.db", "1.5-second", "--mock-jev-json"]
+      "must_contain": [
+        "AST",
+        "warehouse.db",
+        "1.5-second",
+        "--mock-jev-json"
+      ]
     },
     {
       "id": "AR-013",
       "title": "Diagnose accepts positional skill plus compatibility flags",
-      "tags": ["diagnose", "cli", "counter-case"],
+      "tags": [
+        "diagnose",
+        "cli",
+        "counter-case"
+      ],
       "cmd": "python3 skills/agent-retro/scripts/agent_retro.py diagnose agent-retro --mode full --aspects l0,l1,l2 --json",
       "expect_exit": 0,
-      "expect_json_subset": {"ok": true, "skill": "agent-retro"}
+      "expect_json_subset": {
+        "ok": true,
+        "skill": "agent-retro"
+      }
     },
     {
       "id": "AR-014",
       "title": "Inspect-json emits objective soft advisories by default",
-      "tags": ["inspect-json", "l3", "counter-case"],
+      "tags": [
+        "inspect-json",
+        "l3",
+        "counter-case"
+      ],
       "cmd": "python3 skills/agent-retro/scripts/agent_retro.py inspect-json --path skills/agent-retro/references/eval-cases.json --path /tmp/agent-retro-missing.json --json",
       "expect_exit": 0,
-      "expect_json_subset": {"schema": "agent-retro-json-facts/v1", "gate": "soft_advisory_exit_0"}
+      "expect_json_subset": {
+        "schema": "agent-retro-json-facts/v1",
+        "gate": "soft_advisory_exit_0"
+      }
     },
     {
       "id": "AR-015",
       "title": "Inspect-json strict mode fails closed on malformed paths",
-      "tags": ["inspect-json", "negative"],
+      "tags": [
+        "inspect-json",
+        "negative"
+      ],
       "negative_cmd": "python3 skills/agent-retro/scripts/agent_retro.py inspect-json --path /tmp/agent-retro-missing.json --strict --json",
       "expect_fail_exit": 1,
-      "negative_stderr_contains": ["agent-retro-playbook.md", "eval-cases.json"]
+      "negative_stderr_contains": [
+        "agent-retro-playbook.md",
+        "eval-cases.json"
+      ]
     },
     {
       "id": "AR-017",
       "title": "Probe exposes soft session-quality advisories without changing metric count",
-      "tags": ["probe", "session-quality", "counter-case", "docs"],
+      "tags": [
+        "probe",
+        "session-quality",
+        "counter-case",
+        "docs"
+      ],
       "cmd": "python3 skills/agent-retro/scripts/agent_retro.py probe --fast --json",
       "expect_exit": 0,
       "expect_json_subset": {
@@ -164,22 +212,37 @@
         "soft_session_quality_advisories.tier": "soft_advisory_exit_0"
       },
       "file": "skills/agent-retro/references/agent-retro-playbook.md",
-      "must_contain": ["session_false_positive_churn", "session_fake_or_unprobed_test", "soft_advisory_exit_0"]
+      "must_contain": [
+        "session_false_positive_churn",
+        "session_fake_or_unprobed_test",
+        "soft_advisory_exit_0"
+      ]
     }
   ],
   "archived_cases": [
     {
       "id": "AR-016",
       "title": "Record-m1-receipt accepts compatibility aliases",
-      "tags": ["receipt", "cli", "archived-one-in-one-out"],
+      "tags": [
+        "receipt",
+        "cli",
+        "archived-one-in-one-out"
+      ],
       "cmd": "python3 skills/agent-retro/scripts/agent_retro.py record-m1-receipt --skill agent-retro --goal-id agent-retro-agent-retro --status HEALTHY_NO_ISSUES --head-sha deadbeef --pr-number 42 --writers-spawned 0 --reviewers-spawned 0 --m1-tl-agent-name skill-retro-agent-retro-goal-tl-r1 --dir ~/Development/handoff --json",
       "expect_exit": 0,
-      "expect_json_subset": {"ok": true, "schema": "agent-retro-m1-receipt/v1"}
+      "expect_json_subset": {
+        "ok": true,
+        "schema": "agent-retro-m1-receipt/v1"
+      }
     },
     {
       "id": "AR-017",
       "title": "H4 handoff probe detects instruction drops and preserves pointer counter-cases",
-      "tags": ["handoff", "positive", "counter-case"],
+      "tags": [
+        "handoff",
+        "positive",
+        "counter-case"
+      ],
       "cmd": "python3 -m unittest scripts/test_retro_handoff_drop_probe.py",
       "expect_exit": 0
     }
@@ -202,6 +265,11 @@
     {
       "query": "check R10 receipts and handoff loss across agent sessions",
       "should_trigger": true
+    },
+    {
+      "query": "帮我查看昨天的 agent retro 报告，做多智能体轨迹复盘与工具报错死循环摩擦归因",
+      "should_trigger": true,
+      "near_miss_skill": ""
     }
   ]
 }

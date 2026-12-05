@@ -1,6 +1,6 @@
 ---
 name: code-review
-description: "Review a branch, PR, worktree, or handoff against repository standards and feature intent. Use for independent two-axis review with cited findings. Not for editing code."
+description: "Review a branch, PR, worktree, or handoff against repository standards and feature intent (代码审查、PR/分支双轴检视与缺陷审查; independent two-axis review with cited findings, Visual Traceback [IMPL_BUG]/[SPEC_GAP]). Not for editing code."
 ---
 
 # Code Review

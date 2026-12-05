@@ -1,6 +1,6 @@
 ---
 name: portfolio-advisor
-description: "Diagnose personal investment portfolios and generate rebalancing plans from Financial CLI/JSON ledgers: invokes asset-screener for objective scores, computes All-Weather Barbell weights, FIFO 30/180/365d fee-free redemption windows, top-10 track overlap, and monthly DCA cashflow switches. Not for ledgerless screening."
+description: "Diagnose personal investment portfolios and generate rebalancing plans from Financial CLI/JSON ledgers (持仓体检、资产配置调仓、定投、止盈赎回费率窗口、租售比/个人账本诊断): invokes asset-screener, computes All-Weather Barbell DCA, FIFO 30/180/365d fee-free redemption windows, top-10 track overlap, monthly DCA switches. Not for ledgerless screening."
 ---
 
 # portfolio-advisor

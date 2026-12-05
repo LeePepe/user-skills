@@ -5,9 +5,18 @@
     {
       "id": "EV-001",
       "title": "Loop 4 scanner exposes both directions, tech-context/ADR checks, and commands",
-      "tags": ["drift", "contract"],
+      "tags": [
+        "drift",
+        "contract"
+      ],
       "file": "scripts/spec_code_drift_patrol.py",
-      "must_contain": ["spec_stale_findings", "code_compliance_findings", "loop-check", "malformed_adr_heading", "reference_drawer"],
+      "must_contain": [
+        "spec_stale_findings",
+        "code_compliance_findings",
+        "loop-check",
+        "malformed_adr_heading",
+        "reference_drawer"
+      ],
       "verify_lines": [
         "Verify spec_code_drift_patrol.py exposes bidirectional findings, tech-context/ADR contract checks, and reference_drawer pointers"
       ],
@@ -23,9 +32,17 @@
     {
       "id": "EV-002",
       "title": "Codebase design routes drift checks and role-based routing through executable drawers",
-      "tags": ["routing"],
+      "tags": [
+        "routing"
+      ],
       "file": "SKILL.md",
-      "must_contain": ["scripts/spec_code_drift_patrol.py", "loop-check", "Dual-Zone", "Role-Based Routing", "When-to-Read L1 抽屉 + 必跑 L2 CLI 路由表"],
+      "must_contain": [
+        "scripts/spec_code_drift_patrol.py",
+        "loop-check",
+        "Dual-Zone",
+        "Role-Based Routing",
+        "When-to-Read L1 抽屉 + 必跑 L2 CLI 路由表"
+      ],
       "verify_lines": [
         "Verify SKILL.md contains When-to-Read L1/L2 routing, Role-Based Routing, and Dual-Zone drift patrol entry"
       ],
@@ -41,13 +58,22 @@
     {
       "id": "EV-003",
       "title": "Loop 4 CLI and flow-map remain discoverable and self-disclosing",
-      "tags": ["cli"],
+      "tags": [
+        "cli"
+      ],
       "cmd": "python3 skills/codebase-design/scripts/spec_code_drift_patrol.py --help",
       "expect_exit": 0,
-      "expect_stdout_contains": ["scan", "loop-check", "--flow-map"],
+      "expect_stdout_contains": [
+        "scan",
+        "loop-check",
+        "--flow-map"
+      ],
       "negative_cmd": "python3 skills/codebase-design/scripts/spec_code_drift_patrol.py --unknown-flag",
       "expect_fail_exit": 2,
-      "negative_stderr_contains": ["skills/codebase-design/references/CONTEXT-FORMAT.md", "skills/codebase-design/references/ADR-FORMAT.md"],
+      "negative_stderr_contains": [
+        "skills/codebase-design/references/CONTEXT-FORMAT.md",
+        "skills/codebase-design/references/ADR-FORMAT.md"
+      ],
       "verify_lines": [
         "Verify spec_code_drift_patrol.py --help lists scan/loop-check/--flow-map and exit=2 discloses drawer pointers"
       ],
@@ -63,7 +89,10 @@
     {
       "id": "EV-004",
       "title": "Drift patrol flow-map reports all L1 docs within budget and wired drawers",
-      "tags": ["flow-map", "budget"],
+      "tags": [
+        "flow-map",
+        "budget"
+      ],
       "cmd": "python3 skills/codebase-design/scripts/spec_code_drift_patrol.py --flow-map",
       "expect_exit": 0,
       "expect_json_subset": {
@@ -86,7 +115,10 @@
     {
       "id": "EV-005",
       "title": "Spec gate CLI discloses PHASE0-PROPOSAL-CHECKPOINT.md on parser error",
-      "tags": ["phase0", "cli"],
+      "tags": [
+        "phase0",
+        "cli"
+      ],
       "file": "scripts/spec_gate.py",
       "must_contain": [
         "skills/codebase-design/references/PHASE0-PROPOSAL-CHECKPOINT.md",
@@ -97,7 +129,9 @@
       ],
       "negative_cmd": "python3 skills/codebase-design/scripts/spec_gate.py --invalid-flag",
       "expect_fail_exit": 2,
-      "negative_stderr_contains": ["skills/codebase-design/references/PHASE0-PROPOSAL-CHECKPOINT.md"],
+      "negative_stderr_contains": [
+        "skills/codebase-design/references/PHASE0-PROPOSAL-CHECKPOINT.md"
+      ],
       "verify_lines": [
         "Verify spec_gate.py wires all five reference drawers and discloses PHASE0-PROPOSAL-CHECKPOINT.md on exit=2"
       ],
@@ -158,5 +192,27 @@
       "cmd": "python3 -c \"from pathlib import Path; s=Path('skills/codebase-design/SKILL.md'); d=s.parent/'references/DATA-WAREHOUSE-MODELING.md'; assert d.name in s.read_text(); assert len(s.read_text().splitlines())<=180 and s.stat().st_size<=12288; assert len(d.read_text().splitlines())<=100 and d.stat().st_size<=12288; assert not Path('skills/layered-data-warehouse/SKILL.md').exists()\"",
       "expect_exit": 0
     }
-]
+  ],
+  "trigger_evals": [
+    {
+      "query": "design deep modules, clean interface seams, ubiquitous language CONTEXT.md, and ADRs to improve testability",
+      "should_trigger": true,
+      "near_miss_skill": ""
+    },
+    {
+      "query": "帮我做深模块架构设计与分层数仓建模 ODS/DWD/DWS/ADS 多粒度星型模型和增量幂等策略",
+      "should_trigger": true,
+      "near_miss_skill": ""
+    },
+    {
+      "query": "run xcodebuild simulator unit tests and triage pre-push verify hooks",
+      "should_trigger": false,
+      "near_miss_skill": "xcode-cli"
+    },
+    {
+      "query": "帮我把这篇科普视频脚本拆解成 TL;DR 知识卡片沉淀到 knowledge-vault",
+      "should_trigger": false,
+      "near_miss_skill": "knowledge-digest"
+    }
+  ]
 }
