@@ -87,10 +87,12 @@ Canonical companions:
 - [`his-fm-nocoo-study-and-roadmap.md`](references/his-fm-nocoo-study-and-roadmap.md)（顶层 `workflow-hub` 架构演进总纲、his.fm & `nocoo`/Multica 全量资料对标与 Sub-Workflow 0–5 汇总）
 - [sub-workflow-specs.json](references/sub-workflow-specs.json)
 - [skills-drift-check.py](scripts/skills-drift-check.py)
+- [capability_radar.py](scripts/capability_radar.py)（本地零 Token 四层盘点与 40 节点灯态；`--json` ≤15KB，`--full` 完整输出，`--write-state` 原子快照；未采集源为 `unavailable` / `count=null`）
 - [otter-workspace.template.json](references/otter-workspace.template.json)
 ## When-to-Read L1 抽屉 + 必跑 L2 CLI 路由表
 
 | Trigger | Single L1 drawer | Single L2 CLI |
 |---|---|---|
 | primary task | `references/his-fm-nocoo-study-and-roadmap.md` | `python3 skills/workflow-hub/scripts/skills-drift-check.py --help` |
+| capability inventory / node readiness / bare-chat gaps | `references/how-to-nodes.md` | `python3 skills/workflow-hub/scripts/capability_radar.py --json --summary` |
 | verification | [`eval-cases.json`](references/eval-cases.json)（Script-Only Regression Drawer: run via `skill_contract.py eval`, do not view） | `skill_contract.py eval --skill workflow-hub --strict` |

@@ -1,7 +1,7 @@
 {
   "schema": "skill-eval-cases/v2",
   "skill": "workflow-hub",
-  "updated": "2026-11-28",
+  "updated": "2026-12-05",
   "active_cases": [
     {
       "id": "WH-001",
@@ -42,6 +42,35 @@
       "negative_cmd": "python3 skills/howto/scripts/howto_guard.py validate-recipe --text \"Inbound: request | Calls: E1\"",
       "expect_fail_exit": 1,
       "negative_stdout_contains": ["missing_5tuple_dimensions"]
+    },
+    {
+      "id": "WH-005",
+      "title": "Capability radar exposes the deterministic graph snapshot",
+      "tags": [
+        "cli",
+        "positive",
+        "capability-radar"
+      ],
+      "cmd": "python3 skills/workflow-hub/scripts/capability_radar.py --json --no-aidata",
+      "expect_exit": 0,
+      "expect_stdout_contains": [
+        "\"capability-radar/v1\"",
+        "\"O5\"",
+        "\"TK-07\""
+      ],
+      "registered_at": "2026-12-05"
+    },
+    {
+      "id": "WH-006",
+      "title": "Counter-case rejects an explicit nonexistent aidata database",
+      "tags": [
+        "negative",
+        "counter-case",
+        "guardrail"
+      ],
+      "negative_cmd": "python3 skills/workflow-hub/scripts/capability_radar.py --aidata-db /nonexistent/db.sqlite --json",
+      "expect_fail_exit": 2,
+      "registered_at": "2026-12-05"
     }
   ]
 }
