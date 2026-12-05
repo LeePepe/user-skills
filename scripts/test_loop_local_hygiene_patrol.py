@@ -1160,8 +1160,8 @@ class LocalHygienePatrolTests(unittest.TestCase):
             encoding="utf-8",
         )
 
-        # R5-F2: Two completed cycles where Cycle 1 had `EVT=GOAL_DONE | status=FIXED_AND_MERGED` and reopened Cycle 2 committed unmerged `c2`
-        # and finished `EVT=GOAL_DONE | status=done` without integration -> MUST NOT inherit Cycle 1's merge status; MUST PRESERVE!
+        # R5-F2 & R6-F1: Two completed cycles where Cycle 1 had `EVT=GOAL_DONE` + backfilled `EVT=PR_MERGED` before `EVT=DISPATCHED` of Cycle 2,
+        # and Cycle 2 committed unmerged `c2` and finished `EVT=GOAL_DONE | status=done` without integration -> MUST PRESERVE worktree and local branch!
         g_two_cyc = "goal-two-cycles-unmerged-second"
         wt_two_cyc = wt_root / g_two_cyc
         _git(["git", "-C", str(repo_dir), "worktree", "add", "-q", "-b", f"feat/{g_two_cyc}", str(wt_two_cyc), "origin/main"])
@@ -1172,10 +1172,46 @@ class LocalHygienePatrolTests(unittest.TestCase):
         (handoff_root / g_two_cyc / "ledger.md").write_text(
             f"# Goal: {g_two_cyc}\n## Events\n"
             "- 2020-01-01T10:00:00+08:00 | EVT=GOAL_DONE | id=E1 | status=FIXED_AND_MERGED\n"
+            "- 2020-01-01T10:05:00+08:00 | EVT=PR_MERGED | id=E1b | task=TK1 | note=backfill receipt for cycle 1\n"
             "- 2029-12-05T09:00:00+08:00 | EVT=DISPATCHED | id=E2 | task=TK2\n"
             "- 2029-12-05T10:30:00+08:00 | EVT=GOAL_DONE | id=E3 | status=done | note=local checks finished\n",
             encoding="utf-8",
         )
+
+        # R6-F2: Fail closed when per-PID `ps -E` fails/times out or omits `HERDR_PANE_ID` while protected/active agents have no `tty` field!
+        ps_fail_closed = "\n".join([
+            f"  61001 02:00:00 ttys091 copilot --model magpie/group/steering --add-dir {dev_root}/worktrees/goal-clean-merged",
+            f"  61002 02:00:00 ttys092 copilot --model magpie/group/steering --add-dir {dev_root}/worktrees/goal-clean-merged",
+            f"  61003 02:00:00 ttys093 copilot --model magpie/group/steering --add-dir {dev_root}/worktrees/goal-clean-merged",
+        ])
+
+        def fake_ps_r6f2(cmd, *, cwd=None, check=False):
+            c = list(cmd)
+            if c[:2] == ["ps", "-axo"]:
+                return subprocess.CompletedProcess(c, 0, ps_fail_closed, "")
+            if c[:2] == ["ps", "-p"]:
+                if c[2] == "61001":
+                    return subprocess.CompletedProcess(c, 124, "", "command timed out")
+                if c[2] == "61002":
+                    return subprocess.CompletedProcess(c, 0, "PATH=/usr/bin", "")
+                return subprocess.CompletedProcess(c, 0, "HERDR_WORKSPACE_ID=wZ9 HERDR_PANE_ID=wZ9:p1", "")
+            if c[0] == "lsof":
+                return subprocess.CompletedProcess(c, 0, f"p{c[3]}\nn/tmp\n", "")
+            return subprocess.CompletedProcess(c, 0, "", "")
+
+        killed_r6f2: list[int] = []
+        patrol.reclaim_orphan_goal_processes(
+            handoff_root=handoff_root,
+            herdr_json={
+                "workspaces": [{"workspace_id": "w1", "label": "Owner"}, {"workspace_id": "wAct", "label": "release.v2"}],
+                "agents": [
+                    {"pane_id": "w1:p1", "workspace_id": "w1", "agent_status": "idle"},
+                    {"pane_id": "wAct:p1", "workspace_id": "wAct", "name": "release-v2-tl-r1", "agent_status": "idle", "cwd": f"{dev_root}/worktrees/release.v2"},
+                ],
+            },
+            dry_run=False, runner=fake_ps_r6f2, ps_runner=fake_ps_r6f2, kill_fn=lambda pid, _sig: killed_r6f2.append(pid),
+        )
+        self.assertEqual(killed_r6f2, [61003])
 
         killed_gc: list[int] = []
         gc_r2 = patrol.run_safe_gc(

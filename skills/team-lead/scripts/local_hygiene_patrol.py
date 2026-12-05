@@ -366,7 +366,14 @@ def _scan_handoff_ledgers(handoff_root: Path) -> dict[str, dict[str, Any]]:
                 goal_done_epoch = None
         cycle_start = 0
         if len(done_records) >= 2:
-            cycle_start = done_records[-2][0] if "GOAL_SUPERSEDED" in done_records[-2][2] else done_records[-2][1]
+            prev_s, prev_e, prev_tok = done_records[-2]
+            curr_s = done_records[-1][0]
+            reopen_m = POST_DONE_REOPEN_PATTERN.search(text[prev_e:curr_s])
+            if reopen_m:
+                cycle_start = text.rfind("\n", prev_e, prev_e + reopen_m.start())
+                cycle_start = (cycle_start + 1) if cycle_start >= prev_e else prev_e
+            else:
+                cycle_start = prev_s if "GOAL_SUPERSEDED" in prev_tok else prev_e
         latest_cycle = text[cycle_start:]
         last_pos_merge = -1
         for m in POSITIVE_MERGE_LEDGER_PATTERN.finditer(latest_cycle):
@@ -1223,10 +1230,14 @@ def reclaim_orphan_goal_processes(
             continue
         env_proc = exec_ps(["ps", "-p", str(pid), "-o", "command=", "-E"], check=False)
         env_text = (env_proc.stdout or "") if env_proc.returncode == 0 else ""
+        if env_proc.returncode != 0 or not env_text.strip():
+            continue
         pane_matches = re.findall(r"HERDR_PANE_ID=([^\s]+)", env_text)
         ws_matches = re.findall(r"HERDR_WORKSPACE_ID=([^\s]+)", env_text)
         proc_pane = pane_matches[0] if pane_matches else ""
         proc_ws = ws_matches[0] if ws_matches else (proc_pane.split(":", 1)[0] if ":" in proc_pane else "")
+        if not proc_pane and (protected_pane_ids or active_pane_ids) and tty_raw not in {"?", "??", ""}:
+            continue
         if proc_ws in PROTECTED_WORKSPACE_IDS or proc_pane.startswith(("w1:", "w2J:")) or proc_pane in protected_pane_ids or proc_pane in active_pane_ids:
             continue
         lsof_proc = exec_ps(["lsof", "-a", "-p", str(pid), "-d", "cwd", "-Fn"], check=False)
