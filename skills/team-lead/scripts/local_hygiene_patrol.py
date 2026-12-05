@@ -258,18 +258,34 @@ def _parse_herdr_workspaces(raw: Any) -> list[dict[str, Any]]:
     return []
 
 
+def _load_herdr_census(
+    *, herdr_json: Path | Mapping[str, Any] | None = None, runner: Runner = _default_runner,
+) -> tuple[bool, list[dict[str, Any]], list[dict[str, Any]]]:
+    if herdr_json is not None:
+        try:
+            payload = dict(herdr_json) if isinstance(herdr_json, Mapping) else json.loads(Path(herdr_json).expanduser().read_text(encoding="utf-8"))
+        except (OSError, ValueError, TypeError):
+            return False, [], []
+        return True, _parse_herdr_workspaces(payload), _parse_herdr_agents(payload)
+    try:
+        ws_proc = runner(["herdr", "workspace", "list"], check=False)
+        ag_proc = runner(["herdr", "agent", "list"], check=False)
+        if ws_proc.returncode != 0 or ag_proc.returncode != 0 or not (ws_proc.stdout or "").strip() or not (ag_proc.stdout or "").strip():
+            return False, [], []
+        ws_raw, ag_raw = json.loads(ws_proc.stdout), json.loads(ag_proc.stdout)
+        if not isinstance(ws_raw, (Mapping, list)) or not isinstance(ag_raw, (Mapping, list)):
+            return False, [], []
+        return True, _parse_herdr_workspaces(ws_raw), _parse_herdr_agents(ag_raw)
+    except (OSError, ValueError, TypeError):
+        return False, [], []
+
+
 def _load_herdr_snapshot(
-    *,
-    herdr_json: Path | Mapping[str, Any] | None = None,
-    runner: Runner = _default_runner,
+    *, herdr_json: Path | Mapping[str, Any] | None = None, runner: Runner = _default_runner,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     if herdr_json is not None:
-        if isinstance(herdr_json, Mapping):
-            payload = dict(herdr_json)
-        else:
-            payload = json.loads(Path(herdr_json).expanduser().read_text(encoding="utf-8"))
-        return _parse_herdr_workspaces(payload), _parse_herdr_agents(payload)
-
+        _, ws, ag = _load_herdr_census(herdr_json=herdr_json, runner=runner)
+        return ws, ag
     workspaces: list[dict[str, Any]] = []
     agents: list[dict[str, Any]] = []
     try:
@@ -278,7 +294,6 @@ def _load_herdr_snapshot(
             workspaces = _parse_herdr_workspaces(json.loads(ws_proc.stdout))
     except (OSError, ValueError, TypeError):
         workspaces = []
-
     try:
         ag_proc = runner(["herdr", "agent", "list"], check=False)
         if ag_proc.returncode == 0 and (ag_proc.stdout or "").strip():
@@ -1165,21 +1180,18 @@ def _is_copilot_steering_command(cmd: str) -> tuple[bool, list[str]]:
 
 
 def reclaim_orphan_goal_processes(
-    *,
-    handoff_root: Path,
-    ledgers: Mapping[str, Mapping[str, Any]] | None = None,
-    herdr_json: Path | Mapping[str, Any] | None = None,
-    min_orphan_age_sec: int = 3600,
-    dry_run: bool = False,
-    runner: Runner = _default_runner,
-    ps_runner: Runner | None = None,
+    *, handoff_root: Path, ledgers: Mapping[str, Mapping[str, Any]] | None = None,
+    herdr_json: Path | Mapping[str, Any] | None = None, min_orphan_age_sec: int = 3600,
+    dry_run: bool = False, runner: Runner = _default_runner, ps_runner: Runner | None = None,
     kill_fn: Callable[[int, int], None] | None = None,
 ) -> list[dict[str, Any]]:
     resolved_ledgers = ledgers if ledgers is not None else _scan_handoff_ledgers(Path(handoff_root).expanduser())
     if ps_runner is None and (herdr_json is not None or runner is not _default_runner):
         return []
     exec_ps = ps_runner or runner
-    workspaces, agents = _load_herdr_snapshot(herdr_json=herdr_json, runner=runner)
+    census_ok, workspaces, agents = _load_herdr_census(herdr_json=herdr_json, runner=runner)
+    if not census_ok:
+        return []
     ws_by_id = {str(w.get("workspace_id") or w.get("id") or ""): w for w in workspaces if w.get("workspace_id") or w.get("id")}
     protected_pane_ids: set[str] = set()
     active_pane_ids: set[str] = set()
@@ -1542,34 +1554,18 @@ def _build_human_items(scan_report: Mapping[str, Any], gc_report: Mapping[str, A
 
 
 def run_loop_check(
-    *,
-    dev_root: Path,
-    handoff_root: Path | None = None,
-    state_dir: Path | None = None,
-    target_date: date | None = None,
-    repos: Sequence[str] = DEFAULT_CORE_REPOS,
-    herdr_json: Path | Mapping[str, Any] | None = None,
-    fetch_remote: bool = False,
-    auto_gc: bool = True,
-    dry_run: bool = False,
-    mock_jev_json: Any = None,
-    runner: Runner = _default_runner,
-    merge_checker: Callable[[Path, str | None], bool] | None = None,
-    jev_fn: Callable[..., dict[str, Any] | None] | None = None,
-    use_cache: bool = True,
+    *, dev_root: Path, handoff_root: Path | None = None, state_dir: Path | None = None,
+    target_date: date | None = None, repos: Sequence[str] = DEFAULT_CORE_REPOS,
+    herdr_json: Path | Mapping[str, Any] | None = None, fetch_remote: bool = False,
+    auto_gc: bool = True, dry_run: bool = False, mock_jev_json: Any = None,
+    runner: Runner = _default_runner, merge_checker: Callable[[Path, str | None], bool] | None = None,
+    jev_fn: Callable[..., dict[str, Any] | None] | None = None, use_cache: bool = True,
 ) -> dict[str, Any]:
     resolved_date = target_date or datetime.now(CST).date()
     date_str = resolved_date.isoformat()
-
     scan_report = scan_environment(
-        dev_root=dev_root,
-        handoff_root=handoff_root,
-        repos=repos,
-        herdr_json=herdr_json,
-        fetch_remote=fetch_remote,
-        runner=runner,
-        merge_checker=merge_checker,
-        use_cache=use_cache,
+        dev_root=dev_root, handoff_root=handoff_root, repos=repos, herdr_json=herdr_json,
+        fetch_remote=fetch_remote, runner=runner, merge_checker=merge_checker, use_cache=use_cache,
     )
 
     if auto_gc:
@@ -1579,55 +1575,28 @@ def run_loop_check(
                 if (repo_dir / ".git").exists():
                     runner(["git", "-C", str(repo_dir), "fetch", "--quiet", "origin"], check=False)
         gc_report = run_safe_gc(
-            dev_root=dev_root,
-            handoff_root=handoff_root,
-            state_dir=state_dir,
-            repos=repos,
-            herdr_json=herdr_json,
-            dry_run=dry_run,
-            scan_result=scan_report if dry_run else None,
-            runner=runner,
-            merge_checker=merge_checker,
+            dev_root=dev_root, handoff_root=handoff_root, state_dir=state_dir, repos=repos,
+            herdr_json=herdr_json, dry_run=dry_run, scan_result=scan_report if dry_run else None,
+            runner=runner, merge_checker=merge_checker,
         )
         if not dry_run:
             scan_report = scan_environment(
-                dev_root=dev_root,
-                handoff_root=handoff_root,
-                repos=repos,
-                herdr_json=herdr_json,
-                fetch_remote=False,
-                runner=runner,
-                merge_checker=merge_checker,
-                use_cache=use_cache,
+                dev_root=dev_root, handoff_root=handoff_root, repos=repos, herdr_json=herdr_json,
+                fetch_remote=False, runner=runner, merge_checker=merge_checker, use_cache=use_cache,
             )
     else:
         gc_report = {
-            "ok": True,
-            "dry_run": dry_run,
-            "closed_panes": [],
-            "pane_close_errors": [],
-            "reclaimed_worktrees": [],
-            "fast_forwarded_repos": [],
-            "fast_forward_errors": [],
-            "excluded_runtime_cache_repos": [],
-            "preserved_worktrees_count": len(scan_report["worktrees"]["preserved_worktrees"]),
-            "daily_cleanup": {},
+            "ok": True, "dry_run": dry_run, "closed_panes": [], "pane_close_errors": [], "reclaimed_worktrees": [],
+            "fast_forwarded_repos": [], "fast_forward_errors": [], "excluded_runtime_cache_repos": [],
+            "preserved_worktrees_count": len(scan_report["worktrees"]["preserved_worktrees"]), "daily_cleanup": {},
         }
 
-    jev_verdict = evaluate_hygiene_with_jev(
-        scan_report,
-        gc_report=gc_report,
-        mock_jev_json=mock_jev_json,
-        jev_fn=jev_fn,
-    )
-
+    jev_verdict = evaluate_hygiene_with_jev(scan_report, gc_report=gc_report, mock_jev_json=mock_jev_json, jev_fn=jev_fn)
     anomalies = scan_report["anomalies"]
-    sig = _compute_signature(
-        {
-            "anomalies": [(a.get("kind"), a.get("repo"), a.get("name"), a.get("worktree")) for a in anomalies],
-            "pane_errors": [e.get("pane_id") for e in gc_report.get("pane_close_errors", [])],
-        }
-    )
+    sig = _compute_signature({
+        "anomalies": [(a.get("kind"), a.get("repo"), a.get("name"), a.get("worktree")) for a in anomalies],
+        "pane_errors": [e.get("pane_id") for e in gc_report.get("pane_close_errors", [])],
+    })
     cursor = f"{LOOP_ID}-{date_str}"
     watermark = f"{LOOP_ID}:{date_str}:{sig}"
     title = f"[P3 / Priority 3][Local Hygiene] {date_str} 本地环境与主仓卫生异常巡检清单"

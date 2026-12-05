@@ -1224,6 +1224,50 @@ class LocalHygienePatrolTests(unittest.TestCase):
         )
         self.assertEqual(killed_r6f2, [61003])
 
+        # R8-F1: Abort process reclamation whenever Herdr workspace/agent census times out or returns malformed JSON!
+        ps_r8 = "\n".join([
+            f"  62001 02:00:00 ttys095 copilot --model magpie/group/steering --add-dir {dev_root}/worktrees/goal-clean-merged",
+        ])
+
+        def fake_ps_r8(cmd, *, cwd=None, check=False):
+            c = list(cmd)
+            if c[:2] == ["ps", "-axo"]:
+                return subprocess.CompletedProcess(c, 0, ps_r8, "")
+            if c[:2] == ["ps", "-p"]:
+                return subprocess.CompletedProcess(c, 0, f"{ps_r8.strip().split(None, 3)[3]} PATH=/usr/bin HERDR_WORKSPACE_ID=wAct HERDR_PANE_ID=wAct:p1", "")
+            if c[0] == "lsof":
+                return subprocess.CompletedProcess(c, 0, "p62001\nn/tmp\n", "")
+            return subprocess.CompletedProcess(c, 0, "", "")
+
+        for bad_agent_proc in (
+            subprocess.CompletedProcess(["herdr", "agent", "list"], 124, "", "command timed out"),
+            subprocess.CompletedProcess(["herdr", "agent", "list"], 0, "{not-json", ""),
+        ):
+            killed_r8: list[int] = []
+
+            def census_fail_runner(cmd, *, cwd=None, check=False, _bad=bad_agent_proc):
+                c = list(cmd)
+                if c[:3] == ["herdr", "workspace", "list"]:
+                    return subprocess.CompletedProcess(c, 0, json.dumps({"workspaces": [{"workspace_id": "wAct", "label": "release.v2"}, {"workspace_id": "wM2X", "label": "skills-hub"}]}), "")
+                if c[:3] == ["herdr", "agent", "list"]:
+                    return _bad
+                return r3_runner(c, cwd=cwd, check=check)
+
+            self.assertEqual(
+                patrol.reclaim_orphan_goal_processes(
+                    handoff_root=handoff_root, herdr_json=None, dry_run=False,
+                    runner=census_fail_runner, ps_runner=fake_ps_r8, kill_fn=lambda pid, _sig: killed_r8.append(pid),
+                ),
+                [],
+            )
+            patrol.run_safe_gc(
+                dev_root=dev_root, handoff_root=handoff_root, state_dir=dev_root / ".gc-state",
+                repos=("user-skills",), herdr_json=None, dry_run=False,
+                runner=census_fail_runner, merge_checker=lambda _r, _b: False,
+                ps_runner=fake_ps_r8, kill_fn=lambda pid, _sig: killed_r8.append(pid),
+            )
+            self.assertEqual(killed_r8, [])
+
         killed_gc: list[int] = []
         gc_r2 = patrol.run_safe_gc(
             dev_root=dev_root, handoff_root=handoff_root, state_dir=dev_root / ".gc-state",
