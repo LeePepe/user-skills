@@ -996,23 +996,37 @@ class LocalHygienePatrolTests(unittest.TestCase):
         self.assertEqual([r["pid"] for r in res_f5], [60004])
         self.assertEqual(killed_f5, [60004])
 
-        # R2-F1: Merge commit introducing unique resolution file when non-merge parent is '-' in git cherry -> MUST PRESERVE!
+        # R2-F1 / R3-F2: Merge commit introducing unique resolution file when non-merge parent IS '-' in git cherry -> MUST PRESERVE!
         g_mrg_res = "goal-merge-resolution-only"
         wt_mrg_res = wt_root / g_mrg_res
         _git(["git", "-C", str(repo_dir), "worktree", "add", "-q", "-b", f"feat/{g_mrg_res}", str(wt_mrg_res), "main"])
         (wt_mrg_res / "side.txt").write_text("side patch\n", encoding="utf-8")
         _git(["git", "-C", str(wt_mrg_res), "add", "side.txt"])
         _git(["git", "-C", str(wt_mrg_res), "commit", "-qm", "feat: side patch"])
-        # Advance main with squash-equivalent side patch + another file, then merge main into feature with extra resolution file
-        (repo_dir / "side.txt").write_text("side patch\n", encoding="utf-8")
-        (repo_dir / "main_extra.txt").write_text("main extra\n", encoding="utf-8")
-        _git(["git", "-C", str(repo_dir), "add", "side.txt", "main_extra.txt"])
-        _git(["git", "-C", str(repo_dir), "commit", "-qm", "feat: side patch + extra (#301)"])
-        _git(["git", "-C", str(repo_dir), "push", "-q", "origin", "main"])
-        _git(["git", "-C", str(wt_mrg_res), "merge", "--no-ff", "--no-commit", "main"])
+        wt_side = wt_root / "side-merge-branch"
+        _git(["git", "-C", str(repo_dir), "worktree", "add", "-q", "-b", "feat/side-merge", str(wt_side), "main"])
+        (wt_side / "other.txt").write_text("other branch\n", encoding="utf-8")
+        _git(["git", "-C", str(wt_side), "add", "other.txt"])
+        _git(["git", "-C", str(wt_side), "commit", "-qm", "feat: other branch"])
+        _git(["git", "-C", str(wt_mrg_res), "merge", "--no-ff", "--no-commit", "feat/side-merge"])
         (wt_mrg_res / "resolution-only.txt").write_text("unique unmerged resolution\n", encoding="utf-8")
         _git(["git", "-C", str(wt_mrg_res), "add", "resolution-only.txt"])
-        _git(["git", "-C", str(wt_mrg_res), "commit", "-qm", "Merge main with unique resolution"])
+        _git(["git", "-C", str(wt_mrg_res), "commit", "-qm", "Merge side-merge with unique resolution"])
+        _git(["git", "-C", str(repo_dir), "worktree", "remove", str(wt_side)])
+        _git(["git", "-C", str(repo_dir), "branch", "-D", "feat/side-merge"])
+        # Squash-land BOTH non-merge patches on origin/main so EVERY non-merge commit on feat/goal-merge-resolution-only is '-' in git cherry!
+        (repo_dir / "side.txt").write_text("side patch\n", encoding="utf-8")
+        _git(["git", "-C", str(repo_dir), "add", "side.txt"])
+        _git(["git", "-C", str(repo_dir), "commit", "-qm", "feat: side patch (#301)"])
+        (repo_dir / "other.txt").write_text("other branch\n", encoding="utf-8")
+        _git(["git", "-C", str(repo_dir), "add", "other.txt"])
+        _git(["git", "-C", str(repo_dir), "commit", "-qm", "feat: other branch (#302)"])
+        _git(["git", "-C", str(repo_dir), "push", "-q", "origin", "main"])
+        cherry_pre = _git(["git", "-C", str(repo_dir), "cherry", "origin/main", f"feat/{g_mrg_res}"])
+        cherry_lines = [ln.strip() for ln in cherry_pre.stdout.splitlines() if ln.strip()]
+        self.assertTrue(cherry_lines and all(ln.startswith("- ") for ln in cherry_lines), cherry_lines)
+        diff_pre = _git(["git", "-C", str(repo_dir), "diff", "--name-only", "origin/main", f"feat/{g_mrg_res}"])
+        self.assertIn("resolution-only.txt", diff_pre.stdout)
         (handoff_root / g_mrg_res).mkdir()
         (handoff_root / g_mrg_res / "ledger.md").write_text(
             f"# Goal: {g_mrg_res}\n## Events\n"
@@ -1022,9 +1036,14 @@ class LocalHygienePatrolTests(unittest.TestCase):
         git_gc_mod = patrol._load_git_gc()
         self.assertFalse(git_gc_mod._is_patch_equivalent_merged(repo_dir, f"feat/{g_mrg_res}"))
 
-        # R2-F2: Generic `node /tmp/unrelated-tool/cli.js --model magpie/group/steering` -> MUST REJECT!
-        self.assertEqual(patrol._is_copilot_steering_command("/usr/local/bin/node /tmp/unrelated-tool/cli.js --model magpie/group/steering")[0], False)
-        self.assertEqual(patrol._is_copilot_steering_command("/usr/local/bin/node /opt/copilot/dist/cli.js --model magpie/group/steering")[0], True)
+        # R2-F2 / R3-F1: Unrelated Node cli.js (even with github-copilot/copilot-cli substring) -> MUST REJECT unless verified @github/copilot package.json!
+        self.assertFalse(patrol._is_copilot_steering_command("/usr/local/bin/node /tmp/unrelated-tool/cli.js --model magpie/group/steering")[0])
+        self.assertFalse(patrol._is_copilot_steering_command(f"/usr/local/bin/node {dev_root}/github-copilot-dashboard/cli.js --model magpie/group/steering")[0])
+        real_pkg_dir = dev_root / "node_modules" / "@github" / "copilot"
+        (real_pkg_dir / "dist").mkdir(parents=True)
+        (real_pkg_dir / "package.json").write_text('{"name":"@github/copilot"}', encoding="utf-8")
+        (real_pkg_dir / "dist" / "cli.js").write_text("// cli\n", encoding="utf-8")
+        self.assertTrue(patrol._is_copilot_steering_command(f"/usr/local/bin/node {real_pkg_dir}/dist/cli.js --model magpie/group/steering")[0])
 
         # R2-F3: Duplicate short `-tl-` pane in a reopened Goal (`goal_done == False`) -> MUST NOT be marked reclaimable!
         pane_r2f3 = patrol.scan_herdr_panes(
@@ -1054,12 +1073,44 @@ class LocalHygienePatrolTests(unittest.TestCase):
             encoding="utf-8",
         )
 
+        # R3-F3: Historical `note=unmerged` followed by `EVT=PR_MERGED` + `EVT=GOAL_DONE` -> MUST RECLAIM!
+        g_hist_unm = "goal-hist-unmerged-then-merged"
+        wt_hist_unm = wt_root / g_hist_unm
+        _git(["git", "-C", str(repo_dir), "worktree", "add", "-q", "-b", f"feat/{g_hist_unm}", str(wt_hist_unm), "origin/main"])
+        (wt_hist_unm / "hist_sq.txt").write_text("squash merged later\n", encoding="utf-8")
+        _git(["git", "-C", str(wt_hist_unm), "add", "hist_sq.txt"])
+        _git(["git", "-C", str(wt_hist_unm), "commit", "-qm", "feat: hist sq"])
+        hist_tip_sha = _git(["git", "-C", str(wt_hist_unm), "rev-parse", "HEAD"]).stdout.strip()
+        (handoff_root / g_hist_unm).mkdir()
+        (handoff_root / g_hist_unm / "ledger.md").write_text(
+            f"# Goal: {g_hist_unm}\n## Events\n"
+            "- 2029-12-05T10:00:00+08:00 | EVT=PR_MONITOR | id=E1 | note=PR open unmerged\n"
+            "- 2029-12-05T10:15:00+08:00 | EVT=PR_MERGED | id=E2 | note=PR_MERGED #404 squash-merged\n"
+            "- 2029-12-05T10:16:00+08:00 | EVT=GOAL_DONE | id=E3 | note=done\n",
+            encoding="utf-8",
+        )
+
+        def r3_runner(cmd, *, cwd=None, check=False):
+            c = list(cmd)
+            if c[:3] in (["herdr", "pane", "close"], ["herdr", "workspace", "close"]):
+                return subprocess.CompletedProcess(c, 0, "{}", "")
+            if c[:3] == ["gh", "pr", "list"]:
+                if f"feat/{g_hist_unm}" in c:
+                    return subprocess.CompletedProcess(c, 0, json.dumps([{"number": 404, "state": "MERGED", "mergedAt": "2029-12-05T02:15:00Z", "headRefOid": hist_tip_sha}]), "")
+                return f123_runner(c, cwd=cwd, check=check)
+            return _git(c, cwd=cwd, check=check)
+
+        killed_gc: list[int] = []
         gc_r2 = patrol.run_safe_gc(
             dev_root=dev_root, handoff_root=handoff_root, state_dir=dev_root / ".gc-state",
             repos=("user-skills",), herdr_json={"workspaces": [], "agents": []},
-            dry_run=False, runner=f123_runner, merge_checker=None,
+            dry_run=False, runner=r3_runner, merge_checker=None,
+            ps_runner=fake_ps_f5, kill_fn=lambda pid, _sig: killed_gc.append(pid),
         )
         reclaimed_r2 = {Path(w["worktree"]).name for w in gc_r2["reclaimed_worktrees"]}
+        self.assertIn(g_hist_unm, reclaimed_r2)
+        self.assertFalse(wt_hist_unm.exists())
+        self.assertEqual(killed_gc, [60004])
         self.assertNotIn(g_mrg_res, reclaimed_r2)
         self.assertNotIn(g_unpub, reclaimed_r2)
         self.assertTrue(wt_mrg_res.is_dir())

@@ -98,7 +98,7 @@ POSITIVE_MERGE_LEDGER_PATTERN = re.compile(
     r"|merged\s+(?:into\s+main|#\d+|PR\s*#\d+)|fast-forward\s+merged\s+into)\b",
     re.IGNORECASE,
 )
-NO_PUSH_LEDGER_PATTERN = re.compile(r"\bno\s+push\s+or\s+PR\b|\bunmerged\b", re.IGNORECASE)
+NO_PUSH_LEDGER_PATTERN = re.compile(r"\bno\s+push\s+or\s+PR\b", re.IGNORECASE)
 ISO_TS_PATTERN = re.compile(r"(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2}))")
 M1_ROLE_MARKERS: tuple[str, ...] = (
     "-goal-tl-", "-team-lead-", "-tl-", "-writer-", "-rev-", "-reviewer-",
@@ -366,8 +366,10 @@ def _scan_handoff_ledgers(handoff_root: Path) -> dict[str, dict[str, Any]]:
         prev_done_pos = done_positions[-2] if len(done_positions) >= 2 else 0
         latest_cycle = text[prev_done_pos:]
         superseded_unmerged = bool(SUPERSEDED_UNMERGED_PATTERN.search(latest_cycle) or SUPERSEDED_UNMERGED_PATTERN.search(header_part))
-        has_no_push = bool(NO_PUSH_LEDGER_PATTERN.search(latest_cycle))
-        has_pos_merge = bool(POSITIVE_MERGE_LEDGER_PATTERN.search(latest_cycle)) and not has_no_push
+        last_no_push = max((m.end() for m in NO_PUSH_LEDGER_PATTERN.finditer(latest_cycle)), default=-1)
+        last_pos_merge = max((m.end() for m in POSITIVE_MERGE_LEDGER_PATTERN.finditer(latest_cycle) if "FIXED_AND_MERGED" not in m.group(0)), default=-1)
+        has_no_push = last_no_push >= 0 and last_no_push > last_pos_merge
+        has_pos_merge = bool(POSITIVE_MERGE_LEDGER_PATTERN.search(latest_cycle)) and not has_no_push and not bool(re.search(r"\bunmerged\b", latest_cycle[max(last_pos_merge, 0):], re.IGNORECASE))
         records[goal_dir.name] = {
             "goal": goal_dir.name,
             "path": str(goal_dir),
@@ -660,8 +662,6 @@ def _is_positively_merged(
         ahead_raw = (ahead_proc.stdout or "").strip()
         if ahead_proc.returncode == 0 and ahead_raw.isdigit() and int(ahead_raw) == 0:
             return True
-        if goal_meta.get("has_no_push_or_pr"):
-            return False
         if not _all_ahead_commits_within_epoch(repo_dir, default_ref, branch, goal_meta.get("goal_done_epoch"), runner):
             return False
         anc_proc = runner(["git", "-C", str(repo_dir), "merge-base", "--is-ancestor", branch, default_ref], check=False)
@@ -669,6 +669,8 @@ def _is_positively_merged(
             return True
         if git_gc.is_merged(repo_dir, branch=branch, runner=lambda cmd, **kw: runner(cmd, check=kw.get("check", True))):
             return True
+        if goal_meta.get("has_no_push_or_pr"):
+            return False
         if goal_meta.get("has_positive_merge_provenance"):
             return True
         anc_head = runner(["git", "-C", str(repo_dir), "merge-base", "--is-ancestor", branch, "HEAD"], check=False)
@@ -1093,6 +1095,23 @@ def _parse_ps_etime_seconds(raw: str) -> int:
     return days * 86400 + hms
 
 
+def _is_verified_copilot_node_script(script_arg: str) -> bool:
+    p = Path(script_arg)
+    if p.name in {"copilot", "copilot-cli"}:
+        return True
+    if p.name not in {"cli.js", "index.js"} or "node_modules/@github/copilot/" not in script_arg.replace("\\", "/"):
+        return False
+    for parent in (p.parent, *p.parents[:3]):
+        pkg_file = parent / "package.json"
+        if pkg_file.is_file():
+            try:
+                pkg = json.loads(pkg_file.read_text(encoding="utf-8"))
+                return isinstance(pkg, Mapping) and pkg.get("name") in {"@github/copilot", "@github/copilot-cli"}
+            except (OSError, ValueError, TypeError):
+                return False
+    return False
+
+
 def _is_copilot_steering_command(cmd: str) -> tuple[bool, list[str]]:
     try:
         tokens = shlex.split(cmd)
@@ -1109,15 +1128,8 @@ def _is_copilot_steering_command(cmd: str) -> tuple[bool, list[str]]:
         return False, []
     exe_name = Path(tokens[idx]).name
     args = tokens[idx + 1:]
-    if exe_name == "node" and args:
-        script_arg = args[0]
-        script_name = Path(script_arg).name
-        if script_name in {"copilot", "copilot-cli"} or (
-            script_name == "cli.js" and ("/copilot/" in script_arg or "github-copilot" in script_arg or "copilot-cli" in script_arg)
-        ):
-            args = args[1:]
-        else:
-            return False, []
+    if exe_name == "node" and args and _is_verified_copilot_node_script(args[0]):
+        args = args[1:]
     elif exe_name not in {"copilot", "copilot-cli"}:
         return False, []
     model_val = ""
