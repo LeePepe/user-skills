@@ -1104,7 +1104,7 @@ class LocalHygienePatrolTests(unittest.TestCase):
                 return f123_runner(c, cwd=cwd, check=check)
             return _git(c, cwd=cwd, check=check)
 
-        # R4-F1: Dot-bearing active Goal slug (`release.v2`) vs completed prefix (`release`) -> active pane MUST NOT be closed!
+        # R4-F1 & R5-F1: Dot-bearing active Goal slug (`release.v2`) vs completed prefix (`release`) on BOTH cwd and title-only routes -> MUST NOT close!
         (handoff_root / "release").mkdir()
         (handoff_root / "release" / "ledger.md").write_text("# Goal: release\n## Events\n- 2029-12-05T01:00:00+08:00 | EVT=GOAL_DONE | id=E1\n", encoding="utf-8")
         (handoff_root / "release.v2").mkdir()
@@ -1122,14 +1122,17 @@ class LocalHygienePatrolTests(unittest.TestCase):
             dev_root=dev_root, handoff_root=handoff_root, state_dir=dev_root / ".gc-state",
             repos=("user-skills",),
             herdr_json={
-                "workspaces": [{"workspace_id": "wRV2", "label": "scratch"}],
-                "agents": [{"pane_id": "wRV2:p1", "workspace_id": "wRV2", "name": "worker-writer-r1", "agent_status": "idle", "cwd": f"{dev_root}/worktrees/release.v2"}],
+                "workspaces": [{"workspace_id": "wRV2", "label": "scratch"}, {"workspace_id": "wRV3", "label": "scratch"}],
+                "agents": [
+                    {"pane_id": "wRV2:p1", "workspace_id": "wRV2", "name": "worker-writer-r1", "agent_status": "idle", "cwd": f"{dev_root}/worktrees/release.v2"},
+                    {"pane_id": "wRV3:p1", "workspace_id": "wRV3", "name": "worker-writer-r2", "agent_status": "idle", "cwd": str(repo_dir), "terminal_title": "Goal 'release.v2'"},
+                ],
             },
             dry_run=False, runner=dot_runner, merge_checker=lambda _r, _b: False,
         )
         self.assertEqual(dot_closed, [])
 
-        # R4-F2: Historical `EVT=PR_CLOSED | note=closed unmerged` followed by `status=FIXED_AND_MERGED` + `EVT=GOAL_DONE` (multi-commit squash, no gh PR) -> MUST RECLAIM!
+        # R4-F2: Historical `EVT=PR_CLOSED | note=closed unmerged` followed by `status=FIXED_AND_MERGED` + `EVT=GOAL_DONE` (actual multi-commit squash on origin/main via separate clone, no gh PR) -> MUST RECLAIM!
         g_closed_then_fixed = "goal-closed-then-fixed-merged"
         wt_closed_then_fixed = wt_root / g_closed_then_fixed
         _git(["git", "-C", str(repo_dir), "worktree", "add", "-q", "-b", f"feat/{g_closed_then_fixed}", str(wt_closed_then_fixed), "origin/main"])
@@ -1139,11 +1142,38 @@ class LocalHygienePatrolTests(unittest.TestCase):
         (wt_closed_then_fixed / "c2.txt").write_text("c2\n", encoding="utf-8")
         _git(["git", "-C", str(wt_closed_then_fixed), "add", "c2.txt"])
         _git(["git", "-C", str(wt_closed_then_fixed), "commit", "-qm", "c2"])
+        sq_clone = dev_root.parent / "sq-clone"
+        _git(["git", "clone", "-q", str(dev_root.parent / "remotes" / "user-skills.git"), str(sq_clone)])
+        _git(["git", "-C", str(sq_clone), "config", "user.email", "test@example.com"])
+        _git(["git", "-C", str(sq_clone), "config", "user.name", "Test"])
+        (sq_clone / "c1.txt").write_text("c1\n", encoding="utf-8")
+        (sq_clone / "c2.txt").write_text("c2\n", encoding="utf-8")
+        _git(["git", "-C", str(sq_clone), "add", "c1.txt", "c2.txt"])
+        _git(["git", "-C", str(sq_clone), "commit", "-qm", "feat: squash c1 + c2 (#11)"])
+        _git(["git", "-C", str(sq_clone), "push", "-q", "origin", "main"])
+        _git(["git", "-C", str(repo_dir), "fetch", "-q", "origin"])
         (handoff_root / g_closed_then_fixed).mkdir()
         (handoff_root / g_closed_then_fixed / "ledger.md").write_text(
             f"# Goal: {g_closed_then_fixed}\n## Events\n"
             "- 2029-12-05T09:00:00+08:00 | EVT=PR_CLOSED | id=E1 | note=PR #10 closed unmerged\n"
             "- 2029-12-05T10:20:00+08:00 | EVT=GOAL_DONE | id=E2 | status=FIXED_AND_MERGED | note=landed in #11\n",
+            encoding="utf-8",
+        )
+
+        # R5-F2: Two completed cycles where Cycle 1 had `EVT=GOAL_DONE | status=FIXED_AND_MERGED` and reopened Cycle 2 committed unmerged `c2`
+        # and finished `EVT=GOAL_DONE | status=done` without integration -> MUST NOT inherit Cycle 1's merge status; MUST PRESERVE!
+        g_two_cyc = "goal-two-cycles-unmerged-second"
+        wt_two_cyc = wt_root / g_two_cyc
+        _git(["git", "-C", str(repo_dir), "worktree", "add", "-q", "-b", f"feat/{g_two_cyc}", str(wt_two_cyc), "origin/main"])
+        (wt_two_cyc / "cycle2_unmerged.txt").write_text("unmerged cycle 2 work\n", encoding="utf-8")
+        _git(["git", "-C", str(wt_two_cyc), "add", "cycle2_unmerged.txt"])
+        _git(["git", "-C", str(wt_two_cyc), "commit", "-qm", "feat: cycle 2 local commit"])
+        (handoff_root / g_two_cyc).mkdir()
+        (handoff_root / g_two_cyc / "ledger.md").write_text(
+            f"# Goal: {g_two_cyc}\n## Events\n"
+            "- 2020-01-01T10:00:00+08:00 | EVT=GOAL_DONE | id=E1 | status=FIXED_AND_MERGED\n"
+            "- 2029-12-05T09:00:00+08:00 | EVT=DISPATCHED | id=E2 | task=TK2\n"
+            "- 2029-12-05T10:30:00+08:00 | EVT=GOAL_DONE | id=E3 | status=done | note=local checks finished\n",
             encoding="utf-8",
         )
 
@@ -1159,6 +1189,8 @@ class LocalHygienePatrolTests(unittest.TestCase):
         self.assertIn(g_closed_then_fixed, reclaimed_r2)
         self.assertFalse(wt_hist_unm.exists())
         self.assertFalse(wt_closed_then_fixed.exists())
+        self.assertNotIn(g_two_cyc, reclaimed_r2)
+        self.assertTrue(wt_two_cyc.is_dir())
         self.assertEqual(killed_gc, [60004])
         self.assertNotIn(g_mrg_res, reclaimed_r2)
         self.assertNotIn(g_unpub, reclaimed_r2)

@@ -338,33 +338,36 @@ def _scan_handoff_ledgers(handoff_root: Path) -> dict[str, dict[str, Any]]:
         wt_refs = {m.rstrip(".") for m in re.findall(r"(?:^|[/\s`'\"])worktrees/([A-Za-z0-9_.-]+)", text) if m.rstrip(".")}
         if tl_name:
             agent_refs.add(tl_name)
-        done_positions: list[int] = []
+        done_records: list[tuple[int, int, str]] = []
         goal_done_epoch: float | None = None
         for m in GOAL_TERMINAL_PATTERN.finditer(text):
-            done_positions.append(m.end())
             line_start = text.rfind("\n", 0, m.start()) + 1
             line_end = text.find("\n", m.end())
-            ln = text[line_start: line_end if line_end >= 0 else len(text)]
+            rec_end = (line_end + 1) if line_end >= 0 else len(text)
+            ln = text[line_start:rec_end]
+            done_records.append((line_start, rec_end, m.group(0).upper()))
             ts_m = ISO_TS_PATTERN.search(ln)
             if ts_m:
                 try:
                     goal_done_epoch = datetime.fromisoformat(ts_m.group(1).replace("Z", "+00:00")).timestamp()
                 except ValueError:
                     pass
-        last_done_pos = done_positions[-1] if done_positions else -1
-        tail_text = text[last_done_pos:] if last_done_pos >= 0 else text
+        last_done_end = done_records[-1][1] if done_records else -1
+        tail_text = text[last_done_end:] if last_done_end >= 0 else text
         is_held = bool((goal_dir / ".hold").exists() or HOLD_LEDGER_PATTERN.search(tail_text))
-        post_reopened = bool(last_done_pos >= 0 and POST_DONE_REOPEN_PATTERN.search(tail_text))
+        post_reopened = bool(last_done_end >= 0 and POST_DONE_REOPEN_PATTERN.search(tail_text))
         header_part = text.split("## Events", 1)[0]
         header_in_prog = bool(HEADER_IN_PROGRESS_PATTERN.search(header_part))
-        goal_done = bool(last_done_pos >= 0 and not post_reopened and not is_held and not (header_in_prog and last_done_pos < 0))
+        goal_done = bool(last_done_end >= 0 and not post_reopened and not is_held and not (header_in_prog and last_done_end < 0))
         if goal_done and goal_done_epoch is None:
             try:
                 goal_done_epoch = ledger_path.stat().st_mtime
             except OSError:
                 goal_done_epoch = None
-        prev_done_pos = done_positions[-2] if len(done_positions) >= 2 else 0
-        latest_cycle = text[prev_done_pos:]
+        cycle_start = 0
+        if len(done_records) >= 2:
+            cycle_start = done_records[-2][0] if "GOAL_SUPERSEDED" in done_records[-2][2] else done_records[-2][1]
+        latest_cycle = text[cycle_start:]
         last_pos_merge = -1
         for m in POSITIVE_MERGE_LEDGER_PATTERN.finditer(latest_cycle):
             ls = latest_cycle.rfind("\n", 0, m.start()) + 1
@@ -497,11 +500,17 @@ def _match_agent_to_goal(
         match = _match_goal_name(slug, ledgers, allow_task_only=(kind == "worktrees"))
         if match:
             matches.add(match)
-    for m_goal in re.finditer(r"\bGoal\s+['\"]?([a-z][a-z0-9_-]{3,})['\"]?", title_val):
+    for m_goal in re.finditer(
+        r"\bGoal\s+(?:'([a-z][a-z0-9_.-]{2,})'|\"([a-z][a-z0-9_.-]{2,})\"|`([a-z][a-z0-9_.-]{2,})`|([a-z][a-z0-9_.-]{2,})(?=[\s.,;:)]|$))",
+        title_val,
+    ):
         if m_goal.end() >= len(title_val) and len(title_val) >= 240:
             continue
-        if m_goal.group(1) in ledgers:
-            matches.add(m_goal.group(1))
+        raw_tok = m_goal.group(1) or m_goal.group(2) or m_goal.group(3) or m_goal.group(4).rstrip(".")
+        if raw_tok:
+            mg = _match_goal_name(raw_tok, ledgers)
+            if mg:
+                matches.add(mg)
     return next(iter(matches)) if len(matches) == 1 else ("__ambiguous__" if matches else None)
 
 
