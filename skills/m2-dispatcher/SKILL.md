@@ -65,4 +65,4 @@ fi
 
 Writer/Reviewer → TL → M2-Dispatcher → Owner is the only escalation chain; 每次只沟通一层. After `PR_MERGED`, clean the child with `git worktree remove`; after `GOAL_DONE`, close only the Goal pane/workspace. `未合并／暂停（HOLD）` worktrees stay preserved and never block pane close. `pr_monitor` and `ci-monitor.py` provide Layer 0 status; do not treat idle as completion.
 
-M2’s local harness remains [`skill-slash-expander.ts`](scripts/skill-slash-expander.ts) and [`install-pi-harness.sh`](scripts/install-pi-harness.sh); canonical shared orchestration stays in the team-lead paths above.
+M2’s local harness remains [`skill-slash-expander.ts`](scripts/skill-slash-expander.ts) and [`install-pi-harness.sh`](scripts/install-pi-harness.sh); canonical shared orchestration stays in the team-lead paths above. Explicit `/grilling` (also `/skill:grilling`) is a backward-compatible alias for the self-contained `/grill-me` interview; no automatic model invocation or second skill hop.

@@ -1,10 +1,5 @@
 ---
 name: ios-concurrency-swiftui
-description: "Audit and engineer Swift 6 strict concurrency, Sendable/actor isolation, task lifecycle cancellation, SwiftUI Observation state/layout identity, and native spring/haptic/Liquid Glass interaction feel. Not for Instruments profiling, App Store rejection gates, or SwiftData schema migrations."
----
-
----
-name: ios-concurrency-swiftui
 description: "Audit Swift 6/6.2 isolation, TaskGroup cancellation, AsyncStream buffering/lifetimes, SwiftUI geometry/state ownership, animators and native interaction source contracts. Not for Instruments capture, persistence migrations or App Store submission."
 ---
 

@@ -20,7 +20,7 @@
     {
       "query": "build a warehouse with SCD dimensions",
       "should_trigger": false,
-      "near_miss_skill": "layered-data-warehouse"
+      "near_miss_skill": "codebase-design"
     }
   ],
   "active_cases": [
@@ -53,7 +53,7 @@
       "tags": [
         "contract"
       ],
-      "cmd": "python3 -c \"from pathlib import Path; p=Path('skills/aidash-metrics/SKILL.md').read_text(); assert all(x in p for x in ['When-to-Read L1','Four mandatory gates','aidata-l1-l5-lineage.md','/layered-data-warehouse','no skill hop'])\"",
+      "cmd": "python3 -c \"from pathlib import Path; p=Path('skills/aidash-metrics/SKILL.md').read_text(); assert all(x in p for x in ['When-to-Read L1','Four mandatory gates','aidata-l1-l5-lineage.md','/codebase-design','DATA-WAREHOUSE-MODELING.md','no skill hop'])\"",
       "expect_exit": 0,
       "registered_at": "2026-11-15"
     },

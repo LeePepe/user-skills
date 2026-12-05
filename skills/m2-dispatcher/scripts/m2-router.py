@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """Backward-compatible entry point for personal-m2-assistant/scripts/m2-router.py.
 Self-disclosing error pointers: skills/m2-dispatcher/references/bots-and-agents.md,
-skills/m2-dispatcher/references/pr-dag-auto-heal.md, skills/m2-dispatcher/references/runtime-profiles.yaml.
+skills/m2-dispatcher/references/pr-dag-auto-heal.md, skills/team-lead/references/runtime-profiles.yaml.
 """
 from __future__ import annotations
 from pathlib import Path
 import sys
 
-_REFS = "skills/m2-dispatcher/references/bots-and-agents.md · skills/m2-dispatcher/references/pr-dag-auto-heal.md · skills/m2-dispatcher/references/runtime-profiles.yaml"
+_REFS = "skills/m2-dispatcher/references/bots-and-agents.md · skills/m2-dispatcher/references/pr-dag-auto-heal.md · skills/team-lead/references/runtime-profiles.yaml"
 _CANONICAL_PATH = Path(__file__).resolve().parents[2] / "personal-m2-assistant" / "scripts" / "m2-router.py"
 _LEGACY_FILE = globals().get("__file__")
 globals()["__file__"] = str(_CANONICAL_PATH)

@@ -596,7 +596,6 @@ function scanSkillsInDirectory(rootDir: string, out: Map<string, SkillMetadata>)
 		}
 	}
 }
-
 export function discoverSkills(cwd?: string): Map<string, SkillMetadata> {
 	const map = new Map<string, SkillMetadata>();
 	const home = os.homedir();
@@ -627,9 +626,10 @@ export function discoverSkills(cwd?: string): Map<string, SkillMetadata> {
 	scanSkillsInDirectory(path.join(home, "Development", "Skills", "skills", "repo"), map);
 	scanSkillsInDirectory(path.join(home, "Development", "Skills", "skills", "meta"), map);
 
+	const grillMe = map.get("grill-me");
+	if (grillMe) map.set("grilling", grillMe);
 	return map;
 }
-
 export function extractSkillTokens(text: string, knownSkills: ReadonlyMap<string, SkillMetadata>): string[] {
 	if (!text || typeof text !== "string") return [];
 	const found: string[] = [];
@@ -637,7 +637,7 @@ export function extractSkillTokens(text: string, knownSkills: ReadonlyMap<string
 	for (const match of text.matchAll(SLASH_TOKEN_REGEX)) {
 		const rawName = match[1]?.toLowerCase();
 		if (!rawName) continue;
-		const resolved = knownSkills.get(rawName);
+		const resolved = knownSkills.get(rawName === "grilling" ? "grill-me" : rawName);
 		if (!resolved) continue;
 		const canonical = resolved.name.toLowerCase();
 		if (!seen.has(canonical)) {

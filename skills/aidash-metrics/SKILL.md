@@ -15,7 +15,7 @@ Use this skill for any AIDash AI-metric or telemetry-card change. It is an evide
 | Deterministic discovery | `python3 skills/aidash-metrics/scripts/inspect_aidata_pipeline.py --aidata-root <root> --metrics <csv> --json` |
 | Compact discovery aliases | `--root`, `--dir`, and `--aidata-dir` alias `--aidata-root`; default/`--summary` bounds oversized JSON, while `--full` restores raw lists |
 | Metric acceptance cases | [`references/eval-cases.json`](references/eval-cases.json) |
-| Layered model design | `/layered-data-warehouse` and its `SKILL.md` |
+| Layered model design | `/codebase-design` → [`skills/codebase-design/references/DATA-WAREHOUSE-MODELING.md`](../codebase-design/references/DATA-WAREHOUSE-MODELING.md) |
 | Product/UI flow | UI handoff contract (consume `design.md`, no skill hop) |
 
 ## Four mandatory gates

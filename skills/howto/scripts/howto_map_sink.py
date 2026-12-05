@@ -25,14 +25,14 @@ DEFAULT_MAP_OUTPUT = Path("/tmp/howto-flow-map.html")
 
 FLOW_MAP_SCENARIOS: dict[str, list[dict[str, Any]]] = {
     "app": [
-        {"id": "s1", "step": "01 · 立项", "title": "想法与 Spec 冻结", "oneLiner": "一句话想法经拷问澄清，冻结 spec.md 与 Linear 单据", "howto": "I7 入口 ➔ G1 任务 ➔ E5 预检", "skills": ["personal-m2-assistant", "m2-dispatcher", "grilling", "linear-board"], "shared": ["Cindy / Herdr", "Linear TIA-463", "Falcon :19823"], "output": "handoff/<goal>/spec.md"},
+        {"id": "s1", "step": "01 · 立项", "title": "想法与 Spec 冻结", "oneLiner": "一句话想法经拷问澄清，冻结 spec.md 与 Linear 单据", "howto": "I7 入口 ➔ G1 任务 ➔ E5 预检", "skills": ["personal-m2-assistant", "m2-dispatcher", "grill-me", "linear-board"], "shared": ["Cindy / Herdr", "Linear TIA-463", "Falcon :19823"], "output": "handoff/<goal>/spec.md"},
         {"id": "s2", "step": "02 · 设计", "title": "120Hz 预览与架构", "oneLiner": "提取 60-30-10 色板，本地原生 PreviewHost 选型与深模块拆解", "howto": "E6 架构拆解 ➔ E7 视觉设计", "skills": ["design-studio", "my-designer", "codebase-design"], "shared": ["shared-design-system", "PreviewHostKit", "Falcon score"], "output": "design.md 四表 + Preview 胜出方案"},
         {"id": "s3", "step": "03 · 编码", "title": "Worktree 并发实现", "oneLiner": "M1 按波次在独立 Worktree 派发 Writer 实现代码与单测", "howto": "E1/E3 ➔ E4a 预筛 ➔ E4 编码", "skills": ["team-lead", "xcode-cli", "ios-concurrency-swiftui", "ios-architecture-testing"], "shared": ["shared-swift-kits", "shared-telemetry", "Worktree 隔离"], "output": "代码分支 + 单测通过"},
         {"id": "s4", "step": "04 · 验收", "title": "真机 QA 与异构审查", "oneLiner": "无侵入运行态探查（遮挡/掉帧）+ 跨厂商 Reviewer 签发 R10", "howto": "E9 6DQ验证 ➔ E10 PR ➔ E11 审查", "skills": ["apple-qa-explorer", "ios-debugging-performance", "code-review", "repo-kit"], "shared": ["shared-ci", "AXUIElement / xctrace", "Astra 独立裁判"], "output": "R10 审查回执 + QA 截图证据"},
         {"id": "s5", "step": "05 · 发布", "title": "打包上线与遥测回流", "oneLiner": "合并清理分支，签名推送真机/TestFlight，运行数据入仓", "howto": "E12 发布 ➔ E8 遥测 ➔ G2 监控", "skills": ["xcode-cli (Fastlane)", "aidash-metrics", "story-craft"], "shared": ["Fastlane 签名", "aidata L1-L5 数仓", "AIDash"], "output": "TestFlight 包 + aidata 轨迹"},
     ],
     "skill": [
-        {"id": "s1", "step": "01 · 定位", "title": "查图谱与定边界", "oneLiner": "跑 howto_flow 查 40 节点，判断是扩现有抽屉还是新建 Skill", "howto": "howto_flow.py --lookup", "skills": ["howto", "workflow-hub", "grilling"], "shared": ["how-to-nodes.md", "aidata"], "output": "五元组或下沉落点"},
+        {"id": "s1", "step": "01 · 定位", "title": "查图谱与定边界", "oneLiner": "跑 howto_flow 查 40 节点，判断是扩现有抽屉还是新建 Skill", "howto": "howto_flow.py --lookup", "skills": ["howto", "workflow-hub", "grill-me"], "shared": ["how-to-nodes.md", "aidata"], "output": "五元组或下沉落点"},
         {"id": "s2", "step": "02 · 分层", "title": "L0/L1/L2 渐进设计", "oneLiner": "薄入口写 SKILL.md，厚案例进 references/，死规则写脚本", "howto": "P7 Make Skill", "skills": ["skill-contract", "codebase-design"], "shared": ["skill_runtime", "四阀门预算"], "output": "目录契约与脚本接口"},
         {"id": "s3", "step": "03 · 实现", "title": "单技能隔离改写", "oneLiner": "每个 Skill 独立 Worktree 修改，接入 jev_client 快思考", "howto": "E4 单技能隔离实现", "skills": ["team-lead", "skill-contract"], "shared": ["jev_client.py", "Falcon Source Key"], "output": "SKILL.md + CLI + 单测"},
         {"id": "s4", "step": "04 · 门禁", "title": "Audit & Eval 校验", "oneLiner": "跑 audit --strict 与 eval --strict 验证触发边界零退化", "howto": "E9 验证 ➔ E11 异构审查", "skills": ["skill-contract", "code-review", "repo-kit"], "shared": ["eval-cases.json", "./scripts/verify"], "output": "全绿回执 R10"},
@@ -707,7 +707,7 @@ REUSE_SKILL_RULES: tuple[dict[str, Any], ...] = (
     {"skill": "ios-debugging-performance", "role": "iOS/macOS 掉帧 Instruments 剖析、MenuBar 签名公证与提审门禁", "pattern": r"(?i)(?:\binstruments\b|\bxctrace\b|掉帧|卡顿|性能|内存|公证)"},
     {"skill": "apple-qa-explorer", "role": "AXUIElement / ScreenCaptureKit / simctl 无侵入运行态探查 (QA-001..008)", "pattern": r"(?i)(?:\bqa-00[1-8]\b|\baxuielement\b|\bsimctl\b|遮挡|热区|真机|模拟器|\bqa\b)"},
     {"skill": "aidash-metrics", "role": "AIDash 指标与 aidata (L1_raw -> L5_apps) 血缘门禁", "pattern": r"(?i)(?:\baidash\b|\baidata\b|\bmetrics?\b|\broi\b|指标|看板|数仓)"},
-    {"skill": "layered-data-warehouse", "role": "ODS/DWD/DWS/ADS 分层数仓建模与增量幂等契约", "pattern": r"(?i)(?:\baidata\b|\bdwd\b|\bdws\b|\bods\b|数仓|血缘|分层)"},
+    {"skill": "codebase-design", "role": "ODS/DWD/DWS/ADS 分层数仓建模与增量幂等契约", "pattern": r"(?i)(?:\baidata\b|\bdwd\b|\bdws\b|\bods\b|数仓|血缘|分层)"},
     {"skill": "skill-contract", "role": "渐进式披露技能包四道防爆阀门审计 (audit/eval/hygiene-facts)", "pattern": r"(?i)(?:\bskill(?:-contract|-retro)?\b|\beval-cases\b|\bvalve\b|技能|门禁|阀门)"},
     {"skill": "skill-retro", "role": "技能渐进式自演进、Handoff 四象限蒸馏与 T0 验效消融", "pattern": r"(?i)(?:\bskill-retro\b|\bhandoff-distill\b|\beffectiveness-audit\b|复盘|自进化|消融|水位线)"},
     {"skill": "repo-kit", "role": "shared-ci 仓库级合同 (RG-001..006) 与 verify 门禁治理", "pattern": r"(?i)(?:\brepo-kit\b|\brg-00[1-6]\b|\brepo-contract\b|仓库合同)"},

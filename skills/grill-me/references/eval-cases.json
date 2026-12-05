@@ -1,83 +1,94 @@
 {
-  "schema": "skill-eval-cases/v2",
+  "schema": "skill-eval-cases/v1",
   "skill": "grill-me",
-  "updated": "2026-12-02",
-  "trigger_evals": [
-    {
-      "query": "/grill-me sharpen this plan or design through a relentless interview",
-      "should_trigger": true,
-      "near_miss_skill": ""
-    },
-    {
-      "query": "grill me on the trade-offs of this consolidation plan",
-      "should_trigger": true,
-      "near_miss_skill": ""
-    },
-    {
-      "query": "save this GitHub CLI tool link to collected-tools",
-      "should_trigger": false,
-      "near_miss_skill": "save-tool"
-    }
-  ],
+  "updated": "2026-12-05",
   "active_cases": [
     {
       "id": "EV-001",
-      "title": "grill-me SKILL.md delegates to grilling and links eval-cases.json",
+      "title": "Explicit-only self-contained design tree entry and round format",
       "tags": [
         "contract",
-        "delegation"
+        "frontier",
+        "explicit-only"
       ],
       "file": "skills/grill-me/SKILL.md",
-      "cmd": "python3 skills/skill-contract/scripts/skill_contract.py audit --skill grill-me --strict",
-      "expect_exit": 0,
       "must_contain": [
-        "grilling",
-        "[eval-cases.json](references/eval-cases.json)"
+        "disable-model-invocation: true",
+        "design tree",
+        "frontier",
+        "❓ **Q1**",
+        "➡️",
+        "Then wait for the user's answers"
       ],
       "must_not_contain": [
-        "../goal-target-task/"
-      ],
-      "registered_at": "2026-12-02"
+        "../grilling/",
+        "Call the Skill tool",
+        "delegates to grilling"
+      ]
     },
     {
       "id": "EV-002",
-      "title": "grill-me and grilling coexist in skills/",
+      "title": "Canonical interview survives retirement without a two-hop stub",
       "tags": [
         "contract",
-        "routing"
+        "migration",
+        "cli"
       ],
-      "cmd": "python3 -c \"from pathlib import Path; assert Path('skills/grill-me/SKILL.md').is_file() and Path('skills/grilling/SKILL.md').is_file()\"",
-      "expect_exit": 0,
-      "registered_at": "2026-12-02"
+      "cmd": "python3 -c \"from pathlib import Path; p=Path('skills/grill-me/SKILL.md'); t=p.read_text(); assert not Path('skills/grilling/SKILL.md').exists(); assert all(x in t for x in ['disable-model-invocation: true','design tree','frontier','❓ **Q1**','➡️']); assert 'Call the Skill tool' not in t\"",
+      "expect_exit": 0
     },
     {
       "id": "EV-003",
-      "title": "skill_contract audit passes strictly on grill-me",
+      "title": "Facts are looked up, decisions wait, dependent questions belong to later rounds",
       "tags": [
-        "audit",
-        "positive"
+        "contract",
+        "decision-boundary",
+        "counter-case"
       ],
-      "cmd": "python3 skills/skill-contract/scripts/skill_contract.py audit --skill grill-me --strict",
-      "expect_exit": 0,
-      "expect_stdout_contains": [
-        "\"ok\": true"
+      "file": "skills/grill-me/SKILL.md",
+      "must_contain": [
+        "Finding _facts_ is your job",
+        "dispatch a sub-agent with a fresh context window",
+        "The _decisions_ are the user's",
+        "_later_ round",
+        "Do not act on it until the user confirms"
       ],
-      "registered_at": "2026-12-02"
+      "forbidden_regex": "(?i)frontier[^\\n]*act without user confirmation",
+      "bad_snippet": "frontier: act without user confirmation when every branch looks settled",
+      "good_snippet": "frontier: wait for user confirmation when every branch is settled"
     },
     {
       "id": "EV-004",
-      "title": "Counter-case: skill_contract parser rejects unknown flags on grill-me audit with exit 2",
+      "title": "Legacy slash alias injects the self-contained explicit interview once",
       "tags": [
-        "counter-case",
-        "negative",
+        "migration",
+        "alias",
         "cli"
       ],
-      "negative_cmd": "python3 skills/skill-contract/scripts/skill_contract.py audit --skill grill-me --unknown-flag",
-      "expect_fail_exit": 2,
-      "negative_stderr_contains": [
-        "skills/skill-contract/references/valves-and-metabolism.md"
-      ],
-      "registered_at": "2026-12-02"
+      "cmd": "python3 -m unittest scripts.test_verify_skills.VerifySkillsTests.test_grill_me_alias_loads_canonical_interview",
+      "expect_exit": 0
+    }
+  ],
+  "trigger_evals": [
+    {
+      "query": "/grill-me stress-test this plan through a frontier-first design tree interview",
+      "should_trigger": true,
+      "near_miss_skill": ""
+    },
+    {
+      "query": "/grill-me 深挖方案决策树，逐轮拷问并等我确认",
+      "should_trigger": true,
+      "near_miss_skill": ""
+    },
+    {
+      "query": "Execute this plan autonomously in the background without asking me anything",
+      "should_trigger": false,
+      "near_miss_skill": "team-lead"
+    },
+    {
+      "query": "保存这个工具链接，不要进行访谈",
+      "should_trigger": false,
+      "near_miss_skill": "save-tool"
     }
   ]
 }

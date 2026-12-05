@@ -1,6 +1,6 @@
 # user-skills
 
-面向 Claude Code、Codex 等 CLI agent 的公开通用 skills，可独立使用，不依赖特定项目。
+面向 Claude Code、Codex 等 CLI agent 的 31 个公开通用 skills，可独立使用，不依赖特定项目。
 
 [`aidash-metrics`](./skills/aidash-metrics/SKILL.md) 是 AIDash AI 指标的独立证据门禁：先探查 aidata L1–L5，再进入 Owner 口径、设计和数据契约阶段。
 
@@ -28,12 +28,12 @@ Product Delivery/Release，以及 `retro-loop` + `story-craft` 等能力节点�
 
 [`personal-m2-assistant`](./skills/personal-m2-assistant/SKILL.md) 是跨仓/跨会话的个人 M2 唯一入口：`/personal-m2-assistant` 与 `/m2` 先生成带话题映射、wave、完整子指令及 `EXISTING_M2`/`NEW_M2` 的 Owner Gate 计划，明确批准后才派发；`m2-dispatcher` 的旧 router 路径保留兼容 wrapper。
 
-### `m2-dispatcher` 与 `team-lead` 脚本及参考文档职责划分（100% 路径兼容）
+### `m2-dispatcher` 与 `team-lead` 脚本及参考文档职责划分
 
 | 类别 | 规范入口与兼容软链路径 | 包含文件与职责 |
 |---|---|---|
 | **Shared M2+M1 Orchestration Scripts**（M2 调度与 M1 主控共用） | `skills/m2-dispatcher/scripts/<name>` ⇄ `skills/team-lead/scripts/<name>` | `herdr-dispatch.sh`（Workspace/Pane 启动与模型路由）、`goal-supervisor.py`（0-Token `watch`/`scan` 巡检与解卡告警）、`goal-queue.py`（批量/热追加波次队列）、`state_store.py`（SQLite 状态与耐用效果队列）、`jev_client.py`（Jev 决策客户端） |
-| **Shared M2+M1 References**（M2 与 M1 共用事实源） | `skills/m2-dispatcher/references/<name>` ⇄ `skills/team-lead/references/<name>` | `runtime-profiles.yaml`（模型、机器与白名单档位）、`bots-and-agents.md`（角色、启动、监控与回收规则）、`ledger.md`（Goal 台账事件与 R10 证据格式） |
+| **Shared M2+M1 References**（M2 与 M1 共用事实源） | `skills/team-lead/references/<name>`（仅 `bots-and-agents.md` 保留 M2 兼容软链） | `runtime-profiles.yaml`（模型、机器与白名单档位）、`bots-and-agents.md`（角色、启动、监控与回收规则）、`ledger.md`（Goal 台账事件与 R10 证据格式） |
 | **M2-Only Harness Scripts**（仅 M2 入口扩展与安装器） | `skills/m2-dispatcher/scripts/<name>` | `skill-slash-expander.ts`（Pi/Cindy 裸 `/skill` 展开 + `M2` 仅写 Spec 的 `tool_call` 硬门禁）、`install-pi-harness.sh`（同步扩展并更新 `cindy-pi-package-fingerprint-v1`） |
 | **M1 Task Execution Scripts**（M1 `team-lead` 切片执行与收口） | `skills/team-lead/scripts/<name>` | `ci-monitor.py`（Layer-0 远端 PR/Workflow 监控与合并 GC）、`git-gc.py`（Worktree 清理）、`feedback_guard.py`（反馈验收映射守卫）、`gtt-telemetry-export.py`（遥测导出）、`linear-sync.py`（Linear TIA 同步）、`jev-compact.py`、`jev-skill-router.py` |
 
@@ -59,9 +59,9 @@ Product Delivery/Release，以及 `retro-loop` + `story-craft` 等能力节点�
 
 [`codebase-design`](./skills/codebase-design/SKILL.md) 提供深模块、接口、接缝和适配器的设计词汇与方法，并整合领域建模（梳理 Ubiquitous Language、按需维护 `CONTEXT.md` 和架构决策记录 ADR）。
 
-[`layered-data-warehouse`](./skills/layered-data-warehouse/SKILL.md) 基于真实数据模型（ORM/DDL/DB）与既有派生服务产出 ODS/DWD/DIM/DWS/ADS（含 Medallion / dbt 映射）分层数仓蓝图、指标口径登记、SCD/幂等策略、SSOT 红线与分阶段演进计划。
+`codebase-design` 的 [DATA-WAREHOUSE-MODELING.md](./skills/codebase-design/references/DATA-WAREHOUSE-MODELING.md) 基于真实数据模型与既有派生服务产出多 grain 星型、ODS/DWD/DIM/DWS/ADS（含 Medallion / dbt 类比）分层数仓蓝图、指标口径登记、SCD/幂等策略、SSOT 红线与分阶段演进计划。
 
-[`agent-bootstrap`](./skills/agent-bootstrap/SKILL.md) 提供 `~/.agents/`（`AGENT_PROFILE.md`、`skills/`、`shared/`、`vault/`）唯一跨 Agent 标准中枢自挂载指南与三层资产（L1 公共引擎、L2 随仓项目品味、L3 个人五分类私有 Vault）路由规则；[`skill-contract`](./skills/skill-contract/SKILL.md) 审计并演进渐进式披露技能包（`SKILL.md`、`eval-cases.json`、`plugin.json`、`references/*.md`、共享 `skill_runtime` 与四道防爆阀门）；[`save-tool`](./skills/save-tool/SKILL.md) 与 [`knowledge-digest`](./skills/knowledge-digest/SKILL.md) 分别管理 `~/.agents/vault/tools/` 与 `~/.agents/vault/knowledge/` 的沉淀与 Hybrid RAG 检索；[`grilling`](./skills/grilling/SKILL.md)（及 [`grill-me`](./skills/grill-me/SKILL.md)）提供基于决策树前沿（frontier）的多轮方案深挖访谈。
+[`agent-bootstrap`](./skills/agent-bootstrap/SKILL.md) 提供 `~/.agents/`（`AGENT_PROFILE.md`、`skills/`、`shared/`、`vault/`）唯一跨 Agent 标准中枢自挂载指南与三层资产（L1 公共引擎、L2 随仓项目品味、L3 个人五分类私有 Vault）路由规则；[`skill-contract`](./skills/skill-contract/SKILL.md) 审计并演进渐进式披露技能包（`SKILL.md`、`eval-cases.json`、`plugin.json`、`references/*.md`、共享 `skill_runtime` 与四道防爆阀门）；[`save-tool`](./skills/save-tool/SKILL.md) 与 [`knowledge-digest`](./skills/knowledge-digest/SKILL.md) 分别管理 `~/.agents/vault/tools/` 与 `~/.agents/vault/knowledge/` 的沉淀与 Hybrid RAG 检索；[`grill-me`](./skills/grill-me/SKILL.md) 提供显式 `/grill-me` 的自包含决策树前沿（frontier）多轮方案深挖访谈（`disable-model-invocation: true`）；M2 slash expander 将旧 `/grilling` 别名解析为 `grill-me`，无需二跳技能加载。
 
 [`my-designer`](./skills/my-designer/SKILL.md) 是双入口设计流的 **Entry B（Product Design, Modernization & Post-Impl Visual Traceback）**：采用渐进式披露（`L0 -> L1 -> L2`）、三端平台防火墙、Plan A 五大透镜、6 维存量界面现代化改版（`No Code Demo`）与 Plan C 缺陷演进机制，产出 `design.md`/`spec.md` 并在实现后结合真实截图执行 `[IMPL_BUG]` vs `[SPEC_GAP]` 视觉回溯；底层 `references/` 与 `scripts/` 与 `design-studio` 100% 软链互通。
 
@@ -69,12 +69,12 @@ Product Delivery/Release，以及 `retro-loop` + `story-craft` 等能力节点�
 
 [`codebase-design`](./skills/codebase-design/SKILL.md)（含原 `domain-modeling`）衍生自 [Matt Pocock 的 skills](https://github.com/mattpocock/skills)，按 MIT 许可使用；目录附上原始版权与许可文本。
 
-## 运维参考（非 marketplace 插件）
+## 脱敏运维参考插件
 
-[`NAS media-sync`](./skills/nas-smart-home/references/topology-and-backlog.md)
-记录夸克网盘到本地媒体库的定时增量下载合同。这里只发布脱敏的参考入口与服务说明；
-完整 `nas-smart-home` 技能及家庭设备拓扑保留在私有技能仓库，不作为本仓库可安装插件，
-也不要用公开参考入口覆盖既有私有技能安装。
+[`nas-smart-home`](./skills/nas-smart-home/SKILL.md) 是可安装的脱敏运维参考插件，
+覆盖 NAS 架构/存储配置与扩容检查、夸克到本地媒体库的 Alist 增量同步，以及智能家居 /
+HomeConnect 拓扑角色参考。私有 SSH 凭据、设备清单和具体家庭拓扑仍留在私有技能仓库；
+公开插件不授予设备控制权，也不要用它覆盖既有私有技能安装。
 
 ## 安装
 
@@ -99,6 +99,8 @@ Claude Code 使用 plugin marketplace：
 /plugin install asset-screener@user-skills
 /plugin install portfolio-advisor@user-skills
 /plugin install codebase-design@user-skills
+/plugin install grill-me@user-skills
+/plugin install nas-smart-home@user-skills
 /plugin install my-designer@user-skills
 /plugin install design-studio@user-skills
 /plugin install retro-loop@user-skills

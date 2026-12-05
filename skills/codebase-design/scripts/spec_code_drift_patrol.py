@@ -33,7 +33,8 @@ CONTEXT_REF = "skills/codebase-design/references/CONTEXT-FORMAT.md"
 ADR_REF = "skills/codebase-design/references/ADR-FORMAT.md"
 DEEPENING_REF = "skills/codebase-design/references/DEEPENING.md"
 DESIGN_TWICE_REF = "skills/codebase-design/references/DESIGN-IT-TWICE.md"
-DRAWER_REFS = (CONTEXT_REF, ADR_REF, PHASE0_REF, DEEPENING_REF, DESIGN_TWICE_REF)
+DATA_WAREHOUSE_REF = "skills/codebase-design/references/DATA-WAREHOUSE-MODELING.md"
+DRAWER_REFS = (CONTEXT_REF, ADR_REF, PHASE0_REF, DEEPENING_REF, DESIGN_TWICE_REF, DATA_WAREHOUSE_REF)
 L0_MAX_LINES = 180
 L1_REF_MAX_LINES = 160
 MAX_ACTIVE_CASES = 15
@@ -83,7 +84,7 @@ class _SelfDisclosingParser(argparse.ArgumentParser):
         sys.stderr.write(
             f"[codebase-design:spec_code_drift_patrol] CLI error: {message}\n"
             "  Fix: run `python3 skills/codebase-design/scripts/spec_code_drift_patrol.py {scan,collect,loop-check,flow-map} --help` or `--flow-map`.\n"
-            f"  Reference: {CONTEXT_REF} · {ADR_REF} · {PHASE0_REF} · {DEEPENING_REF} · {DESIGN_TWICE_REF}\n"
+            f"  Reference: {CONTEXT_REF} · {ADR_REF} · {PHASE0_REF} · {DEEPENING_REF} · {DESIGN_TWICE_REF} · {DATA_WAREHOUSE_REF}\n"
         )
         raise SystemExit(2)
 

@@ -109,6 +109,54 @@
           "passed": true
         }
       ]
+    },
+    {
+      "id": "EV-006",
+      "title": "Warehouse drawer preserves discovered multi-grain, layering, SCD and SSOT contracts",
+      "tags": [
+        "warehouse",
+        "grain",
+        "counter-case"
+      ],
+      "file": "skills/codebase-design/references/DATA-WAREHOUSE-MODELING.md",
+      "must_contain": [
+        "Phase 0",
+        "multi-grain",
+        "ODS",
+        "DWD",
+        "DIM",
+        "DWS",
+        "ADS",
+        "bronze",
+        "silver",
+        "gold",
+        "dbt",
+        "Type 1",
+        "Type 2",
+        "Snapshot",
+        "idempotence",
+        "Materialize from existing derivation services; never fork math"
+      ],
+      "must_not_contain": [
+        "Financial",
+        "PositionAnchor",
+        "AccountBalanceHistory"
+      ],
+      "forbidden_regex": "(?i)SSOT: (?:fork math|copy formulas)",
+      "bad_snippet": "SSOT: fork math into each warehouse model",
+      "good_snippet": "SSOT: materialize from the existing derivation interface"
+    },
+    {
+      "id": "EV-007",
+      "title": "Warehouse routing and drawer fit bounded progressive disclosure without retired entry",
+      "tags": [
+        "warehouse",
+        "routing",
+        "budget",
+        "cli"
+      ],
+      "cmd": "python3 -c \"from pathlib import Path; s=Path('skills/codebase-design/SKILL.md'); d=s.parent/'references/DATA-WAREHOUSE-MODELING.md'; assert d.name in s.read_text(); assert len(s.read_text().splitlines())<=180 and s.stat().st_size<=12288; assert len(d.read_text().splitlines())<=100 and d.stat().st_size<=12288; assert not Path('skills/layered-data-warehouse/SKILL.md').exists()\"",
+      "expect_exit": 0
     }
-  ]
+]
 }

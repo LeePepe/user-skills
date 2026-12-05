@@ -75,6 +75,7 @@ Single-context repo:                  Multi-context repo (CONTEXT-MAP.md):
 
 ## Going Deeper
 
+- **Data warehouse / multi-grain star schema** — see [DATA-WAREHOUSE-MODELING.md](references/DATA-WAREHOUSE-MODELING.md): Phase 0 discovery, ODS/DWD/DIM/DWS/ADS mappings, SSOT, SCD, and incremental idempotence.
 - **Deepening a cluster given its dependencies** — see [DEEPENING.md](references/DEEPENING.md): dependency categories, seam discipline, and replace-don't-layer testing.
 - **Exploring alternative interfaces** — see [DESIGN-IT-TWICE.md](references/DESIGN-IT-TWICE.md): parallel sub-agent exploration compared on depth, locality, and seam placement.
 - **Domain glossary & ADR templates** — see [CONTEXT-FORMAT.md](references/CONTEXT-FORMAT.md) and [ADR-FORMAT.md](references/ADR-FORMAT.md).
@@ -85,6 +86,7 @@ Single-context repo:                  Multi-context repo (CONTEXT-MAP.md):
 | Trigger | Single L1 drawer | Single L2 CLI |
 |---|---|---|
 | domain glossary / `tech-context.md` | `references/CONTEXT-FORMAT.md` | `python3 skills/codebase-design/scripts/spec_code_drift_patrol.py scan --repos <csv>` |
+| data warehouse / star schema / ODS-DWD-DWS-ADS | `references/DATA-WAREHOUSE-MODELING.md` | `python3 skills/skill-contract/scripts/skill_contract.py eval --skill codebase-design --strict` |
 | ADR trade-off / `docs/adr/` | `references/ADR-FORMAT.md` | `python3 skills/codebase-design/scripts/spec_code_drift_patrol.py loop-check --repos <csv>` |
 | module deepening / interface options | `references/DEEPENING.md` · `references/DESIGN-IT-TWICE.md` | `python3 skills/codebase-design/scripts/spec_code_drift_patrol.py --flow-map` |
 | Phase 0 proposals / CAS lock | `references/PHASE0-PROPOSAL-CHECKPOINT.md` | `python3 skills/codebase-design/scripts/spec_gate.py verify-lock --handoff-dir <dir>` |

@@ -26,7 +26,8 @@ CONTEXT_REF = "skills/codebase-design/references/CONTEXT-FORMAT.md"
 ADR_REF = "skills/codebase-design/references/ADR-FORMAT.md"
 DEEPENING_REF = "skills/codebase-design/references/DEEPENING.md"
 DESIGN_TWICE_REF = "skills/codebase-design/references/DESIGN-IT-TWICE.md"
-DRAWER_REFS = (PHASE0_REF, CONTEXT_REF, ADR_REF, DEEPENING_REF, DESIGN_TWICE_REF)
+DATA_WAREHOUSE_REF = "skills/codebase-design/references/DATA-WAREHOUSE-MODELING.md"
+DRAWER_REFS = (PHASE0_REF, CONTEXT_REF, ADR_REF, DEEPENING_REF, DESIGN_TWICE_REF, DATA_WAREHOUSE_REF)
 
 
 class _SelfDisclosingParser(argparse.ArgumentParser):
@@ -34,7 +35,7 @@ class _SelfDisclosingParser(argparse.ArgumentParser):
         sys.stderr.write(
             f"[codebase-design:spec_gate] CLI error: {message}\n"
             "  Fix: run `python3 skills/codebase-design/scripts/spec_gate.py {push,checkpoint,pop,status,stamp,verify-lock} --help`.\n"
-            f"  Reference: {PHASE0_REF} · {DEEPENING_REF} · {DESIGN_TWICE_REF} · {CONTEXT_REF} · {ADR_REF}\n"
+            f"  Reference: {PHASE0_REF} · {DEEPENING_REF} · {DESIGN_TWICE_REF} · {CONTEXT_REF} · {ADR_REF} · {DATA_WAREHOUSE_REF}\n"
         )
         raise SystemExit(2)
 

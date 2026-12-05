@@ -1,6 +1,6 @@
 {
   "name": "nas-smart-home",
-  "description": "Sanitized operational reference for an approved NAS Quark-to-library incremental download service. Not the private household-control skill or a marketplace plugin.",
+  "description": "Sanitized operational reference plugin for NAS architecture/config inspection, Quark-to-library Alist incremental media sync, and smart-home/HomeConnect topology. Private SSH credentials and inventories stay outside the public repo; not for unapproved device control or destructive operations.",
   "version": "1.0.0",
   "category": "workflow"
 }

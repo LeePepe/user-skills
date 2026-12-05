@@ -1,6 +1,0 @@
-{
-  "name": "layered-data-warehouse",
-  "description": "Use to design or refine a project data warehouse from real models and pipelines using ODS/DWD/DIM/DWS/ADS or bronze/silver/gold layers, with metrics, lineage, SCD, incremental idempotence, red lines, gaps, and rollout phases.",
-  "version": "1.0.0",
-  "category": "repo"
-}

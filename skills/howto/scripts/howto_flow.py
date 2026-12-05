@@ -79,7 +79,7 @@ _CYBERNETIC_PYRAMID: tuple[dict[str, Any], ...] = (
         "skills": [
             "howto", "workflow-hub", "my-designer", "design-studio", "codebase-design",
             "linear-board", "issue-brief", "knowledge-digest", "save-tool", "story-craft",
-            "layered-data-warehouse", "nas-smart-home", "xcode-cli",
+            "nas-smart-home", "xcode-cli",
         ],
         "summary": "标准业务节点执行（研发交付 E1–E5/E7–E9/E12/Q1–Q3、信息与看板 I1–I6/G1–G2、个人知识与云/家居底座 P1/P4–P6/P9/O1–O6），其中 I5/G1 桥接 L4 人类门禁",
     },
@@ -136,7 +136,7 @@ _SKILL_CLI_ROUTES: tuple[dict[str, Any], ...] = (
     {
         "id": "ai-metrics",
         "keywords": ("ai metric", "ai metrics", "aidash", "aidata", "l1", "l2", "l3", "l4", "l5", "指标", "看板", "roi", "telemetry"),
-        "nodes": ["P9", "P2", "P1", "E7", "E4"], "skills": ["aidash-metrics", "layered-data-warehouse", "retro-loop"],
+        "nodes": ["P9", "P2", "P1", "E7", "E4"], "skills": ["aidash-metrics", "codebase-design", "retro-loop"],
         "cli_commands": ["python3 skills/retro-loop/scripts/multica_skills_autopilot.py collect --output /tmp/skills-roi.json", "python3 skills/skill-contract/scripts/skill_contract.py audit --skill aidash-metrics --strict"],
     },
     {
