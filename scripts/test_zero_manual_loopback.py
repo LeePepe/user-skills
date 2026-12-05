@@ -255,6 +255,133 @@ class TK07JevOrthogonalAndAutoHarvestTests(ZeroManualFixture):
         self.assertEqual(res2.returncode, 0, res2.stderr)
         self.assertEqual(json.loads(res2.stdout)["total_added"], 0)
 
+    def test_f3_f4_f5_inflight_reconsider_schema_validation_and_protected_jev_tags(self):
+        fake_repo = self.root / "repo-f345"
+        sdir = fake_repo / "skills" / "howto"
+        (sdir / "references").mkdir(parents=True)
+        (sdir / "SKILL.md").write_text("---\nname: howto\ndescription: synthetic\n---\n# howto\n", encoding="utf-8")
+
+        # F5: 15 hand-authored cases INCLUDING tag-only 'jev-star' and 'jev-calibrate' without jev_request_id/jev_starred_id/jev-auto
+        protected_15 = [
+            {
+                "id": "HAND-STAR", "title": "Hand Jev star contract", "tags": ["jev-star"],
+                "jev_state": "hand", "jev_questions": {"q": {"type": "noul"}}, "mock_jev_response": {"q": {"noul": 0.9}},
+                "file": "skills/howto/SKILL.md", "must_contain": ["name: howto"],
+            },
+            {"id": "HAND-CAL", "title": "Hand Jev calibrate contract", "tags": ["jev-calibrate"], "file": "skills/howto/SKILL.md", "must_contain": ["name: howto"]},
+            *[
+                {"id": f"HAND-{i:02d}", "title": f"Hand {i}", "tags": ["cli"], "file": "skills/howto/SKILL.md", "must_contain": ["name: howto"]}
+                for i in range(3, 16)
+            ],
+        ]
+        drawer = sdir / "references/eval-cases.json"
+        drawer.write_text(json.dumps({"schema": "skill-eval-cases/v1", "active_cases": protected_15}), encoding="utf-8")
+
+        db_path = self.root / "falcon-f345.sqlite"
+        con = sqlite3.connect(db_path)
+        con.executescript("""
+            CREATE TABLE sources (id TEXT PRIMARY KEY, name TEXT);
+            CREATE TABLE requests (
+                id TEXT PRIMARY KEY, source_id TEXT, received_at REAL, status TEXT,
+                review_state TEXT, summary_json TEXT, received_request TEXT, upstream_response TEXT
+            );
+            CREATE TABLE reviews (request_id TEXT, state TEXT, note TEXT);
+        """)
+        con.execute("INSERT INTO sources VALUES ('S1', 'howto')")
+        con.execute(
+            "INSERT INTO requests VALUES (?,?,?,?,?,?,?,?)",
+            (
+                "req-valid-1", "S1", 10.0, "completed", "unreviewed",
+                json.dumps({"metadata": {"X-Falcon-Agent": "howto"}}),
+                json.dumps({"state": "s", "questions": {"noul": {"type": "noul"}}}),
+                json.dumps({"answers": {"noul": {"type": "noul", "noul": 0.92}}}),
+            ),
+        )
+        con.commit()
+        con.close()
+
+        wm_path = self.home / ".local/state/skill-contract/wm-f345.json"
+        r_f5 = json.loads(self.run_cli(
+            SKILL_CONTRACT, "auto-harvest-jev", "--skill", "howto", "--repo", str(fake_repo),
+            "--db-path", str(db_path), "--state-file", str(wm_path), "--json",
+        ).stdout)
+        self.assertEqual(r_f5["skills"]["howto"]["skipped_protected"], 1)
+        self.assertEqual(r_f5["skills"]["howto"]["evicted"], [])
+        self.assertEqual([c["id"] for c in json.loads(drawer.read_text())["active_cases"]], [c["id"] for c in protected_15])
+
+        # Now reduce drawer to 2 cases to test F3 (in-flight -> completed -> downstream flagged supersede) & F4 (invalid noul/companion)
+        drawer.write_text(json.dumps({"schema": "skill-eval-cases/v1", "active_cases": protected_15[:2]}), encoding="utf-8")
+        wm_path.unlink(missing_ok=True)
+        con = sqlite3.connect(db_path)
+        con.execute("DELETE FROM requests")
+        # F3: in-flight request (running, empty answers)
+        con.execute(
+            "INSERT INTO requests VALUES (?,?,?,?,?,?,?,?)",
+            ("req-inflight", "S1", 20.0, "running", "unreviewed", '{"metadata":{"X-Falcon-Agent":"howto"}}', '{"state":"s","questions":{"noul":{"type":"noul"}}}', "{}"),
+        )
+        # F4: out-of-range noul 1.5, -0.5, choice mismatch, and contradictory companion yes + noul 0.1
+        for rid, q_obj, ans_obj in (
+            ("req-bad-hi", {"noul": {"type": "noul"}}, {"noul": {"type": "noul", "noul": 1.5}}),
+            ("req-bad-lo", {"noul": {"type": "noul"}}, {"noul": {"type": "noul", "noul": -0.5}}),
+            ("req-bad-crit", {"c": {"type": "choice", "criteria": {"a": "A", "b": "B"}}}, {"c": {"type": "choice", "choice": "z", "confidence": 0.95, "margin": 0.8}}),
+            ("req-contradict", {"c": {"type": "choice", "criteria": {"yes": "Y", "no": "N"}}, "noul": {"type": "noul"}},
+             {"c": {"type": "choice", "choice": "yes", "confidence": 0.95, "margin": 0.8}, "noul": {"type": "noul", "noul": 0.10}}),
+        ):
+            con.execute(
+                "INSERT INTO requests VALUES (?,?,?,?,?,?,?,?)",
+                (rid, "S1", 21.0, "completed", "unreviewed", '{"metadata":{"X-Falcon-Agent":"howto"}}',
+                 json.dumps({"state": "s", "questions": q_obj}), json.dumps({"answers": ans_obj})),
+            )
+        con.commit()
+        con.close()
+
+        run1 = json.loads(self.run_cli(
+            SKILL_CONTRACT, "auto-harvest-jev", "--skill", "howto", "--repo", str(fake_repo),
+            "--db-path", str(db_path), "--state-file", str(wm_path), "--json",
+        ).stdout)
+        self.assertEqual(run1["total_added"], 0)
+        self.assertEqual(run1["rejected_unsafe_count"], 3)
+        wm_data = json.loads(wm_path.read_text(encoding="utf-8"))
+        self.assertNotIn("req-inflight", wm_data.get("processed_versions", {}))
+        self.assertNotIn("req-inflight", wm_data.get("processed_ids_by_skill", {}).get("howto", []))
+
+        # Transition req-inflight -> completed golden_positive -> harvested on run 2
+        con = sqlite3.connect(db_path)
+        con.execute(
+            "UPDATE requests SET status='completed', upstream_response=? WHERE id='req-inflight'",
+            (json.dumps({"answers": {"noul": {"type": "noul", "noul": 0.94}}}),),
+        )
+        con.commit()
+        con.close()
+        run2_proc = self.run_cli(
+            SKILL_CONTRACT, "auto-harvest-jev", "--skill", "howto", "--repo", str(fake_repo),
+            "--db-path", str(db_path), "--state-file", str(wm_path), "--json",
+        )
+        self.assertEqual(run2_proc.returncode, 0, f"stdout={run2_proc.stdout}\nstderr={run2_proc.stderr}")
+        run2 = json.loads(run2_proc.stdout)
+        self.assertIn("howto", run2.get("skills", {}), f"run2={run2}")
+        self.assertEqual(run2["skills"]["howto"]["by_category"]["golden_positive"], 1)
+
+        # Transition req-inflight -> downstream flagged with note & grey answer -> superseded in place on run 3
+        con = sqlite3.connect(db_path)
+        con.execute(
+            "UPDATE requests SET review_state='flagged', upstream_response=? WHERE id='req-inflight'",
+            (json.dumps({"answers": {"noul": {"type": "noul", "noul": 0.50}}}),),
+        )
+        con.execute("INSERT INTO reviews VALUES ('req-inflight', 'flagged', 'misclassified edge case')")
+        con.commit()
+        con.close()
+        run3 = json.loads(self.run_cli(
+            SKILL_CONTRACT, "auto-harvest-jev", "--skill", "howto", "--repo", str(fake_repo),
+            "--db-path", str(db_path), "--state-file", str(wm_path), "--json",
+        ).stdout)
+        self.assertEqual(run3["skills"]["howto"]["updated"], 1)
+        self.assertEqual(run3["skills"]["howto"]["by_category"]["boundary_counterexample"], 1)
+        final_cases = json.loads(drawer.read_text())["active_cases"]
+        self.assertEqual(len(final_cases), 3)
+        refreshed = next(c for c in final_cases if c.get("jev_request_id") == "req-inflight")
+        self.assertIn("boundary_counterexample", refreshed["tags"])
+
 
 class TK12OwnerDecisionGateTests(ZeroManualFixture):
     def test_auto_safe_default_vs_cindy_single_exit_and_goal_queue_unblock(self):
@@ -347,6 +474,83 @@ class TK12OwnerDecisionGateTests(ZeroManualFixture):
         q_after_res = json.loads((handoff_dir / "queue.json").read_text(encoding="utf-8"))
         self.assertEqual(q_after_res["tasks"][0]["status"], "in_progress")
 
+    def test_f1_f2_f6_clause_negation_option_redlines_zero_pii_and_herdr_delivery_retry(self):
+        gate = _load_module("owner_gate_f126", OWNER_GATE)
+        # F1: Unrelated negation in earlier clause must NOT suppress redlines across all 4 categories
+        self.assertEqual(gate.detect_redlines(title="No schema change; npm publish"), ["public_publish"])
+        self.assertEqual(gate.detect_redlines(title="No downtime, rm -rf build_cache_prod"), ["destructive_mutation"])
+        self.assertEqual(gate.detect_redlines(summary="Without delay; purchase license now"), ["external_spend"])
+        self.assertEqual(gate.detect_redlines(summary="Never skip tests, rewrite core architecture"), ["cross_arch_pivot"])
+        # Same-clause negation remains safe
+        self.assertEqual(gate.detect_redlines(title="Do not npm publish; keep local only"), [])
+
+        # F1 + F2: Benign title/summary with dangerous option + raw email & Bearer token
+        ledger_path = self.home / ".local/state/workflow-hub/f126-ledger.jsonl"
+        bearer_tok = "Bearer " + "syntheticcredential12345"
+        raw_email = "owner.real" + "@" + "gmail.com"
+        res_opt = self.run_cli(
+            OWNER_GATE, "evaluate",
+            "--goal", "g1", "--task", "T1", "--blocker-id", "b-opt",
+            "--title", f"Release step for {raw_email}",
+            "--summary", f"Auth header {bearer_tok}",
+            "--options-json", json.dumps([{"id": "publish", "label": "npm publish"}, {"id": "skip", "label": "hold"}]),
+            "--recommended", "publish",
+            "--ledger-path", str(ledger_path),
+            "--json",
+        )
+        self.assertEqual(res_opt.returncode, 0, res_opt.stderr)
+        opt_doc = json.loads(res_opt.stdout)
+        self.assertEqual((opt_doc["status"], opt_doc["mode"]), ("pending_owner", "cindy_single_exit"))
+        self.assertIn("public_publish", opt_doc["redlines"])
+        for text_surface in (res_opt.stdout, ledger_path.read_text(encoding="utf-8")):
+            self.assertNotIn("syntheticcredential12345", text_surface)
+            self.assertNotIn(raw_email, text_surface)
+            self.assertIn("<email>", text_surface)
+
+        # F6: Active task owner requires actual herdr delivery; failed delivery stays retryable on duplicate evaluate!
+        handoff_dir = self.root / "handoff" / "f6-goal"
+        (handoff_dir / "briefs").mkdir(parents=True)
+        (handoff_dir / "spec.md").write_text("# Spec\n", encoding="utf-8")
+        (handoff_dir / "briefs/T1.md").write_text("# Brief\n", encoding="utf-8")
+        self.run_cli(GOAL_QUEUE, "enqueue", "--handoff-dir", str(handoff_dir), "--task-id", "T1", "--title", "Task 1", "--owner", "t1-writer-agent")
+        self.run_cli(GOAL_QUEUE, "set-status", "--handoff-dir", str(handoff_dir), "--task-id", "T1", "--status", "blocked", "--note", "wait")
+
+        fake_bin = self.root / "fake-bin"
+        fake_bin.mkdir()
+        herdr_stub = fake_bin / "herdr"
+        # First run: herdr exits 1 -> steer_saved=True, herdr_delivered=False, invoked=False
+        herdr_stub.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+        herdr_stub.chmod(0o755)
+        env_with_bin = {"PATH": f"{fake_bin}:{os.environ.get('PATH', '')}", "HERDR_SOCKET_PATH": str(self.root / "herdr.sock")}
+
+        ev1 = json.loads(self.run_cli(
+            OWNER_GATE, "evaluate", "--goal", "f6-goal", "--task", "T1", "--blocker-id", "b-retry",
+            "--title", "Safe tiebreak", "--options-json", '["opt_a", "opt_b"]', "--recommended", "opt_a",
+            "--handoff-dir", str(handoff_dir), "--deliver-herdr", "--ledger-path", str(ledger_path), "--json",
+            env_extra=env_with_bin,
+        ).stdout)
+        self.assertEqual(ev1["status"], "auto_resolved")
+        self.assertTrue(ev1["unblock_receipt"]["queue_updated"])
+        self.assertEqual(ev1["unblock_receipt"]["status_transition"], "blocked->in_progress")
+        self.assertTrue(ev1["unblock_receipt"]["steer_saved"])
+        self.assertFalse(ev1["unblock_receipt"]["herdr_delivered"])
+        self.assertFalse(ev1["unblock_receipt"]["invoked"])
+
+        # Second run with working herdr stub on same event_id -> retries unblock and achieves herdr_delivered=True, invoked=True
+        herdr_args_log = self.root / "herdr-args.txt"
+        herdr_stub.write_text(f"#!/bin/sh\nprintf '%s\\n' \"$*\" > {str(herdr_args_log)!r}\nexit 0\n", encoding="utf-8")
+        ev2 = json.loads(self.run_cli(
+            OWNER_GATE, "evaluate", "--goal", "f6-goal", "--task", "T1", "--blocker-id", "b-retry",
+            "--title", "Safe tiebreak", "--options-json", '["opt_a", "opt_b"]', "--recommended", "opt_a",
+            "--handoff-dir", str(handoff_dir), "--deliver-herdr", "--ledger-path", str(ledger_path), "--json",
+            env_extra=env_with_bin,
+        ).stdout)
+        self.assertTrue(ev2["deduplicated"])
+        self.assertTrue(ev2["retried_unblock"])
+        self.assertTrue(ev2["unblock_receipt"]["herdr_delivered"])
+        self.assertTrue(ev2["unblock_receipt"]["invoked"])
+        self.assertIn("agent prompt t1-writer-agent", herdr_args_log.read_text(encoding="utf-8"))
+
 
 class TK13CandidatePoolsTests(ZeroManualFixture):
     def test_story_candidate_pool_ingests_only_verified_goal_done_and_never_publishes(self):
@@ -380,6 +584,27 @@ class TK13CandidatePoolsTests(ZeroManualFixture):
         g_no_ev = handoff_root / "goal-no-evidence"
         g_no_ev.mkdir(parents=True)
         (g_no_ev / "ledger.md").write_text("- 2026-12-05T10:00:00Z | EVT=GOAL_DONE | note=claimed done without evidence\n", encoding="utf-8")
+
+        # Goal 5 (F7): Prose instruction mentioning EVT=GOAL_DONE with status: accepting and planned PR in spec.md -> must skip
+        g_instr = handoff_root / "goal-instruction-only"
+        (g_instr / "receipts").mkdir(parents=True)
+        (g_instr / "spec.md").write_text("# Planned\nTarget PR https://github.com/LeePepe/user-skills/pull/1234\n", encoding="utf-8")
+        (g_instr / "ledger.md").write_text(
+            "# Goal: goal-instruction-only\n- status: accepting\nAfter approval, record EVT=GOAL_DONE in ledger.\n"
+            "## Events\n- 2026-12-05T10:00:00Z | EVT=DISPATCHED | task=T1\n",
+            encoding="utf-8",
+        )
+        (g_instr / "receipts/GOAL_REVIEW-r1.md").write_text("Review result: V5=FAIL; PR #1234 NOT merged; all tests failed.\n", encoding="utf-8")
+
+        # Goal 6 (F7): Real GOAL_DONE event line, but only unmerged spec PR + failed review receipt -> must skip
+        g_failed_ev = handoff_root / "goal-unmerged-receipt"
+        (g_failed_ev / "receipts").mkdir(parents=True)
+        (g_failed_ev / "spec.md").write_text("# Spec\nPlanned https://github.com/LeePepe/user-skills/pull/5678\n", encoding="utf-8")
+        (g_failed_ev / "ledger.md").write_text(
+            "# Goal: goal-unmerged-receipt\n## Events\n- 2026-12-05T10:00:00Z | EVT=GOAL_DONE | note=closed\n",
+            encoding="utf-8",
+        )
+        (g_failed_ev / "receipts/R1.md").write_text("Verdict: V5=FAIL, PR NOT merged.\n", encoding="utf-8")
 
         pool_path = self.home / ".local/state/story-craft/candidates.jsonl"
         wm_path = self.home / ".local/state/story-craft/ingest-watermark.json"

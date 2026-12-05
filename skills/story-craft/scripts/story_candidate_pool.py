@@ -21,8 +21,13 @@ from story_rag import DEFAULT_HANDOFF_ROOT, _PR_RE, _SHA_RE, _sanitize_doc, _scr
 
 DEFAULT_POOL_PATH = Path.home() / ".local" / "state" / "story-craft" / "candidates.jsonl"
 DEFAULT_WATERMARK_PATH = Path.home() / ".local" / "state" / "story-craft" / "ingest-watermark.json"
-_GOAL_DONE_LINE_RE = re.compile(r"EVT=GOAL_DONE\b", re.IGNORECASE)
+_GOAL_DONE_EVENT_RE = re.compile(r"^\s*-\s*\d{4}-\d{2}-\d{2}T[^|\n]+\|\s*EVT=GOAL_DONE\b", re.IGNORECASE)
+_COMPLETION_EVENT_RE = re.compile(r"^\s*-\s*\d{4}-\d{2}-\d{2}T[^|\n]+\|\s*EVT=(?:GOAL_DONE|DONE|PR_MONITOR)\b", re.IGNORECASE)
 _EXCLUDED_OUTCOME_RE = re.compile(r"(?:outcome|status)\s*=\s*(?:superseded|cancelled|canceled|aborted|dropped)\b", re.IGNORECASE)
+_UNMERGED_OR_FAIL_RE = re.compile(r"\b(?:V5\s*=\s*FAIL|NOT\s+merged|PR_CHECK_FAILED|WORKFLOW_FAILED)\b", re.IGNORECASE)
+_POSITIVE_RECEIPT_RE = re.compile(
+    r"(?i)(?:\bV5\s*=\s*PASS\b|\bPR_MERGED\b|\bGOAL_DONE\b|\bCommit\s+SHA\b\s*[:|=-]?\s*`?[0-9a-f]{7,40}\b|\bstatus\s*:\s*done\b)"
+)
 _BARE_COMMIT_RE = re.compile(r"\b(?:merge_commit_sha|commit_sha|head_sha|merge_sha|commit|sha)\s*[=:]\s*`?([0-9a-f]{7,40})`?\b", re.IGNORECASE)
 _RAW_PII_CHECK_RE = re.compile(
     r"(?i)(?:/(?:Users|home)/[^/\s\"'<>]+|/Volumes/[^/\s\"'<>]+|"
@@ -67,32 +72,113 @@ def _atomic_write_private(path: Path, content: str) -> None:
             tmp.unlink(missing_ok=True)
 
 
-def _has_valid_goal_done(ledger_text: str) -> bool:
-    done_lines = [ln for ln in ledger_text.splitlines() if _GOAL_DONE_LINE_RE.search(ln)]
-    if not done_lines:
+def _ledger_sections(ledger_text: str) -> tuple[list[str], list[list[str]]]:
+    section = ""
+    event_lines: list[str] = []
+    task_rows: list[list[str]] = []
+    has_events_hdr = bool(re.search(r"(?m)^##\s+Events\b", ledger_text))
+    for raw_ln in ledger_text.splitlines():
+        s = raw_ln.strip()
+        if s.startswith("## "):
+            hdr = s[3:].strip().lower()
+            section = "tasks" if hdr.startswith("tasks") else ("events" if hdr.startswith("events") else "other")
+            continue
+        if section == "events" or not has_events_hdr:
+            if s.startswith("-"):
+                event_lines.append(raw_ln)
+        if section == "tasks" and s.startswith("|"):
+            cols = [c.strip() for c in s.strip("|").split("|")]
+            if len(cols) >= 5 and cols[0] not in {"ID", ""} and not all(set(c) <= {"-", ":"} for c in cols):
+                task_rows.append(cols)
+    return event_lines, task_rows
+
+
+def _has_valid_goal_done(ledger_text: str, goal_dir: Path | None = None) -> bool:
+    if re.search(r"(?im)^\s*-\s*(?:status|goal_status|状态)\s*:\s*(?:planning|in_progress|accepting|blocked)\b", ledger_text):
         return False
-    return not _EXCLUDED_OUTCOME_RE.search(done_lines[-1])
+    event_lines, task_rows = _ledger_sections(ledger_text)
+    done_lines = [ln for ln in event_lines if _GOAL_DONE_EVENT_RE.match(ln)]
+    if not done_lines or _EXCLUDED_OUTCOME_RE.search(done_lines[-1]) or _UNMERGED_OR_FAIL_RE.search(done_lines[-1]):
+        return False
+    for cols in task_rows:
+        if cols[4].strip().lower() in {"in_progress", "planned", "ready", "blocked", "in_review", "changes_requested", "handback"}:
+            return False
+    if goal_dir is not None:
+        qpath = goal_dir / "queue.json"
+        if qpath.is_file() and not qpath.is_symlink():
+            try:
+                qdoc = json.loads(qpath.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                return False
+            if isinstance(qdoc, Mapping):
+                qstatus = str(qdoc.get("status") or "").strip().lower()
+                qtasks = [t for t in (qdoc.get("tasks") or []) if isinstance(t, Mapping)]
+                if any(str(t.get("status") or "").strip().lower() in {"in_progress", "planned", "ready", "blocked", "in_review", "changes_requested", "handback"} for t in qtasks):
+                    return False
+                if qstatus in {"in_progress", "accepting", "blocked"} or (qstatus == "planning" and (not qtasks or not all(str(t.get("status") or "").lower() in {"done", "cancelled"} for t in qtasks))):
+                    return False
+    return True
 
 
-def _extract_completion_evidence(
-    combined_text: str,
-    receipt_files: Sequence[Path],
-) -> dict[str, Any]:
-    prs = list(dict.fromkeys(m.group(0) for m in _PR_RE.finditer(combined_text)))[:4]
-    shas = list(dict.fromkeys(m.group(1)[:12] for m in _SHA_RE.finditer(combined_text) if not m.group(1).isdigit()))
-    for m2 in _BARE_COMMIT_RE.finditer(combined_text):
-        tok = m2.group(1)[:12]
-        if not tok.isdigit() and tok not in shas:
-            shas.append(tok)
-    non_empty_receipts = [rf.name for rf in receipt_files if rf.is_file() and rf.stat().st_size > 24]
-    has_final_report = "FINAL_REPORT.md" in non_empty_receipts
-    verified = bool(prs or shas or has_final_report or non_empty_receipts)
+def _has_completion_evidence(goal_dir: Path, ledger_text: str, *, safe_root: Path | None = None) -> dict[str, Any]:
+    root = safe_root or goal_dir.parent
+    event_lines, task_rows = _ledger_sections(ledger_text)
+    prs: list[str] = []
+    shas: list[str] = []
+
+    for ln in event_lines:
+        if not _COMPLETION_EVENT_RE.match(ln) or _UNMERGED_OR_FAIL_RE.search(ln) or _EXCLUDED_OUTCOME_RE.search(ln):
+            continue
+        if "EVT=PR_MONITOR" in ln.upper() and "PR_MERGED" not in ln.upper():
+            continue
+        for m in _PR_RE.finditer(ln):
+            if m.group(0) not in prs:
+                prs.append(m.group(0))
+        for m in (*_SHA_RE.finditer(ln), *_BARE_COMMIT_RE.finditer(ln)):
+            tok = m.group(1)[:12]
+            if not tok.isdigit() and tok not in shas:
+                shas.append(tok)
+
+    for cols in task_rows:
+        if len(cols) >= 6 and cols[4].strip().lower() == "done":
+            cell = cols[5].strip()
+            if cell and cell not in {"—", "-", "N/A", "none"} and not _UNMERGED_OR_FAIL_RE.search(cell):
+                for m in _PR_RE.finditer(cell):
+                    if m.group(0) not in prs:
+                        prs.append(m.group(0))
+                for hm in re.finditer(r"\b([0-9a-f]{7,40})\b", cell, re.IGNORECASE):
+                    tok = hm.group(1)[:12]
+                    if not tok.isdigit() and tok not in shas:
+                        shas.append(tok)
+
+    rdir = goal_dir / "receipts"
+    rfiles = [rf for rf in (sorted(rdir.glob("*.md")) if (not rdir.is_symlink() and rdir.is_dir()) else []) if not rf.is_symlink()]
+    ordered_rfiles = sorted(rfiles, key=lambda p: (0 if p.name == "FINAL_REPORT.md" else 1, p.name))[:6]
+    verified_receipts: list[str] = []
+    for rf in ordered_rfiles:
+        if not rf.is_file() or rf.stat().st_size <= 24:
+            continue
+        rtxt = _read_bounded(rf, root, 65536)
+        if not rtxt.strip() or _UNMERGED_OR_FAIL_RE.search(rtxt):
+            continue
+        if _POSITIVE_RECEIPT_RE.search(rtxt):
+            verified_receipts.append(rf.name)
+            for m in _PR_RE.finditer(rtxt):
+                if m.group(0) not in prs:
+                    prs.append(m.group(0))
+            for m in (*_SHA_RE.finditer(rtxt), *_BARE_COMMIT_RE.finditer(rtxt)):
+                tok = m.group(1)[:12]
+                if not tok.isdigit() and tok not in shas:
+                    shas.append(tok)
+
+    has_final_report = "FINAL_REPORT.md" in verified_receipts
+    verified = bool(prs or shas or verified_receipts)
     return {
         "verified": verified,
         "prs": [_scrub(p, 96)[0] for p in prs[:3]],
         "commits": shas[:3],
         "has_final_report": has_final_report,
-        "receipt_files": [_scrub(name, 64)[0] for name in non_empty_receipts[:4]],
+        "receipt_files": [_scrub(name, 64)[0] for name in verified_receipts[:4]],
     }
 
 
@@ -188,12 +274,12 @@ def ingest_completed_goals(
                     ingested_wm.setdefault(gdir.name, _now_iso())
                     continue
 
-                raw_doc, ledger_txt, rfiles = _build_goal_rag_doc(gdir, safe_dir)
-                if raw_doc is None or not _has_valid_goal_done(ledger_txt):
+                raw_doc, ledger_txt, _rfiles = _build_goal_rag_doc(gdir, safe_dir)
+                if raw_doc is None or not _has_valid_goal_done(ledger_txt, gdir):
                     skipped_incomplete.append(gdir.name)
                     continue
 
-                evidence = _extract_completion_evidence(raw_doc.body, rfiles)
+                evidence = _has_completion_evidence(gdir, ledger_txt, safe_root=safe_dir)
                 if not evidence["verified"]:
                     skipped_incomplete.append(gdir.name)
                     continue
@@ -201,20 +287,11 @@ def ingest_completed_goals(
                 clean_doc, doc_redactions = _sanitize_doc(raw_doc)
                 elements = extract_four_elements(clean_doc, {"score": 1.0, "snippet": clean_doc.summary}, doc_redactions)
                 candidate = redact_payload({
-                    "schema": "story-craft-candidate/v1",
-                    "candidate_id": cid,
-                    "goal_id": elements["goal_id"],
-                    "title": elements["title"],
-                    "ingested_at": _now_iso(),
-                    "status": "queued_local",
-                    "auto_publish": False,
-                    "desensitized": True,
-                    "completion_evidence": evidence,
-                    "provenance": elements["provenance"],
-                    "pivot": elements["pivot"],
-                    "delta": elements["delta"],
-                    "takeaway": elements["takeaway"],
-                    "redactions_applied": elements["redactions_applied"],
+                    "schema": "story-craft-candidate/v1", "candidate_id": cid, "goal_id": elements["goal_id"],
+                    "title": elements["title"], "ingested_at": _now_iso(), "status": "queued_local",
+                    "auto_publish": False, "desensitized": True, "completion_evidence": evidence,
+                    "provenance": elements["provenance"], "pivot": elements["pivot"], "delta": elements["delta"],
+                    "takeaway": elements["takeaway"], "redactions_applied": elements["redactions_applied"],
                 })
                 serialized = json.dumps(candidate, ensure_ascii=False, sort_keys=True)
                 if _RAW_PII_CHECK_RE.search(serialized):
@@ -229,44 +306,25 @@ def ingest_completed_goals(
         wm_doc["ingested_goals"] = ingested_wm
         _atomic_write_private(resolved_wm, json.dumps(wm_doc, ensure_ascii=False, indent=2) + "\n")
     finally:
-        try:
-            fcntl.flock(lock_fd, fcntl.LOCK_UN)
-        finally:
-            os.close(lock_fd)
+        try: fcntl.flock(lock_fd, fcntl.LOCK_UN)
+        finally: os.close(lock_fd)
 
     return redact_payload({
-        "ok": True,
-        "schema": "story-craft-candidate-ingest/v1",
-        "pool_path": redact_text(str(resolved_pool)),
-        "watermark_path": redact_text(str(resolved_wm)),
-        "auto_publish": False,
-        "scanned_goals": len(goal_dirs),
-        "added_count": len(added),
-        "deduplicated_count": len(deduplicated),
-        "skipped_incomplete_count": len(skipped_incomplete),
-        "rejected_unsafe_count": len(rejected_unsafe),
-        "added_ids": [c["candidate_id"] for c in added[:30]],
-        "deduplicated_ids": deduplicated[:30],
+        "ok": True, "schema": "story-craft-candidate-ingest/v1", "pool_path": redact_text(str(resolved_pool)),
+        "watermark_path": redact_text(str(resolved_wm)), "auto_publish": False, "scanned_goals": len(goal_dirs),
+        "added_count": len(added), "deduplicated_count": len(deduplicated),
+        "skipped_incomplete_count": len(skipped_incomplete), "rejected_unsafe_count": len(rejected_unsafe),
+        "added_ids": [c["candidate_id"] for c in added[:30]], "deduplicated_ids": deduplicated[:30],
     })
 
 
 def list_candidates(*, status_filter: str = "queued_local", pool_path: Path = DEFAULT_POOL_PATH) -> dict[str, Any]:
     resolved = pool_path.expanduser()
-    rows = _read_pool_records(resolved)
-    latest_by_id: dict[str, dict[str, Any]] = {}
-    for row in rows:
-        latest_by_id[str(row["candidate_id"])] = row
-    items = list(latest_by_id.values())
-    if status_filter != "all":
-        items = [it for it in items if str(it.get("status")) == status_filter]
+    latest_by_id = {str(r["candidate_id"]): r for r in _read_pool_records(resolved)}
+    items = [it for it in latest_by_id.values() if status_filter == "all" or str(it.get("status")) == status_filter]
     payload: dict[str, Any] = redact_payload({
-        "ok": True,
-        "schema": "story-craft-candidate-list/v1",
-        "pool_path": redact_text(str(resolved)),
-        "status_filter": status_filter,
-        "total_count": len(items),
-        "auto_publish": False,
-        "candidates": items[:40],
+        "ok": True, "schema": "story-craft-candidate-list/v1", "pool_path": redact_text(str(resolved)),
+        "status_filter": status_filter, "total_count": len(items), "auto_publish": False, "candidates": items[:40],
     })
     while len(json.dumps(payload, ensure_ascii=False).encode("utf-8")) > ACI_MAX_BYTES and payload["candidates"]:
         payload["candidates"].pop()

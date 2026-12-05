@@ -168,11 +168,19 @@ def extract_orthogonal_tags(decision_payload: Any, *, agent_role: str = "") -> d
                 needs_fallback = True
         elif ans_type == "noul" or (isinstance(raw_ans, dict) and "noul" in raw_ans) or q_id == "noul":
             raw_val = raw_ans.get("noul", raw_ans.get("value")) if isinstance(raw_ans, dict) else raw_ans
+            if isinstance(raw_val, bool):
+                needs_fallback = True
+                continue
             try:
                 val = float(raw_val)
             except (TypeError, ValueError):
+                needs_fallback = True
                 continue
-            val = min(1.0, max(0.0, val))
+            if val != val or val < 0.0 or val > 1.0:
+                tags.append(f"{q_id}:invalid")
+                confidences.append(0.0)
+                needs_fallback = True
+                continue
             tier = "yes" if val > 0.70 else ("no" if val < 0.30 else "grey")
             tags.append(f"{q_id}:{tier}")
             if 0.30 <= val <= 0.70:
@@ -568,12 +576,7 @@ def parse_gateway_spec_from_profiles(profiles_path: str | Path | None = None) ->
     """Extract canonical gateway groups and Raven default chain from runtime-profiles.yaml."""
     path = Path(profiles_path or DEFAULT_RUNTIME_PROFILES).expanduser()
     text = path.read_text(encoding="utf-8")
-    raven_chain = _parse_inline_list(text, "raven_default_chain") or [
-        "gpt-6-luna",
-        "gpt-5.6-luna",
-        "gpt-6.2-sol",
-        "gpt-6.1-sol",
-    ]
+    raven_chain = _parse_inline_list(text, "raven_default_chain") or ["gpt-6-luna", "gpt-5.6-luna", "gpt-6.2-sol", "gpt-6.1-sol"]
     groups_section = text.split("\n  groups:\n", 1)[1].split("\ntiers:\n", 1)[0] if "\n  groups:\n" in text else text
 
     def group_models(block_key: str, default: list[str]) -> list[str]:
@@ -600,19 +603,10 @@ def parse_gateway_spec_from_profiles(profiles_path: str | Path | None = None) ->
     return {"profiles_path": str(path), "raven_default_chain": raven_chain, "jevs_models": jevs_models, "magpie_groups": magpie_groups, "all_referenced_models": all_referenced}
 
 
-def sync_gateway_config(
-    *,
-    profiles_path: str | Path | None = None,
-    magpie_dir: str | Path | None = None,
-    copilot_providers_path: str | Path | None = None,
-    raven_db: str | Path | None = None,
-    falcon_db: str | Path | None = None,
-    check_only: bool = False,
-) -> dict[str, Any]:
-    """Synchronize runtime-profiles.yaml into local Magpie, Copilot, Raven, and Falcon runtime state.
-
-    Secret keys in providers.json and SQLite tables are strictly preserved in-place and never returned.
-    """
+def sync_gateway_config(*, profiles_path: str | Path | None = None, magpie_dir: str | Path | None = None,
+                        copilot_providers_path: str | Path | None = None, raven_db: str | Path | None = None,
+                        falcon_db: str | Path | None = None, check_only: bool = False) -> dict[str, Any]:
+    """Synchronize runtime-profiles.yaml into local Magpie, Copilot, Raven, and Falcon runtime state."""
     spec = parse_gateway_spec_from_profiles(profiles_path)
     resolved_magpie_dir = Path(magpie_dir or (Path.home() / ".config" / "magpie")).expanduser()
     resolved_copilot_path = Path(copilot_providers_path or (Path.home() / ".copilot" / "providers.json")).expanduser()
