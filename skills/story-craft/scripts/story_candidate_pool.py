@@ -22,11 +22,22 @@ from story_rag import DEFAULT_HANDOFF_ROOT, _PR_RE, _SHA_RE, _sanitize_doc, _scr
 DEFAULT_POOL_PATH = Path.home() / ".local" / "state" / "story-craft" / "candidates.jsonl"
 DEFAULT_WATERMARK_PATH = Path.home() / ".local" / "state" / "story-craft" / "ingest-watermark.json"
 _GOAL_DONE_EVENT_RE = re.compile(r"^\s*-\s*\d{4}-\d{2}-\d{2}T[^|\n]+\|\s*EVT=GOAL_DONE\b", re.IGNORECASE)
+_TERMINAL_GOAL_EVENT_RE = re.compile(
+    r"^\s*-\s*\d{4}-\d{2}-\d{2}T[^|\n]+\|\s*EVT=(?:GOAL_DONE|GOAL_CANCELLED|GOAL_CANCELED|GOAL_SUPERSEDED|GOAL_ABANDONED)\b",
+    re.IGNORECASE,
+)
 _COMPLETION_EVENT_RE = re.compile(r"^\s*-\s*\d{4}-\d{2}-\d{2}T[^|\n]+\|\s*EVT=(?:GOAL_DONE|DONE|PR_MONITOR)\b", re.IGNORECASE)
-_EXCLUDED_OUTCOME_RE = re.compile(r"(?:outcome|status)\s*=\s*(?:superseded|cancelled|canceled|aborted|dropped)\b", re.IGNORECASE)
-_UNMERGED_OR_FAIL_RE = re.compile(r"\b(?:V5\s*=\s*FAIL|NOT\s+merged|PR_CHECK_FAILED|WORKFLOW_FAILED)\b", re.IGNORECASE)
+_EXCLUDED_OUTCOME_RE = re.compile(
+    r"(?:(?:outcome|status|result)\s*=\s*(?:superseded|cancelled|canceled|aborted|dropped|abandoned)\b|\b(?:cancelled|canceled|superseded|abandoned)\b)",
+    re.IGNORECASE,
+)
+_BAD_RECEIPT_RE = re.compile(
+    r"(?i)(?:\b(?:V5\s*=\s*FAIL|NOT\s+merged|no\s+evidence\s+yet|only\s+an\s+instruction|PR_CHECK_FAILED|WORKFLOW_FAILED)\b|\bTODO\s*:)"
+)
 _POSITIVE_RECEIPT_RE = re.compile(
-    r"(?i)(?:\bV5\s*=\s*PASS\b|\bPR_MERGED\b|\bGOAL_DONE\b|\bCommit\s+SHA\b\s*[:|=-]?\s*`?[0-9a-f]{7,40}\b|\bstatus\s*:\s*done\b)"
+    r"(?im)(?:\bV5\s*=\s*PASS\b|\bstatus\s*=\s*PR_MERGED\b|"
+    r"(?:Commit(?:\s+SHA)?|Merged\s+PR|PR\s+URL|Merge\s+Commit)\**\s*[:=]\s*"
+    r"(?:`?[0-9a-f]{7,40}`?|https?://\S+/pull/\d+|#\d+))"
 )
 _BARE_COMMIT_RE = re.compile(r"\b(?:merge_commit_sha|commit_sha|head_sha|merge_sha|commit|sha)\s*[=:]\s*`?([0-9a-f]{7,40})`?\b", re.IGNORECASE)
 _RAW_PII_CHECK_RE = re.compile(
@@ -49,27 +60,20 @@ def _now_iso() -> str:
 
 
 def _ensure_private_parent(path: Path) -> Path:
-    resolved = path.expanduser()
-    resolved.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    try:
-        os.chmod(resolved.parent, 0o700)
-    except OSError:
-        pass
+    resolved = path.expanduser(); resolved.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    try: os.chmod(resolved.parent, 0o700)
+    except OSError: pass
     return resolved
 
 
 def _atomic_write_private(path: Path, content: str) -> None:
-    target = _ensure_private_parent(path)
-    tmp = target.parent / f".{target.name}.tmp.{os.getpid()}"
+    target = _ensure_private_parent(path); tmp = target.parent / f".{target.name}.tmp.{os.getpid()}"
     try:
-        fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        with os.fdopen(os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as fh:
             fh.write(content)
-        os.chmod(tmp, 0o600)
-        os.replace(tmp, target)
+        os.chmod(tmp, 0o600); os.replace(tmp, target)
     finally:
-        if tmp.exists():
-            tmp.unlink(missing_ok=True)
+        tmp.unlink(missing_ok=True)
 
 
 def _ledger_sections(ledger_text: str) -> tuple[list[str], list[list[str]]]:
@@ -94,11 +98,20 @@ def _ledger_sections(ledger_text: str) -> tuple[list[str], list[list[str]]]:
 
 
 def _has_valid_goal_done(ledger_text: str, goal_dir: Path | None = None) -> bool:
-    if re.search(r"(?im)^\s*-\s*(?:status|goal_status|状态)\s*:\s*(?:planning|in_progress|accepting|blocked)\b", ledger_text):
+    header_part = re.split(r"(?m)^##\s+", ledger_text, maxsplit=1)[0]
+    if re.search(
+        r"(?im)^-\s*(?:status|goal_status|状态)\s*:\s*(?:planning|in_progress|accepting|blocked|cancelled|canceled|superseded|abandoned)\b",
+        header_part,
+    ):
         return False
     event_lines, task_rows = _ledger_sections(ledger_text)
+    terminal_events = [
+        ln for ln in event_lines
+        if _TERMINAL_GOAL_EVENT_RE.match(ln) or re.match(r"^\s*-\s*\d{4}-\d{2}-\d{2}T[^|\n]+\|\s*EVT=GOAL_", ln, re.IGNORECASE)
+    ]
     done_lines = [ln for ln in event_lines if _GOAL_DONE_EVENT_RE.match(ln)]
-    if not done_lines or _EXCLUDED_OUTCOME_RE.search(done_lines[-1]) or _UNMERGED_OR_FAIL_RE.search(done_lines[-1]):
+    last_terminal = terminal_events[-1] if terminal_events else (done_lines[-1] if done_lines else "")
+    if not last_terminal or not _GOAL_DONE_EVENT_RE.match(last_terminal) or _EXCLUDED_OUTCOME_RE.search(last_terminal) or _BAD_RECEIPT_RE.search(last_terminal):
         return False
     for cols in task_rows:
         if cols[4].strip().lower() in {"in_progress", "planned", "ready", "blocked", "in_review", "changes_requested", "handback"}:
@@ -112,10 +125,10 @@ def _has_valid_goal_done(ledger_text: str, goal_dir: Path | None = None) -> bool
                 return False
             if isinstance(qdoc, Mapping):
                 qstatus = str(qdoc.get("status") or "").strip().lower()
+                if qstatus in {"planning", "in_progress", "accepting", "blocked", "cancelled", "canceled", "superseded", "abandoned"}:
+                    return False
                 qtasks = [t for t in (qdoc.get("tasks") or []) if isinstance(t, Mapping)]
                 if any(str(t.get("status") or "").strip().lower() in {"in_progress", "planned", "ready", "blocked", "in_review", "changes_requested", "handback"} for t in qtasks):
-                    return False
-                if qstatus in {"in_progress", "accepting", "blocked"} or (qstatus == "planning" and (not qtasks or not all(str(t.get("status") or "").lower() in {"done", "cancelled"} for t in qtasks))):
                     return False
     return True
 
@@ -127,7 +140,7 @@ def _has_completion_evidence(goal_dir: Path, ledger_text: str, *, safe_root: Pat
     shas: list[str] = []
 
     for ln in event_lines:
-        if not _COMPLETION_EVENT_RE.match(ln) or _UNMERGED_OR_FAIL_RE.search(ln) or _EXCLUDED_OUTCOME_RE.search(ln):
+        if not _COMPLETION_EVENT_RE.match(ln) or _BAD_RECEIPT_RE.search(ln) or _EXCLUDED_OUTCOME_RE.search(ln):
             continue
         if "EVT=PR_MONITOR" in ln.upper() and "PR_MERGED" not in ln.upper():
             continue
@@ -142,7 +155,7 @@ def _has_completion_evidence(goal_dir: Path, ledger_text: str, *, safe_root: Pat
     for cols in task_rows:
         if len(cols) >= 6 and cols[4].strip().lower() == "done":
             cell = cols[5].strip()
-            if cell and cell not in {"—", "-", "N/A", "none"} and not _UNMERGED_OR_FAIL_RE.search(cell):
+            if cell and cell not in {"—", "-", "N/A", "none"} and not _BAD_RECEIPT_RE.search(cell):
                 for m in _PR_RE.finditer(cell):
                     if m.group(0) not in prs:
                         prs.append(m.group(0))
@@ -159,7 +172,7 @@ def _has_completion_evidence(goal_dir: Path, ledger_text: str, *, safe_root: Pat
         if not rf.is_file() or rf.stat().st_size <= 24:
             continue
         rtxt = _read_bounded(rf, root, 65536)
-        if not rtxt.strip() or _UNMERGED_OR_FAIL_RE.search(rtxt):
+        if not rtxt.strip() or _BAD_RECEIPT_RE.search(rtxt):
             continue
         if _POSITIVE_RECEIPT_RE.search(rtxt):
             verified_receipts.append(rf.name)
@@ -172,12 +185,9 @@ def _has_completion_evidence(goal_dir: Path, ledger_text: str, *, safe_root: Pat
                     shas.append(tok)
 
     has_final_report = "FINAL_REPORT.md" in verified_receipts
-    verified = bool(prs or shas or verified_receipts)
     return {
-        "verified": verified,
-        "prs": [_scrub(p, 96)[0] for p in prs[:3]],
-        "commits": shas[:3],
-        "has_final_report": has_final_report,
+        "verified": bool(prs or shas or verified_receipts), "prs": [_scrub(p, 96)[0] for p in prs[:3]],
+        "commits": shas[:3], "has_final_report": has_final_report,
         "receipt_files": [_scrub(name, 64)[0] for name in verified_receipts[:4]],
     }
 
@@ -212,23 +222,18 @@ def _read_pool_records(pool_path: Path) -> list[dict[str, Any]]:
     if not pool_path.is_file():
         return []
     rows: list[dict[str, Any]] = []
-    for line in pool_path.read_text(encoding="utf-8").splitlines():
-        if line.strip():
-            try:
-                obj = json.loads(line)
-                if isinstance(obj, dict) and obj.get("candidate_id"):
-                    rows.append(obj)
-            except json.JSONDecodeError:
-                continue
+    for line in filter(str.strip, pool_path.read_text(encoding="utf-8").splitlines()):
+        try:
+            if isinstance(obj := json.loads(line), dict) and obj.get("candidate_id"):
+                rows.append(obj)
+        except json.JSONDecodeError:
+            continue
     return rows
 
 
 def ingest_completed_goals(
-    *,
-    handoff_root: Path = DEFAULT_HANDOFF_ROOT,
-    goal_filter: str = "",
-    pool_path: Path = DEFAULT_POOL_PATH,
-    watermark_path: Path = DEFAULT_WATERMARK_PATH,
+    *, handoff_root: Path = DEFAULT_HANDOFF_ROOT, goal_filter: str = "",
+    pool_path: Path = DEFAULT_POOL_PATH, watermark_path: Path = DEFAULT_WATERMARK_PATH,
 ) -> dict[str, Any]:
     safe_dir = _safe_root(Path(handoff_root), allow_external_volume=True)
     if safe_dir is None or not os.access(safe_dir, os.R_OK | os.X_OK):
@@ -335,33 +340,20 @@ def list_candidates(*, status_filter: str = "queued_local", pool_path: Path = DE
 def build_parser() -> CandidatePoolParser:
     p = CandidatePoolParser(prog="story_candidate_pool.py", description="Local sanitized narrative candidate pool.")
     sub = p.add_subparsers(dest="subcommand", required=True, parser_class=CandidatePoolParser)
-
     ing = sub.add_parser("ingest-completed-goals", help="Ingest completed goals with verified evidence.")
-    ing.add_argument("--handoff-root", default=str(DEFAULT_HANDOFF_ROOT))
-    ing.add_argument("--goal", default="")
-    ing.add_argument("--pool-path", default=str(DEFAULT_POOL_PATH))
-    ing.add_argument("--watermark-path", default=str(DEFAULT_WATERMARK_PATH))
+    ing.add_argument("--handoff-root", default=str(DEFAULT_HANDOFF_ROOT)); ing.add_argument("--goal", default="")
+    ing.add_argument("--pool-path", default=str(DEFAULT_POOL_PATH)); ing.add_argument("--watermark-path", default=str(DEFAULT_WATERMARK_PATH))
     ing.add_argument("--json", action="store_true")
-
     lst = sub.add_parser("list", help="List sanitized local narrative candidates.")
     lst.add_argument("--status", choices=("queued_local", "all"), default="queued_local")
-    lst.add_argument("--pool-path", default=str(DEFAULT_POOL_PATH))
-    lst.add_argument("--json", action="store_true")
+    lst.add_argument("--pool-path", default=str(DEFAULT_POOL_PATH)); lst.add_argument("--json", action="store_true")
     return p
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(list(argv) if argv is not None else None)
     try:
-        if args.subcommand == "ingest-completed-goals":
-            out = ingest_completed_goals(
-                handoff_root=Path(args.handoff_root),
-                goal_filter=args.goal,
-                pool_path=Path(args.pool_path),
-                watermark_path=Path(args.watermark_path),
-            )
-        else:
-            out = list_candidates(status_filter=args.status, pool_path=Path(args.pool_path))
+        out = ingest_completed_goals(handoff_root=Path(args.handoff_root), goal_filter=args.goal, pool_path=Path(args.pool_path), watermark_path=Path(args.watermark_path)) if args.subcommand == "ingest-completed-goals" else list_candidates(status_filter=args.status, pool_path=Path(args.pool_path))
     except (OSError, ValueError) as exc:
         safe_err, _ = _scrub(str(exc), 180)
         err = {"ok": False, "skill": "story-craft", "error": safe_err, "reference": "skills/story-craft/SKILL.md"}

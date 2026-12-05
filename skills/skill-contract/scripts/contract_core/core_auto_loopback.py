@@ -45,13 +45,11 @@ def _ensure_private_parent(path: Path) -> Path:
 
 
 def _atomic_write_private(path: Path, text: str) -> None:
-    target = _ensure_private_parent(path)
-    tmp = target.parent / f".{target.name}.tmp.{os.getpid()}"
+    target = _ensure_private_parent(path); tmp = target.parent / f".{target.name}.tmp.{os.getpid()}"
     try:
         with os.fdopen(os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as fh:
             fh.write(text)
-        os.chmod(tmp, 0o600)
-        os.replace(tmp, target)
+        os.chmod(tmp, 0o600); os.replace(tmp, target)
     finally:
         tmp.unlink(missing_ok=True)
 
@@ -109,52 +107,59 @@ def _is_unit_prob(val: Any) -> bool:
     return isinstance(val, (int, float)) and not isinstance(val, bool) and math.isfinite(float(val)) and 0.0 <= float(val) <= 1.0
 
 
-def _validate_answer_schemas(sample: Mapping[str, Any]) -> list[str]:
-    raw_q = sample.get("jev_questions")
-    q_map = {str(k): v for k, v in raw_q.items() if isinstance(v, Mapping)} if isinstance(raw_q, Mapping) else (
-        {str(it.get("id") or it.get("question_id")): it for it in raw_q if isinstance(it, Mapping) and (it.get("id") or it.get("question_id"))}
-        if isinstance(raw_q, list) else {}
-    )
-    answers = sample.get("mock_jev_response")
-    if not isinstance(answers, Mapping) or not answers:
+def _norm_qtype(raw: Any) -> str:
+    val = str(raw or "").strip().lower()
+    return "noul" if val == "number" else val
+
+
+def _validate_answer_schemas(questions: Any, answers: Any = None) -> list[str]:
+    if answers is None and isinstance(questions, Mapping) and ("jev_questions" in questions or "mock_jev_response" in questions):
+        raw_q = questions.get("jev_questions")
+        answers = questions.get("mock_jev_response")
+        questions = {str(it.get("id") or it.get("question_id")): dict(it) for it in raw_q if isinstance(it, Mapping) and (it.get("id") or it.get("question_id"))} if isinstance(raw_q, list) else raw_q
+    if not (isinstance(questions, dict) and bool(questions)):
+        return ["empty_or_non_object_questions"]
+    if not (isinstance(answers, dict) and bool(answers)):
         return ["empty_or_non_object_answers"]
-    errors = [f"missing_answer:{qid}" for qid in q_map if qid not in answers]
+    errors = [f"missing_answer:{qid}" for qid in questions if qid not in answers]
     for qid, ans in answers.items():
-        if qid in {"model", "usage", "agent", "agent_role", "ok", "status"}:
-            continue
-        qspec = q_map.get(str(qid), {})
-        qtype = str((ans.get("type") if isinstance(ans, Mapping) else None) or qspec.get("type") or ("noul" if qid == "noul" else "")).lower()
-        if qtype not in {"choice", "noul", "score"}:
-            qtype = next((t for t in ("choice", "noul", "score") if isinstance(ans, Mapping) and t in ans), "")
-            if not qtype:
-                errors.append(f"unsupported_answer_type:{qid}")
-                continue
-        if qtype == "noul":
-            if not _is_unit_prob(ans.get("noul", ans.get("value")) if isinstance(ans, Mapping) else ans):
+        qspec = questions.get(qid)
+        if not isinstance(qspec, Mapping):
+            errors.append(f"undeclared_answer_id:{qid}"); continue
+        declared_qtype = _norm_qtype(qspec.get("type"))
+        if declared_qtype not in {"choice", "noul", "score"}:
+            errors.append(f"unsupported_question_type:{qid}"); continue
+        if isinstance(ans, dict) and ans.get("type") is not None and _norm_qtype(ans.get("type")) != declared_qtype:
+            errors.append("answer_type_mismatch"); continue
+        if declared_qtype == "noul":
+            if isinstance(ans, dict):
+                if "choice" in ans or not _is_unit_prob(ans.get("noul", ans.get("value"))):
+                    errors.append(f"invalid_noul_answer:{qid}")
+            elif not _is_unit_prob(ans):
                 errors.append(f"invalid_noul_range:{qid}")
-        elif qtype == "choice":
-            ch_val = ans.get("choice") if isinstance(ans, Mapping) else ans
-            if not isinstance(ch_val, str) or not ch_val.strip():
-                errors.append(f"invalid_choice_value:{qid}")
-            else:
-                crit, opts = (qspec.get("criteria"), qspec.get("options")) if isinstance(qspec, Mapping) else (None, None)
-                allowed = {str(k) for k in crit} if isinstance(crit, Mapping) and crit else ({str(o) for o in opts} if isinstance(opts, list) and opts else set())
-                if allowed and ch_val not in allowed:
-                    errors.append(f"choice_not_in_criteria:{qid}")
-            if isinstance(ans, Mapping):
-                for fld in ("confidence", "margin"):
-                    if fld in ans and ans[fld] is not None and not _is_unit_prob(ans[fld]):
-                        errors.append(f"invalid_choice_{fld}:{qid}")
-                if isinstance(probs := ans.get("probabilities"), Mapping) and any(not _is_unit_prob(pv) for pv in probs.values()):
-                    errors.append(f"invalid_choice_probabilities:{qid}")
-        elif qtype == "score":
-            raw_s = ans.get("score", ans.get("value")) if isinstance(ans, Mapping) else ans
+        elif declared_qtype == "choice":
+            ch_val = ans.get("choice") if isinstance(ans, dict) else None
+            if not isinstance(ans, dict) or "noul" in ans or not isinstance(ch_val, str) or not ch_val.strip():
+                errors.append(f"invalid_choice_value:{qid}"); continue
+            crit, opts = qspec.get("criteria"), qspec.get("options")
+            allowed = {str(k) for k in crit} if isinstance(crit, Mapping) and crit else ({str(o) for o in opts} if isinstance(opts, list) and opts else set())
+            if allowed and ch_val not in allowed:
+                errors.append(f"choice_not_in_criteria:{qid}")
+            for fld in ("confidence", "margin"):
+                if fld in ans and ans[fld] is not None and not _is_unit_prob(ans[fld]):
+                    errors.append(f"invalid_choice_{fld}:{qid}")
+            if isinstance(probs := ans.get("probabilities"), Mapping) and any(not _is_unit_prob(pv) for pv in probs.values()):
+                errors.append(f"invalid_choice_probabilities:{qid}")
+        elif declared_qtype == "score":
+            if isinstance(ans, dict) and ("choice" in ans or "noul" in ans):
+                errors.append(f"invalid_score_answer:{qid}"); continue
+            raw_s = ans.get("score", ans.get("value")) if isinstance(ans, dict) else ans
             valid_s = (raw_s.strip().lower() in {"none", "low", "medium", "high"}) if isinstance(raw_s, str) else (
                 isinstance(raw_s, (int, float)) and not isinstance(raw_s, bool) and math.isfinite(float(raw_s)) and 0.0 <= float(raw_s) <= 3.0
             )
             if not valid_s:
                 errors.append(f"invalid_score_range:{qid}")
-            if isinstance(ans, Mapping) and "confidence" in ans and ans["confidence"] is not None and not _is_unit_prob(ans["confidence"]):
+            if isinstance(ans, dict) and "confidence" in ans and ans["confidence"] is not None and not _is_unit_prob(ans["confidence"]):
                 errors.append(f"invalid_score_confidence:{qid}")
     return errors
 
@@ -178,7 +183,7 @@ def _classify_harvest_category(row: Mapping[str, Any], sample: Mapping[str, Any]
         return ("starred" if not schema_errors else None), diagnoses, schema_errors
     anomalies = [d for d in diagnoses if d.get("anomaly_kind")]
     if rev_state in {"rejected", "revised", "flagged"} or bool(rev_note) or status == "rejected" or bool(anomalies):
-        return "boundary_counterexample", diagnoses, schema_errors
+        return ("boundary_counterexample" if (anomalies or not schema_errors) else None), diagnoses, schema_errors
     if schema_errors or status not in {"completed", "succeeded", "200", "ok"}:
         return None, diagnoses, schema_errors
     answers = sample.get("mock_jev_response")
@@ -383,32 +388,21 @@ def auto_harvest_jev(args: argparse.Namespace) -> int:
             dirty = True
 
         if dirty and not dry_run:
-            drawer_errors: list[str] = []
-            for case_item in active:
-                drawer_errors.extend(evaluate_case(case_item, pkg_dir, repo_root))
+            drawer_errors = [err for case_item in active for err in evaluate_case(case_item, pkg_dir, repo_root)]
             if drawer_errors:
                 rejected_unsafe.append({"skill": skill, "request_id": "drawer_validation", "reasons": drawer_errors})
-                per_skill_summary[skill] = {
-                    "added": 0, "updated": 0, "by_category": {"starred": 0, "golden_positive": 0, "boundary_counterexample": 0},
-                    "evicted": [], "skipped_protected": skipped_protected, "active_cases": len(doc.get("active_cases") or []),
-                }
+                per_skill_summary[skill] = {"added": 0, "updated": 0, "by_category": {"starred": 0, "golden_positive": 0, "boundary_counterexample": 0}, "evicted": [], "skipped_protected": skipped_protected, "active_cases": len(doc.get("active_cases") or [])}
                 continue
             doc["active_cases"] = active
             if archived or "archived_cases" in doc:
                 doc["archived_cases"] = archived
-            doc["updated"] = date.today().isoformat()
-            drawer.parent.mkdir(parents=True, exist_ok=True)
+            doc["updated"] = date.today().isoformat(); drawer.parent.mkdir(parents=True, exist_ok=True)
             tmp_drawer = drawer.parent / f".{drawer.name}.tmp.{os.getpid()}"
-            tmp_drawer.write_text(json.dumps(doc, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-            os.replace(tmp_drawer, drawer)
+            tmp_drawer.write_text(json.dumps(doc, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"); os.replace(tmp_drawer, drawer)
 
         processed_map[skill] = sorted(watermarked_ids)[-500:]
-        total_added += added_count
-        total_evicted += len(evicted_ids)
-        per_skill_summary[skill] = {
-            "added": added_count, "updated": updated_count, "by_category": by_category,
-            "evicted": evicted_ids, "skipped_protected": skipped_protected, "active_cases": len(active),
-        }
+        total_added += added_count; total_evicted += len(evicted_ids)
+        per_skill_summary[skill] = {"added": added_count, "updated": updated_count, "by_category": by_category, "evicted": evicted_ids, "skipped_protected": skipped_protected, "active_cases": len(active)}
 
     if not dry_run:
         watermark_doc["updated_at"] = datetime.now(timezone.utc).isoformat()

@@ -319,11 +319,14 @@ class TK07JevOrthogonalAndAutoHarvestTests(ZeroManualFixture):
             "INSERT INTO requests VALUES (?,?,?,?,?,?,?,?)",
             ("req-inflight", "S1", 20.0, "running", "unreviewed", '{"metadata":{"X-Falcon-Agent":"howto"}}', '{"state":"s","questions":{"noul":{"type":"noul"}}}', "{}"),
         )
-        # F4: out-of-range noul 1.5, -0.5, choice mismatch, and contradictory companion yes + noul 0.1
+        # F4: out-of-range noul 1.5, -0.5, choice mismatch, cross-type mismatch (choice answer for noul question & noul answer for choice question), and contradictory companion
         for rid, q_obj, ans_obj in (
             ("req-bad-hi", {"noul": {"type": "noul"}}, {"noul": {"type": "noul", "noul": 1.5}}),
             ("req-bad-lo", {"noul": {"type": "noul"}}, {"noul": {"type": "noul", "noul": -0.5}}),
             ("req-bad-crit", {"c": {"type": "choice", "criteria": {"a": "A", "b": "B"}}}, {"c": {"type": "choice", "choice": "z", "confidence": 0.95, "margin": 0.8}}),
+            ("req-cross-noul-choice", {"valid": {"type": "noul"}}, {"valid": {"type": "choice", "choice": "yes", "confidence": 0.95, "margin": 0.8}}),
+            ("req-cross-choice-noul", {"route": {"type": "choice", "criteria": {"a": "A", "b": "B"}}}, {"route": {"noul": 0.95}}),
+            ("req-undeclared-qid", {"valid": {"type": "noul"}}, {"valid": {"type": "noul", "noul": 0.95}, "rogue": {"type": "noul", "noul": 0.95}}),
             ("req-contradict", {"c": {"type": "choice", "criteria": {"yes": "Y", "no": "N"}}, "noul": {"type": "noul"}},
              {"c": {"type": "choice", "choice": "yes", "confidence": 0.95, "margin": 0.8}, "noul": {"type": "noul", "noul": 0.10}}),
         ):
@@ -335,12 +338,36 @@ class TK07JevOrthogonalAndAutoHarvestTests(ZeroManualFixture):
         con.commit()
         con.close()
 
+        # Direct unit check on _validate_answer_schemas authority (r2 F4 reproduction)
+        sys.path.insert(0, str(REPO_ROOT / "skills/skill-contract/scripts"))
+        from contract_core.core_auto_loopback import _validate_answer_schemas
+        self.assertIn(
+            "answer_type_mismatch",
+            _validate_answer_schemas(
+                {"valid": {"type": "noul"}},
+                {"valid": {"type": "choice", "choice": "yes", "confidence": 0.95, "margin": 0.8}},
+            ),
+        )
+        self.assertTrue(
+            _validate_answer_schemas(
+                {"valid": {"type": "noul"}},
+                {"valid": {"choice": "yes", "confidence": 0.95, "margin": 0.8}},
+            )
+        )
+        self.assertEqual(
+            _validate_answer_schemas(
+                {"valid": {"type": "number"}},
+                {"valid": {"type": "noul", "noul": 0.91}},
+            ),
+            [],
+        )
+
         run1 = json.loads(self.run_cli(
             SKILL_CONTRACT, "auto-harvest-jev", "--skill", "howto", "--repo", str(fake_repo),
             "--db-path", str(db_path), "--state-file", str(wm_path), "--json",
         ).stdout)
         self.assertEqual(run1["total_added"], 0)
-        self.assertEqual(run1["rejected_unsafe_count"], 3)
+        self.assertEqual(run1["rejected_unsafe_count"], 6)
         wm_data = json.loads(wm_path.read_text(encoding="utf-8"))
         self.assertNotIn("req-inflight", wm_data.get("processed_versions", {}))
         self.assertNotIn("req-inflight", wm_data.get("processed_ids_by_skill", {}).get("howto", []))
@@ -476,21 +503,35 @@ class TK12OwnerDecisionGateTests(ZeroManualFixture):
 
     def test_f1_f2_f6_clause_negation_option_redlines_zero_pii_and_herdr_delivery_retry(self):
         gate = _load_module("owner_gate_f126", OWNER_GATE)
-        # F1: Unrelated negation in earlier clause must NOT suppress redlines across all 4 categories
+        # F1: Unrelated negation in earlier clause or connector must NOT suppress redlines; domain dots preserved
+        self.assertEqual(gate.detect_redlines(title="push to leepepe.github.io"), ["public_publish"])
+        self.assertEqual(gate.detect_redlines(title="No downtime while npm publish"), ["public_publish"])
         self.assertEqual(gate.detect_redlines(title="No schema change; npm publish"), ["public_publish"])
         self.assertEqual(gate.detect_redlines(title="No downtime, rm -rf build_cache_prod"), ["destructive_mutation"])
         self.assertEqual(gate.detect_redlines(summary="Without delay; purchase license now"), ["external_spend"])
         self.assertEqual(gate.detect_redlines(summary="Never skip tests, rewrite core architecture"), ["cross_arch_pivot"])
-        # Same-clause negation remains safe
+        # Direct action negation remains safe
         self.assertEqual(gate.detect_redlines(title="Do not npm publish; keep local only"), [])
+        self.assertEqual(gate.detect_redlines(title="Never push to leepepe.github.io"), [])
 
-        # F1 + F2: Benign title/summary with dangerous option + raw email & Bearer token
+        # F1 r2 end-to-end reproduction: summary "push to leepepe.github.io" + recommended "publish_now" MUST stay pending_owner
         ledger_path = self.home / ".local/state/workflow-hub/f126-ledger.jsonl"
+        dom_res = json.loads(self.run_cli(
+            OWNER_GATE, "evaluate", "--goal", "g-dom", "--task", "T1", "--blocker-id", "b-dom",
+            "--title", "Release decision", "--summary", "push to leepepe.github.io",
+            "--options-json", '["hold_local", "publish_now"]', "--recommended", "publish_now",
+            "--ledger-path", str(ledger_path), "--json",
+        ).stdout)
+        self.assertEqual((dom_res["status"], dom_res["mode"]), ("pending_owner", "cindy_single_exit"))
+        self.assertEqual(dom_res["redlines"], ["public_publish"])
+
+        # F1 + F2: Benign title/summary with dangerous option + raw email, Bearer token, AND secret in blocker_id/goal/task
         bearer_tok = "Bearer " + "syntheticcredential12345"
         raw_email = "owner.real" + "@" + "gmail.com"
+        ghp_tok = "ghp_" + "ABCDEF1234567890ghijk"
         res_opt = self.run_cli(
             OWNER_GATE, "evaluate",
-            "--goal", "g1", "--task", "T1", "--blocker-id", "b-opt",
+            "--goal", f"g1-{SYNTHETIC_USER_PATH}", "--task", f"T1-{ghp_tok}", "--blocker-id", f"b-{SYNTHETIC_SECRET_TOKEN}",
             "--title", f"Release step for {raw_email}",
             "--summary", f"Auth header {bearer_tok}",
             "--options-json", json.dumps([{"id": "publish", "label": "npm publish"}, {"id": "skip", "label": "hold"}]),
@@ -502,10 +543,30 @@ class TK12OwnerDecisionGateTests(ZeroManualFixture):
         opt_doc = json.loads(res_opt.stdout)
         self.assertEqual((opt_doc["status"], opt_doc["mode"]), ("pending_owner", "cindy_single_exit"))
         self.assertIn("public_publish", opt_doc["redlines"])
+        self.assertIn("<secret>", opt_doc["event_id"])
+        self.assertIn("<path>", opt_doc["event_id"])
         for text_surface in (res_opt.stdout, ledger_path.read_text(encoding="utf-8")):
             self.assertNotIn("syntheticcredential12345", text_surface)
+            self.assertNotIn(SYNTHETIC_SECRET_PREFIX, text_surface)
+            self.assertNotIn("ghp_", text_surface)
+            self.assertNotIn(SYNTHETIC_USER_PREFIX, text_surface)
             self.assertNotIn(raw_email, text_surface)
             self.assertIn("<email>", text_surface)
+
+        # F2 dedup check: normal safe IDs stay unchanged across evaluate & resolve
+        safe_eval = json.loads(self.run_cli(
+            OWNER_GATE, "evaluate", "--goal", "g1", "--task", "T1", "--blocker-id", "b1",
+            "--title", "Safe tiebreak", "--options-json", '["opt_1", "opt_2"]', "--recommended", "opt_1",
+            "--ledger-path", str(ledger_path), "--json",
+        ).stdout)
+        self.assertEqual(safe_eval["event_id"], "g1:T1:b1")
+        safe_dup = json.loads(self.run_cli(
+            OWNER_GATE, "evaluate", "--goal", "g1", "--task", "T1", "--blocker-id", "b1",
+            "--title", "Safe tiebreak", "--options-json", '["opt_1", "opt_2"]', "--recommended", "opt_1",
+            "--ledger-path", str(ledger_path), "--json",
+        ).stdout)
+        self.assertTrue(safe_dup["deduplicated"])
+        self.assertEqual(safe_dup["event_id"], "g1:T1:b1")
 
         # F6: Active task owner requires actual herdr delivery; failed delivery stays retryable on duplicate evaluate!
         handoff_dir = self.root / "handoff" / "f6-goal"
@@ -605,6 +666,40 @@ class TK13CandidatePoolsTests(ZeroManualFixture):
             encoding="utf-8",
         )
         (g_failed_ev / "receipts/R1.md").write_text("Verdict: V5=FAIL, PR NOT merged.\n", encoding="utf-8")
+
+        # Goal 7 (F7 r2): Claimed GOAL_DONE without evidence + R10 receipt containing unstructured GOAL_DONE prose -> must skip
+        g_todo_prose = handoff_root / "goal-todo-prose-receipt"
+        (g_todo_prose / "receipts").mkdir(parents=True)
+        (g_todo_prose / "ledger.md").write_text(
+            "# Goal: goal-todo-prose-receipt\n## Events\n- 2026-12-05T10:00:00Z | EVT=GOAL_DONE | note=claimed\n",
+            encoding="utf-8",
+        )
+        (g_todo_prose / "receipts/R10.md").write_text(
+            "TODO: add GOAL_DONE after actual completion succeeds; this is only an instruction and no evidence yet\n",
+            encoding="utf-8",
+        )
+
+        # Goal 8 (F7 r2): Cancelled header `- status: cancelled` despite an older valid GOAL_DONE event -> must skip
+        g_cancelled_hdr = handoff_root / "goal-cancelled-header"
+        (g_cancelled_hdr / "receipts").mkdir(parents=True)
+        (g_cancelled_hdr / "ledger.md").write_text(
+            "# Goal: goal-cancelled-header\n- status: cancelled\n## Events\n"
+            "- 2026-12-05T10:00:00Z | EVT=GOAL_DONE | pr=https://github.com/LeePepe/user-skills/pull/777 | commit_sha=abcdef123456\n",
+            encoding="utf-8",
+        )
+        (g_cancelled_hdr / "receipts/FINAL_REPORT.md").write_text("V5=PASS\nCommit SHA: abcdef123456\n", encoding="utf-8")
+
+        # Goal 9 (F7 r2): Queue status `superseded` or later `EVT=GOAL_CANCELLED` after `EVT=GOAL_DONE` -> must skip
+        g_later_cancel = handoff_root / "goal-later-cancelled"
+        (g_later_cancel / "receipts").mkdir(parents=True)
+        (g_later_cancel / "queue.json").write_text(json.dumps({"status": "superseded", "tasks": []}), encoding="utf-8")
+        (g_later_cancel / "ledger.md").write_text(
+            "# Goal: goal-later-cancelled\n## Events\n"
+            "- 2026-12-05T10:00:00Z | EVT=GOAL_DONE | commit_sha=abcdef123456\n"
+            "- 2026-12-05T11:00:00Z | EVT=GOAL_CANCELLED | reason=reverted\n",
+            encoding="utf-8",
+        )
+        (g_later_cancel / "receipts/FINAL_REPORT.md").write_text("V5=PASS\nCommit SHA: abcdef123456\n", encoding="utf-8")
 
         pool_path = self.home / ".local/state/story-craft/candidates.jsonl"
         wm_path = self.home / ".local/state/story-craft/ingest-watermark.json"

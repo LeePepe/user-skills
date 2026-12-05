@@ -24,18 +24,23 @@ for _p in (str(_SKILLS_DIR / "team-lead" / "scripts"), str(_SKILLS_DIR / "skill-
 from skill_runtime.cli_contract import redact_payload, redact_text  # noqa: E402
 from contract_core.core_zero_pii import load_private_relation_terms, scan_text_for_pii  # noqa: E402
 
+_PATH_SCRUB_RE = re.compile(r"(?:(?:file://)?/(?:Users|home)/[^/\s\"'<>]+|(?:file://)?/Volumes/[^/\s\"'<>]+)")
 _EMAIL_SCRUB_RE = re.compile(
     r"(?<![A-Za-z0-9._%+-])[A-Za-z0-9][A-Za-z0-9._%+-]*@"
     r"(?!(?:example\.(?:com|org|net|invalid)|(?:users\.)?noreply\.github\.com|multica\.local)\b)"
     r"[A-Za-z0-9.-]+\.(?!example\b|invalid\b|test\b|localhost\b)[A-Za-z]{2,}(?![A-Za-z0-9._%+-])",
     re.IGNORECASE,
 )
-_BEARER_SCRUB_RE = re.compile(r"(?i)(Bearer\s+)(?!<redacted>)[A-Za-z0-9._~+/=-]+")
+_BEARER_SCRUB_RE = re.compile(r"(?i)(Bearer\s+)(?!<(?:redacted|secret)>)[A-Za-z0-9._~+/=-]{6,}")
 _CRED_KV_RE = re.compile(
     r"(?i)\b(api[_-]?key|auth[_-]?token|access[_-]?token|refresh[_-]?token|client[_-]?secret|"
-    r"token|secret|password|passwd|authorization)(\s*[:=]\s*)(?:Bearer\s+)?(?!<redacted>)[A-Za-z0-9._~+/=-]{6,}"
+    r"token|secret|password|passwd|authorization)(\s*[:=]\s*)(?:Bearer\s+)?(?!<(?:redacted|secret)>)[A-Za-z0-9._~+/=-]{6,}"
 )
-_EXTRA_TOKEN_RE = re.compile(r"(?i)\b(?:AKIA[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{8,}|falcon_[A-Za-z0-9_-]{8,})\b")
+_SECRET_RE = re.compile(
+    r"(?:\bsk-[A-Za-z0-9_-]{8,}\b|\bgh[pousr]_[A-Za-z0-9]{8,}\b|\bgithub_pat_[A-Za-z0-9_]{8,}\b|"
+    r"\bxox[baprs]-[A-Za-z0-9-]{8,}\b|\bAIza[0-9A-Za-z_-]{16,}\b|\bAKIA[0-9A-Z]{12,}\b|"
+    r"\b(?:lin_api|falcon)_[A-Za-z0-9_-]{8,}\b)"
+)
 
 _REDLINE_PATTERNS: dict[str, re.Pattern[str]] = {
     "destructive_mutation": re.compile(
@@ -58,8 +63,21 @@ _REDLINE_PATTERNS: dict[str, re.Pattern[str]] = {
         r"跨仓破坏性重构|推翻核心架构|更改核心目标)"
     ),
 }
-_CLAUSE_SPLIT_RE = re.compile(r"(?i)[;,.\n!?\u3002\uff1b\uff0c]+|\b(?:and|but|however|yet|then|or)\b|(?:并且|而且|但是|然而|或者)")
-_NEGATED_CLAUSE_RE = re.compile(r"(?i)(?:^|\s)(?:no|zero|without|never|avoid|prevent|do\s+not|don't|must\s+not)\b|(?:不涉及|严禁|禁止|不执行|无)")
+_CLAUSE_SPLIT_RE = re.compile(
+    r"(?i)[;,\n!?\u3002\uff1b\uff0c]+|\.(?=\s|$)|\b(?:and|but|however|yet|then|or)\b|(?:并且|而且|但是|然而|或者)"
+)
+_DIRECT_NEGATOR_RE = re.compile(
+    r"(?i)(?:(?:^|\b)(?:no|not|never|without|zero|avoid|prevent|do\s+not|don't|must\s+not)\s+"
+    r"(?:(?:auto|automatic|manual|public|external|destructive|live|production|prod|remote|force|hard|"
+    r"db|database|table|branch|file|files|blog|site|pages|package|release|deploy|deployment|publish|"
+    r"publishing|push|pushing|spend|billing|paid|payment|pivot|migration|run|running|execute|executing|"
+    r"perform|performing|do|doing|allow|allowing|trigger|triggering|make|making)\s+){0,2}|"
+    r"(?:不涉及|严禁|禁止|不执行|切勿|不得)\s*)$"
+)
+_CLAUSE_CONNECTOR_OR_UNRELATED_RE = re.compile(
+    r"(?i)\b(?:while|when|during|before|after|until|unless|if|though|although|with|for|from|into|upon|by|"
+    r"downtime|schema|change|error|issue|test|tests|warning|delay|outage|interruption)\b"
+)
 
 
 class DecisionGateParser(argparse.ArgumentParser):
@@ -72,35 +90,40 @@ class DecisionGateParser(argparse.ArgumentParser):
 
 
 def _scrub(text: Any) -> str:
-    val = redact_text(str(text or ""))
-    val = _BEARER_SCRUB_RE.sub(r"\1<redacted>", val)
-    val = _CRED_KV_RE.sub(r"\1\2<redacted>", val)
-    val = _EXTRA_TOKEN_RE.sub("<redacted>", val)
+    raw = str(text or "")
+    val = _PATH_SCRUB_RE.sub("<path>", raw)
+    val = _BEARER_SCRUB_RE.sub(r"\1<secret>", val)
+    val = _SECRET_RE.sub("<secret>", val)
+    val = _CRED_KV_RE.sub(r"\1\2<secret>", val)
     val = _EMAIL_SCRUB_RE.sub("<email>", val)
+    val = redact_text(val)
     for term in load_private_relation_terms():
-        pat = re.compile(re.escape(term), re.IGNORECASE)
-        val = pat.sub("<redacted-role>", val)
+        val = re.compile(re.escape(term), re.IGNORECASE).sub("<redacted-role>", val)
     return val
 
 
-def _scrub_obj(value: Any, *, _key: str = "") -> Any:
+def _scrub_obj(value: Any) -> Any:
     if isinstance(value, str):
-        return value if _key == "event_id" else _scrub(value)
+        return _scrub(value)
     if isinstance(value, list):
         return [_scrub_obj(v) for v in value]
     if isinstance(value, dict):
-        return {k: _scrub_obj(v, _key=str(k)) for k, v in value.items()}
+        return {_scrub(k): _scrub_obj(v) for k, v in value.items()}
     return redact_payload(value)
 
 
-def _enforce_zero_pii_record(record: Mapping[str, Any]) -> dict[str, Any]:
+def _assert_zero_pii(record: Mapping[str, Any]) -> dict[str, Any]:
     cleaned = _scrub_obj(dict(record))
     serialized = json.dumps(cleaned, ensure_ascii=False, sort_keys=True)
     findings = scan_text_for_pii(serialized)
-    if findings or _BEARER_SCRUB_RE.search(serialized):
-        codes = ", ".join(str(f.get("code")) for f in findings) or "unredacted_bearer"
-        raise ValueError(f"Zero-PII gate blocked decision record ({codes})")
+    bad = [str(f.get("code")) for f in findings]
+    for label, rx in (("raw_secret", _SECRET_RE), ("raw_bearer", _BEARER_SCRUB_RE), ("raw_path", _PATH_SCRUB_RE), ("raw_email", _EMAIL_SCRUB_RE)):
+        if rx.search(serialized):
+            bad.append(label)
+    if bad:
+        raise ValueError(f"Zero-PII gate blocked decision record ({', '.join(bad)})")
     return cleaned
+_enforce_zero_pii_record = _assert_zero_pii
 
 
 def _now_iso() -> str:
@@ -108,25 +131,18 @@ def _now_iso() -> str:
 
 
 def _ensure_ledger_parent(ledger_path: Path) -> Path:
-    resolved = ledger_path.expanduser()
-    resolved.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    try:
-        os.chmod(resolved.parent, 0o700)
-    except OSError:
-        pass
+    resolved = ledger_path.expanduser(); resolved.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    try: os.chmod(resolved.parent, 0o700)
+    except OSError: pass
     return resolved
 
 
 def _parse_options(raw_options: str | Sequence[Any] | None) -> list[dict[str, str]]:
     if raw_options is None or raw_options == "":
         return []
-    parsed: Any = raw_options
-    if isinstance(raw_options, str):
-        stripped = raw_options.strip()
-        if stripped.startswith(("[", "{")):
-            parsed = json.loads(stripped)
-        else:
-            parsed = [part.strip() for part in stripped.split(",") if part.strip()]
+    parsed: Any = json.loads(raw_options.strip()) if isinstance(raw_options, str) and raw_options.strip().startswith(("[", "{")) else (
+        [part.strip() for part in raw_options.split(",") if part.strip()] if isinstance(raw_options, str) else raw_options
+    )
     if isinstance(parsed, Mapping):
         return [{"id": str(k), "label": str(v)} for k, v in parsed.items()]
     out: list[dict[str, str]] = []
@@ -134,12 +150,16 @@ def _parse_options(raw_options: str | Sequence[Any] | None) -> list[dict[str, st
         for idx, item in enumerate(parsed):
             if isinstance(item, Mapping):
                 oid = str(item.get("id") or item.get("key") or item.get("value") or f"opt_{idx}")
-                label = str(item.get("label") or item.get("title") or oid)
-                out.append({"id": oid, "label": label})
-            elif str(item).strip():
-                s = str(item).strip()
+                out.append({"id": oid, "label": str(item.get("label") or item.get("title") or oid)})
+            elif (s := str(item).strip()):
                 out.append({"id": s, "label": s})
     return out
+
+
+def _is_negated(clause: str, match_start: int) -> bool:
+    prefix = clause[:match_start]
+    m = _DIRECT_NEGATOR_RE.search(prefix)
+    return bool(m and not _CLAUSE_CONNECTOR_OR_UNRELATED_RE.search(m.group(0)))
 
 
 def _scan_clauses_for_redlines(texts: Sequence[str], detected: list[str]) -> None:
@@ -148,7 +168,7 @@ def _scan_clauses_for_redlines(texts: Sequence[str], detected: list[str]) -> Non
             for cat in REDLINE_CATEGORIES:
                 if cat not in detected:
                     for match in _REDLINE_PATTERNS[cat].finditer(clause):
-                        if not _NEGATED_CLAUSE_RE.search(clause[max(0, match.start() - 28) : match.start()]):
+                        if not _is_negated(clause, match.start()):
                             detected.append(cat)
                             break
 
@@ -177,14 +197,12 @@ def _read_ledger_entries(ledger_path: Path) -> list[dict[str, Any]]:
     if not ledger_path.is_file():
         return []
     entries: list[dict[str, Any]] = []
-    for line in ledger_path.read_text(encoding="utf-8").splitlines():
-        if line.strip():
-            try:
-                obj = json.loads(line)
-                if isinstance(obj, dict) and obj.get("event_id"):
-                    entries.append(obj)
-            except json.JSONDecodeError:
-                continue
+    for line in filter(str.strip, ledger_path.read_text(encoding="utf-8").splitlines()):
+        try:
+            if isinstance(obj := json.loads(line), dict) and obj.get("event_id"):
+                entries.append(obj)
+        except json.JSONDecodeError:
+            continue
     return entries
 
 
@@ -194,21 +212,16 @@ def _latest_by_event_id(entries: Sequence[Mapping[str, Any]]) -> dict[str, dict[
 
 def _append_ledger_locked(ledger_path: Path, record: Mapping[str, Any]) -> dict[str, Any]:
     cleaned = _enforce_zero_pii_record(record)
-    fd = os.open(str(ledger_path), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
-    os.chmod(ledger_path, 0o600)
-    with os.fdopen(fd, "a", encoding="utf-8") as fh:
-        fh.write(json.dumps(cleaned, ensure_ascii=False, sort_keys=True) + "\n")
+    with os.fdopen(os.open(str(ledger_path), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600), "a", encoding="utf-8") as fh:
+        os.chmod(ledger_path, 0o600); fh.write(json.dumps(cleaned, ensure_ascii=False, sort_keys=True) + "\n")
     return cleaned
 
 
 def _parse_proc_json(proc: subprocess.CompletedProcess[str]) -> dict[str, Any]:
     if proc.returncode != 0 or not proc.stdout.strip():
         return {}
-    try:
-        parsed = json.loads(proc.stdout)
-        return parsed if isinstance(parsed, dict) else {}
-    except json.JSONDecodeError:
-        return {}
+    try: return parsed if isinstance(parsed := json.loads(proc.stdout), dict) else {}
+    except json.JSONDecodeError: return {}
 
 
 def _unblock_handoff_task(
@@ -273,10 +286,12 @@ def evaluate_blocker(
     options: str | Sequence[Any] | None = None, recommended: str = "", redline_flags: str | Sequence[str] | None = None,
     true_fork: bool = False, handoff_dir: str | Path | None = None, deliver_herdr: bool | None = None, ledger_path: Path = DEFAULT_LEDGER_PATH,
 ) -> dict[str, Any]:
-    goal_clean, task_clean, blocker_clean = goal.strip(), task.strip(), blocker_id.strip()
+    goal_clean = _scrub(goal).strip() if goal.strip() else ""
+    task_clean = _scrub(task).strip() if task.strip() else ""
+    blocker_clean = _scrub(blocker_id).strip() if blocker_id.strip() else ""
     if not goal_clean or not task_clean or not blocker_clean:
         raise ValueError("goal, task, and blocker_id must all be non-empty")
-    event_id, parsed_opts = f"{goal_clean}:{task_clean}:{blocker_clean}", _parse_options(options)
+    event_id, parsed_opts = _scrub(f"{goal_clean}:{task_clean}:{blocker_clean}"), _parse_options(options)
     default_choice = recommended.strip() or (parsed_opts[0]["id"] if parsed_opts else "")
     selected_opt_obj = next((o for o in parsed_opts if o["id"] == default_choice), None)
     selected_text = f"{default_choice} {selected_opt_obj['label']}" if selected_opt_obj else default_choice
@@ -318,10 +333,8 @@ def evaluate_blocker(
             }
         persisted = _append_ledger_locked(resolved_ledger, record)
     finally:
-        try:
-            fcntl.flock(lock_fd, fcntl.LOCK_UN)
-        finally:
-            os.close(lock_fd)
+        try: fcntl.flock(lock_fd, fcntl.LOCK_UN)
+        finally: os.close(lock_fd)
     return {"ok": True, "deduplicated": False, **persisted}
 
 
@@ -329,7 +342,7 @@ def resolve_blocker(
     *, event_id: str, choice: str, note: str = "", handoff_dir: str | Path | None = None,
     deliver_herdr: bool | None = None, ledger_path: Path = DEFAULT_LEDGER_PATH,
 ) -> dict[str, Any]:
-    eid, picked = event_id.strip(), choice.strip()
+    eid, picked = _scrub(event_id).strip() if event_id.strip() else "", _scrub(choice).strip() if choice.strip() else ""
     if not eid or not picked:
         raise ValueError("event_id and choice are required")
     resolved_ledger = _ensure_ledger_parent(ledger_path)
@@ -341,7 +354,7 @@ def resolve_blocker(
             raise KeyError(f"event_id not found in ledger: {eid}")
         prev = latest[eid]
         prev_receipt = prev.get("unblock_receipt") if isinstance(prev.get("unblock_receipt"), Mapping) else {}
-        if prev.get("status") == "owner_resolved" and prev.get("selected_option") == _scrub(picked):
+        if prev.get("status") == "owner_resolved" and prev.get("selected_option") == picked:
             if handoff_dir and not prev_receipt.get("invoked"):
                 task = str(prev.get("task") or (eid.split(":")[1] if ":" in eid else ""))
                 retry_rec = _unblock_handoff(handoff_dir, task_id=task, event_id=eid, choice=picked, mode="owner_resolved", deliver_herdr=deliver_herdr)
@@ -358,10 +371,8 @@ def resolve_blocker(
         }
         persisted = _append_ledger_locked(resolved_ledger, record)
     finally:
-        try:
-            fcntl.flock(lock_fd, fcntl.LOCK_UN)
-        finally:
-            os.close(lock_fd)
+        try: fcntl.flock(lock_fd, fcntl.LOCK_UN)
+        finally: os.close(lock_fd)
     return {"ok": True, "deduplicated": False, **persisted}
 
 
@@ -373,15 +384,8 @@ def list_decisions(*, pending_only: bool = False, goal: str = "", ledger_path: P
         items = [it for it in items if str(it.get("goal")) == goal]
     if pending_only:
         items = [it for it in items if it.get("status") == "pending_owner"]
-    counts = {
-        "auto_resolved": sum(1 for it in latest.values() if it.get("status") == "auto_resolved"),
-        "pending_owner": sum(1 for it in latest.values() if it.get("status") == "pending_owner"),
-        "owner_resolved": sum(1 for it in latest.values() if it.get("status") == "owner_resolved"),
-    }
-    return {
-        "ok": True, "schema": "owner-decision-gate/v1", "ledger_path": _scrub(str(resolved)),
-        "counts": counts, "items": items,
-    }
+    counts = {st: sum(1 for it in latest.values() if it.get("status") == st) for st in ("auto_resolved", "pending_owner", "owner_resolved")}
+    return {"ok": True, "schema": "owner-decision-gate/v1", "ledger_path": _scrub(str(resolved)), "counts": counts, "items": items}
 
 
 def build_parser() -> DecisionGateParser:
