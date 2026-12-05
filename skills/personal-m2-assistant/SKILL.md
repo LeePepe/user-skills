@@ -12,7 +12,7 @@ description: "个人跨 M2 唯一入口 (/m2)：拆解派发任务到 M2 窗口�
 - **汇总状态直查子命令（`subcommand_only` + `sync_linear_on_status=true`）**：支持 `/personal-m2-assistant status`（及 `--status`、`汇总`、`查状态`、`汇总状态`、`状态汇总`、`查看状态`，含 `/m2 status` / `/m2 汇总`），仅子参数触发、不新增顶层 slash；跳过 `--plan` 与 `ask_user`，直跑 `python3 skills/personal-m2-assistant/scripts/m2-router.py --status --sync-linear` 输出 `unified_rollup_markdown`。
 - **宿主无关三层角色契约与 `Default = M2`（`Explicit-M3-Only` 铁律）**：
   - **默认协调角色一律为 `M2`（`Explicit-M3-Only`）**：**只有 Owner 明确指定为 `M3` 的会话/入口（或显式 `/m2` M3 入口）才作为 `M3` 运行；其余所有领域会话、交互窗口或协调者一律默认走 `Domain M2`！** 严禁任何同级领域会话（如 `全局视图` 属于 `Domain M2`，绝不是 `M3`）自行升格自封 `M3` 或套娃派生无头假 `M2`。
-  - **角色层（Tool-Agnostic，严禁把 `Domain M2` 等同于单一宿主）**：显式 `M3` 负责跨领域发散分诊，命中业务域后交接给常驻 **`Domain M2`**（领域深度讨论与 `spec.md`/`design.md` 定标协调者，无论运行在 Cindy、Copilot CLI、Claude Code、Codex 还是 Cursor）；**杜绝 `M3 -> headless fake M2 -> M1 TL -> Writer` 四层双包**，修改实现一律交**单层 `M1`**。`M3` 不预设 `Hot-Append` 或替 `M2` 拆 Goal，是否 `Hot-Append` 还是新建独立 Goal（`handoff/<goal-2>/spec.md` + 独立 TL/Task/PR）由 `M2-Dispatcher` 判定。
+  - **角色层（Tool-Agnostic，严禁把 `Domain M2` 等同于单一宿主）**：显式 M3 只管按业务话题直接转发给常驻 **`Domain M2`**（领域深度讨论与 `spec.md`/`design.md` 定标协调者，无论运行在 Cindy、Copilot CLI、Claude Code、Codex 或 Cursor）；**杜绝 `M3 -> headless fake M2 -> M1 TL -> Writer` 四层双包**，修改实现一律交**单层 `M1`**。M3 不预设 `Hot-Append` 或替 `M2` 拆 Goal，是否 `Hot-Append` 还是新建独立 Goal（`handoff/<goal-2>/spec.md` + 独立 TL/Task/PR）由 `M2-Dispatcher` 判定。
   - **运行态派发适配层（`Runtime Dispatch Adapter`）**：派发按当前宿主工具动态绑定（`--transport cindy|herdr|dsh|stdout`：Cindy 会话、Herdr/CLI 窗格或 ADE），角色定义严禁写死单一工具。
 - **M3 补全 Context 与改写 `sub_prompt`**：
   - `sub_prompt`（`[Dispatched instruction]`）：将多目标口语改写为目标 M2 清晰自包含中文指令（执行与 Phase 0 均保留专属 `sub_prompt`，不混发总 `message`）。
