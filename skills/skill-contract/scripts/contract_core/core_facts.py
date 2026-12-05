@@ -465,7 +465,7 @@ def _thin_wrapper(path: Path) -> bool:
 
 LEGACY_SCRIPT_LINE_CAPS: dict[str, int] = {
     "skills/team-lead/scripts/herdr-dispatch.sh": 1269,
-    "skills/m2-dispatcher/scripts/skill-slash-expander.ts": 1058,
+    "skills/m2-dispatcher/scripts/skill-slash-expander.ts": 928,
     "skills/asset-screener/scripts/asset_evaluator.py": 1970,
     "skills/code-review/scripts/discover_review_context.py": 1460,
     "skills/codebase-design/scripts/spec_code_drift_patrol.py": 1470,
