@@ -1285,13 +1285,14 @@ class LocalHygienePatrolTests(unittest.TestCase):
             )
             self.assertEqual(killed_r8, [])
 
-        # Positive contrast with valid census: active M1 (62001) and M2 (62002) survive; only detached completed Goal (62003) is terminated!
+        # Positive contrast with valid census (including padded `" wAct "` normalization): active M1 (62001) and M2 (62002) survive; only detached completed Goal (62003) is terminated!
+        padded_ws_out = json.dumps({"result": {"workspaces": [{"workspace_id": " wAct ", "id": "wAct", "label": "release.v2"}, {"workspace_id": "wM2X", "label": "skills-hub"}]}})
         killed_valid_census: list[int] = []
 
         def census_ok_runner(cmd, *, cwd=None, check=False):
             c = list(cmd)
             if c[:3] == ["herdr", "workspace", "list"]:
-                return subprocess.CompletedProcess(c, 0, valid_ws_out, "")
+                return subprocess.CompletedProcess(c, 0, padded_ws_out, "")
             if c[:3] == ["herdr", "agent", "list"]:
                 return subprocess.CompletedProcess(c, 0, valid_ag_out, "")
             return r3_runner(c, cwd=cwd, check=check)
@@ -1303,6 +1304,47 @@ class LocalHygienePatrolTests(unittest.TestCase):
             ps_runner=fake_ps_r8, kill_fn=lambda pid, _sig: killed_valid_census.append(pid),
         )
         self.assertEqual(killed_valid_census, [62003])
+
+        # R11-F1: Malformed primary `workspace_id: ["wAct"]` alongside secondary `id: "wAct"` (or conflicting aliases) -> MUST REJECT census!
+        for bad_alias_ws in (
+            '{"workspaces":[{"workspace_id":["wAct"],"id":"wAct","label":"release.v2"}]}',
+            '{"workspaces":[{"workspace_id":"wAct","id":"wOther","label":"release.v2"}]}',
+        ):
+            killed_r11f1: list[int] = []
+            self.assertEqual(
+                patrol.reclaim_orphan_goal_processes(
+                    handoff_root=handoff_root, herdr_json=None, dry_run=False,
+                    runner=lambda cmd, _w=bad_alias_ws, **kw: subprocess.CompletedProcess(cmd, 0, _w if list(cmd)[:3] == ["herdr", "workspace", "list"] else valid_ag_out, ""),
+                    ps_runner=fake_ps_r8, kill_fn=lambda pid, _sig: killed_r11f1.append(pid),
+                ),
+                [],
+            )
+            self.assertEqual(killed_r11f1, [])
+
+        # R11-F2: Initial `herdr workspace list` timeout/malformed schema while `herdr agent list` returns short `-tl-` pane in Owner workspace -> MUST NOT close pane!
+        for bad_init_ws in (
+            subprocess.CompletedProcess(["herdr", "workspace", "list"], 124, "", "command timed out"),
+            subprocess.CompletedProcess(["herdr", "workspace", "list"], 0, '{"workspaces":null}', ""),
+        ):
+            owner_pane_closes: list[str] = []
+
+            def init_ws_fail_runner(cmd, *, cwd=None, check=False, _bw=bad_init_ws, _pc=owner_pane_closes):
+                c = list(cmd)
+                if c[:3] == ["herdr", "workspace", "list"]:
+                    return _bw
+                if c[:3] == ["herdr", "agent", "list"]:
+                    return subprocess.CompletedProcess(c, 0, '{"agents":[{"pane_id":"wOwner:p1","workspace_id":"wOwner","name":"goal-clean-merged-tl-r1","agent_status":"idle"}]}', "")
+                if c[:3] == ["herdr", "pane", "close"]:
+                    _pc.append(c[3])
+                    return subprocess.CompletedProcess(c, 0, '{"ok":true}', "")
+                return r3_runner(c, cwd=cwd, check=check)
+
+            patrol.run_safe_gc(
+                dev_root=dev_root, handoff_root=handoff_root, state_dir=dev_root / ".gc-state",
+                repos=("user-skills",), herdr_json=None, dry_run=False,
+                runner=init_ws_fail_runner, merge_checker=lambda _r, _b: False,
+            )
+            self.assertEqual(owner_pane_closes, [])
 
         # R10-F2: Mixed M1+M2 workspace (`wDone:p1` completed M1 + `wDone:p2` protected M2):
         # if post-close `herdr agent list` fails/malforms, workspace `wDone` MUST NOT be closed!

@@ -277,15 +277,33 @@ def _validate_herdr_list(raw: Any, key: str, id_keys: tuple[str, ...]) -> list[d
     if not isinstance(items, list):
         return None
     out: list[dict[str, Any]] = []
-    need_colon = key == "agents"
+    need_colon = key != "workspaces"
     for item in items:
-        if not isinstance(item, Mapping) or not any(_valid_str_id(item.get(k), need_colon=need_colon) for k in id_keys):
+        if not isinstance(item, Mapping):
             return None
-        if need_colon and item.get("workspace_id") is not None and not _valid_str_id(item.get("workspace_id")):
+        present_ids: set[str] = set()
+        for k in id_keys:
+            val = item.get(k)
+            if val is not None:
+                if not _valid_str_id(val, need_colon=need_colon):
+                    return None
+                present_ids.add(val.strip())
+        if len(present_ids) != 1:
             return None
-        if item.get("tty") is not None and not isinstance(item.get("tty"), str):
-            return None
-        out.append(dict(item))
+        canon_id = next(iter(present_ids))
+        norm = dict(item)
+        norm[id_keys[0]] = canon_id
+        if len(id_keys) > 1 and id_keys[1] in norm:
+            norm[id_keys[1]] = canon_id
+        if need_colon and norm.get("workspace_id") is not None:
+            if not _valid_str_id(norm.get("workspace_id")):
+                return None
+            norm["workspace_id"] = str(norm["workspace_id"]).strip()
+        if norm.get("tty") is not None:
+            if not isinstance(norm.get("tty"), str):
+                return None
+            norm["tty"] = norm["tty"].strip()
+        out.append(norm)
     return out
 
 
@@ -297,7 +315,7 @@ def _load_herdr_census(
             payload = dict(herdr_json) if isinstance(herdr_json, Mapping) else json.loads(Path(herdr_json).expanduser().read_text(encoding="utf-8"))
         except (OSError, ValueError, TypeError):
             return False, [], []
-        ws_list = _validate_herdr_list(payload, "workspaces", ("workspace_id", "id"))
+        ws_list = [] if (isinstance(payload, Mapping) and "workspaces" not in payload and "workspaces" not in (payload.get("result") if isinstance(payload.get("result"), Mapping) else {})) else _validate_herdr_list(payload, "workspaces", ("workspace_id", "id"))
         ag_list = _validate_herdr_list(payload, "agents", ("pane_id",))
         if ws_list is None or ag_list is None:
             return False, [], []
@@ -575,8 +593,10 @@ def _match_agent_to_goal(
 def scan_herdr_panes(
     *, handoff_root: Path, herdr_json: Path | Mapping[str, Any] | None = None, runner: Runner = _default_runner,
 ) -> dict[str, Any]:
-    workspaces, agents = _load_herdr_snapshot(herdr_json=herdr_json, runner=runner)
-    workspaces_by_id = {str(ws.get("workspace_id") or ws.get("id") or ""): ws for ws in workspaces if ws.get("workspace_id") or ws.get("id")}
+    census_ok, workspaces, agents = _load_herdr_census(herdr_json=herdr_json, runner=runner)
+    if not census_ok:
+        return {"reclaimable_panes": [], "zombie_panes": [], "active_m1_panes": [], "protected_count": 0}
+    workspaces_by_id = {str(ws["workspace_id"]).strip(): ws for ws in workspaces}
     ledgers = _scan_handoff_ledgers(handoff_root)
     reclaimable_panes: list[dict[str, Any]] = []
     protected_panes: list[dict[str, Any]] = []
@@ -1332,8 +1352,8 @@ def run_safe_gc(
         dev_root=resolved_dev, repos=repos, fetch_remote=False, dry_run=dry_run, runner=runner,
     )
     ledgers = _scan_handoff_ledgers(resolved_handoff)
-    workspaces_pre, agents_pre = _load_herdr_snapshot(herdr_json=herdr_json, runner=runner)
-    ws_by_id = {str(w.get("workspace_id") or w.get("id") or ""): w for w in workspaces_pre if w.get("workspace_id") or w.get("id")}
+    census_pre_ok, workspaces_pre, agents_pre = _load_herdr_census(herdr_json=herdr_json, runner=runner)
+    ws_by_id = {str(w["workspace_id"]).strip(): w for w in workspaces_pre}
 
     snapshot = dict(
         scan_result
@@ -1348,7 +1368,7 @@ def run_safe_gc(
     pane_errors: list[dict[str, Any]] = []
     touched_ws_goals: dict[str, str | None] = {}
     closed_pane_id_set: set[str] = set()
-    for pane in snapshot["herdr"]["reclaimable_panes"]:
+    for pane in (snapshot["herdr"]["reclaimable_panes"] if (census_pre_ok or (scan_result is not None and dry_run)) else ()):
         pane_id = str(pane.get("pane_id") or "")
         ws_id = str(pane.get("workspace_id") or (pane_id.split(":", 1)[0] if ":" in pane_id else ""))
         if not pane_id or ws_id in PROTECTED_WORKSPACE_IDS or pane_id.startswith(("w1:", "w2J:")):
