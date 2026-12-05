@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from .bare_chat_probe import collect_bare_chat_gaps
 from .graph_and_topics import build_nodes_and_edges, build_topic_join_matrix
-from .inventory_probe import collect_four_layer_inventory
+from .inventory_probe import collect_four_layer_inventory, resolve_host_profile
 from .render_and_cli import (
     DEFAULT_COMPACT_JSON_MAX_BYTES,
     build_capability_radar,
@@ -37,6 +37,7 @@ __all__ = [
     "format_radar_json",
     "parse_utc_now",
     "render_radar_markdown",
+    "resolve_host_profile",
     "run_radar_cli",
     "sanitize_radar_payload",
     "sanitize_radar_text",

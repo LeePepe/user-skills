@@ -1,10 +1,9 @@
-"""Read-only `aidata` `warehouse.db` bare-chat hotspot & unattributed telemetry probe."""
+"""Read-only aidata DuckDB/SQLite bare-chat hotspot & unattributed telemetry probe."""
 from __future__ import annotations
 
 from datetime import datetime, timedelta
 from pathlib import Path
 import re
-import sqlite3
 from typing import Any, Mapping, Sequence
 
 from .sanitize_and_io import (
@@ -39,6 +38,8 @@ _GENERIC_BUCKET_SLUGS = frozenset(
         "workspace",
     }
 )
+CONTROLLED_LEAF_ROLES = frozenset({"writer", "reviewer", "designer", "explorer", "worker", "verifier"})
+
 _MEASURED_TURN_SOURCES = frozenset({"claude_jsonl", "copilot_cli", "copilot_jsonl", "codex_jsonl"})
 
 
@@ -66,7 +67,33 @@ def _unavailable_bare_chat_payload(
     return payload, freshness
 
 
-def _existing_tables_and_cols(conn: sqlite3.Connection) -> dict[str, set[str]]:
+def _open_warehouse(db_path: Path) -> tuple[Any, bool]:
+    with db_path.open("rb") as handle:
+        is_sqlite = handle.read(16) == b"SQLite format 3\x00"
+    if is_sqlite:
+        return open_readonly_sqlite(db_path), False
+    try:
+        import duckdb
+    except ImportError as exc:
+        raise RadarInputError("DuckDB warehouse requires the duckdb Python package") from exc
+    try:
+        return duckdb.connect(str(db_path), read_only=True), True
+    except duckdb.Error as exc:
+        raise RadarInputError("unreadable read-only DuckDB warehouse") from exc
+
+
+def _query_rows(conn: Any, query: str, parameters: Sequence[Any] = ()) -> list[dict[str, Any]]:
+    cursor = conn.execute(query, parameters)
+    names = [col[0] for col in cursor.description]
+    return [dict(zip(names, row)) for row in cursor.fetchall()]
+
+
+def _existing_tables_and_cols(conn: Any, *, is_duckdb: bool = False) -> dict[str, set[str]]:
+    if is_duckdb:
+        schema: dict[str, set[str]] = {}
+        for row in _query_rows(conn, "SELECT table_name, column_name FROM information_schema.columns"):
+            schema.setdefault(row["table_name"], set()).add(row["column_name"])
+        return schema
     tables = {
         str(row[0])
         for row in conn.execute(
@@ -119,6 +146,35 @@ def _sanitize_repo_or_project_slug(
     return sanitize_radar_text(slug[:64], home_dir=home_dir)
 
 
+def _demo_topic(slug: str, raw_branch: str, raw_goal: str) -> str | None:
+    if "github.io" not in slug.lower():
+        return None
+    hints = f"{raw_goal} {raw_branch}".lower()
+    for markers, tid in (
+        (("voxpocket",), "voxpocket"),
+        (("aidash", "cards-redesign"), "aidash-aidata"),
+        (("vitalstride", "vs-"), "vitalstride"),
+        (("cycling",), "cyclingapp"),
+        (("design", "vault-live-demos"), "skills-design"),
+    ):
+        if any(marker in hints for marker in markers):
+            return tid
+    return None
+
+
+def _is_other_profile(slug: str, raw_goal: str, raw_branch: str, profile: str) -> bool:
+    hints = f"{slug} {raw_goal} {raw_branch}".lower()
+    if profile == "personal":
+        return bool(re.search(r"(?:^|[ /])(?:bing-growth-sapphire-app|sapphire-|flightbook|webiq|work-)", hints))
+    demo = _demo_topic(slug, raw_branch, raw_goal)
+    if demo is not None:
+        return demo in {"voxpocket", "vitalstride", "cyclingapp"}
+    return bool(re.search(
+        r"(?:^|[ /])(?:voxpocket|vitalstride|vs-|cycling|helix(?:[ /-]|$)|davici|nas-|"
+        r"financial|learning-and-blog|blog(?:[ /-]|$)|[^ /]*github\.io)", hints,
+    ))
+
+
 def _match_topic_for_slug(
     slug: str,
     *,
@@ -130,6 +186,10 @@ def _match_topic_for_slug(
         return None
     slug_low = slug.lower()
     hints_low = f"{slug_low} {raw_branch.lower()} {raw_goal.lower()}"
+
+    demo_tid = _demo_topic(slug, raw_branch, raw_goal)
+    if demo_tid is not None:
+        return demo_tid if any(t.get("topic_id") == demo_tid for t in topics) else "ui-demo-prototyping"
 
     # 1. Exact target_repo or topic_id match
     same_repo_topics: list[Mapping[str, Any]] = []
@@ -225,8 +285,9 @@ def collect_bare_chat_gaps(
     home_dir: Path,
     topic_join_matrix: Mapping[str, Any],
     nodes_and_edges: Mapping[str, Any],
+    profile: str = "personal",
 ) -> tuple[dict[str, Any], dict[str, Any]]:
-    """Collect Section 5 (`bare_chat_gaps`) from read-only `warehouse.db`."""
+    """Collect bare-chat gaps from the host-local read-only warehouse."""
     if window_days <= 0:
         raise RadarInputError(f"--window-days must be a positive integer, got {window_days}")
 
@@ -250,7 +311,7 @@ def collect_bare_chat_gaps(
         )
 
     try:
-        conn = open_readonly_sqlite(db_path)
+        conn, is_duckdb = _open_warehouse(db_path)
     except RadarInputError:
         if explicit_aidata_db:
             raise
@@ -261,7 +322,7 @@ def collect_bare_chat_gaps(
         )
 
     try:
-        schema = _existing_tables_and_cols(conn)
+        schema = _existing_tables_and_cols(conn, is_duckdb=is_duckdb)
         window_start_dt = now_dt - timedelta(days=window_days)
         window_start_iso = format_utc_iso(window_start_dt)
         window_end_iso = format_utc_iso(now_dt)
@@ -280,6 +341,10 @@ def collect_bare_chat_gaps(
         seen_session_ids: set[str] = set()
         measured_sessions_total = 0
         multica_filtered_count = 0
+        excluded_other_profile_sessions = 0
+        leaf_by_role: dict[str, int] = {}
+        leaf_goals: dict[tuple[str, str], dict[str, Any]] = {}
+        leaf_sessions = leaf_turns = leaf_tokens = 0
         unattributed_turn_count = 0
         unattributed_session_count = 0
         unattributed_request_count = 0
@@ -328,7 +393,7 @@ def collect_bare_chat_gaps(
                     CASE WHEN ({multica_sql}) THEN 1 ELSE 0 END AS is_multica_boilerplate
                 FROM fact_session_work_summary
             """
-            for row in conn.execute(query).fetchall():
+            for row in _query_rows(conn, query):
                 started_dt = parse_any_timestamp_utc(row["started_at"])
                 if started_dt is None or not (window_start_dt <= started_dt <= now_dt):
                     continue
@@ -344,6 +409,13 @@ def collect_bare_chat_gaps(
                 if sshort:
                     seen_session_ids.add(sshort)
 
+                goal_clean = str(row["goal_id"] or "").strip()
+                role_clean = str(row["role_key"] or "").strip().lower()
+                slug = _sanitize_repo_or_project_slug(row["repo_name"] or goal_clean, home_dir=home_dir)
+                branch_clean = str(row["branch_name"] or "")
+                if _is_other_profile(slug, goal_clean, branch_clean, profile):
+                    excluded_other_profile_sessions += 1
+                    continue
                 if src in {"state_db", "raven", "unattributed"} or skill_state == "NULL":
                     unattributed_session_count += 1
                     unattributed_turn_count += max(turns, 1)
@@ -354,14 +426,24 @@ def collect_bare_chat_gaps(
                     multica_filtered_count += 1
                     continue
 
+                if (skill_state == "EMPTY" and goal_clean.lower() not in {"", "none", "null", "unknown", "-"}
+                        and role_clean in CONTROLLED_LEAF_ROLES):
+                    leaf_sessions += 1
+                    leaf_turns += turns
+                    leaf_tokens += tokens
+                    leaf_by_role[role_clean] = leaf_by_role.get(role_clean, 0) + 1
+                    goal_slug = _sanitize_repo_or_project_slug(
+                        sanitize_radar_text(goal_clean, home_dir=home_dir), home_dir=home_dir)
+                    leaf_rec = leaf_goals.setdefault((goal_slug, role_clean), {
+                        "goal_id": goal_slug, "role_key": role_clean, "session_count": 0, "turn_count": 0,
+                    })
+                    leaf_rec["session_count"] += 1
+                    leaf_rec["turn_count"] += turns
+                    continue
                 measured_sessions_total += 1
                 if turns < 3 or skill_state != "EMPTY":
                     continue
 
-                slug = _sanitize_repo_or_project_slug(
-                    row["repo_name"] or row["goal_id"],
-                    home_dir=home_dir,
-                )
                 mapped_tid = _match_topic_for_slug(
                     slug,
                     raw_branch=str(row["branch_name"] or ""),
@@ -369,6 +451,8 @@ def collect_bare_chat_gaps(
                     topics=topics_list,
                 )
                 bucket_key = mapped_tid or slug
+                if mapped_tid == "ui-demo-prototyping":
+                    mapped_tid = None
                 rec = bucket_agg.setdefault(
                     bucket_key,
                     {
@@ -413,7 +497,7 @@ def collect_bare_chat_gaps(
                 FROM fact_turn
             """
             per_ft_session: dict[str, dict[str, Any]] = {}
-            for row in conn.execute(ft_query).fetchall():
+            for row in _query_rows(conn, ft_query):
                 ts_dt = parse_any_timestamp_utc(row["ts"])
                 if ts_dt is None or not (window_start_dt <= ts_dt <= now_dt):
                     continue
@@ -454,6 +538,10 @@ def collect_bare_chat_gaps(
                     s_rec["has_skill"] = True
 
             for s_rec in per_ft_session.values():
+                slug = _sanitize_repo_or_project_slug(s_rec["project"], home_dir=home_dir)
+                if _is_other_profile(slug, "", s_rec["git_branch"], profile):
+                    excluded_other_profile_sessions += 1
+                    continue
                 measured_sessions_total += 1
                 if s_rec["turn_count"] < 3 or s_rec["has_skill"]:
                     continue
@@ -465,6 +553,8 @@ def collect_bare_chat_gaps(
                     topics=topics_list,
                 )
                 bucket_key = mapped_tid or slug
+                if mapped_tid == "ui-demo-prototyping":
+                    mapped_tid = None
                 rec = bucket_agg.setdefault(
                     bucket_key,
                     {
@@ -485,16 +575,21 @@ def collect_bare_chat_gaps(
             fr_cols = schema["fact_request"]
             if "ts" in fr_cols:
                 client_expr = "COALESCE(client, 'gateway')" if "client" in fr_cols else "'gateway'"
-                fr_rows = conn.execute(
+                ts_filter = (
+                    "TRY_CAST(ts AS BIGINT) BETWEEN ? AND ? OR CAST(ts AS VARCHAR) BETWEEN ? AND ?"
+                    if is_duckdb else
+                    "(typeof(ts) IN ('integer', 'real') AND ts >= ? AND ts <= ?) "
+                    "OR (typeof(ts) = 'text' AND ts >= ? AND ts <= ?)"
+                )
+                fr_rows = _query_rows(conn,
                     f"""
                     SELECT {client_expr} AS client_name, COUNT(*) AS req_cnt
                     FROM fact_request
-                    WHERE (typeof(ts) IN ('integer', 'real') AND ts >= ? AND ts <= ?)
-                       OR (typeof(ts) = 'text' AND ts >= ? AND ts <= ?)
+                    WHERE {ts_filter}
                     GROUP BY {client_expr}
                     """,
                     (window_start_ms, window_end_ms, window_start_iso, window_end_iso),
-                ).fetchall()
+                )
                 for fr in fr_rows:
                     cnt = int(fr["req_cnt"] or 0)
                     if cnt > 0:
@@ -557,6 +652,7 @@ def collect_bare_chat_gaps(
                 "total_tokens": total_bare_tokens,
                 "measured_sessions_in_window": measured_sessions_total,
                 "multica_boilerplate_filtered": multica_filtered_count,
+                "delegated_leaf_sessions_filtered": leaf_sessions,
                 "min_turns_threshold": 3,
             },
             "unattributed_telemetry": {
@@ -565,6 +661,16 @@ def collect_bare_chat_gaps(
                 "unattributed_request_count": unattributed_request_count,
                 "sources": sorted(unattributed_sources),
                 "note": "Sources without L1 skill extraction are isolated here and never counted as bare chat.",
+            },
+            "excluded_other_profile_sessions": excluded_other_profile_sessions,
+            "delegated_leaf_execution": {
+                "session_count": leaf_sessions, "turn_count": leaf_turns, "total_tokens": leaf_tokens,
+                "by_role": dict(sorted(leaf_by_role.items())),
+                "top_goals": sorted(leaf_goals.values(),
+                                    key=lambda g: (-g["session_count"], -g["turn_count"], g["goal_id"], g["role_key"]))[:10],
+                "note": "Controlled leaf worker sessions with explicit goal_id and leaf role "
+                        "(writer/reviewer/designer/etc.) execute pre-authored task briefs and are "
+                        "excluded from wild manual bare-chat hotspots.",
             },
             "hotspots": hotspots,
         }

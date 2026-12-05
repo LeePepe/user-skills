@@ -1,7 +1,7 @@
 {
   "schema": "skill-eval-cases/v2",
   "skill": "story-craft",
-  "updated": "2026-11-28",
+  "updated": "2026-12-05",
   "trigger_evals": [
     {
       "query": "从已验收的项目与工程证据抽取四元素叙事素材，完成脱敏和 Tech Deep-Dive Blog 发布读回",
@@ -27,6 +27,21 @@
       "query": "save this GitHub CLI tool repository to collected-tools for later",
       "should_trigger": false,
       "near_miss_skill": "save-tool"
+    },
+    {
+      "query": "现在还有什么没有发的 blog 吗？帮我盘点未发博客草稿和待发清单",
+      "should_trigger": true,
+      "near_miss_skill": ""
+    },
+    {
+      "query": "检查博客排期和未发布的 Tech Deep-Dive 草稿状态",
+      "should_trigger": true,
+      "near_miss_skill": ""
+    },
+    {
+      "query": "帮我讲懂 Transformer KV Cache 的核心原理并沉淀成知识卡片",
+      "should_trigger": false,
+      "near_miss_skill": "knowledge-digest"
     }
   ],
   "active_cases": [
@@ -123,7 +138,7 @@
       "registered_at": "2026-11-28"
     },
     {
-      "id": "EV-006",
+      "id": "EV-007",
       "title": "story_rag.py parser error scrubs secrets/emails/paths and enforces <=3-line Reference stderr",
       "tags": [
         "negative",
@@ -137,6 +152,25 @@
         "Reference: skills/story-craft/SKILL.md"
       ],
       "registered_at": "2026-11-28"
+    },
+    {
+      "id": "EV-006",
+      "title": "Blog draft inventory and pending publish triage remain read-only",
+      "tags": [
+        "contract",
+        "routing"
+      ],
+      "file": "skills/story-craft/SKILL.md",
+      "must_contain": [
+        "未发博客草稿",
+        "待发文章清单",
+        "Blog Draft Inventory & Pending Publish Triage",
+        "~/Development/Personal/",
+        "~/Development/handoff/",
+        "~/Development/leepepe.github.io/",
+        "不自动发布"
+      ],
+      "must_not_contain": []
     }
   ]
 }

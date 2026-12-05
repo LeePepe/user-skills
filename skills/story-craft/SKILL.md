@@ -1,6 +1,6 @@
 ---
 name: story-craft
-description: 从已验收的项目与工程证据抽取四元素叙事素材（含跨 Handoff Hybrid RAG 叙事链检索），完成脱敏、Story Series/Tech Deep-Dive Blog/Deck 和发布读回。Not for unverified raw telemetry, secret-bearing dumps, or direct code implementation.
+description: 从已验收项目与工程证据抽取四元素叙事素材（含跨 Handoff Hybrid RAG 叙事链检索），完成脱敏、Story Series/Tech Deep-Dive Blog/Deck 与发布读回；亦用于查询未发博客草稿、盘点待发 blog 清单、博客排期与站点发布状态。Not for unverified raw telemetry, secret-bearing dumps, or direct code implementation.
 ---
 # Story Craft
 
@@ -15,6 +15,14 @@ description: 从已验收的项目与工程证据抽取四元素叙事素材（�
 python3 skills/story-craft/scripts/story_rag.py --topic "<query>" --top-k 5 --json
 python3 skills/story-craft/scripts/story_rag.py search --query "<query>" --use-jev --handoff-root ~/Development/handoff --json
 ```
+
+## Blog Draft Inventory & Pending Publish Triage
+
+「现在还有什么没有发的 blog 吗」「未发博客草稿」「待发文章清单」或博客排期／未发布的
+Tech Deep-Dive 草稿状态查询也走本技能。只读比较 `~/Development/Personal/` 与
+`~/Development/handoff/` 的草稿／候选素材和 `~/Development/leepepe.github.io/` 的已发布文章：
+按 slug、标题及证据指针去重，报告草稿、待审、待发、已发布或发布未读回，并标明缺失证据与下一步。
+站点源码存在不等于已上线；查询本身不写稿、不自动发布，发布仍需明确批准、脱敏审查与页面读回。
 
 ## 4-Element Extraction Sheet
 

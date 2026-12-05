@@ -99,7 +99,9 @@ def parse_any_timestamp_utc(value: Any) -> datetime | None:
     return dt.astimezone(timezone.utc)
 
 
-def compute_host_scope(*, hostname_override: str | None = None) -> dict[str, str]:
+def compute_host_scope(
+    *, hostname_override: str | None = None, profile: str = "personal", profile_source: str = "auto"
+) -> dict[str, str]:
     """Return non-PII host fingerprint (`sha256:` prefix) and OS platform."""
     raw_host = (
         hostname_override
@@ -112,6 +114,8 @@ def compute_host_scope(*, hostname_override: str | None = None) -> dict[str, str
     return {
         "hostname_hash": f"sha256:{digest}",
         "os_platform": f"{sys_name}-{machine}",
+        "profile": profile,
+        "profile_source": profile_source,
     }
 
 

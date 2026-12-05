@@ -1,4 +1,4 @@
-"""40 `/workflow-hub` standard nodes, `TK-01..TK-16`, `SW0..SW5`, `l1..l7`, and 29 M2 topics."""
+"""Host-scoped workflow nodes, broken edges, sub-workflows, loops, and M2 topics."""
 from __future__ import annotations
 
 from datetime import datetime
@@ -18,6 +18,10 @@ from .sanitize_and_io import (
     sanitize_logical_path,
     sanitize_radar_text,
 )
+
+WORK_ONLY_NODE_IDS = frozenset({"I1", "I2", "G2", "Q1", "Q2", "O1", "O2", "O3", "O4"})
+WORK_ONLY_EDGE_IDS = frozenset({"TK-08", "TK-09", "TK-10", "TK-14"})
+PERSONAL_ONLY_NODE_IDS = frozenset({"P4", "P5", "P6", "O5", "O6"})
 
 _TK_ID_RE = re.compile(r"\bTK-\d{2}\b")
 _RESOLVED_CELL_RE = re.compile(r"TK-\d{2}\s*[（(]\s*已落地\s*[)）]")
@@ -219,10 +223,11 @@ def _evaluate_single_node(
     route_cmds_by_node: Mapping[str, list[str]],
     repo_root: Path,
     layer3_status: str,
+    excluded_edge_ids: frozenset[str] = frozenset(),
 ) -> dict[str, Any]:
     nid = str(node["id"])
     broken_cell = str(node.get("broken_edge") or "—").strip()
-    active_tks = _extract_active_tk_ids(broken_cell)
+    active_tks = [tk for tk in _extract_active_tk_ids(broken_cell) if tk not in excluded_edge_ids]
     edge_status = "broken_handoff" if active_tks else "healthy"
 
     binding = _NODE_PRIMARY_BINDINGS.get(nid, {"skills": [], "external_only": False})
@@ -447,6 +452,7 @@ def build_nodes_and_edges(
     home_dir: Path,
     now_dt: datetime,
     inventory: Mapping[str, Any],
+    profile: str = "personal",
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """Build Section 3 (`nodes_and_edges`) and its freshness record."""
     nodes_doc = repo_root / "skills" / "workflow-hub" / "references" / "how-to-nodes.md"
@@ -482,6 +488,8 @@ def build_nodes_and_edges(
     canonical_by_id = {str(s["skill_id"]): s for s in l1_skills if isinstance(s, Mapping) and s.get("skill_id")}
     layer3_status = str(inventory.get("layer3_work_job_skills", {}).get("collection_status") or "unavailable")
 
+    excluded_nodes = WORK_ONLY_NODE_IDS if profile == "personal" else PERSONAL_ONLY_NODE_IDS
+    excluded_edges = WORK_ONLY_EDGE_IDS if profile == "personal" else frozenset()
     evaluated_nodes = [
         _evaluate_single_node(
             n,
@@ -490,10 +498,14 @@ def build_nodes_and_edges(
             route_cmds_by_node=route_cmds_by_node,
             repo_root=repo_root,
             layer3_status=layer3_status,
+            excluded_edge_ids=excluded_edges,
         )
-        for n in catalog["nodes"]
+        for n in catalog["nodes"] if n["id"] not in excluded_nodes
     ]
-    broken_edges = _probe_broken_edges(catalog["broken_edges"], nodes_list=evaluated_nodes)
+    broken_edges = _probe_broken_edges(
+        [edge for edge in catalog["broken_edges"] if edge["id"] not in excluded_edges],
+        nodes_list=evaluated_nodes,
+    )
     sub_workflows = _probe_sub_workflows(repo_root, dev_root=dev_root, home_dir=home_dir)
     loops = _probe_self_evolution_loops(howto_mod)
 
@@ -514,6 +526,8 @@ def build_nodes_and_edges(
     )
     payload = {
         "summary_counts": {
+            "profile": profile,
+            "excluded_node_ids": sorted(excluded_nodes),
             "total_nodes": len(evaluated_nodes),
             "by_lamp": lamp_counts,
             "by_internal_readiness": readiness_counts,
@@ -562,8 +576,9 @@ def build_topic_join_matrix(
     now_dt: datetime,
     inventory: Mapping[str, Any],
     nodes_and_edges: Mapping[str, Any],
+    profile: str = "personal",
 ) -> tuple[dict[str, Any], dict[str, Any]]:
-    """Join all 29 M2 domain topics with canonical skills, repo-local skills, and `/workflow-hub` nodes."""
+    """Join host-scoped M2 topics with canonical skills, repo-local skills, and workflow nodes."""
     raw_topics, map_path = load_m2_topics(repo_root)
     if not raw_topics:
         fresh = build_freshness_entry(
@@ -603,7 +618,13 @@ def build_topic_join_matrix(
     joined_topics: list[dict[str, Any]] = []
     coverage_counts = {"covered": 0, "repo_local_only": 0, "workflow_only": 0, "gap": 0}
 
+    excluded_topic_count = 0
     for topic in raw_topics:
+        if ((profile == "personal" and (topic.get("group") == "work-business"
+                                       or str(topic["topic_id"]).startswith("work-")))
+                or (profile == "work" and topic.get("group") == "personal-products-home")):
+            excluded_topic_count += 1
+            continue
         tid = str(topic["topic_id"])
         group_name = str(topic.get("group") or "")
         target_repo = str(topic.get("target_repo") or "")
@@ -683,6 +704,8 @@ def build_topic_join_matrix(
     )
     payload = {
         "source_map": "skills/personal-m2-assistant/references/m2-domain-map.json",
+        "profile": profile,
+        "excluded_topic_count": excluded_topic_count,
         "topic_count": len(joined_topics),
         "summary_by_coverage": coverage_counts,
         "topics": joined_topics,

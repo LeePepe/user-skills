@@ -11,7 +11,7 @@ from typing import Any, Mapping, Sequence
 
 from .bare_chat_probe import collect_bare_chat_gaps
 from .graph_and_topics import build_nodes_and_edges, build_topic_join_matrix
-from .inventory_probe import collect_four_layer_inventory
+from .inventory_probe import collect_four_layer_inventory, resolve_host_profile
 from .sanitize_and_io import (
     DEFAULT_STATE_REL_PATH,
     SCHEMA_VERSION,
@@ -58,10 +58,11 @@ def build_capability_radar(
     home_dir: Path | str | None = None,
     target_dirs: Sequence[Path | str] | None = None,
     job_skills_dirs: Sequence[Path | str] | None = None,
-    job_skills_manifest: Path | str | None = None,
     host_managed_roots: Sequence[Path | str] | None = None,
     tools_manifest_path: Path | str | None = None,
     hostname_override: str | None = None,
+    profile: str = "auto",
+    hw_model_override: str | None = None,
 ) -> dict[str, Any]:
     """Deterministically build the complete `capability-radar/v1` snapshot dictionary."""
     default_repo_root = Path(__file__).resolve().parents[4]
@@ -74,7 +75,14 @@ def build_capability_radar(
     if int(window_days) <= 0:
         raise RadarInputError(f"--window-days must be > 0, got {window_days}")
 
-    default_aidata_path = effective_dev_root / "AIDash" / "aidata" / "L3_merge" / "warehouse.db"
+    resolved_profile, profile_source = resolve_host_profile(
+        profile, dev_root=effective_dev_root, home_dir=effective_home,
+        job_skills_dirs=job_skills_dirs, hw_model=hw_model_override, hostname=hostname_override,
+    )
+
+    default_aidata_path = effective_home / ".local" / "share" / "aidata" / "warehouse" / "aidata.duckdb"
+    if not default_aidata_path.is_file():
+        default_aidata_path = effective_dev_root / "AIDash" / "aidata" / "L3_merge" / "warehouse.db"
     effective_aidata = Path(aidata_db).expanduser() if aidata_db is not None else default_aidata_path
 
     inventory, inv_fresh = collect_four_layer_inventory(
@@ -84,7 +92,7 @@ def build_capability_radar(
         home_dir=effective_home,
         target_dirs=target_dirs,
         job_skills_dirs=job_skills_dirs,
-        job_skills_manifest=job_skills_manifest,
+        profile=resolved_profile,
         host_managed_roots=host_managed_roots,
         tools_manifest_path=tools_manifest_path,
     )
@@ -94,6 +102,7 @@ def build_capability_radar(
         home_dir=effective_home,
         now_dt=now_dt,
         inventory=inventory,
+        profile=resolved_profile,
     )
     topic_join_matrix, topic_fresh = build_topic_join_matrix(
         repo_root=resolved_repo_root,
@@ -101,6 +110,7 @@ def build_capability_radar(
         home_dir=effective_home,
         now_dt=now_dt,
         inventory=inventory,
+        profile=resolved_profile,
         nodes_and_edges=nodes_and_edges,
     )
     bare_chat_gaps, aidata_fresh = collect_bare_chat_gaps(
@@ -112,6 +122,7 @@ def build_capability_radar(
         home_dir=effective_home,
         topic_join_matrix=topic_join_matrix,
         nodes_and_edges=nodes_and_edges,
+        profile=resolved_profile,
     )
 
     coverage_and_freshness = {
@@ -123,7 +134,8 @@ def build_capability_radar(
     raw_snapshot: dict[str, Any] = {
         "schema_version": SCHEMA_VERSION,
         "generated_at": format_utc_iso(now_dt),
-        "host_scope": compute_host_scope(hostname_override=hostname_override),
+        "host_scope": compute_host_scope(hostname_override=hostname_override, profile=resolved_profile,
+                                         profile_source=profile_source),
         "coverage_and_freshness": coverage_and_freshness,
         "inventory": inventory,
         "nodes_and_edges": nodes_and_edges,
@@ -139,7 +151,7 @@ def _compact_snapshot_for_stdout(
     summary_only: bool,
     max_bytes: int = DEFAULT_COMPACT_JSON_MAX_BYTES,
 ) -> dict[str, Any]:
-    """Compact bulky per-item fields while preserving all 5 top-level sections, 40 nodes, 16 TKs, and all M2 topics."""
+    """Compact bulky per-item fields while preserving all top-level sections and all host-scoped nodes, edges, and M2 topics."""
     doc: dict[str, Any] = deepcopy(dict(snapshot))
 
     def _encoded_len(candidate: Mapping[str, Any]) -> int:
@@ -257,7 +269,7 @@ def _compact_snapshot_for_stdout(
     if not summary_only and _encoded_len(doc) <= max_bytes:
         return doc
 
-    # Step 4: Summary / progressive budget compaction (still preserves all 5 top-level sections, 40 node objects, 16 TKs, and all topic IDs)
+    # Step 4: Summary / progressive budget compaction (still preserves all top-level sections and host-scoped node, edge, and topic IDs)
     if not summary_only and _encoded_len(doc) <= max_bytes:
         return doc
 
@@ -381,7 +393,7 @@ def render_radar_markdown(snapshot: Mapping[str, Any]) -> str:
         f"- **Layer 4 (Host-Managed System Skills)**: {_fmt_cnt(l4.get('count'), str(l4.get('collection_status')))}",
         f"- **Linked Collected Tools (Non-Executable Vault)**: repos={_fmt_cnt(tools.get('repo_count'), str(tools.get('collection_status')))}, notes=`{tools.get('note_count')}`",
         "",
-        "## 2. `/workflow-hub` 40 Nodes & Broken Edges",
+        "## 2. `/workflow-hub` Host-Scoped Nodes & Broken Edges",
         (
             f"- **Nodes (`{sc.get('total_nodes', 0)}`)**: "
             f"🟢 `{lamps.get('green', 0)}` · 🟡 `{lamps.get('yellow', 0)}` · "
@@ -403,6 +415,9 @@ def render_radar_markdown(snapshot: Mapping[str, Any]) -> str:
     else:
         cbs = bcg.get("confirmed_bare_sessions", {})
         ut = bcg.get("unattributed_telemetry", {})
+        leaf = bcg.get("delegated_leaf_execution", {})
+        lines.append(f"- **Delegated Leaf Sessions (Isolated)**: `{leaf.get('session_count', 0)}` sessions / "
+                     f"`{leaf.get('turn_count', 0)}` turns")
         lines.append(
             f"- **Confirmed Bare Sessions**: `{cbs.get('session_count', 0)}` sessions / `{cbs.get('turn_count', 0)}` turns "
             f"(filtered `{cbs.get('multica_boilerplate_filtered', 0)}` Multica boilerplate rows)"
@@ -424,10 +439,12 @@ def build_arg_parser() -> RadarArgumentParser:
         prog="capability_radar.py",
         description="Deterministic Global Capability Radar (`capability-radar/v1`) zero-token snapshot inspector.",
     )
+    parser.add_argument("--profile", choices=("auto", "personal", "work"), default="auto",
+                        help="Host-local view: auto detection, personal (Mac mini), or work (MBP).")
     parser.add_argument("--repo-root", type=Path, default=None, help="Path to user-skills repo root (auto-detected by default).")
     parser.add_argument("--dev-root", type=Path, default=None, help="Path to sibling repositories root (default: ~/Development).")
-    parser.add_argument("--aidata-db", type=Path, default=None, help="Read-only aidata warehouse.db path.")
-    parser.add_argument("--no-aidata", action="store_true", help="Skip aidata SQLite inspection and record unavailable.")
+    parser.add_argument("--aidata-db", type=Path, default=None, help="Read-only aidata DuckDB or legacy SQLite warehouse path.")
+    parser.add_argument("--no-aidata", action="store_true", help="Skip aidata warehouse inspection and record unavailable.")
     parser.add_argument("--window-days", type=int, default=30, help="Lookback window in days for bare_chat_gaps (default: 30).")
     parser.add_argument("--now", type=str, default=None, help="Deterministic ISO-8601 UTC clock override for hermetic tests.")
     parser.add_argument("--output", type=Path, default=None, help="Write full capability-radar/v1 JSON atomically to this path.")
@@ -457,6 +474,7 @@ def run_radar_cli(argv: Sequence[str] | None = None) -> int:
             no_aidata=bool(args.no_aidata),
             window_days=int(args.window_days),
             now=args.now,
+            profile=args.profile,
         )
 
         # Write full deterministic payload when `--output` or `--write-state` is requested

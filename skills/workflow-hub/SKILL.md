@@ -87,12 +87,14 @@ Canonical companions:
 - [`his-fm-nocoo-study-and-roadmap.md`](references/his-fm-nocoo-study-and-roadmap.md)（顶层 `workflow-hub` 架构演进总纲、his.fm & `nocoo`/Multica 全量资料对标与 Sub-Workflow 0–5 汇总）
 - [sub-workflow-specs.json](references/sub-workflow-specs.json)
 - [skills-drift-check.py](scripts/skills-drift-check.py)
-- [capability_radar.py](scripts/capability_radar.py)（本地零 Token 四层盘点与 40 节点灯态；`--json` ≤15KB，`--full` 完整输出，`--write-state` 原子快照；未采集源为 `unavailable` / `count=null`）
+- [capability_radar.py](scripts/capability_radar.py)（本地零 Token 四层盘点；`--profile auto|personal|work`：auto 优先本地工作技能，再按硬件／主机名识别，默认 personal；Mac mini 个人视图 31 节点／22 话题，MBP 工作视图 35 节点／24 话题；`--json` ≤15KB，`--full` 完整输出，`--write-state` 原子快照）
+- 双机彻底分家：personal 的工作技能层为 `excluded_by_profile` / `count=null`，不扫描 job skills；work 只读本机目录，缺失为 `unavailable` / `count=null`；不探查跨机清单。节点、断链与话题按 profile 剔除；带显式 Goal 与叶子角色的裸聊会话单独计为 `delegated_leaf_execution`，不污染野生裸聊热点；博客站点上的产品 UI demo 按 Goal／分支归因。
+- 遥测只读优先使用 `~/.local/share/aidata/warehouse/aidata.duckdb`（需要宿主的 `duckdb` Python 包），文件缺失时兼容本机旧 SQLite `~/Development/AIDash/aidata/L3_merge/warehouse.db`；`--aidata-db` 可显式指定，未支持技能归因的采集源仍独立隔离。
 - [otter-workspace.template.json](references/otter-workspace.template.json)
 ## When-to-Read L1 抽屉 + 必跑 L2 CLI 路由表
 
 | Trigger | Single L1 drawer | Single L2 CLI |
 |---|---|---|
 | primary task | `references/his-fm-nocoo-study-and-roadmap.md` | `python3 skills/workflow-hub/scripts/skills-drift-check.py --help` |
-| capability inventory / node readiness / bare-chat gaps | `references/how-to-nodes.md` | `python3 skills/workflow-hub/scripts/capability_radar.py --json --summary` |
+| capability inventory / node readiness / bare-chat gaps | `references/how-to-nodes.md` | `python3 skills/workflow-hub/scripts/capability_radar.py --profile auto --json --summary` |
 | verification | [`eval-cases.json`](references/eval-cases.json)（Script-Only Regression Drawer: run via `skill_contract.py eval`, do not view） | `skill_contract.py eval --skill workflow-hub --strict` |
