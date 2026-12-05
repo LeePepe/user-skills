@@ -1178,11 +1178,12 @@ class LocalHygienePatrolTests(unittest.TestCase):
             encoding="utf-8",
         )
 
-        # R6-F2: Fail closed when per-PID `ps -E` fails/times out or omits `HERDR_PANE_ID` while protected/active agents have no `tty` field!
+        # R6-F2 & R7-F1: Fail closed when per-PID `ps -E` fails/times out, omits `HERDR_PANE_ID`, or has conflicting command+env `HERDR_*` IDs!
         ps_fail_closed = "\n".join([
             f"  61001 02:00:00 ttys091 copilot --model magpie/group/steering --add-dir {dev_root}/worktrees/goal-clean-merged",
             f"  61002 02:00:00 ttys092 copilot --model magpie/group/steering --add-dir {dev_root}/worktrees/goal-clean-merged",
             f"  61003 02:00:00 ttys093 copilot --model magpie/group/steering --add-dir {dev_root}/worktrees/goal-clean-merged",
+            f"  61004 02:00:00 ttys094 copilot --model magpie/group/steering --prompt \"Historical HERDR_WORKSPACE_ID=wZ9 HERDR_PANE_ID=wZ9:p1 old\" --add-dir {dev_root}/worktrees/goal-clean-merged",
         ])
 
         def fake_ps_r6f2(cmd, *, cwd=None, check=False):
@@ -1194,7 +1195,17 @@ class LocalHygienePatrolTests(unittest.TestCase):
                     return subprocess.CompletedProcess(c, 124, "", "command timed out")
                 if c[2] == "61002":
                     return subprocess.CompletedProcess(c, 0, "PATH=/usr/bin", "")
-                return subprocess.CompletedProcess(c, 0, "HERDR_WORKSPACE_ID=wZ9 HERDR_PANE_ID=wZ9:p1", "")
+                if c[2] == "61004":
+                    return subprocess.CompletedProcess(
+                        c, 0,
+                        f"copilot --model magpie/group/steering --prompt \"Historical HERDR_WORKSPACE_ID=wZ9 HERDR_PANE_ID=wZ9:p1 old\" --add-dir {dev_root}/worktrees/goal-clean-merged PATH=/usr/bin HERDR_WORKSPACE_ID=w1 HERDR_PANE_ID=w1:p1",
+                        "",
+                    )
+                return subprocess.CompletedProcess(
+                    c, 0,
+                    f"copilot --model magpie/group/steering --add-dir {dev_root}/worktrees/goal-clean-merged PATH=/usr/bin HERDR_WORKSPACE_ID=wZ9 HERDR_PANE_ID=wZ9:p1",
+                    "",
+                )
             if c[0] == "lsof":
                 return subprocess.CompletedProcess(c, 0, f"p{c[3]}\nn/tmp\n", "")
             return subprocess.CompletedProcess(c, 0, "", "")

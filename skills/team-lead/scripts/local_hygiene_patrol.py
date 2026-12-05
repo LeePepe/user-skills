@@ -1232,10 +1232,14 @@ def reclaim_orphan_goal_processes(
         env_text = (env_proc.stdout or "") if env_proc.returncode == 0 else ""
         if env_proc.returncode != 0 or not env_text.strip():
             continue
-        pane_matches = re.findall(r"HERDR_PANE_ID=([^\s]+)", env_text)
-        ws_matches = re.findall(r"HERDR_WORKSPACE_ID=([^\s]+)", env_text)
-        proc_pane = pane_matches[0] if pane_matches else ""
-        proc_ws = ws_matches[0] if ws_matches else (proc_pane.split(":", 1)[0] if ":" in proc_pane else "")
+        pane_set = {m.strip("\"'") for m in re.findall(r"HERDR_PANE_ID=([^\s]+)", env_text) if m.strip("\"'")}
+        ws_set = {m.strip("\"'") for m in re.findall(r"HERDR_WORKSPACE_ID=([^\s]+)", env_text) if m.strip("\"'")}
+        if len(pane_set) > 1 or len(ws_set) > 1:
+            continue
+        proc_pane = next(iter(pane_set), "")
+        proc_ws = next(iter(ws_set), proc_pane.split(":", 1)[0] if ":" in proc_pane else "")
+        if proc_pane and ":" in proc_pane and proc_ws and proc_pane.split(":", 1)[0] != proc_ws:
+            continue
         if not proc_pane and (protected_pane_ids or active_pane_ids) and tty_raw not in {"?", "??", ""}:
             continue
         if proc_ws in PROTECTED_WORKSPACE_IDS or proc_pane.startswith(("w1:", "w2J:")) or proc_pane in protected_pane_ids or proc_pane in active_pane_ids:
@@ -1266,19 +1270,11 @@ def reclaim_orphan_goal_processes(
 
 
 def run_safe_gc(
-    *,
-    dev_root: Path,
-    handoff_root: Path | None = None,
-    state_dir: Path | None = None,
-    repos: Sequence[str] = DEFAULT_CORE_REPOS,
-    herdr_json: Path | Mapping[str, Any] | None = None,
-    dry_run: bool = False,
-    scan_result: Mapping[str, Any] | None = None,
-    runner: Runner = _default_runner,
-    merge_checker: Callable[[Path, str | None], bool] | None = None,
-    ps_runner: Runner | None = None,
-    kill_fn: Callable[[int, int], None] | None = None,
-    min_orphan_age_sec: int = 3600,
+    *, dev_root: Path, handoff_root: Path | None = None, state_dir: Path | None = None,
+    repos: Sequence[str] = DEFAULT_CORE_REPOS, herdr_json: Path | Mapping[str, Any] | None = None,
+    dry_run: bool = False, scan_result: Mapping[str, Any] | None = None, runner: Runner = _default_runner,
+    merge_checker: Callable[[Path, str | None], bool] | None = None, ps_runner: Runner | None = None,
+    kill_fn: Callable[[int, int], None] | None = None, min_orphan_age_sec: int = 3600,
 ) -> dict[str, Any]:
     resolved_dev = Path(dev_root).expanduser()
     resolved_handoff = Path(handoff_root).expanduser() if handoff_root is not None else (resolved_dev / "handoff")
