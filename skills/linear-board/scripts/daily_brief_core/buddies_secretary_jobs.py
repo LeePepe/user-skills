@@ -106,10 +106,10 @@ def _status_label(entry: dict[str, Any], job_id: str = "") -> str:
     return "⚠️ 降级" if (drift or statuses & {"degraded", "fallback", "warning", "warn", "⚠️ 降级"}) else "✅ 成功"
 def _job_summary(entry: dict[str, Any]) -> str:
     duration = f"{entry['durationSec']}s" if entry.get("durationSec") is not None else entry.get("duration") or entry.get("duration_ms") or entry.get("elapsed")
-    summary = entry.get("summary") or entry.get("overviewMd") or entry.get("lastSummary") or entry.get("detail") or entry.get("message") or entry.get("title") or entry.get("lastResult") or "完成"
+    summary = entry.get("summary") or entry.get("overviewMd") or entry.get("lastSummary") or entry.get("detail") or entry.get("message") or entry.get("title") or (f"精选 {entry['delivered_count']} 项" if entry.get("delivered_count") is not None else "") or entry.get("lastResult") or "完成"
     return _summary((f"{duration} · " if duration is not None else "") + _plain(summary), 50)
 def _state_on_date(state: dict[str, Any], target: date) -> bool:
-    return _on_date(state["sourceAsOf"], target) if state.get("sourceAsOf") else any(_on_date(state.get(key), target) for key in ("lastRunAt", "updatedAt"))
+    return _on_date(state["sourceAsOf"], target) if state.get("sourceAsOf") else any(_on_date(state.get(key), target) for key in ("lastDeliveredDate", "lastRunAt", "updatedAt"))
 def _jobs(target: date, linear: list[dict[str, Any]], patrol_digest: dict[str, Any] | None, digest_buffer_path: Path | None, aidash_jobs_root: Path | None, use_host_sources: bool) -> list[dict[str, Any]]:
     entries: dict[str, dict[str, Any]] = {}
     if isinstance(patrol_digest, dict):

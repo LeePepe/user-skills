@@ -17,6 +17,7 @@ from effect_radar_core import (  # noqa: E402
     CINDY_BOT_ID,
     CINDY_SCHEDULE_ID,
     CINDY_SESSION_ID,
+    collect_daily_learning_items,
     deliver_and_provision_cindy_buddy,
     discover_daily_repos,
     parse_target_date,
@@ -74,6 +75,7 @@ def run_effect_radar(
     provision_only: bool = False,
     cindy_root: Path = DEFAULT_CINDY_ROOT,
     jobs_root: Path = DEFAULT_JOBS_ROOT,
+    dev_root: Path | None = None,
     fixtures_json: Path | None = None,
     dry_run: bool = False,
     force: bool = False,
@@ -156,8 +158,19 @@ def run_effect_radar(
         force=force,
         probe_fn=probe_fn,
     )
+    resolved_dev_root = (
+        dev_root
+        if dev_root is not None
+        else (
+            Path.home() / "Development"
+            if (Path(jobs_root).expanduser() == DEFAULT_JOBS_ROOT.expanduser() and fixtures_json is None)
+            else None
+        )
+    )
+    learning_items = collect_daily_learning_items(target, jobs_root=jobs_root, dev_root=resolved_dev_root)
+    discovery["learning_items"] = learning_items
     selected = discovery["selected_repos"]
-    markdown = render_digest_markdown(discovery)
+    markdown = render_digest_markdown(discovery, learning_items=learning_items)
 
     if len(selected) < 3:
         return {
@@ -202,6 +215,8 @@ def run_effect_radar(
             "scanned_count": discovery["scanned_count"],
             "rejected_no_media_count": discovery["rejected_no_media_count"],
             "delivered_count": len(selected),
+            "learning_count": len(learning_items),
+            "learning_items": learning_items,
             "cindy_delivered": False,
             "repos": repo_summaries,
             "markdown_preview": markdown[:1400],
@@ -223,6 +238,8 @@ def run_effect_radar(
                 "error": redact_text(str(cindy_info.get("error") or "failed to write CindyGlobal DB")),
                 "dry_run": False,
                 "delivered_count": len(selected),
+                "learning_count": len(learning_items),
+                "learning_items": learning_items,
                 "cindy_delivered": False,
                 **base_meta,
             }
@@ -233,6 +250,7 @@ def run_effect_radar(
         selected_repos=selected,
         jobs_root=jobs_root,
         cindy_delivered=bool(cindy_info.get("cindy_delivered")),
+        learning_items=learning_items,
     )
     return {
         "ok": True,
@@ -241,6 +259,8 @@ def run_effect_radar(
         "scanned_count": discovery["scanned_count"],
         "rejected_no_media_count": discovery["rejected_no_media_count"],
         "delivered_count": len(selected),
+        "learning_count": len(learning_items),
+        "learning_items": learning_items,
         "cindy_delivered": bool(cindy_info.get("cindy_delivered")),
         "cindy_provisioned": bool(cindy_info.get("cindy_provisioned")),
         "repos": repo_summaries,
@@ -330,6 +350,8 @@ def main(argv: list[str] | None = None) -> int:
 
 
 __all__ = [
+    "collect_daily_learning_items",
+    "render_digest_markdown",
     "run_effect_radar",
     "verify_visual_media_gate",
 ]

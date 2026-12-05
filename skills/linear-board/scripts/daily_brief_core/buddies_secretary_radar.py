@@ -125,4 +125,84 @@ def _workflow_hub_radar(target: date, linear_rows: list[dict[str, Any]], commits
         rows.append({"id": domain["id"], "domain": domain["label"], "days_since": days, "status": status_text, "next_step": next_step})
     return rows
 
+def _capability_radar_summary(
+    *,
+    use_host_sources: bool = False,
+    capability_radar_path: Path | None = None,
+    workflow_hub_radar: list[dict[str, Any]] | None = None,
+    read_json_fn: Any = None,
+) -> dict[str, int] | None:
+    reader = read_json_fn or _read_json
+    path = capability_radar_path or (Path.home() / ".local" / "state" / "workflow-hub" / "capability-radar.json" if use_host_sources else None)
+    if path is not None:
+        raw = reader(Path(path).expanduser())
+        counts = ((raw.get("nodes_and_edges") or {}).get("summary_counts") or raw.get("summary_counts")) if isinstance(raw, dict) else None
+        if isinstance(counts, dict):
+            lamps = counts.get("by_lamp") if isinstance(counts.get("by_lamp"), dict) else {}
+            total = int(counts.get("total_nodes") or sum(int(lamps.get(k) or 0) for k in ("green", "yellow", "orange", "red")) or 0)
+            if total > 0:
+                return {
+                    "green": int(lamps.get("green") or 0),
+                    "yellow": int(lamps.get("yellow") or 0),
+                    "orange": int(lamps.get("orange") or 0),
+                    "red": int(lamps.get("red") or 0),
+                    "total_nodes": total,
+                }
+    if workflow_hub_radar:
+        total = len(workflow_hub_radar)
+        green = sum(1 for r in workflow_hub_radar if isinstance(r, dict) and "🔥" in str(r.get("status") or ""))
+        yellow = sum(1 for r in workflow_hub_radar if isinstance(r, dict) and "⏳" in str(r.get("status") or ""))
+        red = sum(1 for r in workflow_hub_radar if isinstance(r, dict) and "❄️" in str(r.get("status") or ""))
+        return {"green": green, "yellow": yellow, "orange": max(0, total - green - yellow - red), "red": red, "total_nodes": total}
+    return None
+
+def _cindy_db_path(cindy_root: Path | None = None) -> Path | None:
+    root = (cindy_root or (Path.home() / "Library" / "Application Support" / "CindyGlobal")).expanduser()
+    candidates = [path for path in root.glob("cindy-*.db") if path.is_file() and ".bak." not in path.name and not path.name.endswith(".lock.db")]
+    return max(candidates, key=lambda path: (path.stat().st_mtime, path.name)) if candidates else None
+
+
+def _deliver_to_cindy_buddy_db(target: date, markdown: str, cindy_root: Path | None = None, *, read_json_fn: Any = None) -> dict[str, Any]:
+    del read_json_fn
+    result = {"cindy_delivered": False, **CINDY_DELIVERY_INFO}
+    db_path = _cindy_db_path(cindy_root)
+    if db_path is None:
+        return result
+    now_ms = trigger_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
+    trigger_client_id = f"schedule-delivery:daily-brief-{target.isoformat()}"
+    assistant_client_id = f"daily-brief-assistant-{target.isoformat()}"
+    try:
+        with contextlib.closing(sqlite3.connect(str(db_path), timeout=30)) as conn, conn:
+            conn.execute(
+                """INSERT INTO sessions (id, title, model, effort, permission_mode, status, created_at, updated_at, agent_kind, source, workspace_kind, last_activity_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                   ON CONFLICT(id) DO UPDATE SET title = excluded.title, updated_at = excluded.updated_at, last_activity_at = excluded.last_activity_at""",
+                (CINDY_SESSION_ID, "每日秘书", "gemini-4-argon", "medium", "auto", "active", now_ms, now_ms, "pi", "bot", "project", now_ms),
+            )
+            conn.execute(
+                """INSERT INTO bot_profiles (id, display_name, description, avatar, avatar_color, status, current_version, canonical_session_id, created_at, updated_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                   ON CONFLICT(id) DO UPDATE SET display_name = excluded.display_name, avatar = excluded.avatar, canonical_session_id = excluded.canonical_session_id, updated_at = excluded.updated_at""",
+                (CINDY_BOT_ID, "每日秘书", "Cindy's Buddies 每日秘书汇总（06:00 CST 自动播报昨日亮点、各 Buddy 日报、定时任务体检、今日学习与待办）", "🗂️", "violet", "active", 1, CINDY_SESSION_ID, now_ms, now_ms),
+            )
+            conn.execute("INSERT OR IGNORE INTO bot_profile_versions (id, bot_id, version, identity_source, capabilities_json, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+                         (f"{CINDY_BOT_ID}:v1", CINDY_BOT_ID, 1, "daily-brief", json.dumps({"delivery": "scheduled", "route": "cindy_native_schedule"}), now_ms))
+            conn.execute("INSERT OR IGNORE INTO bot_session_links (id, bot_id, session_id, profile_version, role, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+                         (f"{CINDY_BOT_ID}:{CINDY_SESSION_ID}", CINDY_BOT_ID, CINDY_SESSION_ID, 1, "canonical", now_ms))
+            for msg_id, c_id, role, body, ts, meta in (
+                (f"dbrief_u_{target.strftime('%Y%m%d')}", trigger_client_id, "user",
+                 json.dumps({"text": f"[UI_ACTION_TRIGGER] 每日秘书 06:00 CST 自动汇总 ({target.isoformat()})", "images": [], "files": [], "slashCommandRanges": []}, ensure_ascii=False),
+                 trigger_ms, json.dumps({"delivery": "turn", "autoReviewUserText": {"kind": "scheduled-continuation"}, "executionModel": {"agentKind": "pi", "model": "gemini-4-argon"}}, ensure_ascii=False)),
+                (f"dbrief_a_{target.strftime('%Y%m%d')}", assistant_client_id, "assistant", markdown, trigger_ms + 1000,
+                 json.dumps({"model": "gemini-4-argon", "stopReason": "stop", "assistantPhase": "final_answer", "samplingAttemptPending": False, "turnCompleted": True, "replyToClientId": trigger_client_id}, ensure_ascii=False)),
+            ):
+                cur = conn.execute("UPDATE messages SET content = ?, created_at = ?, agent_meta = ? WHERE id = ? OR (session_id = ? AND client_id = ?)",
+                                   (body, ts, meta, msg_id, CINDY_SESSION_ID, c_id))
+                if cur.rowcount == 0:
+                    conn.execute("INSERT INTO messages (id, client_id, session_id, role, content, created_at, agent_meta) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                                 (msg_id, c_id, CINDY_SESSION_ID, role, body, ts, meta))
+        return {"cindy_delivered": True, **CINDY_DELIVERY_INFO}
+    except (OSError, sqlite3.Error):
+        return result
+
 __all__ = [name for name in globals() if not name.startswith("__")]

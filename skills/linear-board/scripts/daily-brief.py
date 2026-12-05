@@ -25,8 +25,8 @@ DEFAULT_PROJECT = "user-skills"
 DEFAULT_MILESTONE = "Skills Workflow"
 PERSONAL_REPOS = ("VitalStride", "CyclingApp", "VoxPocket", "AIDash", "Financial", "shared-design-system", "user-skills", "leepepe.github.io")
 _LIVE_PR_MAX_PAGES = 50
-EXCLUDED_TERMS = ("work business", "bing", "workplace", "webiq", "sapphire", "flightbook", "china-backport", "devsync")
-LEDGER_TOKENS = ("work", "sapphire", "flightbook", "webiq", "bing", "devsync", "china-backport")
+EXCLUDED_TERMS = ("work business", "bing", "bingchina", "workplace", "webiq", "sapphire", "flightbook", "china-backport", "devsync", "intern-recruiting", "teams-digest", "my-pr-supervisor")
+LEDGER_TOKENS = ("work", "mbp", "wat", "sapphire", "flightbook", "webiq", "bing", "devsync", "china-backport")
 CONTAINER_ISSUE_PREFIX_RE = re.compile(r"^\s*\[(?:Epic|Root|M2-Sync)\]", re.I)
 BLOCKING = {"NEED_GO", "NEED_OWNER_DECISION", "TASK_BLOCKED", "INPUT_BLOCKED", "REVIEW_FAIL"}
 EVENT_RE = re.compile(r"^\s*[-*]\s+(?P<stamp>\S+)\s+\|\s+(?P<body>.*)$")
@@ -75,7 +75,7 @@ def _date_in(value: str, target: date) -> bool:
 def _excluded_text(values: list[str], root_self: bool = False) -> bool:
     text = " ".join(values)
     if root_self and re.search(r"(?<!\w)\[root\](?!\w)", text, re.I): return True
-    pattern = r"(?<!\w)(?:" + "|".join(re.escape(x) for x in EXCLUDED_TERMS) + r")(?!\w)"
+    pattern = r"(?<!\w)(?:" + "|".join(re.escape(x) for x in EXCLUDED_TERMS) + r"|mbp-[a-z0-9-]+|wat[-_ ]\w+|job[-_ ]skills)(?!\w)"
     return bool(re.search(pattern, text, re.I))
 def _scope_complete(issue: Any) -> bool:
     return isinstance(issue, dict) and all(k in issue for k in ("title", "parent", "team", "project"))
@@ -104,6 +104,7 @@ def _excluded_issue(issue: dict[str, Any], client: Any = None, cache: dict[str, 
     while isinstance(current, dict):
         project, team = current.get("project") or {}, current.get("team") or {}
         if _excluded_text([str(current.get("title") or ""), _scope_name(project), _scope_name(team)], root_self=first): return True
+        if first and str(current.get("identifier") or "") != "TIA-463" and re.search(r"(?i)(?:\bmbp-wave\d+\b|wat_work_context|intern-recruiting|private-relations\.json|job\s*skills/wat|sapphire-telemetry-analysis)", str(current.get("description") or "")): return True
         first = False
         parent = current.get("parent")
         if parent is None and current.get("parent_issue") is not None:
@@ -1294,7 +1295,7 @@ def generate(target: date, *, dev_root: Path, handoff_root: Path, client: Any = 
     if isinstance(issue, dict):
         issue_urls.update(_reference_urls([issue]))
     brief_issue = issue or next((i for i in linear if f"daily-brief-{target.isoformat()}" in str(i.get("description") or "") or i.get("title") == _brief_title(target)), None)
-    secretary_markdown = build_secretary_markdown(_brief_title(target), todos, buddies_section, linear_issue=brief_issue, issue_urls=issue_urls, proactive_cards=proactive_cards, proactive_ready_count=proactive_ready_count)
+    secretary_markdown = build_secretary_markdown(_brief_title(target), todos, buddies_section, linear_issue=brief_issue, issue_urls=issue_urls, proactive_cards=proactive_cards, proactive_ready_count=proactive_ready_count, buddies_daily=buddies_daily)
     buddies_daily["secretary_markdown"] = secretary_markdown
     buddy_result = None
     if publish_buddy:

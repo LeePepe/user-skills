@@ -346,6 +346,95 @@ class EffectRepoRadarTests(unittest.TestCase):
             finally:
                 conn.close()
 
+    def test_daily_learning_confluence_merges_topics_and_vault_cards_and_stays_silent_on_no_new_topic(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            jobs_root = base / "jobs"
+            dev_root = base / "dev"
+            personal_tools = dev_root / "Personal" / "tools"
+            personal_tools.mkdir(parents=True)
+            fixtures = ROOT / "skills" / "save-tool" / "scripts" / "data" / "eval-fixtures.json"
+
+            # 1) status == "no_new_topic" -> Zero-Filler Silence (no learning section in markdown)
+            learn_dir = jobs_root / "daily-learning"
+            learn_dir.mkdir(parents=True, exist_ok=True)
+            (learn_dir / "state.json").write_text(
+                json.dumps(
+                    {
+                        "lastRunAt": "2026-12-03T04:15:00+08:00",
+                        "overviewMd": "# Daily Learning\n" + json.dumps({"ok": True, "status": "no_new_topic", "topics": []}),
+                    }
+                ),
+                encoding="utf-8",
+            )
+            res_silent = RADAR.run_effect_radar(
+                date_arg="2026-12-03",
+                count=3,
+                jobs_root=jobs_root,
+                dev_root=dev_root,
+                fixtures_json=fixtures,
+                force=True,
+            )
+            self.assertTrue(res_silent["ok"])
+            self.assertEqual(res_silent["learning_count"], 0)
+            self.assertEqual(res_silent["learning_items"], [])
+            silent_md = (jobs_root / "effect-radar" / "latest-effect-radar.md").read_text(encoding="utf-8")
+            self.assertNotIn("今日延伸学习精选", silent_md)
+            self.assertNotIn("no_new_topic", silent_md)
+
+            # 2) Selected topics + knowledge-vault card on target date -> merged (capped at <=3, deduplicated)
+            concepts_dir = dev_root / "Personal" / "knowledge-vault" / "concepts"
+            concepts_dir.mkdir(parents=True, exist_ok=True)
+            (concepts_dir / "swiftui-mesh-gradient.md").write_text(
+                "---\ntitle: SwiftUI MeshGradient 着色器插值原理\nupdated: 2026-12-03\nsource_url: https://developer.apple.com/documentation/swiftui/meshgradient\n---\n"
+                "## ⚡ 一句话本质（TL;DR）\n> 通过双三次 Hermite 网格控制点实现 GPU 级平滑色彩流转\n",
+                encoding="utf-8",
+            )
+            (learn_dir / "state.json").write_text(
+                json.dumps(
+                    {
+                        "lastRunAt": "2026-12-03T04:15:00+08:00",
+                        "overviewMd": "# Daily Learning\n"
+                        + json.dumps(
+                            {
+                                "ok": True,
+                                "status": "selected",
+                                "topics": [
+                                    {
+                                        "title": "SwiftUI MeshGradient 着色器插值原理",
+                                        "source_uri": "https://developer.apple.com/documentation/swiftui/meshgradient",
+                                        "why_now": "Duplicate title should deduplicate",
+                                    },
+                                    {
+                                        "title": "Three.js WebGPU Post-Processing 管线拆解",
+                                        "source_uri": "https://threejs.org/docs/",
+                                        "track": "Web & 3D",
+                                        "why_now": "统一 Pass 节点组合降低多通道帧缓冲开销",
+                                    },
+                                ],
+                            }
+                        ),
+                    }
+                ),
+                encoding="utf-8",
+            )
+            res_merged = RADAR.run_effect_radar(
+                date_arg="2026-12-03",
+                count=3,
+                jobs_root=jobs_root,
+                dev_root=dev_root,
+                fixtures_json=fixtures,
+                force=True,
+            )
+            self.assertTrue(res_merged["ok"])
+            self.assertEqual(res_merged["learning_count"], 2)
+            merged_md = (jobs_root / "effect-radar" / "latest-effect-radar.md").read_text(encoding="utf-8")
+            self.assertIn("## 📚 今日延伸学习精选（04:15 Daily Learning 合流）", merged_md)
+            self.assertIn("[SwiftUI MeshGradient 着色器插值原理](https://developer.apple.com/documentation/swiftui/meshgradient)", merged_md)
+            self.assertIn("[Three.js WebGPU Post-Processing 管线拆解](https://threejs.org/docs/)", merged_md)
+            self.assertFalse((jobs_root / "daily-brief").exists())
+            self.assertEqual(list(personal_tools.iterdir()), [])
+
 
 if __name__ == "__main__":
     unittest.main()

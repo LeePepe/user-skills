@@ -1343,8 +1343,9 @@ class BuddiesSecretaryTests(unittest.TestCase):
     def test_aidash_state_dates_and_retro_issue_title_sanitization(self):
         states = {"aidata-digest": {"sourceAsOf": "2026-11-29", "durationSec": 10, "overviewMd": "Today's aidata"},
                   "daily-learning": {"lastRunAt": "2026-11-28T16:05:00Z", "summary": "Today's learning"},
+                  "effect-radar": {"lastDeliveredDate": "2026-11-29", "delivered_count": 4, "lastResult": "success"},
                   "linear-bot-bridge": {"lastRunAt": "2026-11-28T15:59:59Z", "updatedAt": "2026-11-28T16:06:00Z", "summary": "Today's bridge"},
-                  "teams-digest": {"sourceAsOf": "2026-11-30", "lastRunAt": "2026-11-29T02:00:00+08:00", "summary": "Wrong source day"}}
+                  "teams-digest": {"sourceAsOf": "2026-11-29", "lastRunAt": "2026-11-29T02:00:00+08:00", "summary": "Work teams digest excluded"}}
         for job, state in states.items():
             self.write_json(self.jobs_root / job / "state.json", state)
         linear = [issue("TIA-30", "[Agent Retro 2026-11-29] Audit TIA-92 #90"),
@@ -1352,7 +1353,8 @@ class BuddiesSecretaryTests(unittest.TestCase):
                   issue("TIA-32", "[Agent Retro 2026-11-28] Wrong date")]
         section, payload = self.collect(aidash_jobs_root=self.jobs_root, linear=linear)
         jobs = {row["job"]: row for row in payload["jobs"]}
-        self.assertEqual(set(jobs), {"aidata-digest", "daily-learning", "linear-bot-bridge", "agent-retro-diagnostic", "skills-roi-diagnostic"})
+        self.assertEqual(set(jobs), {"aidata-digest", "daily-learning", "effect-radar", "linear-bot-bridge", "agent-retro-diagnostic", "skills-roi-diagnostic"})
+        self.assertNotIn("teams-digest", jobs)
         self.assertIn("Audit", jobs["agent-retro-diagnostic"]["summary"])
         self.assertNotIn("Wrong", section)
         self.assert_valid_section(section)
@@ -1422,7 +1424,10 @@ class BuddiesSecretaryTests(unittest.TestCase):
             {"group": "needs", "number": 1, "summary": "先看", "ref": []},
             {"group": "active", "number": 2, "summary": "再做", "ref": [], "action": "打开 file:///tmp/handoff.md"},
         ], "秘书")
-        self.assertIn("\n\n**🔨 在途跟进（In Progress）**", markdown)
+        self.assertIn("<summary>🚨 待你拍板（1 项 · `待拍板`）</summary>", markdown)
+        self.assertIn("<summary>🔨 在途推进与今日顺推（1 项）</summary>", markdown)
+        self.assertIn("`待拍板`", markdown)
+        self.assertIn("`进行中`", markdown)
         self.assertIn("[打开](file:///tmp/handoff.md)", markdown)
         self.assertNotIn("()", markdown)
 
@@ -1508,7 +1513,9 @@ class BuddiesSecretaryTests(unittest.TestCase):
         payload = result["buddies_daily"]
         self.assertTrue(all(payload[key] for key in ("highlights", "buddies", "jobs", "learning")))
         self.assertEqual(result["secretary_markdown"], payload["secretary_markdown"])
-        self.assertIn("## 🗂️ 每日秘书汇总", result["secretary_markdown"])
+        self.assertIn("## 🗂️ 每日秘书汇总", result["markdown"])
+        self.assertIn("- ✅ **昨日闭环单据/PR**：", result["secretary_markdown"])
+        self.assertLessEqual(result["secretary_markdown"].count("<details"), 4)
         self.assertIn("全部正常（2/2 项通过）", result["markdown"])
         self.assertEqual(payload["jobs"][0]["summary"], "9s · Integrated job")
 
@@ -1646,13 +1653,14 @@ class BuddiesSecretaryTests(unittest.TestCase):
         sec_md = secretary.build_secretary_markdown(
             "[Daily Brief 2026-11-30]",
             [
-                *[{"group": "needs", "number": idx, "summary": f"待拍板 {idx}", "ref": [f"TIA-{idx}"]} for idx in range(1, 6)],
-                {"group": "active", "number": 6, "summary": "在途实现", "ref": ["TIA-6"]},
+                *[{"group": "needs", "number": idx, "summary": f"待拍板 {idx}", "ref": [f"TIA-{idx}"]} for idx in range(1, 7)],
+                {"group": "active", "number": 7, "summary": "在途实现", "ref": ["TIA-7"]},
             ],
             "",
         )
-        self.assertIn("**🚨 待你拍板（Needs Decision）（前 3/5 项）**", sec_md)
-        self.assertIn("- **[4 · 原单 #6] 在途实现**", sec_md)
+        self.assertIn("<summary>🚨 待你拍板（6 项 · `待拍板`）</summary>", sec_md)
+        self.assertIn("_…其余 1 项已折叠（详见 Linear 日报原单）_", sec_md)
+        self.assertIn("- `进行中` **[6 · 原单 #7] 在途实现**", sec_md)
 
     def test_container_exclusion_across_decision_ledger_and_groomed_ingresses(self):
         decision_epic = issue("TIA-484", "[Epic] 新版画廊选型，待拍板", "In Review", "started", labels={"nodes": [{"name": "Needs Decision"}]})
@@ -1965,10 +1973,12 @@ class BuddiesSecretaryTests(unittest.TestCase):
             todos,
             section,
             linear_issue=issue("TIA-1200", daily_brief._brief_title(self.target)),
+            buddies_daily=sec_payload,
         )
         self.assertIn("`leedeMac-Mini · TK1 (in_progress) 运动底栏`", sec_md)
         self.assertIn("`MacBook-Pro · TK1 (in_progress)`", sec_md)
-        self.assertEqual(sum(1 for ln in sec_md.splitlines() if ln.startswith("- **[")), 6)
+        self.assertEqual(sum(1 for ln in sec_md.splitlines() if "**[" in ln and ln.startswith("- `")), 6)
+        self.assertLessEqual(sec_md.count("<details"), 4)
 
     def test_m3_board_section_2_2_markdown_table_fallback_parses_non_work_rows_only(self):
         table_only_desc = (
@@ -2142,6 +2152,14 @@ class BuddiesSecretaryTests(unittest.TestCase):
             description='<!-- GTT-EMAIL-ACTION:v1 {"email_item_id": "item-1", "plan_file": "/tmp/a.plan.json", "email_url": "https://outlook.office.com/mail/applink/read/id1", "brief_summary": "修复必应 ITMS-90683"} -->',
             labels={"nodes": [{"name": "Needs Decision"}]},
         )
+        personal_mail_issue = issue(
+            "TIA-575",
+            "[Email Action] 确认 TestFlight 个人签名证书续期",
+            "Todo",
+            "unstarted",
+            description='<!-- GTT-EMAIL-ACTION:v1 {"email_item_id": "item-2", "plan_file": "/tmp/b.plan.json", "email_url": "https://outlook.office.com/mail/applink/read/id2", "brief_summary": "确认 TestFlight 个人签名证书续期"} -->',
+            labels={"nodes": [{"name": "Needs Decision"}]},
+        )
         prs = [
             {"repo": "LeePepe/user-skills", "number": 316, "title": "feat(skills): absorb 18 Apple/Swift/UX/QA vault contracts across per-skill isolated agents", "url": "https://github.com/LeePepe/user-skills/pull/316", "merged_at": "2026-11-28T15:00:00+08:00", "changed_files": 18, "additions": 600},
             {"repo": "LeePepe/user-skills", "number": 312, "title": "feat(personal-m2-assistant): Cindy Buddy return bridge, delivery state machine, and watchdog recovery", "url": "https://github.com/LeePepe/user-skills/pull/312", "merged_at": "2026-11-28T14:00:00+08:00", "changed_files": 8, "additions": 350},
@@ -2149,7 +2167,7 @@ class BuddiesSecretaryTests(unittest.TestCase):
             {"repo": "LeePepe/VitalStride", "number": 544, "title": "fix(workout): ExercisePickerView scroll hijack fix & dynamic system safe-area keyboard", "url": "https://github.com/LeePepe/VitalStride/pull/544", "merged_at": "2026-11-28T10:00:00+08:00", "changed_files": 4, "additions": 120},
         ]
         gate_event = {"goal": "swift-vault-skill-impl", "repo": "LeePepe/user-skills", "EVT": "DONE", "timestamp": "2026-11-28T15:05:00+08:00", "note": "Commit c6dfe20; pre-review-check, audit, eval, verify"}
-        section, sec_payload = self.collect(dev_root=self.dev_root, use_host_sources=False, linear=[hub, slug_only_bound, mail_issue], prs=prs, events=[gate_event])
+        section, sec_payload = self.collect(dev_root=self.dev_root, use_host_sources=False, linear=[hub, slug_only_bound, mail_issue, personal_mail_issue], prs=prs, events=[gate_event])
         buddies = {row["space"]: row["summary"] for row in sec_payload["buddies"]}
         self.assertIn("① 🌟 亮点：吸收 18 项 Apple/Swift/UX/QA 知识库契约", buddies["skills-workflow"])
         self.assertIn("② 🌟 亮点：打通 Cindy Buddy 双向回传桥接", buddies["skills-workflow"])
@@ -2158,17 +2176,21 @@ class BuddiesSecretaryTests(unittest.TestCase):
         self.assertIn("② 修复动作选择页滚动劫持与动态键盘安全区", buddies["VitalStride"])
 
         markdown, todos = daily_brief.render_brief(
-            self.target, [hub, slug_only_bound, mail_issue], [], [gate_event], [],
+            self.target, [hub, slug_only_bound, mail_issue, personal_mail_issue], [], [gate_event], [],
             prs=prs, buddies_section=section, dev_root=self.dev_root, jev_runner=mock.Mock(return_value=None)
         )
         self.assertEqual(daily_brief.validate_markdown(markdown), [])
-        sec_md = secretary.build_secretary_markdown(daily_brief._brief_title(self.target), todos, section)
-        self.assertIn("👉 点「打开」看原邮件，回复 `@bot 1` 批准执行", sec_md)
+        self.assertIn("TIA-574", markdown)
+        sec_md = secretary.build_secretary_markdown(daily_brief._brief_title(self.target), todos, section, buddies_daily=sec_payload)
+        self.assertNotIn("TIA-574", sec_md)
+        self.assertNotIn("必应", sec_md)
+        self.assertIn("TIA-575", sec_md)
+        self.assertIn("👉 点「打开」看原邮件，回复 `@bot 2` 批准执行", sec_md)
         self.assertIn("吸收 18 篇 Swift/Apple 知识库契约落盘技能包", sec_md)
         self.assertNotIn("learning-and-blog: TK1", sec_md)
-        self.assertIn("👉 在 Herdr `wKJ:p1` 窗格继续跟进", sec_md)
-        self.assertIn("👉 在 Herdr `wM5:p1` 窗格继续跟进", sec_md)
-        self.assertNotIn("👉 回复 `@bot ", sec_md)
+        self.assertIn("👉 在 Cindy「learning-and-blog」会话继续跟进", sec_md)
+        self.assertIn("👉 在 Cindy「skills-design」会话继续跟进", sec_md)
+        self.assertNotRegex(sec_md, r"(?i)herdr")
         self.assertFalse(any(row["group"] == "recommended" for row in todos))
 
     def test_c4_workflow_hub_radar_staleness_backlog_matching_and_section_order(self):
@@ -2623,6 +2645,132 @@ class BuddiesSecretaryTests(unittest.TestCase):
             parsed_cli = json.loads(buf_cli.getvalue())
             self.assertEqual(parsed_cli["proactive_distillation_ready_count"], 0)
             self.assertEqual(parsed_cli["proactive_distillation_cards"], [])
+
+    def test_c1_c2_c3_secretary_4block_console_drawers_work_isolation_and_capability_radar(self):
+        # Verify Level A collect_linear excludes TIA-1213 (mbp-wave24) & TIA-1214 (mbp-wave25) while keeping TIA-463
+        mbp_24 = issue(
+            "TIA-1213",
+            "[Goal] mbp-wave24-email-avalanche-and-cache-fix: 邮件雪崩修复",
+            "In Progress",
+            "started",
+            project={"name": "user-skills"},
+            description="Fix wat_work_context.py and sapphire-telemetry-analysis",
+        )
+        mbp_25 = issue(
+            "TIA-1214",
+            "[Goal] mbp-wave25-private-relations-and-skillopt",
+            "Done",
+            "completed",
+            completedAt="2026-11-28T10:00:00+08:00",
+            project={"name": "Personal Core & Gateways"},
+            description="job skills/Wat/邮件监督, intern-recruiting, private-relations.json",
+        )
+        hub_463 = issue(
+            "TIA-463",
+            "[M2-Sync] 跨设备总账本",
+            "In Progress",
+            "started",
+            description="<!-- GTT-M2-SYNC-HUB:v1 -->\nPart 1 · Work wat_work_context\nPart 2 · Non-Work",
+        )
+        work_mail = issue(
+            "TIA-574",
+            "[Email Action] 修复微软必应 34.6.441116001 ITMS-90683（BingChina Info.plist）",
+            "Todo",
+            "unstarted",
+            description='<!-- GTT-EMAIL-ACTION:v1 {"email_item_id": "id-574", "plan_file": "/tmp/574.plan.json", "email_url": "https://outlook.office.com/mail/id574", "brief_summary": "修复微软必应 ITMS-90683"} -->',
+            labels={"nodes": [{"name": "Needs Decision"}]},
+        )
+        personal_done = issue(
+            "TIA-1210",
+            "[Goal] us-sec-console: 重构每日秘书四块渐进总控台",
+            "Done",
+            "completed",
+            completedAt="2026-11-28T18:00:00+08:00",
+            project={"name": "user-skills"},
+        )
+        eligible, warns = daily_brief.collect_linear(FakeClient([mbp_24, mbp_25, hub_463, work_mail, personal_done]), self.target)
+        self.assertFalse(warns)
+        eligible_ids = [i["identifier"] for i in eligible]
+        self.assertNotIn("TIA-1213", eligible_ids)
+        self.assertNotIn("TIA-1214", eligible_ids)
+        self.assertIn("TIA-463", eligible_ids)
+        self.assertIn("TIA-574", eligible_ids)
+        self.assertIn("TIA-1210", eligible_ids)
+
+        cap_path = self.write_json(
+            self.root / ".local/state/workflow-hub/capability-radar.json",
+            {"nodes_and_edges": {"summary_counts": {"total_nodes": 31, "by_lamp": {"green": 16, "yellow": 13, "orange": 2, "red": 0}}}},
+        )
+        for job_id in secretary.JOB_IDS:
+            self.write_json(self.jobs_root / job_id / "state.json", {"sourceAsOf": "2026-11-29", "lastResult": "success"})
+        for job_id in secretary.AIDASH_JOB_IDS:
+            self.write_json(self.jobs_root / job_id / "state.json", {"lastDeliveredDate": "2026-11-29", "lastResult": "success", "delivered_count": 4})
+
+        section, payload = self.collect(
+            linear=eligible,
+            aidash_jobs_root=self.jobs_root,
+            use_host_sources=True,
+            capability_radar_path=cap_path,
+            patrol_digest={j: {"status": "success", "summary": "ok"} for j in secretary.JOB_IDS},
+        )
+        self.assertEqual(payload["capability_radar_summary"]["green"], 16)
+        self.assertEqual(payload["capability_radar_summary"]["total_nodes"], 31)
+        self.assertEqual(len(payload["jobs"]), 11)
+
+        # Build secretary markdown with >5 items in active/closed to verify <=4 drawers, <=5 items/drawer, open/collapsed rules
+        todos = [
+            {"group": "needs", "number": 1, "summary": "修复微软必应 ITMS-90683", "ref": "TIA-574", "action": "[📧 打开原邮件](https://outlook.office.com/mail/id574)"},
+            *[{"group": "active", "number": idx + 1, "summary": f"个人在途任务 {idx}", "ref": f"TIA-130{idx}", "m3_topic": f"topic-{idx}"} for idx in range(1, 7)],
+            {"group": "planned", "number": 8, "summary": "顺推候选任务", "ref": "TIA-1309"},
+        ]
+        closed_many = [
+            {"space": "skills-workflow", "summary": f"完成个人技能交付 {i}", "refs": [f"[TIA-120{i}](https://linear.app/test/TIA-120{i})"], "status": "已关单"}
+            for i in range(1, 7)
+        ]
+        sec_md = secretary.build_secretary_markdown(
+            daily_brief._brief_title(self.target),
+            todos,
+            section,
+            linear_issue=issue("TIA-1299", daily_brief._brief_title(self.target)),
+            buddies_daily={**payload, "closed_items": closed_many, "learning": [{"title": "Card 1"}]},
+        )
+        # TIA-574 Work email filtered out -> 0 needs items -> Drawer 1 omitted!
+        self.assertNotIn("TIA-574", sec_md)
+        self.assertNotIn("微软必应", sec_md)
+        self.assertIn("- 🚨 **待你拍板**：**0** 项", sec_md)
+        self.assertIn("- 🔨 **在途推进**：**6** 项 · 📌 顺推候选 1 项", sec_md)
+        self.assertIn("- ✅ **昨日闭环单据/PR**：**6** 项", sec_md)
+        self.assertIn("- 🧭 **底盘与定时健康度**：底盘绿灯 **16/31** · 定时任务通过率 **11/11 (100%)**", sec_md)
+        self.assertNotIn("<details open>", sec_md, "0 needs and 0 abnormal jobs must keep all drawers collapsed")
+        self.assertLessEqual(sec_md.count("<details"), 4)
+        self.assertNotIn("|---|---|", sec_md)
+        self.assertNotRegex(sec_md, r"(?i)herdr")
+        self.assertIn("- ⏱️ **定时任务**：11/11 全部正常", sec_md)
+        self.assertIn("- 📚 **今日学习合流**：1 项新卡片/选题已路由至 Cindy「灵感猎手」", sec_md)
+        self.assertIn("_…其余 2 项已折叠（详见 Linear 日报原单）_", sec_md)
+        self.assertIn("_…其余 1 项已折叠（详见 Linear 日报原单）_", sec_md)
+        for block in sec_md.split("<details")[1:]:
+            drawer_body = block.split("</details>", 1)[0]
+            bullet_count = sum(1 for ln in drawer_body.splitlines() if ln.startswith("- "))
+            self.assertLessEqual(bullet_count, 5, f"Drawer exceeded 5 primary bullets:\n{drawer_body}")
+
+        # When abnormal_jobs > 0 and needs > 0, only Drawer 1 and Drawer 4 use <details open>
+        degraded_jobs = [
+            *[{"job": j, "status": "⚠️ 降级", "summary": f"{j} 漂移"} for j in secretary.JOB_IDS[:6]],
+            {"job": "effect-radar", "status": "✅ 成功", "summary": "精选 4 项"},
+        ]
+        sec_md_open = secretary.build_secretary_markdown(
+            daily_brief._brief_title(self.target),
+            [{"group": "needs", "number": 1, "summary": "个人待拍板事项", "ref": "TIA-1288"}, *todos[1:3]],
+            section,
+            buddies_daily={**payload, "jobs": degraded_jobs, "closed_items": closed_many[:2]},
+        )
+        self.assertEqual(sec_md_open.count("<details open>"), 2)
+        self.assertEqual(sec_md_open.count("<details>"), 2)
+        for block in sec_md_open.split("<details")[1:]:
+            drawer_body = block.split("</details>", 1)[0]
+            bullet_count = sum(1 for ln in drawer_body.splitlines() if ln.startswith("- "))
+            self.assertLessEqual(bullet_count, 5, f"Drawer exceeded 5 primary bullets:\n{drawer_body}")
 
 
 
