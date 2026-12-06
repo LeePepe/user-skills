@@ -608,11 +608,13 @@ class M2DispatcherRetroTests(unittest.TestCase):
             self.assertIn(doc["receipt_path"], sched["prompt"])
 
             dispatch_cmd = doc["m1_dispatch_cmd"]
+            self.assertIn("git -C", dispatch_cmd)
+            self.assertIn("worktree add -B feat/demo-watch", dispatch_cmd)
             self.assertIn("herdr-dispatch.sh", dispatch_cmd)
             self.assertIn("--new-workspace --no-reuse-existing --role team_lead", dispatch_cmd)
             self.assertIn("demo-watch-goal-tl-r1", dispatch_cmd)
             self.assertIn("ci-monitor.py", dispatch_cmd)
-            self.assertIn("git pull --ff-only", dispatch_cmd)
+            self.assertIn("git checkout main && git pull --ff-only origin main", dispatch_cmd)
             self.assertIn("git worktree remove --force", dispatch_cmd)
             self.assertIn("herdr_workspace_id", dispatch_cmd)
 

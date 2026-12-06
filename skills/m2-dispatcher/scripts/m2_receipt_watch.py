@@ -90,12 +90,13 @@ def _build_m1_dispatch_cmd(
         f"Load /team-lead. Execute Goal {goal} from the single M2 spec at {spec_path}. "
         f"Generate your own ledger.md and briefs/*.md inside {worktree_dir}, implement and pass all verification gates "
         f"and independent cross-vendor V1-V5 review, squash-merge PR via ci-monitor.py, "
-        f"cd {repo_q} && git pull --ff-only && git worktree remove --force {wt_q} && git branch -D {branch_q}, "
+        f"cd {repo_q} && git checkout main && git pull --ff-only origin main && "
+        f"git worktree remove --force {wt_q} && git branch -D {branch_q}, "
         f"and as your final step write the delivery receipt (including commit SHA, verification summary, and "
         f"herdr_workspace_id from HERDR_WORKSPACE_ID or herdr pane get) to {receipt_path}."
     )
     herdr_dispatch_path = str(DEFAULT_HERDR_DISPATCH.expanduser())
-    parts = [
+    dispatch_parts = [
         herdr_dispatch_path,
         "--new-workspace",
         "--no-reuse-existing",
@@ -108,7 +109,10 @@ def _build_m1_dispatch_cmd(
         "--prompt",
         prompt,
     ]
-    return " ".join(shlex.quote(part) for part in parts)
+    prepare_worktree_cmd = (
+        f"(test -d {wt_q} || git -C {repo_q} worktree add -B {branch_q} {wt_q} origin/main)"
+    )
+    return f"{prepare_worktree_cmd} && " + " ".join(shlex.quote(part) for part in dispatch_parts)
 
 
 def build_payload(
