@@ -129,7 +129,7 @@
       "owned_paths": [
         "~/Development/shared-ci",
         "~/Development/user-skills/skills/code-review/",
-        "~/Development/user-skills/skills/auto-review-merge/",
+        "~/Development/user-skills/skills/team-lead/scripts/ci-monitor.py",
         "~/Library/LaunchAgents/com.leepepe.wf03-prmon-heartbeat.plist"
       ],
       "interfaces": {
@@ -142,7 +142,7 @@
           "SW0 Magpie (:3425) group/reviewing and Falcon (:19823) /v1/systemone"
         ]
       },
-      "bootstrap_prompt": "Load /workflow-hub, /code-review, and /auto-review-merge. Audit ~/Development/shared-ci 10-layer architecture vs nocoo/base-ci; design R01 3-tier PR comment funnel with observe mode, R17 group/reviewing adapter for codex-review.sh/kimi-review.sh, and R05/R07 visual/semantic linters. Output Phase 0 spec to ~/Development/handoff/sw4-sharedci-research/spec.md."
+      "bootstrap_prompt": "Load /workflow-hub, /code-review, and /team-lead (ci-monitor.py + /pr). Audit ~/Development/shared-ci 10-layer architecture vs nocoo/base-ci; design R01 3-tier PR comment funnel with observe mode, R17 group/reviewing adapter for codex-review.sh/kimi-review.sh, and R05/R07 visual/semantic linters. Output Phase 0 spec to ~/Development/handoff/sw4-sharedci-research/spec.md."
     },
     {
       "id": "SW5",

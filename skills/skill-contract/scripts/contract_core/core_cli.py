@@ -149,10 +149,46 @@ def parser() -> argparse.ArgumentParser:
     evo_p.add_argument("--metric-value", type=float, default=0.0)
     evo_p.add_argument("--consecutive-breaches", type=int, default=2)
     evo_p.add_argument("--min-breaches", type=int, default=2)
+    evo_p.add_argument("--action-scope", default="in_skill_autonomous", choices=["in_skill_autonomous", "create_new_skill", "retire_whole_skill"])
     evo_p.add_argument("--from-roi-report", default=None)
     evo_p.add_argument("--queue-path", default=None)
     _add_repo_aliases(evo_p)
     _add_output_flags(evo_p)
+
+    precheck_p = sub.add_parser("precheck-evolution")
+    precheck_p.add_argument("--queue-path", default=None)
+    precheck_p.add_argument("--roi-snapshot", default=None)
+    precheck_p.add_argument("--cindy-precheck", action="store_true")
+    precheck_p.add_argument("--dry-run", action="store_true")
+    _add_repo_aliases(precheck_p)
+    _add_output_flags(precheck_p)
+
+    claim_p = sub.add_parser("claim-evolution")
+    claim_p.add_argument("--max-items", type=int, default=3)
+    claim_p.add_argument("--lease-minutes", type=int, default=60)
+    claim_p.add_argument("--skill", default=None)
+    claim_p.add_argument("--queue-path", default=None)
+    _add_repo_aliases(claim_p)
+    _add_output_flags(claim_p)
+
+    comp_p = sub.add_parser("complete-evolution")
+    comp_p.add_argument("--skill", required=True)
+    comp_p.add_argument("--dedup-key", default=None)
+    comp_p.add_argument("--metric-key", default=None)
+    comp_p.add_argument("--outcome", required=True, choices=["verifying_5_runs", "healed", "healthy_false_alarm"])
+    comp_p.add_argument("--commit-sha", default=None)
+    comp_p.add_argument("--before-summary", default=None)
+    comp_p.add_argument("--after-summary", default=None)
+    comp_p.add_argument("--agent-action", default=None)
+    comp_p.add_argument("--queue-path", default=None)
+    _add_repo_aliases(comp_p)
+    _add_output_flags(comp_p)
+
+    list_evo_p = sub.add_parser("list-evolution")
+    list_evo_p.add_argument("--active-only", action="store_true")
+    list_evo_p.add_argument("--queue-path", default=None)
+    _add_repo_aliases(list_evo_p)
+    _add_output_flags(list_evo_p)
 
     calibrate_p = sub.add_parser("calibrate-jev", aliases=["replay-jev"])
     calibrate_p.add_argument("--skill", default=None)
@@ -334,6 +370,10 @@ def main() -> int:
         "sync-jev-stars": sync_jev_stars,
         "auto-harvest-jev": auto_harvest_jev,
         "enqueue-evolution": enqueue_evolution,
+        "precheck-evolution": precheck_evolution,
+        "claim-evolution": claim_evolution,
+        "complete-evolution": complete_evolution,
+        "list-evolution": list_evolution,
         "calibrate-jev": calibrate_jev,
         "replay-jev": calibrate_jev,
         "uptake-eval": uptake_eval,
