@@ -53,7 +53,7 @@
 
 ### 1.6 6DQ 质量门禁与自动化发布读回
 
-6DQ 是帮助 Agent 在开发过程中由浅入深、渐进式发现问题的诊断阶梯（**Progressive Discovery Ladder**），而不是在一开始就束缚 Agent 的前置一刀切教条（**Not an upfront all-at-once constraint**）：
+6DQ 按开发阶段由浅入深渐进启用检查（**Progressive Discovery Ladder**），不在启动阶段一次性施加全部门禁（**Not an upfront all-at-once constraint**）：
 
 1. **Stage 1 — D1（动工轻检：环境与 Worktree 隔离）**：秒级分支、路径与隔离确认。
 2. **Stage 2 — L1（内环快反：单测与静态检查）**：最小代码切片后立刻跑局部单测与 lint/typecheck。

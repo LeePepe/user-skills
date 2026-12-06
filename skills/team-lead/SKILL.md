@@ -35,7 +35,7 @@ description: "Goal/Task 多智能体编排、独立 Worktree 修 Bug、pre-revie
 | Goal（`= 1 分支 / 最多 1 PR`） | 可观察结果、范围与不做项；共用 1 分支，最多提 **1 个最终 PR** | 外部前提及 Tasks DAG | 端到端验证通过；Tasks 全 `done`，完成 **1 次** 跨厂商审查 |
 | Task（本地 `keep / drop`） | 垂直切片（或 `Expand -> Migrate -> Contract`），声明 `Owned Paths`、`Interfaces` 与验证 | 前置 Tasks | 本地验证通过，同分支连续 commit（并发子 Worktree 经 `keep` 合回、`drop` 丢弃） |
 
-- **废除碎 PR 洪流**：Tasks 默认同分支 commit；真并发／实验才开子 Worktree，验证后 `keep`（`git merge`）合回销毁；子任务禁开 PR。
+- **同分支单 PR 交付**：Tasks 默认同分支 commit；真并发／实验才开子 Worktree，验证后 `keep`（`git merge`）合回销毁；子任务禁开 PR。
 - **非阻塞后台派发与冲突自治**：M1 拆解、判冲突，选用 `herdr-dispatch.sh` 或原生子任务时使用 `background` 模式；`≤3` 文件收尾由 `agent-retro` 软巡检。
 
 ## 双阶段与双入口衔接（Phase 0 共创设计 → Phase 1 自治执行）

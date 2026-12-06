@@ -20,11 +20,11 @@
    curl -s "https://api.github.com/search/repositories?q=QUERY+stars:>100&sort=stars&per_page=20" \
      | grep -E '"full_name"|"stargazers_count"|"html_url"'
    ```
-2. **搜多个关键词变体**:单一词必漏。如"docs-driven development"要同时搜"spec-driven development"、"documentation-first"、"DESIGN.md"、"README-driven"、"AGENTS.md"。变体要**显式列进子任务 context**,别指望子 agent 自己想到。
+2. **搜多个关键词变体**:单一词必漏。如"docs-driven development"要同时搜"spec-driven development"、"documentation-first"、"DESIGN.md"、"README-driven"、"AGENTS.md"。变体须**显式写入子任务 context**。
 3. **查特定 org**:大厂 repo 名很短、关键词搜不到(如 `github/spec-kit` 不含 "docs-driven")。补 `org:github`、`org:google` 等定向搜索。
 4. **API 优于浏览器搜索**:GitHub Search API 从终端拿排序完整列表,比浏览器搜索可靠;注意 rate limit,别短时间大量请求。
 
-**曾经的失败**:4 个子 agent 集体漏掉多个 5 万-11 万 star 的头部项目,因为都把领域名当短语搜、没按 star 排序。教训:landscape 必须"结构化搜索 + star 排序 + 关键词变体"。
+**Landscape 搜索要求**：同时组合结构化搜索、star 排序与关键词变体。
 
 ## News / 市场 / 融资
 

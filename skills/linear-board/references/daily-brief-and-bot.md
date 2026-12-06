@@ -44,8 +44,8 @@ Personal directions lock a 3-level hierarchy (`Work Business` work `[Root]` issu
 
 - **L1 Project**: `Personal Products & Home`, `Personal Core & Gateways`, `user-skills`.
 - **L2 Project Milestone**: 1:1 with `m2-domain-map.json` modules (including `Pew CLI Telemetry` and `Shared Design System` under `Personal Core & Gateways`).
-- **L3 Stage `[Epic]` vs. top-level (`parentId = null`)**: Multi-Goal campaigns create an `[Epic]` parent under the `Project + Milestone` (`parentId = <Epic ID>`). Personal 1:1 `[Root]` shells (`TIA-375..TIA-389`) are retired (`Canceled`), and `[Routine]` parent issues are banned. Standalone Goals and recurring issues (`[Daily Brief]`, `[Daily Learn]`, `[M2-Sync]`) attach directly to their `Project + Project Milestone` with `parentId = null`.
-- **Assignee rule (`Assignee = Owner` equals "Ball in Owner's Court")**:
+- **L3 Stage `[Epic]` vs. top-level (`parentId = null`)**: Multi-Goal campaigns create an `[Epic]` parent under the `Project + Milestone` (`parentId = <Epic ID>`). Do not create 1:1 `[Root]` or `[Routine]` parent shell issues. Standalone Goals and recurring issues (`[Daily Brief]`, `[Daily Learn]`, `[M2-Sync]`) attach directly to their `Project + Project Milestone` with `parentId = null`.
+- **Assignee rule: set `Assignee = Owner` only when an Owner decision or external action is required**:
   - ✅ **Allowed ONLY on**: ① `In Review` / `NEED_OWNER_DECISION` / `NEED_GO` issues awaiting Owner decision (cleared when entering `In Progress`); ② today's latest `[Daily Brief]` and `[Daily Learn]` (`daily-brief.py --propose-linear` auto-marks earlier open `[Daily Brief]` issues `Done` and clears `Assignee`); ③ tasks requiring a human external action by Owner.
   - ❌ **Forced `Assignee = null` (`clear_assignee=True`)**: ① `[Epic]`, `[Root]`, `[M2-Sync]` containers; ② AI `In Progress` / `Todo` Goals; ③ `Done` / `Canceled` issues (`linear-sync.py` and `linear-bot-bridge.py` clear `Assignee` on completion).
 
