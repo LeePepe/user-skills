@@ -1011,7 +1011,10 @@ def _add_common_args(parser: argparse.ArgumentParser) -> None:
         "--dev-root", "--root", "--dir",
         dest="dev_root", type=Path, default=None, help="Development root containing multiple repositories (default ~/Development).",
     )
-    parser.add_argument("--cwd", dest="cwd", type=Path, default=None, help="Working directory for worktree-facts (default current directory).")
+    parser.add_argument(
+        "--cwd", dest="cwd", type=Path, default=None,
+        help="Single target repository alias (also retained for worktree-facts/pr-facts parity).",
+    )
     parser.add_argument("--include-local-only", action="store_true", help="Include no-origin repositories during root discovery.")
     parser.add_argument("--repos", dest="repos", default=None, help="Comma-separated repository names under --dev-root to scan.")
     parser.add_argument("--flow-map", dest="flow_map", action="store_true", default=False, help="Include repo-kit -> skill-retro flow map.")
@@ -1105,7 +1108,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     _add_common_args(sub_parser)
     ns = sub_parser.parse_args(rest)
     common_kw = {
-        "repo": ns.repo,
+        "repo": ns.repo or ns.cwd,
         "dev_root": ns.dev_root,
         "repos": ns.repos,
         "compact": ns.compact,

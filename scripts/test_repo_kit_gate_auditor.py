@@ -250,6 +250,95 @@ class RepoKitGateAuditorTests(unittest.TestCase):
             self.assertEqual(proc_bad.returncode, 2)
             self.assertIn("skills/repo-kit/references/repo-bound-skills-and-gates.md", proc_bad.stderr)
 
+    def test_cwd_single_repo_scope_and_standalone_no_cache_replays(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            dev_root = Path(tmp) / "Development"
+            dev_root.mkdir()
+            repo_a = _init_real_git_repo(
+                dev_root / "repo-a", "https://github.com/testowner/repo-a.git"
+            )
+            repo_b = _init_real_git_repo(
+                dev_root / "repo-b", "https://github.com/testowner/repo-b.git"
+            )
+
+            standalone = subprocess.run(
+                [
+                    sys.executable,
+                    str(ROOT / "skills/repo-kit/scripts/worktree_facts.py"),
+                    "--repo", str(repo_a),
+                    "--no-cache",
+                    "--json",
+                ],
+                cwd=ROOT, capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(standalone.returncode, 0, standalone.stderr)
+            self.assertEqual(
+                json.loads(standalone.stdout)["schema"], "repo-kit-worktree-facts/v1"
+            )
+
+            for subcmd in ("scan", "check", "audit", "bottlenecks", "loop-check"):
+                proc = subprocess.run(
+                    [
+                        sys.executable, str(AUDITOR_PATH), subcmd,
+                        "--cwd", str(repo_a),
+                        "--no-cache",
+                        "--json",
+                    ],
+                    cwd=ROOT, capture_output=True, text=True, check=False,
+                )
+                self.assertEqual(proc.returncode, 0, (subcmd, proc.stderr))
+                payload = json.loads(proc.stdout)
+                self.assertEqual(payload["repos_scanned"], 1, subcmd)
+                self.assertEqual(payload["repos"][0]["repo"], repo_a.name, subcmd)
+
+            bogus = subprocess.run(
+                [
+                    sys.executable,
+                    str(ROOT / "skills/repo-kit/scripts/worktree_facts.py"),
+                    "--repo", str(repo_a),
+                    "--bogus-flag",
+                ],
+                cwd=ROOT, capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(bogus.returncode, 2)
+            self.assertLessEqual(len(bogus.stderr.splitlines()), 3)
+            self.assertIn(
+                "skills/repo-kit/references/repo-bound-skills-and-gates.md",
+                bogus.stderr,
+            )
+
+            all_repos = subprocess.run(
+                [
+                    sys.executable, str(AUDITOR_PATH), "scan",
+                    "--dev-root", str(dev_root),
+                    "--no-cache",
+                    "--json",
+                ],
+                cwd=ROOT, capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(all_repos.returncode, 0, all_repos.stderr)
+            all_payload = json.loads(all_repos.stdout)
+            self.assertEqual(all_payload["repos_scanned"], 2)
+            self.assertEqual(
+                {entry["repo"] for entry in all_payload["repos"]},
+                {repo_a.name, repo_b.name},
+            )
+
+            explicit_repo = subprocess.run(
+                [
+                    sys.executable, str(AUDITOR_PATH), "scan",
+                    "--repo", str(repo_b),
+                    "--cwd", str(repo_a),
+                    "--no-cache",
+                    "--json",
+                ],
+                cwd=ROOT, capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(explicit_repo.returncode, 0, explicit_repo.stderr)
+            explicit_payload = json.loads(explicit_repo.stdout)
+            self.assertEqual(explicit_payload["repos_scanned"], 1)
+            self.assertEqual(explicit_payload["repos"][0]["repo"], repo_b.name)
+
     def test_skill_retro_discovers_repo_kit_and_ingests_cross_repo_gate_health(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
