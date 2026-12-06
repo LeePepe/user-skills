@@ -1,6 +1,18 @@
 from __future__ import annotations
 
 from .core_common import *
+from .core_eval_cache import (
+    DEFAULT_EVAL_CACHE_FILE,
+    EVAL_CACHE_ENV_VAR,
+    EVAL_CACHE_SCHEMA,
+    compute_shared_runtime_sha256,
+    compute_skill_eval_cache_key,
+    hash_tree_sha256,
+    load_eval_cache,
+    resolve_eval_cache_path,
+    run_skills_concurrent_with_cache,
+    save_eval_cache_entries,
+)
 
 def _csv(value: str | list[str] | tuple[str, ...] | None) -> list[str]:
     if value is None:
@@ -232,7 +244,14 @@ def score_case_assertions(
     }
 
 
-def evaluate_case(case: dict[str, Any], skill_dir: Path, repo_root: Path = ROOT) -> list[str]:
+def evaluate_case(
+    case: dict[str, Any],
+    skill_dir: Path,
+    repo_root: Path = ROOT,
+    *,
+    _precomputed_cmd: subprocess.CompletedProcess[str] | None = None,
+    _precomputed_neg_cmd: subprocess.CompletedProcess[str] | None = None,
+) -> list[str]:
     reasons: list[str] = []
     cid = str(case.get("id", "<unidentified>"))
     if _is_golden(case):
@@ -260,7 +279,7 @@ def evaluate_case(case: dict[str, Any], skill_dir: Path, repo_root: Path = ROOT)
 
     cmd_raw = case.get("cmd")
     if cmd_raw:
-        proc = _run_command(cmd_raw, repo_root)
+        proc = _precomputed_cmd if _precomputed_cmd is not None else _run_command(cmd_raw, repo_root)
         expect_exit = int(case.get("expect_exit", 0))
         if proc.returncode != expect_exit:
             reasons.append(f"{cid}: cmd exit {proc.returncode} != expect_exit {expect_exit} ({proc.stderr.strip()})")
@@ -282,7 +301,11 @@ def evaluate_case(case: dict[str, Any], skill_dir: Path, repo_root: Path = ROOT)
 
     negative_cmd = case.get("negative_cmd")
     if "negative_cmd" in case:
-        proc = _run_command(negative_cmd if negative_cmd is not None else "", repo_root)
+        proc = (
+            _precomputed_neg_cmd
+            if _precomputed_neg_cmd is not None
+            else _run_command(negative_cmd if negative_cmd is not None else "", repo_root)
+        )
         expected = case.get("expect_fail_exit")
         if getattr(proc, "launch_error", None):
             reasons.append(f"{cid}: negative_cmd launch failed: {proc.stderr.strip()}")
@@ -703,7 +726,9 @@ def run_eval(args: argparse.Namespace) -> int:
             for rel_drawer in EVAL_DRAWERS:
                 drawer_specs.append((pkg.name, pkg / rel_drawer, pkg))
 
-    pending_evals: list[tuple[str, str, dict[str, Any], Path]] = []
+    pending_by_skill: dict[str, tuple[Path, list[tuple[str, list[dict[str, Any]]]], list[str], list[Path]]] = {}
+    parse_failures: list[dict[str, Any]] = []
+    parse_drawers = 0
     for skill_name, drawer_path, pkg in drawer_specs:
         if not drawer_path.is_file():
             continue
@@ -711,12 +736,12 @@ def run_eval(args: argparse.Namespace) -> int:
         if resolved in seen_drawers:
             continue
         seen_drawers.add(resolved)
-        drawers_evaluated += 1
         rel_drawer = str(drawer_path.relative_to(pkg)) if drawer_path.is_relative_to(pkg) else drawer_path.name
         try:
             doc = json.loads(resolved.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError) as exc:
-            failures.append({
+            parse_drawers += 1
+            parse_failures.append({
                 "skill": skill_name,
                 "drawer": rel_drawer,
                 "id": "<drawer>",
@@ -724,55 +749,44 @@ def run_eval(args: argparse.Namespace) -> int:
                 "reference": f"{VALVE_REFERENCE_BASE}#valve-2--coordinate-and-eval-drawers",
             })
             continue
-        for case in doc.get("active_cases", []):
-                if not isinstance(case, dict):
-                    continue
-                has_assertion = bool(
-                    (case.get("forbidden_regex") or case.get("regex")) and (case.get("bad_snippet") is not None or case.get("good_snippet") is not None)
-                    or case.get("cmd")
-                    or case.get("negative_cmd")
-                    or case.get("file")
-                    or case.get("assertions")
-                )
-                if not has_assertion:
-                    if rel_drawer.endswith("eval-cases.json"):
-                        cases_run += 1
-                        failures.append({
-                            "skill": pkg.name,
-                            "drawer": rel_drawer,
-                            "id": case.get("id"),
-                            "reasons": ["eval case has no executable assertion"],
-                            "reference": f"{VALVE_REFERENCE_BASE}#valve-2--coordinate-and-eval-drawers",
-                        })
-                    continue
-                cases_run += 1
-                pending_evals.append((pkg.name, rel_drawer, case, pkg))
+        raw_cases = [c for c in (doc.get("active_cases") or []) if isinstance(c, dict)]
+        entry = pending_by_skill.get(pkg.name)
+        if entry is None:
+            pending_by_skill[pkg.name] = (pkg, [(rel_drawer, raw_cases)], [rel_drawer], [resolved])
+        else:
+            entry[1].append((rel_drawer, raw_cases))
+            entry[2].append(rel_drawer)
+            entry[3].append(resolved)
 
     requested_jobs = getattr(args, "jobs", None)
     max_workers = max(1, int(requested_jobs)) if requested_jobs else min(8, max(1, os.cpu_count() or 4))
-    if max_workers == 1 or len(pending_evals) <= 1:
-        eval_outcomes = [evaluate_case(case, pkg, repo_root) for _, _, case, pkg in pending_evals]
-    else:
-        with ThreadPoolExecutor(max_workers=min(max_workers, len(pending_evals))) as pool:
-            eval_outcomes = list(pool.map(lambda item: evaluate_case(item[2], item[3], repo_root), pending_evals))
-
-    for (skill_name, rel_drawer, case, _), reasons in zip(pending_evals, eval_outcomes):
-        if reasons:
-            failures.append({
-                "skill": skill_name,
-                "drawer": rel_drawer,
-                "id": case.get("id"),
-                "reasons": reasons,
-                "reference": f"{VALVE_REFERENCE_BASE}#valve-2--coordinate-and-eval-drawers",
-            })
-        else:
-            passed += 1
+    use_cache = not bool(getattr(args, "no_cache", False)) and not bool(parse_failures)
+    skill_units = [
+        (sk_name, pkg_dir, dr_list, ",".join(sorted(sel)) if drawer_arg else "*", dr_paths)
+        for sk_name, (pkg_dir, dr_list, sel, dr_paths) in sorted(pending_by_skill.items(), key=lambda x: x[0])
+    ]
+    batch_res = run_skills_concurrent_with_cache(
+        skill_units,
+        repo_root=repo_root,
+        evaluate_case_fn=evaluate_case,
+        max_workers=max_workers,
+        use_cache=use_cache,
+    )
+    drawers_evaluated = parse_drawers + batch_res["drawers_evaluated"]
+    cases_run = batch_res["cases_run"]
+    passed = batch_res["passed"]
+    failures = sorted(
+        [*parse_failures, *batch_res["failures"]],
+        key=lambda item: (str(item.get("skill") or ""), str(item.get("drawer") or ""), str(item.get("id") or "")),
+    )
 
     payload: dict[str, Any] = {
         "ok": len(failures) == 0,
         "drawers_evaluated": drawers_evaluated,
         "cases_run": cases_run,
         "passed": passed,
+        "cache_hits": batch_res["cache_hits"],
+        "cache_misses": batch_res["cache_misses"],
         "failures": failures,
     }
     if failures:

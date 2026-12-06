@@ -14,8 +14,22 @@ import re
 import sqlite3
 from typing import Any, Mapping
 
-from .core_common import ROOT, _discover_packages, _emit_json, _resolve_skill_dir
+from .core_common import ROOT, _discover_packages, _emit_json
 from .core_eval import _merge_skill_names, _next_case_id, evaluate_case
+from .core_evolution_queue import (
+    ACTIVE_EVOLUTION_STATUSES,
+    ALLOWED_ACTION_SCOPES,
+    DEFAULT_EVOLUTION_QUEUE,
+    DEFAULT_ROI_SNAPSHOT,
+    GUARDIAN_EXEMPT_SKILLS,
+    OWNER_ONLY_SCOPES,
+    SILENT_RESOLVED_STATUSES,
+    claim_evolution,
+    complete_evolution,
+    enqueue_evolution,
+    list_evolution,
+    precheck_evolution,
+)
 from .core_jev_calibrate import _calibration_choice_margin, _calibration_number, diagnose_jev_sample
 from .core_routing import _json_value
 from .core_zero_pii import scan_text_for_pii
@@ -23,7 +37,6 @@ from skill_runtime.cli_contract import redact_payload, redact_text
 
 DEFAULT_FALCON_DB = Path.home() / "Library" / "Application Support" / "Falcon" / "falcon.sqlite"
 DEFAULT_HARVEST_STATE = Path.home() / ".local" / "state" / "skill-contract" / "jev-harvest-watermark.json"
-DEFAULT_EVOLUTION_QUEUE = Path.home() / ".local" / "state" / "skill-contract" / "evolution-queue.jsonl"
 _RAW_PII_RE = re.compile(
     r"(?i)(?:/(?:Users|home)/[^/\s\"'<>]+|/Volumes/[^/\s\"'<>]+|"
     r"\b(?:ghp_[A-Za-z0-9_-]{8,}|github_pat_[A-Za-z0-9_]{8,}|lin_api_[A-Za-z0-9_-]{8,}|"
@@ -420,75 +433,19 @@ def auto_harvest_jev(args: argparse.Namespace) -> int:
     return 0
 
 
-def enqueue_evolution(args: argparse.Namespace) -> int:
-    repo_arg = getattr(args, "repo", None)
-    repo_root = Path(repo_arg).expanduser().resolve() if repo_arg else ROOT
-    queue_path = _ensure_private_parent(Path(getattr(args, "queue_path", None) or DEFAULT_EVOLUTION_QUEUE))
-    min_breaches = max(1, int(getattr(args, "min_breaches", 2) or 2))
-    candidates: list[dict[str, Any]] = []
-    if roi_report := getattr(args, "from_roi_report", None):
-        rpath = Path(roi_report).expanduser()
-        if not rpath.is_file():
-            _emit_json({"ok": False, "error": f"ROI report not found: {redact_text(str(rpath))}"}, args); return 2
-        rdoc = json.loads(rpath.read_text(encoding="utf-8"))
-        for prop in (rdoc.get("low_roi_proposals") if isinstance(rdoc, Mapping) and isinstance(rdoc.get("low_roi_proposals"), list) else []):
-            if isinstance(prop, Mapping) and (sk := str(prop.get("skill") or prop.get("skill_id") or "").strip()):
-                candidates.append({"skill": sk, "metric_key": str(prop.get("metric_key") or prop.get("metric") or "low_roi_proposal"),
-                                   "metric_value": float(prop.get("metric_value") or 0.0), "consecutive_breaches": int(prop.get("consecutive_breaches") or min_breaches),
-                                   "reason": str(prop.get("reason") or prop.get("summary") or "Verified low ROI proposal"), "roi_verified": True})
-        for row in (rdoc.get("skills") if isinstance(rdoc, Mapping) and isinstance(rdoc.get("skills"), list) else []):
-            if isinstance(row, Mapping) and (sk := str(row.get("skill") or row.get("skill_id") or "").strip()):
-                breaches = int(row.get("consecutive_breaches") or 0)
-                if bool(row.get("degraded")) or breaches >= min_breaches:
-                    candidates.append({"skill": sk, "metric_key": str(row.get("metric_key") or "roi_degradation"), "metric_value": float(row.get("roi_score") or 0.0),
-                                       "consecutive_breaches": max(breaches, min_breaches), "reason": str(row.get("reason") or "ROI degradation threshold breached"), "roi_verified": True})
-    if getattr(args, "skill", None):
-        candidates.append({"skill": str(args.skill).strip(), "metric_key": str(getattr(args, "metric_key", None) or "degradation"),
-                           "metric_value": float(args.metric_value) if getattr(args, "metric_value", None) is not None else 0.0,
-                           "consecutive_breaches": int(getattr(args, "consecutive_breaches", 2) if getattr(args, "consecutive_breaches", None) is not None else 2),
-                           "reason": str(getattr(args, "reason", None) or "Skill metric threshold breached"), "roi_verified": False})
-    if not candidates:
-        _emit_json({"ok": False, "error": "Provide --skill or --from-roi-report with actionable entries"}, args); return 2
-
-    known_pkgs = {p.name for p in _discover_packages(repo=repo_root)}
-    enqueued, deduplicated, below_threshold = [], [], []
-    lock_fd = os.open(str(queue_path.parent / ".evolution-queue.lock"), os.O_CREAT | os.O_RDWR, 0o600)
-    try:
-        fcntl.flock(lock_fd, fcntl.LOCK_EX)
-        existing_keys: set[str] = set()
-        for line in (queue_path.read_text(encoding="utf-8").splitlines() if queue_path.is_file() else ()):
-            if line.strip():
-                try:
-                    if isinstance(item := json.loads(line), Mapping) and item.get("dedup_key") and item.get("status") in {"queued_local", "pending", None}:
-                        existing_keys.add(str(item["dedup_key"]))
-                except json.JSONDecodeError:
-                    continue
-        fd = os.open(str(queue_path), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600); os.chmod(queue_path, 0o600)
-        with os.fdopen(fd, "a", encoding="utf-8") as fh:
-            for cand in candidates:
-                sk = cand["skill"]
-                if known_pkgs and sk not in known_pkgs and not (_resolve_skill_dir(sk, repo=repo_arg, create=False) / "SKILL.md").is_file():
-                    below_threshold.append(f"{sk}:unknown_skill"); continue
-                dedup_key = f"skill-evo:{sk}:{cand['metric_key']}"
-                if not cand["roi_verified"] and int(cand["consecutive_breaches"]) < min_breaches:
-                    below_threshold.append(dedup_key); continue
-                if dedup_key in existing_keys:
-                    deduplicated.append(dedup_key); continue
-                record = redact_payload({
-                    "schema": "skill-evolution-candidate/v1", "dedup_key": dedup_key, "ts": datetime.now(timezone.utc).isoformat(),
-                    "skill": sk, "metric_key": cand["metric_key"], "metric_value": cand["metric_value"],
-                    "consecutive_breaches": int(cand["consecutive_breaches"]), "min_breaches": min_breaches,
-                    "reason": cand["reason"], "status": "queued_local",
-                })
-                fh.write(json.dumps(record, ensure_ascii=False, sort_keys=True) + "\n")
-                existing_keys.add(dedup_key); enqueued.append(record)
-    finally:
-        try: fcntl.flock(lock_fd, fcntl.LOCK_UN)
-        finally: os.close(lock_fd)
-
-    _emit_json({"ok": True, "schema": "skill-evolution-queue/v1", "queue_path": redact_text(str(queue_path)),
-                "enqueued_count": len(enqueued), "enqueued": enqueued, "deduplicated": deduplicated, "below_threshold": below_threshold}, args)
-    return 0
-
-
-__all__ = ["auto_harvest_jev", "enqueue_evolution", "DEFAULT_HARVEST_STATE", "DEFAULT_EVOLUTION_QUEUE"]
+__all__ = [
+    "auto_harvest_jev",
+    "enqueue_evolution",
+    "precheck_evolution",
+    "claim_evolution",
+    "complete_evolution",
+    "list_evolution",
+    "DEFAULT_HARVEST_STATE",
+    "DEFAULT_EVOLUTION_QUEUE",
+    "DEFAULT_ROI_SNAPSHOT",
+    "OWNER_ONLY_SCOPES",
+    "ALLOWED_ACTION_SCOPES",
+    "GUARDIAN_EXEMPT_SKILLS",
+    "ACTIVE_EVOLUTION_STATUSES",
+    "SILENT_RESOLVED_STATUSES",
+]
