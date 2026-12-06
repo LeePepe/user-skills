@@ -1531,7 +1531,7 @@ def main(argv: list[str] | None = None) -> int:
         groom_backlog_on_generate=bool(args.groom_backlog),
         instincts_pool=args.instincts_pool,
     )
-    if args.json: print(bounded_json(result, max_bytes=max(1_024, int(args.max_bytes)), full=bool(args.full), keep=("mode", "date", "summary", "warnings")), end="")
+    if args.json: print(bounded_json(result, max_bytes=max(1_024, int(args.max_bytes)), full=bool(args.full), keep=("mode", "date", "summary", "warnings", "secretary_markdown")), end="")
     else: print(result["markdown"], end="")
     return 0 if result["ok"] else 1
 if __name__ == "__main__": raise SystemExit(main())

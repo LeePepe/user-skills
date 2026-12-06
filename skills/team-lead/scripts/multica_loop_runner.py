@@ -248,6 +248,15 @@ def _load_module(name: str, path: Path) -> Any:
     if spec is None or spec.loader is None:
         raise RuntimeError(f"Unable to load {name} from {path}")
     module = importlib.util.module_from_spec(spec)
+    # Preserve package-relative imports for modules loaded from a package
+    # (for example skill-retro/scripts/retro_core/weekly_declutter.py).
+    package_dir = path.parent
+    package_init = package_dir / "__init__.py"
+    if package_init.is_file():
+        package_parent = str(package_dir.parent)
+        if package_parent not in sys.path:
+            sys.path.insert(0, package_parent)
+        module.__package__ = package_dir.name
     sys.modules[name] = module
     old_flag = sys.dont_write_bytecode
     try:

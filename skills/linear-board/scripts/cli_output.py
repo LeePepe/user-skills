@@ -30,7 +30,8 @@ def bounded_json(payload: dict[str, Any], *, max_bytes: int = 15_500, full: bool
         }
         for key in keep_keys:
             if key in payload:
-                candidate[key] = _preview_val(payload[key], item_limit=item_limit, str_limit=str_limit)
+                val = payload[key]
+                candidate[key] = val if (key in keep and isinstance(val, str)) else _preview_val(val, item_limit=item_limit, str_limit=str_limit)
         for key, val in payload.items():
             if key in candidate:
                 continue
