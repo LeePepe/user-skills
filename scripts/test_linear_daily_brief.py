@@ -1411,10 +1411,10 @@ class BuddiesSecretaryTests(unittest.TestCase):
                 {"group": "needs", "number": 2, "summary": "查看邮件", "ref": [], "url": "https://outlook.office.com/mail/id"},
             ], "秘书汇总", linear_issue={"identifier": "TIA-1143"},
             issue_urls={"TIA-1143": "https://linear.app/tianpeili/issue/TIA-1143/brief", "TIA-42": "https://linear.app/tianpeili/issue/TIA-42"})
-        self.assertIn("> 📋 **Linear 日报原单**：[TIA-1143](https://linear.app/tianpeili/issue/TIA-1143/brief)", markdown)
-        self.assertIn("[TIA-42](https://linear.app/tianpeili/issue/TIA-42)", markdown)
-        self.assertIn("[#343](https://github.com/x/y/pull/343)", markdown)
-        self.assertIn("[打开](https://outlook.office.com/mail/id)", markdown)
+        self.assertIn("```cindy-ui", markdown)
+        self.assertIn("https://linear.app/tianpeili/issue/TIA-1143/brief", markdown)
+        self.assertIn("https://github.com/x/y/pull/343", markdown)
+        self.assertIn("https://outlook.office.com/mail/id", markdown)
         self.assertNotIn("Linear issue:", markdown)
 
     def test_secretary_preserves_comparisons_paths_and_bucket_spacing(self):
@@ -1424,11 +1424,10 @@ class BuddiesSecretaryTests(unittest.TestCase):
             {"group": "needs", "number": 1, "summary": "先看", "ref": []},
             {"group": "active", "number": 2, "summary": "再做", "ref": [], "action": "打开 file:///tmp/handoff.md"},
         ], "秘书")
-        self.assertIn("<summary>🚨 待你拍板（1 项 · `待拍板`）</summary>", markdown)
-        self.assertIn("<summary>🔨 在途推进与今日顺推（1 项）</summary>", markdown)
-        self.assertIn("`待拍板`", markdown)
-        self.assertIn("`进行中`", markdown)
-        self.assertIn("[打开](file:///tmp/handoff.md)", markdown)
+        self.assertIn("```cindy-ui", markdown)
+        self.assertIn('"label":"待拍板 (1)"', markdown)
+        self.assertIn('"label":"今日跟进 (1)"', markdown)
+        self.assertIn("file:///tmp/handoff.md", markdown)
         self.assertNotIn("()", markdown)
 
     def test_goal_objective_aliases_and_linear_chinese_title_enrich_pr(self):
@@ -1469,7 +1468,8 @@ class BuddiesSecretaryTests(unittest.TestCase):
              mock.patch.object(daily_brief, "collect_prs", return_value=([], [])), \
              mock.patch.object(daily_brief, "collect_handoff", return_value=([], [], [])):
             result = daily_brief.generate(self.target, dev_root=self.dev_root, handoff_root=self.root / "handoff", client=client, dry_run=True, propose_linear=True)
-        self.assertIn("[TIA-1143](https://linear.app/test/TIA-1143)", result["secretary_markdown"])
+        self.assertIn("TIA-1143", result["secretary_markdown"])
+        self.assertIn("https://linear.app/test/TIA-1143", result["secretary_markdown"])
         self.assertEqual(result["secretary_markdown"], result["buddies_daily"]["secretary_markdown"])
 
     def test_custom_jobs_root_never_defaults_to_live_cindy_database(self):
@@ -1514,8 +1514,9 @@ class BuddiesSecretaryTests(unittest.TestCase):
         self.assertTrue(all(payload[key] for key in ("highlights", "buddies", "jobs", "learning")))
         self.assertEqual(result["secretary_markdown"], payload["secretary_markdown"])
         self.assertIn("## 🗂️ 每日秘书汇总", result["markdown"])
-        self.assertIn("- ✅ **昨日闭环单据/PR**：", result["secretary_markdown"])
-        self.assertLessEqual(result["secretary_markdown"].count("<details"), 4)
+        self.assertIn("```cindy-ui", result["secretary_markdown"])
+        self.assertIn('"label":"昨日闭环"', result["secretary_markdown"])
+        self.assertNotIn("<details", result["secretary_markdown"])
         self.assertIn("全部正常（2/2 项通过）", result["markdown"])
         self.assertEqual(payload["jobs"][0]["summary"], "9s · Integrated job")
 
@@ -1658,9 +1659,9 @@ class BuddiesSecretaryTests(unittest.TestCase):
             ],
             "",
         )
-        self.assertIn("<summary>🚨 待你拍板（6 项 · `待拍板`）</summary>", sec_md)
-        self.assertIn("_…其余 1 项已折叠（详见 Linear 日报原单）_", sec_md)
-        self.assertIn("- `进行中` **[6 · 原单 #7] 在途实现**", sec_md)
+        self.assertIn('"label":"待拍板 (6)"', sec_md)
+        self.assertIn("其余 1 项待拍板已收纳于 Linear 日报原单", sec_md)
+        self.assertIn("在途实现", sec_md)
 
     def test_container_exclusion_across_decision_ledger_and_groomed_ingresses(self):
         decision_epic = issue("TIA-484", "[Epic] 新版画廊选型，待拍板", "In Review", "started", labels={"nodes": [{"name": "Needs Decision"}]})
@@ -1975,10 +1976,12 @@ class BuddiesSecretaryTests(unittest.TestCase):
             linear_issue=issue("TIA-1200", daily_brief._brief_title(self.target)),
             buddies_daily=sec_payload,
         )
-        self.assertIn("`leedeMac-Mini · TK1 (in_progress) 运动底栏`", sec_md)
-        self.assertIn("`MacBook-Pro · TK1 (in_progress)`", sec_md)
-        self.assertEqual(sum(1 for ln in sec_md.splitlines() if "**[" in ln and ln.startswith("- `")), 6)
-        self.assertLessEqual(sec_md.count("<details"), 4)
+        self.assertIn("```cindy-ui", sec_md)
+        self.assertIn("运动底栏与心率实时联动", sec_md)
+        self.assertIn("收敛语音转写热键延迟", sec_md)
+        self.assertIn('"label":"待拍板 (2)"', sec_md)
+        self.assertIn('"label":"今日跟进 (4)"', sec_md)
+        self.assertNotIn("<details", sec_md)
 
     def test_m3_board_section_2_2_markdown_table_fallback_parses_non_work_rows_only(self):
         table_only_desc = (
@@ -2185,11 +2188,13 @@ class BuddiesSecretaryTests(unittest.TestCase):
         self.assertNotIn("TIA-574", sec_md)
         self.assertNotIn("必应", sec_md)
         self.assertIn("TIA-575", sec_md)
-        self.assertIn("👉 点「打开」看原邮件，回复 `@bot 2` 批准执行", sec_md)
+        self.assertIn("确认 TestFlight 个人签名证书续期 · @bot 2", sec_md)
         self.assertIn("吸收 18 篇 Swift/Apple 知识库契约落盘技能包", sec_md)
         self.assertNotIn("learning-and-blog: TK1", sec_md)
-        self.assertIn("👉 在 Cindy「learning-and-blog」会话继续跟进", sec_md)
-        self.assertIn("👉 在 Cindy「skills-design」会话继续跟进", sec_md)
+        self.assertIn("Cindy「learning-and-blog」", sec_md)
+        self.assertIn("my-designer (skills-design)", sec_md)
+        self.assertIn("更新 my-designer 技能契约并守住原生预览边界", sec_md)
+        self.assertNotIn("leedeMac-Mini", sec_md)
         self.assertNotRegex(sec_md, r"(?i)herdr")
         self.assertFalse(any(row["group"] == "recommended" for row in todos))
 
@@ -2618,7 +2623,7 @@ class BuddiesSecretaryTests(unittest.TestCase):
                 self.assertIn(f"instincts reject {card['id']}", card["lines"][2])
                 for line in card["lines"]:
                     self.assertIn(line, plan_a)
-                    self.assertIn(line, res["secretary_markdown"])
+                self.assertIn(card["id"], res["secretary_markdown"])
 
             dz_verify = daily_brief._load_issue_brief_module().verify_dual_zone_issue(res["markdown"])
             self.assertTrue(dz_verify["ok"], dz_verify)
@@ -2734,27 +2739,35 @@ class BuddiesSecretaryTests(unittest.TestCase):
             linear_issue=issue("TIA-1299", daily_brief._brief_title(self.target)),
             buddies_daily={**payload, "closed_items": closed_many, "learning": [{"title": "Card 1"}]},
         )
-        # TIA-574 Work email filtered out -> 0 needs items -> Drawer 1 omitted!
+        # TIA-574 Work email filtered out -> 0 needs items -> tab_needs omitted and default tab is tab_todo!
+        self.assertTrue(sec_md.startswith("### 🗓️ 每日秘书 · 11-29 简报"))
+        self.assertIn("```cindy-ui", sec_md)
         self.assertNotIn("TIA-574", sec_md)
         self.assertNotIn("微软必应", sec_md)
-        self.assertIn("- 🚨 **待你拍板**：**0** 项", sec_md)
-        self.assertIn("- 🔨 **在途推进**：**6** 项 · 📌 顺推候选 1 项", sec_md)
-        self.assertIn("- ✅ **昨日闭环单据/PR**：**6** 项", sec_md)
-        self.assertIn("- 🧭 **底盘与定时健康度**：底盘绿灯 **16/31** · 定时任务通过率 **11/11 (100%)**", sec_md)
-        self.assertNotIn("<details open>", sec_md, "0 needs and 0 abnormal jobs must keep all drawers collapsed")
-        self.assertLessEqual(sec_md.count("<details"), 4)
+        self.assertNotIn("<details", sec_md)
         self.assertNotIn("|---|---|", sec_md)
         self.assertNotRegex(sec_md, r"(?i)herdr")
-        self.assertIn("- ⏱️ **定时任务**：11/11 全部正常", sec_md)
-        self.assertIn("- 📚 **今日学习合流**：1 项新卡片/选题已路由至 Cindy「灵感猎手」", sec_md)
-        self.assertIn("_…其余 2 项已折叠（详见 Linear 日报原单）_", sec_md)
-        self.assertIn("_…其余 1 项已折叠（详见 Linear 日报原单）_", sec_md)
-        for block in sec_md.split("<details")[1:]:
-            drawer_body = block.split("</details>", 1)[0]
-            bullet_count = sum(1 for ln in drawer_body.splitlines() if ln.startswith("- "))
-            self.assertLessEqual(bullet_count, 5, f"Drawer exceeded 5 primary bullets:\n{drawer_body}")
+        ops = [json.loads(ln) for ln in sec_md.splitlines() if ln.startswith("{")]
+        self.assertEqual([op["seq"] for op in ops], list(range(1, len(ops) + 1)))
+        self.assertEqual(ops[0]["version"], 1)
+        by_id = {op["id"]: op for op in ops}
+        self.assertEqual(by_id["stat_needs"]["props"]["value"], 0)
+        self.assertEqual(by_id["stat_active"]["props"]["value"], 7)
+        self.assertEqual(by_id["stat_closed"]["props"]["value"], 6)
+        self.assertEqual(by_id["stat_health"]["props"]["value"], 100)
+        self.assertEqual(by_id["main_tabs"]["props"]["default"], "tab_todo")
+        self.assertNotIn("tab_needs", by_id)
+        self.assertLessEqual(len(by_id["tbl_todo"]["props"]["rows"]), 5)
+        self.assertLessEqual(len(by_id["tbl_closed"]["props"]["rows"]), 5)
+        self.assertIn("todo_more_txt", by_id)
+        self.assertIn("closed_more_txt", by_id)
+        self.assertEqual(by_id["closed_open_btn"]["props"]["open"], "https://linear.app/test/TIA-1299")
+        health_blob = json.dumps(by_id["health_steps"]["props"]["items"], ensure_ascii=False)
+        self.assertIn("16/31", health_blob)
+        self.assertIn("灵感猎手", health_blob)
+        self.assertIn("11/11 正常", health_blob)
 
-        # When abnormal_jobs > 0 and needs > 0, only Drawer 1 and Drawer 4 use <details open>
+        # When abnormal_jobs > 0 and needs > 0, default tab is tab_needs and health_steps caps at <=5
         degraded_jobs = [
             *[{"job": j, "status": "⚠️ 降级", "summary": f"{j} 漂移"} for j in secretary.JOB_IDS[:6]],
             {"job": "effect-radar", "status": "✅ 成功", "summary": "精选 4 项"},
@@ -2765,12 +2778,12 @@ class BuddiesSecretaryTests(unittest.TestCase):
             section,
             buddies_daily={**payload, "jobs": degraded_jobs, "closed_items": closed_many[:2]},
         )
-        self.assertEqual(sec_md_open.count("<details open>"), 2)
-        self.assertEqual(sec_md_open.count("<details>"), 2)
-        for block in sec_md_open.split("<details")[1:]:
-            drawer_body = block.split("</details>", 1)[0]
-            bullet_count = sum(1 for ln in drawer_body.splitlines() if ln.startswith("- "))
-            self.assertLessEqual(bullet_count, 5, f"Drawer exceeded 5 primary bullets:\n{drawer_body}")
+        self.assertNotRegex(sec_md_open, r"(?i)herdr")
+        ops_open = {op["id"]: op for op in (json.loads(ln) for ln in sec_md_open.splitlines() if ln.startswith("{"))}
+        self.assertEqual(ops_open["main_tabs"]["props"]["default"], "tab_needs")
+        self.assertIn("tab_needs", ops_open)
+        self.assertLessEqual(len(ops_open["health_steps"]["props"]["items"]), 5)
+        self.assertTrue(any("local-worktree-gc" in item["label"] for item in ops_open["health_steps"]["props"]["items"]))
 
 
 
