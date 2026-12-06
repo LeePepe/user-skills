@@ -35,8 +35,8 @@ description: "Goal/Task 多智能体编排、独立 Worktree 修 Bug、pre-revie
 | Goal（`= 1 分支 / 最多 1 PR`） | 可观察结果、范围与不做项；共用 1 分支，最多提 **1 个最终 PR** | 外部前提及 Tasks DAG | 端到端验证通过；Tasks 全 `done`，完成 **1 次** 跨厂商审查 |
 | Task（本地 `keep / drop`） | 垂直切片（或 `Expand -> Migrate -> Contract`），声明 `Owned Paths`、`Interfaces` 与验证 | 前置 Tasks | 本地验证通过，同分支连续 commit（并发子 Worktree 经 `keep` 合回、`drop` 丢弃） |
 
-- **同分支单 PR 交付**：Tasks 默认同分支 commit；真并发／实验才开子 Worktree，验证后 `keep`（`git merge`）合回销毁；子任务禁开 PR。
-- **非阻塞后台派发与冲突自治**：M1 拆解、判冲突，选用 `herdr-dispatch.sh` 或原生子任务时使用 `background` 模式；`≤3` 文件收尾由 `agent-retro` 软巡检。
+- **同分支单 PR 交付**：Tasks 同分支 commit；并发/实验开子 Worktree，验证后 `keep`（`git merge`）合回销毁；子任务禁开 PR。
+- **非阻塞后台派发**：M1 拆解判冲突，`herdr-dispatch.sh` 或原生子任务走 `background`；`≤3` 文件收尾由 `agent-retro` 软巡检。
 
 ## 双阶段与双入口衔接（Phase 0 共创设计 → Phase 1 自治执行）
 
@@ -45,10 +45,10 @@ description: "Goal/Task 多智能体编排、独立 Worktree 修 Bug、pre-revie
 | **Phase 0：共创期** | **Co-Design 顾问态** | 有产品/交互/架构未决项 | 只读探查（R11）＋每次对齐 1–2 决策点＋UI 设计 → 落盘 `spec.md`；**未获 GO 不改代码** |
 | **Phase 1：执行期** | **Steering 执行态** | Owner 拍板（GO）或直接指令 | 锁 `spec.md`（`Mandate`）→ 判冲突并以 `background` 派 `Writer`，收口 1 次异构审查＋`ci-monitor.py` |
 
-- **`M2-Dispatcher` 边界**：M2 只改文档（`handoff/**`，单文件 `spec.md` `<=80` 行）并启唤 M1（`herdr-dispatch.sh --new-workspace --role team_lead --name <goal>-goal-tl-r1`）；M1 收到单文件 `spec.md` 后，在独立 worktree 生成 `ledger.md`、`queue.json`、`briefs/*.md`（及按需 `design.md`）再派 `Writer`/`Reviewer`；见 [`m2-dispatcher`](../m2-dispatcher/SKILL.md)。
-- **大 JSON/数据脚本化**：`>1000` 行或 `>100 KB` 的 JSON/catalog 文件用 `python3`/`jq` 确定性脚本检查、转换、去重与校验，不作全文件 LLM `read` 或手写补丁。
-- **唯一 `Steering`**：`<goal>-goal-tl-r1` 内当前 `Steering`（TL）为唯一主控，**never spawns a second `Steering`** 或独立 `Planner`；以 `background` 派 `Writer`/`Reviewer` 并跑 Layer 0 `ci-monitor.py`。
-- **Phase 0 动作**：① 探查（R11，`>8` 文件派 `Explorer` 附 `file:line`；UI 核对 `shared-design-system` upstream primitives）；② 收敛（`codebase-design`）；③ UI 设计（`my-designer` 写 `design.md`/`spec.md`，`writes: handoff-only`，Plan A+C）；④ 冻结 `spec.md` 与 `briefs/<task>.md`。
+- **`M2-Dispatcher` 边界**：M2 只改文档（`handoff/**`，单文件 `spec.md` `<=80` 行）并启唤 M1（`herdr-dispatch.sh --new-workspace --role team_lead --name <goal>-goal-tl-r1`）；M1 收到单文件 `spec.md` 后在独立 worktree 生成 `ledger.md`、`queue.json`、`briefs/*.md`（按需 `design.md`）再派 `Writer`/`Reviewer`；见 [`m2-dispatcher`](../m2-dispatcher/SKILL.md)。
+- **大 JSON/数据脚本化**：`>1000` 行或 `>100 KB` JSON/catalog 用 `python3`/`jq` 确定性脚本处理，不作全文件 `read` 或手改。
+- **唯一 `Steering`**：`<goal>-goal-tl-r1` 内当前 `Steering` 为唯一主控，**never spawns a second `Steering`** 或独立 `Planner`；以 `background` 派 `Writer`/`Reviewer` 并跑 `ci-monitor.py`。
+- **Phase 0 动作**：① 探查（R11，`>8` 文件派 `Explorer` 附 `file:line`；UI 核对 `shared-design-system` upstream primitives）；② 收敛（`codebase-design`）；③ UI（`my-designer` 写 `design.md`/`spec.md`，`writes: handoff-only`，Plan A+C）；④ 冻结 `spec.md` 与 `briefs/<task>.md`。
 
 ### 任务收集与批量／热追加队列（Batch Mode 姿势 1 & Hot-Append 姿势 3 — Bot 与 TL 协同）
 
@@ -94,5 +94,5 @@ description: "Goal/Task 多智能体编排、独立 Worktree 修 Bug、pre-revie
 ## CLI 用法与 UI Inner Loop
 
 - **并发监督与网关路由**：用 `skills/team-lead/scripts/goal-supervisor.py`（`scan`、`status --check`、`check-pins`、`telemetry`；`watch` 对 Tier A `would_accept=True` 弹窗默认 `herdr agent send-keys <agent> enter` 放行，`--no-auto-unblock` 可关，`scan --mode observe` 只读）以 `30–60s` slices 监控 `ZOMBIE_LEASE`、`BLOCKED_AGENT` 与 R10（`UNACKNOWLEDGED_RECEIPT_IDLE_TL` 即返；`--receipt-grace-sec` watch 15s/scan 30s，`--auto-nudge-tl` 默认关；`good-des-*`，`/Volumes/SSD`；回收 `herdr pane close "$HERDR_PANE_ID"`）。`skills/team-lead/scripts/herdr-dispatch.sh` 协同 `Magpie`，Copilot 默认 `--allow-all`（保留 `rm -rf /`、`herdr server stop` `--deny-tool`），分屏必传 `--direction right|down`（`herdr pane split --pane "$HERDR_PANE_ID" --direction down --cwd "$TASK_WORKTREE" --no-focus`）。
-- **Layer 0 监控与清理**：异步跑 `ci-monitor.py workflow|pr`（0 Token，失败回退 `pr_monitor`）。`PR_MERGED` 后 `git worktree remove`；`GOAL_DONE` 关窗，未合并／暂停（HOLD）现场保留并报 `Owner`。
+- **Layer 0 监控与清理**：异步跑 `ci-monitor.py workflow|pr`（0 Token，失败回退 `pr_monitor`）。`PR_MERGED` 后 `git worktree remove`；单文件 M2 `spec.md` 任务经 `ci-monitor.py` 合并后快进主仓 `main`（`git pull --ff-only`）、切回主仓移临时 worktree 与分支，最后写 `handoff/<goal>/receipt.md`（SHA、验证、`herdr_workspace_id`）。`GOAL_DONE` 关窗，未合并／暂停（HOLD）现场保留并报 `Owner`。
 - **UI inner loop**：跑 `design_contract.py --audit-code`、`--audit-l10n`、`--check-edge-clipping`、`--audit-geometry`，导出截图（`ImageRenderer` / `simctl` PNG 或 Playwright）写 R10，由 `Reviewer` 做 **Visual Traceback**（`[IMPL_BUG]` vs `[SPEC_GAP]`）。

@@ -42,7 +42,7 @@ Vendor repo roots resolve through `VENDOR_REPOS_DIR` / `EXT_REPOS_ROOT`, an exis
 ## 3. Host ADE Self-Mounting Matrix & Routing Precedence
 
 1. **Inspect Host Config Directory**:
-   - **Claude Code / Cindy**: Link `~/.claude/CLAUDE.md -> ~/.agents/AGENT_PROFILE.md` and `~/.claude/skills/<skill> -> ~/Development/user-skills/skills/<skill>`.
+   - **Claude Code / Cindy**: Link `~/.claude/CLAUDE.md -> ~/.agents/AGENT_PROFILE.md` and `~/.claude/skills/<skill> -> ~/Development/user-skills/skills/<skill>`. New Cindy Buddies use `/m2-dispatcher` (`~/.agents/skills/m2-dispatcher/scripts/m2_receipt_watch.py`) for single-`spec.md` headless Herdr M1 dispatch and 0-Token `preRunHook` `receipt.md` follow-up.
    - **Copilot CLI**: Link `~/.copilot/skills/<skill> -> ~/Development/user-skills/skills/<skill>`.
    - **Codex CLI**: Link `~/.codex/skills/<skill> -> ~/Development/user-skills/skills/<skill>` (preserving `.system`).
    - **Any New Agent / ADE**: Point its skill discovery directory to `~/.agents/skills/` and its global profile to `~/.agents/AGENT_PROFILE.md`.

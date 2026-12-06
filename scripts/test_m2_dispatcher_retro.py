@@ -10,11 +10,16 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "skills/m2-dispatcher/scripts/m2_preflight.py"
+RECEIPT_WATCH_SCRIPT = ROOT / "skills/m2-dispatcher/scripts/m2_receipt_watch.py"
 REFERENCE = "skills/m2-dispatcher/references/pr-dag-auto-heal.md"
 
 
 def run_cli(*args: str, cwd: Path = ROOT) -> subprocess.CompletedProcess[str]:
     return subprocess.run([sys.executable, str(SCRIPT), *args], cwd=cwd, capture_output=True, text=True)
+
+
+def run_receipt_watch(*args: str, cwd: Path = ROOT, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
+    return subprocess.run([sys.executable, str(RECEIPT_WATCH_SCRIPT), *args], cwd=cwd, env=env, capture_output=True, text=True)
 
 
 def delta_output(result: subprocess.CompletedProcess[str], as_json: bool) -> dict:
@@ -566,6 +571,103 @@ class M2DispatcherRetroTests(unittest.TestCase):
         ratio = sum(_is_eval_counter_case(case) for case in drawer["active_cases"]) / len(drawer["active_cases"])
         self.assertGreaterEqual(ratio, 0.33)
         self.assertTrue(internal_reality_check(ROOT / "skills/m2-dispatcher")["ok"])
+
+    def test_m2_receipt_watch_payload_pre_run_hook_and_counter_cases(self) -> None:
+        self.assertTrue(os.access(RECEIPT_WATCH_SCRIPT, os.X_OK))
+        self.assertLessEqual(len(RECEIPT_WATCH_SCRIPT.read_text(encoding="utf-8").splitlines()), 250)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo_dir = root / "sample-repo"
+            buddy_ws = root / "buddy-ws"
+            res = run_receipt_watch(
+                "--goal", "demo-watch",
+                "--repo", str(repo_dir),
+                "--buddy-workspace", str(buddy_ws),
+                "--min-bytes", "60",
+                "--json",
+            )
+            self.assertEqual(res.returncode, 0, res.stderr)
+            doc = json.loads(res.stdout)
+            self.assertTrue(doc["ok"])
+            self.assertEqual(doc["spec_path"], str(buddy_ws.resolve(strict=False) / "handoff/demo-watch/spec.md"))
+            self.assertEqual(doc["receipt_path"], str(buddy_ws.resolve(strict=False) / "handoff/demo-watch/receipt.md"))
+
+            hook = doc["pre_run_hook_args"]
+            self.assertEqual(hook["scheduleName"], "watch-demo-watch-receipt")
+            self.assertEqual(hook["workingDir"], str(buddy_ws.resolve(strict=False)))
+            self.assertEqual(len(hook["script"].splitlines()), 6)
+            self.assertIn("CINDY_PRECHECK_OK", hook["script"])
+            self.assertIn("process.exit(2)", hook["script"])
+
+            sched = doc["schedule_create_args"]
+            self.assertEqual(sched["cronExpr"], "*/2 * * * *")
+            self.assertTrue(sched["recurring"])
+            self.assertTrue(sched["bindToCurrentSession"])
+            self.assertTrue(sched["prompt"].startswith("First tool call: schedule_delete"))
+            self.assertIn("herdr workspace close", sched["prompt"])
+            self.assertIn(doc["receipt_path"], sched["prompt"])
+
+            dispatch_cmd = doc["m1_dispatch_cmd"]
+            self.assertIn("herdr-dispatch.sh", dispatch_cmd)
+            self.assertIn("--new-workspace --no-reuse-existing --role team_lead", dispatch_cmd)
+            self.assertIn("demo-watch-goal-tl-r1", dispatch_cmd)
+            self.assertIn("ci-monitor.py", dispatch_cmd)
+            self.assertIn("git pull --ff-only", dispatch_cmd)
+            self.assertIn("git worktree remove --force", dispatch_cmd)
+            self.assertIn("herdr_workspace_id", dispatch_cmd)
+
+            # Execute generated Node ESM preRunHook across missing, small, and ready states.
+            hook_file = root / "hook.mjs"
+            hook_file.write_text(hook["script"], encoding="utf-8")
+            missing_run = subprocess.run(["node", str(hook_file)], capture_output=True, text=True)
+            self.assertEqual(missing_run.returncode, 2)
+            receipt_file = Path(doc["receipt_path"])
+            receipt_file.parent.mkdir(parents=True, exist_ok=True)
+            receipt_file.write_text("x" * 60, encoding="utf-8")
+            small_run = subprocess.run(["node", str(hook_file)], capture_output=True, text=True)
+            self.assertEqual(small_run.returncode, 2)
+            receipt_file.write_text("x" * 61, encoding="utf-8")
+            ready_run = subprocess.run(["node", str(hook_file)], capture_output=True, text=True)
+            self.assertEqual(ready_run.returncode, 0, ready_run.stderr)
+            self.assertIn("CINDY_PRECHECK_OK", ready_run.stdout)
+
+            # Default buddy workspace falls back to CINDY_BUDDY_WORKSPACE env var.
+            env = dict(os.environ)
+            env["CINDY_BUDDY_WORKSPACE"] = str(buddy_ws)
+            env_res = run_receipt_watch("--goal", "demo-env", "--repo", str(repo_dir), "--json", env=env)
+            self.assertEqual(env_res.returncode, 0, env_res.stderr)
+            self.assertEqual(json.loads(env_res.stdout)["buddy_workspace"], str(buddy_ws.resolve(strict=False)))
+
+            # Text mode emits compact key=value summary.
+            text_res = run_receipt_watch("--goal", "demo-watch", "--repo", str(repo_dir), "--buddy-workspace", str(buddy_ws))
+            self.assertEqual(text_res.returncode, 0, text_res.stderr)
+            self.assertIn("schedule_name=watch-demo-watch-receipt", text_res.stdout)
+
+            # Negative counterexamples: invalid goal slug, path traversal, negative min-bytes, missing --repo.
+            for bad_args in (
+                ("--goal", "../escape", "--repo", str(repo_dir), "--json"),
+                ("--goal", "bad/slash", "--repo", str(repo_dir), "--json"),
+                ("--goal", "demo-watch", "--repo", str(repo_dir), "--min-bytes", "-1", "--json"),
+                ("--goal", "demo-watch", "--json"),
+            ):
+                bad_res = run_receipt_watch(*bad_args)
+                self.assertEqual(bad_res.returncode, 2, bad_args)
+                self.assertLessEqual(len(bad_res.stderr.splitlines()), 3)
+                self.assertIn("skills/m2-dispatcher/SKILL.md", bad_res.stderr)
+
+        # Verify canonical rules and byte/line budgets across all three SKILL.md files.
+        team_lead_doc = (ROOT / "skills/team-lead/SKILL.md").read_text(encoding="utf-8")
+        self.assertLessEqual(len(team_lead_doc.splitlines()), 100)
+        self.assertLessEqual(len(team_lead_doc.encode("utf-8")), 12_288)
+        self.assertIn("git pull --ff-only", team_lead_doc)
+        self.assertIn("handoff/<goal>/receipt.md", team_lead_doc)
+        self.assertIn("herdr_workspace_id", team_lead_doc)
+
+        bootstrap_doc = (ROOT / "skills/agent-bootstrap/SKILL.md").read_text(encoding="utf-8")
+        self.assertLessEqual(len(bootstrap_doc.splitlines()), 100)
+        self.assertLessEqual(len(bootstrap_doc.encode("utf-8")), 12_288)
+        self.assertIn("m2_receipt_watch.py", bootstrap_doc)
+        self.assertIn("preRunHook", bootstrap_doc)
 
 
 if __name__ == "__main__":
