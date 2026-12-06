@@ -16,6 +16,8 @@ from typing import Any, Callable, Mapping, Sequence
 from skill_runtime.cli_contract import redact_payload, redact_text
 from skill_runtime.fs_guard import is_safe_local_dir
 
+from .rule_distiller import distill_imperative_rule_text
+
 DEFAULT_INSTINCT_POOL_PATH = Path("~/.local/state/skill-retro/candidate-instincts.jsonl")
 INSTINCT_POOL_ENV_VAR = "SKILL_RETRO_INSTINCT_POOL_PATH"
 INSTINCT_TTL_DAYS = 30
@@ -67,6 +69,29 @@ _ALLOWED_EMAIL_SUFFIXES = (".example", ".invalid", ".test", ".localhost")
 _NON_EMAIL_TLDS = frozenset({"service", "socket", "target", "timer", "mount", "path", "slice", "scope"})
 
 _SKILL_TARGET_RE = re.compile(r"(?:^|/)(?:skills|\.agents/skills)/(?P<skill>[a-z0-9][a-z0-9_-]*)(?:/(?P<rel>.+))?$")
+
+
+def distill_imperative_rule(
+    raw_text: Any,
+    *,
+    use_jev: bool = False,
+    max_chars: int = 220,
+    env: Mapping[str, str] | None = None,
+    compiled_terms: Sequence[re.Pattern[str]] | None = None,
+    jev_rewriter: Callable[[str], Any] | None = None,
+    mock_jev_response: Any = None,
+) -> str:
+    """Distill raw discussion text into a calm, single-sentence imperative specification rule."""
+    return distill_imperative_rule_text(
+        raw_text,
+        scrub_fn=scrub_zero_pii_text,
+        use_jev=use_jev,
+        max_chars=max_chars,
+        env=env,
+        compiled_terms=compiled_terms,
+        jev_rewriter=jev_rewriter,
+        mock_jev_response=mock_jev_response,
+    )
 
 
 def resolve_instinct_pool_path(
@@ -339,8 +364,15 @@ def upsert_candidates(
             max_chars=64,
             compiled_terms=compiled_terms,
         ) or "general"
-        rule_summary = scrub_zero_pii_text(
-            raw.get("rule_summary") or "",
+        raw_evidence_input = raw.get("raw_evidence")
+        raw_evidence = scrub_zero_pii_text(
+            raw_evidence_input if raw_evidence_input is not None else raw.get("rule_summary") or "",
+            max_chars=260,
+            compiled_terms=compiled_terms,
+        )
+        rule_summary = distill_imperative_rule(
+            raw.get("rule_summary") or raw_evidence,
+            use_jev=False,
             max_chars=220,
             compiled_terms=compiled_terms,
         )
@@ -378,6 +410,7 @@ def upsert_candidates(
                 "status": status,
                 "polarity": polarity,
                 "rule_summary": rule_summary,
+                "raw_evidence": raw_evidence,
                 "evidence_refs": merged_refs,
                 "recurrence_count": recurrence_count,
                 "domain_hint": domain_hint,
@@ -411,6 +444,8 @@ def upsert_candidates(
             prev["evidence_refs"] = merged_refs
             prev["recurrence_count"] = recurrence_count
             prev["updated_at"] = now_iso
+            if raw_evidence and not prev.get("raw_evidence"):
+                prev["raw_evidence"] = raw_evidence
             if sanitized_verdict is not None:
                 prev["sink_verdict"] = sanitized_verdict
             if raw.get("action_kind"):
@@ -582,8 +617,12 @@ def build_sink_rule_command(
     record: Mapping[str, Any],
     *,
     skill_contract_script: Path | None = None,
+    use_jev: bool = False,
+    jev_rewriter: Callable[[str], Any] | None = None,
+    mock_jev_response: Any = None,
+    env: Mapping[str, str] | None = None,
 ) -> list[str] | None:
-    """Construct `skill_contract.py sink-rule` command argv for an approved instinct."""
+    """Construct `skill_contract.py sink-rule` command argv with a clean imperative bullet (no machine ID prefix)."""
     parsed = _parse_skill_sink_target(record)
     if parsed is None:
         return None
@@ -591,7 +630,18 @@ def build_sink_rule_command(
     script = skill_contract_script or (
         Path(__file__).resolve().parents[3] / "skill-contract" / "scripts" / "skill_contract.py"
     )
-    bullet = f"- **{record.get('id')}**: {scrub_zero_pii_text(record.get('rule_summary') or '', max_chars=220)}"
+    raw_source = record.get("rule_summary") or record.get("raw_evidence") or ""
+    imperative_rule = distill_imperative_rule(
+        raw_source,
+        use_jev=use_jev,
+        max_chars=220,
+        env=env,
+        jev_rewriter=jev_rewriter,
+        mock_jev_response=mock_jev_response,
+    )
+    if not imperative_rule:
+        return None
+    bullet = f"- {imperative_rule}"
     return [
         sys.executable,
         str(script),
@@ -616,10 +666,13 @@ def transition_instinct(
     pool_path: Path | str | None = None,
     auto_sink: bool = True,
     dry_run: bool = False,
+    use_jev: bool = True,
+    jev_rewriter: Callable[[str], Any] | None = None,
+    mock_jev_response: Any = None,
     sink_cli_runner: Callable[[list[str]], Mapping[str, Any]] | None = None,
     env: Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
-    """Approve or reject an instinct by ID, optionally invoking `skill_contract.py sink-rule`."""
+    """Approve or reject an instinct by ID, distilling to imperative spec style before `skill_contract.py sink-rule`."""
     act = str(action or "").strip().lower()
     if act not in {"approve", "reject"}:
         raise ValueError(f"unsupported transition action: {action!r} (expected 'approve' or 'reject')")
@@ -649,24 +702,38 @@ def transition_instinct(
     matched["status"] = new_status
     matched["updated_at"] = now_iso
 
-    sink_cmd = build_sink_rule_command(matched) if act == "approve" else None
+    sink_cmd: list[str] | None = None
+    if act == "approve":
+        distilled_rule = distill_imperative_rule(
+            matched.get("raw_evidence") or matched.get("rule_summary") or "",
+            use_jev=use_jev,
+            max_chars=220,
+            env=env,
+            jev_rewriter=jev_rewriter,
+            mock_jev_response=mock_jev_response,
+        )
+        if distilled_rule:
+            matched["rule_summary"] = distilled_rule
+        sink_cmd = build_sink_rule_command(matched, use_jev=False, env=env)
     sink_result: dict[str, Any] | None = None
     if act == "approve":
         if not auto_sink or dry_run:
             sink_result = {
                 "invoked": False,
                 "reason": "dry_run" if dry_run else "no_sink_requested",
+                "instinct_id": clean_id,
                 "command": [redact_text(tok) for tok in sink_cmd] if sink_cmd else None,
             }
         elif sink_cmd is None:
             sink_result = {
                 "invoked": False,
                 "reason": "non_skill_target_hint",
+                "instinct_id": clean_id,
                 "target_hint": matched.get("target_hint"),
             }
         elif sink_cli_runner is not None:
             raw_res = dict(sink_cli_runner(sink_cmd))
-            sink_result = {"invoked": True, **redact_payload(raw_res)}
+            sink_result = {"invoked": True, "instinct_id": clean_id, **redact_payload(raw_res)}
         else:
             proc = subprocess.run(
                 sink_cmd,
@@ -677,12 +744,19 @@ def transition_instinct(
             )
             sink_result = {
                 "invoked": True,
+                "instinct_id": clean_id,
                 "returncode": proc.returncode,
                 "ok": proc.returncode == 0,
                 "command": [redact_text(tok) for tok in sink_cmd],
                 "stdout": redact_text(proc.stdout.strip()[:500]),
                 "stderr": redact_text(proc.stderr.strip()[:500]),
             }
+        matched["sink_receipt"] = {
+            "instinct_id": clean_id,
+            "sunk_at": now_iso,
+            "invoked": bool(sink_result.get("invoked")),
+            "ok": sink_result.get("ok"),
+        }
 
     if not dry_run:
         _atomic_write_jsonl_0600(target, records)
@@ -709,6 +783,7 @@ __all__ = [
     "WHOLE_SKILL_APPROVAL_TIERS",
     "build_sink_rule_command",
     "compute_instinct_id",
+    "distill_imperative_rule",
     "format_iso_utc",
     "list_instincts",
     "normalize_rule_key",

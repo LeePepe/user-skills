@@ -10,16 +10,22 @@ SKILL_MD_MAX_LINES = 180
 DESIGN_SKILL_MD_MAX_LINES = 80
 DRAWER_MAX_LINES = 160
 MARKDOWN_MAX_BYTES = 16 * 1024
-REDLINE_RE = re.compile(r"严禁[^\n]*|铁律[^\n]*|\b(?:MUST NOT|NEVER|Hard Guardrail|Redline)\b[^\n]*")
+# Wave 32 Spec: Hard Technical Assets only (do NOT full-line lock natural-language prose).
 PATH_RE = re.compile(r"(?:[\w./-]*/)?(?:scripts|references)/[\w./*-]+\.(?:py|sh|ts|md)")
-CLI_RE = re.compile(r"(?:\b(?:python3?|git|gh|swift|xcodebuild|curl|bash|node|herdr|copilot|codex|npm|npx|pip3?|uv|make|cargo|brew|simctl|sqlite3|sips|open)\b|--[a-z]|\.(?:py|sh|ts)\b)")
+CLI_RE = re.compile(
+    r"(?:\b(?:python3?|git|gh|swift|xcodebuild|curl|bash|node|herdr|copilot|codex|npm|npx|pip3?|uv|make|cargo|brew|simctl|sqlite3|sips|open)\b"
+    r"|--[a-z0-9][a-z0-9-]*"
+    r"|-[A-Za-z](?:\s|$)"
+    r"|\.(?:py|sh|ts|md|json|ya?ml|toml|sql|swift)\b"
+    r"|(?<![A-Za-z0-9])[a-z][a-z0-9]*(?:_[a-z0-9]+)+(?![A-Za-z0-9])"
+    r"|(?<![A-Za-z0-9])[a-z][a-z0-9]*(?:-[a-z0-9]+)+(?![A-Za-z0-9])"
+    r"|(?:[\w.~-]+/)+[\w.*-]+)"
+)
 
 
 def protected_values(text: str) -> Counter[str]:
     values = [value for value in re.findall(r"(?<!`)`([^`\n]+)`(?!`)", text) if CLI_RE.search(value)]
     values.extend(PATH_RE.findall(text))
-    # Preserve the constraint, not merely the word NEVER while deleting its meaning.
-    values.extend(match.group().strip().rstrip('",') for match in REDLINE_RE.finditer(text))
     return Counter(values)
 
 
@@ -52,7 +58,7 @@ def preservation_score(before: str, after: str) -> float:
 def guard_preservation(before: str, after: str, *, allow_replace_verified: bool = False) -> float:
     score = preservation_score(before, after)
     if score != 1.0 and not allow_replace_verified:
-        raise ValueError("sink-rule blocked: preserves_existing_value != 1.0; existing CLI, path, or redline would be lost. "
+        raise ValueError("sink-rule blocked: preserves_existing_value != 1.0; existing CLI, flag, identifier, or path would be lost. "
                          "Use --allow-replace-verified only after verifying the replacement.")
     return score
 

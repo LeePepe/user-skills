@@ -37,6 +37,7 @@ final:
 | **Hard Denylist** | Reject, `git reset --hard`, & `git clean -fd` immediately if `skills/<skill>/scripts/**`, `skills/<skill>/references/eval-cases.json`, any `*.json`/`*.yaml` data drawer, or `skills/skill-contract/**` is touched or renamed |
 | **EmbodiSkill Anti-Castration** | Mandatory `SKILL_DEFECT` vs `EXECUTION_LAPSE` test before every edit; never delete or rewrite existing valid body rules on `EXECUTION_LAPSE` |
 | **RSI Zero-PII Anti-Overfitting** | Reject & auto-rollback (`git reset --hard && git clean -fd`) any candidate diff that introduces trace-harvested personal names, corporate aliases, or non-example emails (`private-relation-term`, `non-example-email`); abstract to semantic roles (`current_user`, `manager`, `1:1_direct`) |
+| **Imperative Specification Style** | Write skill rule entries in calm, affirmative condition -> action form (`<condition/scope> -> <executable action/command/parameter/contract>`); omit conversational rationale, emphasis prefixes, one-off incident background, and banned-word lists |
 | **Strict Zero-Regression Gate** | `skill_contract.py audit --strict` (across both `--skill` and full repo), `eval`, `uptake-eval`, and Valve line/byte budgets must all exit `0` with zero new soft advisories |
 | **Local-Only Scratch Tags** | Reversible rollback via `git reset --hard "skill-opt/${SKILL}/round-${r}-before" && git clean -fd`; strip local scratch tags (`git tag -d`) before pushing |
 
@@ -99,6 +100,7 @@ Inspect the latest failure evidence from `python3 skills/skill-retro/scripts/ski
 - Print a compact classification table listing each cluster, its verdict (`SKILL_DEFECT` vs `EXECUTION_LAPSE`), and whether it routes to prose (`allowlist`) or `/harnessopt-loop`.
 - If **zero** `SKILL_DEFECT` clusters remain, stop early rather than churning healthy prose.
 - Apply the smallest surgical patch to `skills/${SKILL}/SKILL.md` and/or `skills/${SKILL}/references/*.md` via `editFiles` (Ensure any newly added `references/*.md` is linked from `SKILL.md` so `orphan-reference` stays zero).
+- **Imperative Specification Style**: State every added or updated rule as a concise, calm condition -> action specification (`<condition/scope> -> <command/flag/path/interface contract>`); keep conversational explanations, emphasis prefixes, and single-incident narratives out of skill prose, and do not add banned-word regex lists.
 - **Zero-PII Trace Sanitization**: Never copy human names, account aliases, or non-example emails harvested from user session logs into skill prose; translate trace entities into semantic role/state signals (`current_user`, `manager`, `skip_manager`, `1:1_direct`) or synthetic RFC fixtures (`alice`, `bob`, `mgr@example.com`).
 
 ### 3. Hard Diff Guard (Auto-Rollback on Violation)
