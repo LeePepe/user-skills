@@ -131,6 +131,7 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--cwd", type=Path, default=None)
     parser.add_argument("--summary", "--compact", action="store_true")
     parser.add_argument("--full", action="store_true")
+    parser.add_argument("--no-cache", action="store_true", help="Compatibility flag; worktree facts are not cached.")
     parser.add_argument("--strict", action="store_true")
     parser.add_argument("--json", action="store_true", default=True)
     return parser
