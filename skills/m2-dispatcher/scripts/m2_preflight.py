@@ -252,19 +252,18 @@ def _safe_allowlist_root(root: Path, zone: str) -> bool:
     except OSError: return False
 def _write_zone(raw: str) -> str | None:
     if ".." in Path(raw.replace("\\", "/")).parts: return None
-    expanded = Path(raw).expanduser()
-    candidate = expanded if expanded.is_absolute() else Path.cwd() / expanded
-    roots = [(Path.cwd() / "handoff", "handoff"), (Path.home() / "Development" / "handoff", "handoff"),
-             (Path("/tmp"), "tmp"), (Path("/private/tmp"), "tmp"),
-             (Path.cwd() / ".copilot" / "session-state", "session-state"),
-             (Path.home() / ".copilot" / "session-state", "session-state"),
-             (Path("/var/folders"), "tmp"), (Path("/private/var/folders"), "tmp")]
+    expanded = Path(raw).expanduser(); candidate = expanded if expanded.is_absolute() else Path.cwd() / expanded
+    cindy_bots = Path.home() / "Library/Application Support/CindyGlobal/owners"
+    ws_roots = [(ws, "buddy-workspace") for ws in cindy_bots.glob("*/bots/*/workspace")] if cindy_bots.is_dir() else []
+    roots = [*ws_roots, (Path.cwd() / "handoff", "handoff"), (Path.home() / "Development" / "handoff", "handoff"), (Path("/tmp"), "tmp"), (Path("/private/tmp"), "tmp"), (Path.cwd() / ".copilot" / "session-state", "session-state"), (Path.home() / ".copilot" / "session-state", "session-state"), (Path("/var/folders"), "tmp"), (Path("/private/var/folders"), "tmp")]
     for root, zone in roots:
         if zone == "tmp" and not expanded.is_absolute(): continue
         if not _inside(candidate, root) or not _safe_allowlist_root(root, zone): continue
         try: canonical, resolved = root.resolve(strict=False), candidate.resolve(strict=False)
         except OSError: continue
         if _inside(resolved, canonical): return zone
+    norm = str(candidate.resolve(strict=False)).replace("\\", "/")
+    if re.search(r"/CindyGlobal/owners/[^/]+/bots/[^/]+/workspace/.+", norm, re.I) and not _has_git_root(candidate.resolve(strict=False)): return "buddy-workspace"
     return None
 def _check_write_path(args: argparse.Namespace) -> int:
     role = (args.dispatch_role or "").strip().lower()

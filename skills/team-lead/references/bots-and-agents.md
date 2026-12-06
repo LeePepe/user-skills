@@ -13,17 +13,17 @@
 
 ## 双阶段与双入口衔接（Phase 0 共创设计 → Phase 1 自治执行）
 
-Phase 0 仅对齐并冻结 `spec.md`，不建业务 Worktree/派 Writer。Owner GO 后，`M2-Dispatcher` 只写 `spec.md`／`design.md` 与 handoff，**只启 M1**（`herdr-dispatch.sh --new-workspace --role team_lead --name <goal>-goal-tl-r1`）；修改／冲突归 M1。同步宿主跑 `goal-supervisor.py watch --interval 15 --max-wait 600 --json`。子会话导出 `HERDR_SPAWN_ORIGIN`、`HERDR_AGENT_ROLE`、`HERDR_PARENT_PANE`；prompt 含 herdr-origin:v1。
+Phase 0 冻结 `spec.md`，不建业务 Worktree/派代码 Writer（Cindy M2 `<=10s` 非阻塞，可用 `cindy_subagent`/`cindy_orca`/`send_to_session(target_session_id=...)` 调查审稿，禁 `freehand` `acp` 及左栏 create 建 M1）。定标明确 Goal + Plan 后，`M2-Dispatcher` 只写 `handoff/**`，**只启无头 Herdr M1**（`herdr-dispatch.sh --new-workspace --role team_lead --name <goal>-goal-tl-r1`）；修改／冲突归 M1。同步宿主跑 `goal-supervisor.py watch --interval 15 --max-wait 600 --json`。子会话导出 `HERDR_SPAWN_ORIGIN`、`HERDR_AGENT_ROLE`、`HERDR_PARENT_PANE`；prompt 含 herdr-origin:v1。
 
-**Single-Steering per Goal rule:** M2 只开一个 `<goal>-goal-tl-r1`，已存在则复用／唤醒。当前 TL 为唯一主控，never spawns a second `Steering` 或独立 `Planner`；选用 `herdr-dispatch.sh` 或原生子任务时**必须保证 `background` 模式**并释放 Turn，仅派叶子 `Writer`／`Reviewer`，高噪声探查可派只读 `Explorer`。
+**Single-Steering per Goal rule:** M2 只开一个 `<goal>-goal-tl-r1`，已存在则复用／唤醒。当前 TL 为唯一主控，never spawns a second `Steering` 或独立 `Planner`；选用 `herdr-dispatch.sh` 或原生子任务时**必须保证 `background` 模式**释放 Turn，仅派叶子 `Writer`／`Reviewer`，高噪声探查派只读 `Explorer`。
 <a id="design-routing-machine-split"></a>
 <a id="bot-与-cli-的设计路由-owner-2026-10-24"></a>
 
 ### Multi-Goal Lease Watchdog and Contract Telemetry
 
-`goal-supervisor.py scan` 按 TTL 检测 `BLOCKED_AGENT`、`ZOMBIE_LEASE`、`ORPHAN_TL_WAIT`；`check-pins`／`telemetry --write` 查 drift／遥测。等待仅用 30–60s slices（`herdr agent wait <name> --timeout 60000`），以 ledger／agent／R10 对账。关联 `-goal-tl-`、台账身份及 handoff cwd（`good-des-*`／`gd-e1-*` → `good-designer`）；allowlist 须含 `/Applications/Xcode.app`、`/Volumes/SSD`。
+`goal-supervisor.py scan` 按 TTL 检测 `BLOCKED_AGENT`、`ZOMBIE_LEASE`、`ORPHAN_TL_WAIT`；`check-pins`／`telemetry --write` 查 drift／遥测。等待用 30–60s slices（`herdr agent wait <name> --timeout 60000`），以 ledger／agent／R10 对账。关联 `-goal-tl-`、台账身份及 handoff cwd（`good-des-*`／`gd-e1-*` → `good-designer`）；allowlist 须含 `/Applications/Xcode.app`、`/Volumes/SSD`。
 
-**Blocked notify bridge**：主触发是 `pane.agent_status_changed` 且 `status=blocked`，巡逻保底是 `goal-supervisor.py scan --write-alerts` 的 `BLOCKED_AGENT`；两者写入 `handoff/<goal_folder>/alerts/blocked-<agent>-<ts>.md`。`ledger.md` 的 `协调者 bot` MUST 在巡逻或入站信号时读取 alert、检查 visible prompt，并作 Tier A/A′ 决定或 Tier B `NEED_GO`。**通知桥 ≠ 解卡**：桥只通知，严禁 auto-Enter 或把 `blocked` 当作完成。**GOAL_DONE 关窗与 blocked alerts 两条独立**。
+**Blocked notify bridge**：主触发 `pane.agent_status_changed`（`status=blocked`），保底 `goal-supervisor.py scan --write-alerts` `BLOCKED_AGENT`，写 `handoff/<goal_folder>/alerts/blocked-<agent>-<ts>.md`。`ledger.md` `协调者 bot` MUST 读 alert、查 visible prompt，作 Tier A/A′ 决定或 Tier B `NEED_GO`。**通知桥 ≠ 解卡**：禁 auto-Enter 或把 `blocked` 当完成。**GOAL_DONE 关窗与 blocked alerts 两条独立**。
 
 ### UI 设计与技术栈 Skill 挂载（Steering / Designer / Writer）
 
@@ -35,19 +35,19 @@ Phase 0 仅对齐并冻结 `spec.md`，不建业务 Worktree/派 Writer。Owner 
 - **8-Symptom Diagnostic Menu / Speak Design**：Generic → 换主字体；Cluttered → 删一组控件；Boring → 主对象姿态变化；Cheap → 统一材质；Too slow/floaty → 缩短过渡；Chaotic motion → 删竞争动画；Hard to read → 提高正文对比；Bad on phone → 固定宽改自适应。须给证据、单变量处方与复验条件，禁空泛赞美；数值偏离仅 advisory。
 R10 标识 `Astra` / `Fresh Eyes` 及实际模型；Phase 1 仍需 PNG、空白检查与 Visual Traceback，兼容 `magpie/group/designer` 回执。
 
-- **Spec-First Requirement Change Rule（规格先行）**：需求／UI 变更以 `spec.md`／`design.md` 为上游，测试是派生物。`Steering`／`Explorer` 产带 `file:line` 的 **Obsolete Test Manifest** 与 **Deprecated Test Clauses to Remove/Rewrite**；`Code Writer` 先迁授权断言再实现，`Code/UI Reviewer` 护非废弃回归测试。
+- **Spec-First Requirement Change Rule（规格先行）**：需求／UI 变更以 `spec.md`／`design.md` 为上游，测试是派生物。`Steering`／`Explorer` 产带 `file:line` 的 **Obsolete Test Manifest** 与 **Deprecated Test Clauses to Remove/Rewrite**；`Code Writer` 先迁断言再实现，`Code/UI Reviewer` 护非废弃回归测试。
 
 ### 任务收集与批量／热追加队列（Batch Mode 姿势 1 & Hot-Append 姿势 3 — Bot 与 TL 协同）
 
 常驻 Bot 与 `TL` 经 [`scripts/goal-queue.py`](../scripts/goal-queue.py) 处理批量与热追加；以 `.queue.lock` 原子更新 `queue.json`／`ledger.md`，按 `(repo, paths)` 自动生成波次：
 1. **Batch Mode**：`enqueue --batch-json` → TL 循环 `next-wave --mark-in-progress` → `set-status --status done`，直至 `drained: true`。
-2. **Hot-Append Mode**：已有 TL 时绝不重复开 TL；使用 `enqueue` 记录 `EVT=HOT_APPEND`。TL 为 `idle`／`done` 时 prompt 唤醒后若仍未工作，仅补一次 `herdr agent send-keys "$GOAL-goal-tl-r1" enter`，并在波次收口前重跑 `next-wave`。
+2. **Hot-Append Mode**：已有 TL 时禁重复开 TL；`enqueue` 记 `EVT=HOT_APPEND`。TL 为 `idle`／`done` 时唤醒后若未工作，仅补一次 `herdr agent send-keys "$GOAL-goal-tl-r1" enter`，收口前重跑 `next-wave`。
 
 ### 两级完成与清理边界（`1 Goal = 1 分支 / 最多 1 PR` + 本地 `keep / drop`）
 
-- **1-Hop Communication & Lifecycle Ownership**：独立 Goal TL 存在时，Bot 只沟通、唤醒、解卡并在 `GOAL_DONE` 时回收 TL pane/workspace；TL 独占下属 Subagent 的派发、更新与回收。
-- **同 Goal 共用分支与按需子 Worktree**：同 Goal 下多 Tasks 默认同分支连续 commit；仅多 Writer 真并发或实验探索时建临时子 Worktree，验证后本地 `keep` 合回并清理。
-- **Writer 干完即退与 `PR_MERGED` 清理**：`Writer` 交付后即退并关任务 pane。子 Worktree 已 `keep` 合回或 PR 已 `PR_MERGED` 后，用 `ci-monitor.py pr` 与 `git-gc.py task-clean`（`git worktree remove "$TASK_WORKTREE"`、`git worktree prune`、`git branch -D "$TASK_BRANCH"`）清理。未合并／暂停（HOLD）或 dirty Worktree 保留并报 Owner。
+- **1-Hop Communication & Lifecycle Ownership**：独立 Goal TL 存在时，Bot 只沟通、唤醒、解卡并在 `GOAL_DONE` 时回收 TL pane/workspace；TL 独占下属派发、更新与回收。
+- **同 Goal 共用分支与按需子 Worktree**：多 Tasks 默认同分支连续 commit；仅多 Writer 真并发或实验探索时建临时子 Worktree，验证后本地 `keep` 合回并清理。
+- **Writer 干完即退与 `PR_MERGED` 清理**：`Writer` 交付即退并关任务 pane。子 Worktree 已 `keep` 合回或 PR 已 `PR_MERGED` 后，用 `ci-monitor.py pr` 与 `git-gc.py task-clean`（`git worktree remove "$TASK_WORKTREE"`、`git worktree prune`、`git branch -D "$TASK_BRANCH"`）清理。未合并／暂停（HOLD）或 dirty Worktree 保留并报 Owner。
 - **Goal / `GOAL_DONE`**：ledger 记 `EVT=GOAL_DONE` 后，关窗与 Worktree 处置分开验收。**A（MUST）**：关闭 TL pane 并清空 workspace（`herdr workspace close "$GOAL_WORKSPACE"`；TL 可延迟自闭，未自闭则 Bot 回退关闭），不触碰 `w1`、Owner 会话或活动 Goal。**B（与 A 正交）**：未合并、HOLD 或 dirty Worktree 保留并报 Owner；保留 Worktree MUST NOT 阻断 A。
 
 ### 会话粘性、上下文污染度阈值与原生 Goal 引擎挂载

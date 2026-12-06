@@ -1,6 +1,6 @@
 {
   "name": "team-lead",
   "description": "Goal/Task 多智能体编排、独立 Worktree 修 Bug、pre-review-check 与 ci-monitor.py 收口: plan/execute multi-task Goals (Steering -> Writer -> Reviewer, PR delivery) or implement bug fixes in isolated worktrees via handoff/{spec.md,ledger.md,briefs/*.md}, R10, goal-supervisor.py, feedback_guard.py.",
-  "version": "1.1.10",
+  "version": "1.1.11",
   "category": "workflow"
 }

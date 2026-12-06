@@ -209,7 +209,7 @@ export function expandShortcutMacros(text: string): { transformed: boolean; text
 		: { transformed: false, text, invocations: extractShortcutInvocations(text) };
 }
 
-const ALLOWED_M2_SPEC_PATTERNS: readonly RegExp[] = [/(?:^|\/)(?:spec|design|ledger|plan)\.md$/i, /\/handoff\//, /\/specs\/.*\.md$/i, /\/briefs\/.*\.md$/i];
+const ALLOWED_M2_SPEC_PATTERNS: readonly RegExp[] = [/(?:^|\/)(?:spec|design|ledger|plan)\.md$/i, /\/handoff\//, /\/specs\/.*\.md$/i, /\/briefs\/.*\.md$/i, /\/CindyGlobal\/owners\/[^/]+\/bots\/[^/]+\/workspace\//i];
 
 export const M2_SPEC_ONLY_BLOCK_REASON =
 	"M2-Dispatcher Rule: M2 is only allowed to edit simple spec files (spec.md / design.md). Code and other files must be modified in a worktree by dispatching Herdr TL via herdr-dispatch.sh. After dispatching Herdr TL, NEVER poll with 'sleep && herdr agent read' or 'herdr agent wait'. In Copilot CLI, invoke bash with mode: \"async\", detach: true, shellId: \"watch-<goal>\" using goal-supervisor.py watch so the turn reaches session.idle and the user can continue chatting with M2 while <system_notification> wakes M2 on exit; then read_bash and re-arm as needed. Synchronous shell hosts use 'python3 ~/Development/user-skills/skills/team-lead/scripts/goal-supervisor.py watch --handoff-dir ~/Development/handoff/<goal> --interval 15 --max-wait 600 --json' until EVT=GOAL_DONE.";
@@ -230,12 +230,12 @@ export function isLikelySlowForegroundCommand(command: string): boolean {
 }
 
 export function isAllowedM2SpecPath(rawPath: string, cwd?: string): boolean {
-	if (!rawPath || typeof rawPath !== "string") return false;
-	const trimmed = rawPath.trim();
-	if (!trimmed) return false;
-	const resolved = path.resolve(cwd || process.cwd(), trimmed).split(path.sep).join("/");
-	const normalizedRaw = trimmed.split(path.sep).join("/");
-	return ALLOWED_M2_SPEC_PATTERNS.some((re) => re.test(resolved) || re.test(normalizedRaw));
+	if (!rawPath || typeof rawPath !== "string" || !rawPath.trim()) return false;
+	const trimmed = rawPath.trim(), homeDir = os.homedir();
+	const expanded = trimmed.startsWith("~/") ? path.join(homeDir, trimmed.slice(2)) : trimmed === "~" ? homeDir : trimmed;
+	const resolved = normalizeRealishPath(path.resolve(cwd ? normalizeRealishPath(cwd, homeDir) : process.cwd(), expanded), homeDir);
+	const normalizedRaw = path.posix.normalize(trimmed.split(path.sep).join("/"));
+	return ALLOWED_M2_SPEC_PATTERNS.some((re) => re.test(resolved) || (!normalizedRaw.startsWith("..") && !normalizedRaw.includes("/../") && re.test(normalizedRaw)));
 }
 
 const CINDY_TRANSIENT_WORKSPACE_RE = /\/CindyGlobal\/owners\/[^/]+\/(?:dialogues|bots|orca|automations|routines)(?:\/|$)/i;

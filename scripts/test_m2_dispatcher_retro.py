@@ -300,9 +300,19 @@ class M2DispatcherRetroTests(unittest.TestCase):
             self.assertIn(REFERENCE, missing.stderr)
 
     def test_check_write_path_positive_and_counter_cases(self) -> None:
-        for path in ("handoff/retro-x/spec.md", "~/Development/handoff/retro-x/ledger.md", "/tmp/probe.json", ".copilot/session-state/s1/notes.md"):
+        buddy_ws = "/" + "Users/alice/Library/Application Support/CindyGlobal/owners/o1/bots/bot_1/workspace"
+        for path in (
+            "handoff/retro-x/spec.md",
+            "~/Development/handoff/retro-x/ledger.md",
+            "/tmp/probe.json",
+            ".copilot/session-state/s1/notes.md",
+            f"{buddy_ws}/AGENTS.md",
+            f"{buddy_ws}/.agents/skills/hand-off/SKILL.md",
+            f"{buddy_ws}/MEMORY.md",
+            f"{buddy_ws}/preview/gallery-v01.html",
+        ):
             result = run_cli("check-write-path", "--path", path, "--json")
-            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.returncode, 0, (path, result.stderr))
             self.assertTrue(json.loads(result.stdout)["allowed"])
         m1_ok = run_cli("check-write-path", "--path", "handoff/retro-x/spec.md", "--dispatch-role", "team_lead", "--json")
         self.assertEqual(m1_ok.returncode, 0, m1_ok.stderr)
@@ -315,7 +325,13 @@ class M2DispatcherRetroTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             link = Path(tmp) / "escape"
             link.symlink_to(ROOT / "skills/m2-dispatcher/SKILL.md")
-            paths = ["skills/m2-dispatcher/SKILL.md", "scripts/test_verify_skills.py", "handoff/x/../../skills/m2-dispatcher/SKILL.md", str(link)]
+            paths = [
+                "skills/m2-dispatcher/SKILL.md",
+                "scripts/test_verify_skills.py",
+                "handoff/x/../../skills/m2-dispatcher/SKILL.md",
+                f"{buddy_ws}/../../../../../Development/user-skills/README.md",
+                str(link),
+            ]
             for path in paths:
                 result = run_cli("check-write-path", "--path", path, "--json")
                 self.assertEqual(result.returncode, 1, (path, result.stdout, result.stderr))
@@ -479,9 +495,20 @@ class M2DispatcherRetroTests(unittest.TestCase):
             self.assertIn("Explicit-M3-Only", skill_doc)
             self.assertIn("只有 Owner 明确指定为 `M3`", skill_doc)
             self.assertIn("Runtime Dispatch", skill_doc)
-            self.assertNotIn("cindy_subagent", skill_doc)
+            self.assertIn("M1-in-Herdr", skill_doc)
+            self.assertIn("herdr-dispatch.sh", skill_doc)
+            self.assertIn("cindy_subagent", skill_doc)
+            self.assertIn("cindy_orca", skill_doc)
+            self.assertIn("target_session_id", skill_doc)
+            self.assertIn("freehand", skill_doc)
             self.assertLessEqual(len(skill_doc.splitlines()), 180)
             self.assertLessEqual(len(skill_doc.encode("utf-8")), 12_288)
+
+        m2_skill_doc = (ROOT / "skills/m2-dispatcher/SKILL.md").read_text(encoding="utf-8")
+        role_contract_slice = m2_skill_doc.split("Runtime Dispatch Binding / Adapter", 1)[0]
+        self.assertNotIn("cindy_subagent", role_contract_slice)
+        self.assertIn("<=10s", m2_skill_doc)
+        self.assertIn("async: true, notify: false", m2_skill_doc)
 
         summary = run_cli("check-read-budget", "--summary", "--json")
         self.assertEqual(summary.returncode, 0, summary.stderr)
