@@ -15,7 +15,7 @@
 
 Phase 0 冻结 `spec.md`，不建业务 Worktree/派代码 Writer（Cindy M2 可用 `cindy_subagent`/`cindy_orca`/`send_to_session(target_session_id=...)` 调查审稿，禁 `freehand` `acp` 及 create 建 M1）。定标明确 Goal + Plan 后，`M2-Dispatcher` 只写 `handoff/**`，**只启无头 Herdr M1**（`herdr-dispatch.sh --new-workspace --role team_lead --name <goal>-goal-tl-r1`）；修改／冲突归 M1。同步宿主跑 `goal-supervisor.py watch --interval 15 --max-wait 600 --json`。子会话导出 `HERDR_SPAWN_ORIGIN`、`HERDR_AGENT_ROLE`、`HERDR_PARENT_PANE`；prompt 含 herdr-origin:v1。
 
-**Single-Steering per Goal rule:** M2 只开一个 `<goal>-goal-tl-r1`，已存在则复用／唤醒。当前 TL 为唯一主控，never spawns a second `Steering` 或独立 `Planner`；选用 `herdr-dispatch.sh` 或原生子任务时**必须保证 `background` 模式**释放 Turn，仅派叶子 `Writer`／`Reviewer`，高噪声探查派只读 `Explorer`。
+**Single-Steering per Goal rule:** M2 只开一个 `<goal>-goal-tl-r1`，已存在则复用／唤醒。当前 TL 为唯一主控，never spawns a second `Steering` 或独立 `Planner`；选用 `herdr-dispatch.sh` 或原生子任务时使用 `background` 模式，仅派叶子 `Writer`／`Reviewer`，`>8` 文件探查派只读 `Explorer`。
 <a id="design-routing-machine-split"></a>
 <a id="bot-与-cli-的设计路由-owner-2026-10-24"></a>
 
@@ -75,7 +75,7 @@ R10 标识 `Astra` / `Fresh Eyes` 及实际模型；Phase 1 仍需 PNG/ImageRend
 | Fresh Eyes Design Cross-Reviewer (`fresh_eyes`) | Astra `gpt-6-astra`；`gemini-4-carbon` 回退 | Steering | Phase 0 Spec / Phase 1 Visual Traceback；仅审查、写 R10 |
 | 写者（`writer`） / 升档写者（`writer_escalated`） | `group/coding` (`worker`: `mai-code-2`/`gpt-5.6-luna`/`gpt-6-luna`/`mai-code-2-flash`) / `group/coding-escalated` (`mid`: `gpt-6.1-sol`/`gpt-6.2-sol`) | Steering | 按 Designer Prompt 实现 HTML 原型与生产代码（`writer_escalated` 仅 V3 第 2 轮） |
 | 代码 Reviewer (`code_reviewer`) | `group/reviewing` (`mid`: `gemini-4-carbon`/`gemini-4-neon`/`gpt-6.1-sol`，**与写者不同家**） | Steering | Goal 收口单次审查（若仓库 CI 已有 `codex-review-target` 则复用） |
-| Explorer（可选） | `group/coding` (`worker`) | Steering | 仅 `>8` 文件高噪声跨仓搜索时按需启动 |
+| Explorer（可选） | `group/coding` (`worker`) | Steering | 仅 `>8` 文件探查时按需启动 |
 | CI / 发布监控（`ci-monitor.py` / `pr_monitor`） | 默认 Layer 0 `ci-monitor.py`（0 Token）；失败回退 `worker.pr_monitor` | Steering | 异步监控 PR CI、auto-merge 与发布流水线（Job 级 Fail-Fast） |
 
 Jev 首选 `gpt-6-luna-decisions`（Raven `/v1/decisions`），回退 `microsoft-decision-1-1`/`microsoft-decision-1`（Falcon/Raven `/v1/systemone`；Magpie `raven-decide` 仅限两 MS 模型）。
