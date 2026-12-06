@@ -16,8 +16,10 @@ def _humanize_summary(text: str, goal_objective: str = "", limit: int = 80) -> s
     if is_slug and not re.search(r"[一-龥]", raw):
         return "完成交付"
     cleaned = re.sub(r"(?i)^(?:feat|fix|refactor|perf|chore|docs|test|ci|build)\s*(?:\([^)]+\))?!?:\s*", "", raw)
-    cleaned = re.sub(r"(?i)^(?:\[goal\]\s*[A-Za-z0-9_-]+[:：]?\s*|writer\s+r\d+\s+commit\s+[0-9a-f]+\s*|committed\s+[0-9a-f]+\s*(?:with\s*)?|recorded\s+fixed_and_merged[^;]*;?\s*|folded\s+into\s+pr\b[^;]*;?\s*|merged\s+pr\b[^;]*;?\s*|pr\s+merged\b[^;]*;?\s*|status=[A-Za-z0-9_]+;?\s*|sha=[0-9a-f]+;?\s*|commit=[0-9a-f]+;?\s*|head_sha=[0-9a-f]+;?\s*|merge_sha=[0-9a-f]+;?\s*|goal [A-Za-z0-9_-]+ complete[;:]?\s*|all tasks done[^;]*;?\s*|all acceptance criteria verified[^;]*;?\s*|pr (?:squash-)?merged to main[^;]*;?\s*|tl 已在 herdr[^;]*;?\s*|quiet-monitor:[^;]*;?\s*|r10 at receipts/[^;]*;?\s*|skill-retro-[\w-]+[；;]?\s*|3 regex boundary findings[^;]*;?\s*|apple-qa-explorer skill built[^;]*;?\s*)+", "", cleaned)
+    cleaned = re.sub(r"(?i)^(?:\[goal\]\s*[A-Za-z0-9_-]+[:：]?\s*|writer\s+r\d+\s+commit\s+[0-9a-f]+\s*|committed\s+[0-9a-f]+\s*(?:with\s*)?|recorded\s+fixed_and_merged[^;]*;?\s*|folded\s+into\s+pr\b[^;]*;?\s*|merged\s+pr\b[^;]*;?\s*|pr\s+merged\b[^;]*;?\s*|status=[A-Za-z0-9_]+;?\s*|sha=[0-9a-f]+;?\s*|commit=[0-9a-f]+;?\s*|head_sha=[0-9a-f]+;?\s*|merge_sha=[0-9a-f]+;?\s*|goal [A-Za-z0-9_-]+ complete(?:d)?[;:]?\s*|all tasks done[^;]*;?\s*|all acceptance criteria verified[^;]*;?\s*|pr (?:squash-)?merged to main[^;]*;?\s*|tl 已在 herdr[^;]*;?\s*|quiet-monitor:[^;]*;?\s*|r10 at receipts/[^;]*;?\s*|skill-retro-[\w-]+[；;]?\s*|3 regex boundary findings[^;]*;?\s*|apple-qa-explorer skill built[^;]*;?\s*)+", "", cleaned)
     cleaned = re.sub(r"(?i)^merge\s+pull\s+request\b.*$", "", cleaned)
+    cleaned = re.sub(r"^在\s+~/Development/[A-Za-z0-9_./-]+\s*", "", cleaned)
+    cleaned = re.sub(r"^\s*你是(?:重建后的)?\s*([A-Za-z0-9_.-]+)?\s*专属\s*M2.*$", lambda m: f"完成 {m.group(1) or '专属'} 协同会话挂载与账本对齐", cleaned)
     cleaned = re.sub(r"\s*\([0-9a-f]{7,40}\)\s*$", "", cleaned)
     cleaned = re.sub(r"\s*\(#\d+\)\s*$", "", cleaned)
     cleaned = re.sub(r"\(\s*\)", "", cleaned).strip(" -·:：,，;")
@@ -64,6 +66,22 @@ def _humanize_summary(text: str, goal_objective: str = "", limit: int = 80) -> s
             (r"^(?:新增\s+|add\s+)?buddies daily se.*", "新增每日秘书汇总模块"), (r"^gate qa introspecti.*", "为 QA 自省监听器增加显式开关与鉴权"),
             (r"^normalize cli tile.*", "规范化 CLI 磁贴状态展示"), (r"^expose introspectio.*", "暴露 QA 自省状态接口与标识"),
             (r"^satisfy qa introspe.*", "对齐 QA 自省门禁与契约校验"), (r"^preserve full clause subject.*", "保留完整子句主语以修复边界误判"),
+            (r"^retire\s+11\s+legacy\s+speckit.*", "退役 11 个旧版 speckit-* 包装脚本并收敛技能入口"),
+            (r"^wire\s+daily\s+0-token\s+capability-radar.*", "打通每日 0-Token 底盘能力雷达刷新与 Stage 3 巡检"),
+            (r"^bound\s+github_ci\s+job\s+sampling.*", "收敛 github_ci 采样预算并加固 iCloud 镜像防阻塞保护"),
+            (r"^(?:fix\s+gtt\s+blocker\s+duplicate.*|修复\s+gtt\s+blocker.*)$", "修复 GTT Blocker 重复建单漏洞并打通无人值守回流同步"),
+            (r"^sync\s+(\d+)\s+active\s+skills.*capability-radar.*$", r"同步 \1 个活跃技能、接入 capability-radar/v1 并接入双工作台"),
+            (r"^reuse\s+cached\s+completed\s+github_ci\s+jobs.*$", "复用已完结 github_ci 缓存并收敛数仓采集预算"),
+            (r"^codify\s+host-agnostic\s+explicit-m3/default-m2.*$", "固化宿主无关 Explicit-M3/Default-M2 契约并修复回执死锁等待"),
+            (r"^scope\s+auto-attachment.*buddy\s+m2\s+sessions.*$", "收敛 m2-dispatcher 自动挂载范围至 Buddy M2 与个人项目"),
+            (r"^(?:refactor\s+secretary\s+4-block\s+console.*|重构\s+cindy\s+buddy.*每日秘书.*)$", "重构每日秘书总控视图并将每日学习路由至灵感猎手"),
+            (r"^consolidate\s+zombie\s+skills\s*\(([^)]+)\).*$", r"整合冗余技能（\1）、校准双语触发器并接入周度清理"),
+            (r"^implement\s+zero-manual\s+unattended\s+loopback.*$", "落地零手动无人值守闭环引擎（TK-07 / TK-12 / TK-13）"),
+            (r"^split\s+host\s+profiles\s+and\s+calibrate\s+bare-chat\s+recall.*$", "实现能力雷达双机分家并校准裸聊召回率"),
+            (r"^wave\s+28\s+5-step\s+proactive\s+positive\s+discussion.*$", "落地 Wave 28 五步正向讨论主动沉淀闭环"),
+            (r"^(?:add|新增)\s+capability_radar\.py.*capability-radar/v1\s+contract.*$", "新增 capability_radar.py 与 capability-radar/v1 契约"),
+            (r"^(?:d\s+)?cleanly\s+inside\s+packages/([A-Za-z0-9_.-]+).*$", r"完成 \1 原生插件实现、单测与打包验收"),
+            (r"^historical\s+drained\s+goal\s+reconciled.*$", "历史已完结 Goal 账本对账收口"),
         )
         mapped = next((re.sub(pattern, replacement, cleaned, flags=re.I) for pattern, replacement in phrase_rules if re.match(pattern, lowered)), "")
         if mapped:
