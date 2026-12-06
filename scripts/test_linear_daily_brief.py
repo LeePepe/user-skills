@@ -2751,37 +2751,61 @@ class BuddiesSecretaryTests(unittest.TestCase):
         self.assertEqual([op["seq"] for op in ops], list(range(1, len(ops) + 1)))
         self.assertEqual(ops[0]["version"], 1)
         by_id = {op["id"]: op for op in ops}
+        self.assertEqual(by_id["kpi_grid"]["props"]["columns"], 3)
+        self.assertEqual(by_id["kpi_grid"]["props"]["mobileColumns"], 3)
+        self.assertNotIn("stat_health", by_id)
+        self.assertNotIn("定时通过率", sec_md)
         self.assertEqual(by_id["stat_needs"]["props"]["value"], 0)
+        self.assertEqual(by_id["stat_active"]["props"]["label"], "今日在途")
         self.assertEqual(by_id["stat_active"]["props"]["value"], 7)
         self.assertEqual(by_id["stat_closed"]["props"]["value"], 6)
-        self.assertEqual(by_id["stat_health"]["props"]["value"], 100)
         self.assertEqual(by_id["main_tabs"]["props"]["default"], "tab_todo")
         self.assertNotIn("tab_needs", by_id)
+        self.assertNotIn("tab_alerts", by_id)
+        self.assertNotIn("tab_health", by_id)
         self.assertLessEqual(len(by_id["tbl_todo"]["props"]["rows"]), 5)
-        self.assertLessEqual(len(by_id["tbl_closed"]["props"]["rows"]), 5)
+        self.assertIn("closed_overview_steps", by_id)
+        self.assertLessEqual(len(by_id["tbl_closed"]["props"]["rows"]), 8)
         self.assertIn("todo_more_txt", by_id)
         self.assertIn("closed_more_txt", by_id)
         self.assertEqual(by_id["closed_open_btn"]["props"]["open"], "https://linear.app/test/TIA-1299")
-        health_blob = json.dumps(by_id["health_steps"]["props"]["items"], ensure_ascii=False)
-        self.assertIn("16/31", health_blob)
-        self.assertIn("灵感猎手", health_blob)
-        self.assertIn("11/11 正常", health_blob)
+        self.assertIn("quiet_footer", by_id)
+        self.assertIn("灵感猎手", by_id["quiet_footer"]["props"]["text"])
 
-        # When abnormal_jobs > 0 and needs > 0, default tab is tab_needs and health_steps caps at <=5
+        # When closed_items > 8, renders domain-grouped details drawers + overview steps, and when abnormal_jobs > 0 renders ⚠️ 后台提醒 Tab
         degraded_jobs = [
             *[{"job": j, "status": "⚠️ 降级", "summary": f"{j} 漂移"} for j in secretary.JOB_IDS[:6]],
             {"job": "effect-radar", "status": "✅ 成功", "summary": "精选 4 项"},
+        ]
+        closed_multi_domain = [
+            *[{"space": "skills-workflow", "summary": f"技能交付 {i}", "refs": [f"[#35{i}](https://github.com/LeePepe/user-skills/pull/35{i})"]} for i in range(1, 6)],
+            *[{"space": "AIDash", "summary": f"数仓交付 {i}", "refs": [f"[#36{i}](https://github.com/LeePepe/AIDash/pull/36{i})"]} for i in range(1, 4)],
+            {"space": "VoxPocket", "summary": "retire 11 legacy speckit- wrappers", "refs": ["[#190](https://github.com/LeePepe/VoxPocket/pull/190)"]},
+            {"space": "VitalStride", "summary": "你是重建后的 VitalStride 专属 M2（交互式编排入口）", "refs": ["[TIA-924](https://linear.app/test/TIA-924)"]},
+            {"space": "cindy-freehand-harness", "summary": "d cleanly inside packages/cindy-freehand-harness", "refs": []},
         ]
         sec_md_open = secretary.build_secretary_markdown(
             daily_brief._brief_title(self.target),
             [{"group": "needs", "number": 1, "summary": "个人待拍板事项", "ref": "TIA-1288"}, *todos[1:3]],
             section,
-            buddies_daily={**payload, "jobs": degraded_jobs, "closed_items": closed_many[:2]},
+            buddies_daily={**payload, "jobs": degraded_jobs, "closed_items": closed_multi_domain},
         )
         self.assertNotRegex(sec_md_open, r"(?i)herdr")
+        self.assertNotIn("你是重建后的", sec_md_open)
+        self.assertNotIn("d cleanly inside", sec_md_open)
+        self.assertIn("完成 VitalStride 协同会话挂载与账本对齐", sec_md_open)
+        self.assertIn("完成 cindy-freehand-harness 原生插件实现、单测与打包验收", sec_md_open)
         ops_open = {op["id"]: op for op in (json.loads(ln) for ln in sec_md_open.splitlines() if ln.startswith("{"))}
         self.assertEqual(ops_open["main_tabs"]["props"]["default"], "tab_needs")
         self.assertIn("tab_needs", ops_open)
+        self.assertIn("tab_alerts", ops_open)
+        self.assertIn("⚠️ 后台提醒", ops_open["tab_alerts"]["props"]["label"])
+        self.assertIn("closed_det_skills", ops_open)
+        self.assertIn("closed_det_aidash", ops_open)
+        self.assertIn("closed_det_products", ops_open)
+        self.assertIn("closed_det_cindy", ops_open)
+        self.assertTrue(ops_open["closed_det_skills"]["props"]["open"])
+        self.assertFalse(ops_open["closed_det_aidash"]["props"]["open"])
         self.assertLessEqual(len(ops_open["health_steps"]["props"]["items"]), 5)
         self.assertTrue(any("local-worktree-gc" in item["label"] for item in ops_open["health_steps"]["props"]["items"]))
 

@@ -36,7 +36,7 @@ def _buddy_rows(target: date, linear: list[dict[str, Any]], commits: list[dict[s
     for tier, item in candidates:
         raw_space = _space(item)
         if not raw_space: continue
-        space = _consolidate_buddy_space(raw_space)
+        space = re.sub(r"-v\d+(?:[-.]\d+)*$", "", _consolidate_buddy_space(raw_space), flags=re.I)
         row = grouped.setdefault(space, {"space": space, "refs": [], "summaries": [], "slugs": set(), "has_yesterday": False, "pr_count": 0, "high_impact_pr": False})
         if not item.get("_is_active_source"): row["has_yesterday"] = True
         is_pr = bool(item.get("_is_pr_source"))

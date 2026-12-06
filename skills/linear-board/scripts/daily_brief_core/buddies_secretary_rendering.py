@@ -116,6 +116,17 @@ def collect_and_render_buddies_secretary(
     return "\n".join(lines), payload
 
 
+def _closed_domain_meta(space: str) -> tuple[str, str, str]:
+    s = str(space or "").strip().casefold()
+    if s.startswith("skills-") or s == "user-skills":
+        return ("skills", "user-skills · 技能与工作流", "user-skills")
+    if s == "aidash":
+        return ("aidash", "AIDash · 数仓与驾驶舱", "AIDash")
+    if s in {"voxpocket", "vitalstride", "cyclingapp", "financial", "shared-design-system"} or s.startswith(("vp-", "vs-", "cycling-")):
+        return ("products", "产品端（VoxPocket / VitalStride）", space or "Product")
+    return ("cindy", "Cindy 原生插件与协同收口", space or "Personal")
+
+
 def build_secretary_markdown(
     title_or_target: str | date,
     todos_or_title: list[dict[str, Any]] | str,
@@ -173,13 +184,13 @@ def build_secretary_markdown(
         x for x in todos if x.get("group") in {"planned", "recommended"}
     ]
     d1_n, d2_n, d3_n = len(needs) + len(cards), len(d2_all), len(closed_rows)
-    ok_jobs = sum(1 for r in jobs if str(r.get("status") or "") == "✅ 成功")
     bad_jobs = [r for r in jobs if str(r.get("status") or "") != "✅ 成功"]
     c_dict = cap if isinstance(cap, dict) else {}
     cap_g = int(c_dict.get("green") or 0)
     cap_t = int(c_dict.get("total_nodes") or 0)
     cap_y = int(c_dict.get("yellow") or 0)
     cap_r = int(c_dict.get("red") or 0)
+    alert_cnt = len(bad_jobs) + (1 if cap_r > 0 else 0)
     dm = re.search(r"(?:\d{4}-)?(\d{2}-\d{2})", f"{title} {bd.get('target') or ''}")
     heading = f"### 🗓️ 每日秘书 · {dm.group(1)} 简报" if dm else f"### 🗓️ 每日秘书 · {_plain(title) or '今日简报'}"
 
@@ -237,6 +248,17 @@ def build_secretary_markdown(
         )
         return _short(dom or "Personal", 28), no_herdr(f"{_short(cb, 46)}{hint}")
 
+    def _clean_closed_summary(raw_summary: Any, space: str) -> str:
+        rs = no_herdr(_plain(raw_summary or "完成交付"))
+        rs = re.sub(r"^(?:[①②③④⑤]\s*(?:🌟\s*亮点[：:]\s*)?)", "", rs).strip()
+        rs = re.split(r"\s*[；;]\s*[②③④]\s*", rs, maxsplit=1)[0].strip()
+        if re.match(r"^\s*你是(?:重建后的)?\s*([A-Za-z0-9_.-]+)?\s*专属\s*M2", rs):
+            m_role = re.match(r"^\s*你是(?:重建后的)?\s*([A-Za-z0-9_.-]+)?\s*专属\s*M2", rs)
+            return f"完成 {m_role.group(1) or space or '专属'} 协同会话挂载与账本对齐"
+        hs = _humanize_summary(rs, "", limit=54)
+        cleaned = no_herdr(hs if (hs and hs != "完成交付") else _short(rs, 54))
+        return re.sub(r"\s+抽屉", "抽屉", cleaned)
+
     ops: list[dict[str, Any]] = []
 
     def add_op(nid: str, kind: str, parent: str | None = None, props: dict[str, Any] | None = None) -> None:
@@ -255,16 +277,10 @@ def build_secretary_markdown(
         ops.append(op)
 
     add_op("root_stack", "stack", props={"style": {"gap": 12}})
-    add_op("kpi_grid", "grid", "root_stack", {"columns": 4, "mobileColumns": 2, "style": {"gap": 8}})
+    add_op("kpi_grid", "grid", "root_stack", {"columns": 3, "mobileColumns": 3, "style": {"gap": 8}})
     add_op("stat_needs", "stat", "kpi_grid", {"label": "待你拍板", "value": d1_n, "suffix": " 项"})
-    add_op("stat_active", "stat", "kpi_grid", {"label": "在途推进", "value": d2_n, "suffix": " 项"})
+    add_op("stat_active", "stat", "kpi_grid", {"label": "今日在途", "value": d2_n, "suffix": " 项"})
     add_op("stat_closed", "stat", "kpi_grid", {"label": "昨日闭环", "value": d3_n, "suffix": " 项"})
-    if jobs:
-        pct = int(round(ok_jobs * 100 / len(jobs)))
-        add_op("stat_health", "stat", "kpi_grid", {"label": "定时通过率", "value": pct, "suffix": "%"})
-    else:
-        sfx = f"/{cap_t} 项" if cap_t > 0 else " 项"
-        add_op("stat_health", "stat", "kpi_grid", {"label": "底盘绿灯", "value": cap_g, "suffix": sfx})
 
     def_tab = "tab_needs" if d1_n > 0 else ("tab_todo" if d2_n > 0 else "tab_closed")
     add_op("main_tabs", "tabs", "root_stack", {"default": def_tab})
@@ -334,29 +350,68 @@ def build_secretary_markdown(
             "style": {"color": "secondary"},
         })
 
-    add_op("tab_closed", "stack", "main_tabs", {"label": f"昨日闭环 ({d3_n})", "style": {"gap": 8}})
+    add_op("tab_closed", "stack", "main_tabs", {"label": f"昨日闭环 ({d3_n})", "style": {"gap": 10}})
     if d3_n > 0:
-        c_rows: list[dict[str, Any]] = []
-        for r in closed_rows[:5]:
-            sp = no_herdr(_plain(r.get("space") or "Personal"))
-            rs = no_herdr(str(r.get("summary") or "完成交付"))
-            if re.match(r"(?i)^retire\s+11\s+legacy\s+speckit", rs):
-                fs = "退役 11 个旧版 speckit-* 包装脚本并收敛技能入口"
-            elif re.match(r"(?i)^wire\s+daily\s+0-token\s+capability-radar", rs):
-                fs = "打通每日 0-Token 底盘能力雷达刷新与每日秘书契约升级"
-            elif re.match(r"(?i)^bound\s+github_ci\s+job\s+sampling", rs):
-                fs = "收敛 github_ci 采样预算并加固 iCloud 镜像防阻塞保护"
-            else:
-                hs = _humanize_summary(rs, "", limit=56)
-                fs = no_herdr(hs if (hs and hs != "完成交付") else _short(rs, 56))
+        domain_order = ["skills", "aidash", "products", "cindy"]
+        grouped: dict[str, dict[str, Any]] = {}
+        flat_c_rows: list[dict[str, Any]] = []
+        for r in closed_rows:
+            raw_sp = no_herdr(_plain(r.get("space") or "Personal"))
+            d_key, d_title, repo_disp = _closed_domain_meta(raw_sp)
+            fs = _clean_closed_summary(r.get("summary"), raw_sp)
             rl, ru = _first_ref(r.get("refs") or [])
-            c_rows.append({"repo": sp, "summary": fs, "ref": rl, "url": ru})
+            row_obj = {"repo": repo_disp, "summary": fs, "ref": rl, "url": ru}
+            flat_c_rows.append(row_obj)
+            bucket = grouped.setdefault(d_key, {"title": d_title, "rows": []})
+            bucket["rows"].append(row_obj)
+
+        step_items: list[dict[str, Any]] = []
+        for d_key in domain_order:
+            bucket = grouped.get(d_key)
+            if not bucket:
+                continue
+            b_rows = bucket["rows"]
+            snippets: list[str] = []
+            seen_s: set[str] = set()
+            for br in b_rows:
+                s_clean = br["summary"].rstrip("…")
+                if s_clean in seen_s:
+                    continue
+                seen_s.add(s_clean)
+                ref_tag = f" ({br['ref']})" if br["ref"] and br["ref"] != "—" else ""
+                snippets.append(f"{_short(br['summary'], 34)}{ref_tag}")
+                if len(snippets) >= 3:
+                    break
+            step_items.append({
+                "label": f"{bucket['title']} · 闭环 {len(b_rows)} 项",
+                "status": "done",
+                "detail": "；".join(snippets),
+            })
+        add_op("closed_overview_steps", "steps", "tab_closed", {"items": step_items[:4]})
+
         c_cols = [
-            {"key": "repo", "label": "仓库"},
-            {"key": "summary", "label": "交付摘要"},
+            {"key": "repo", "label": "领域 / 模块"},
+            {"key": "summary", "label": "核心交付"},
             {"key": "ref", "label": "PR / 单据", "link": "url"},
         ]
-        add_op("tbl_closed", "table", "tab_closed", {"columns": c_cols, "rows": c_rows})
+        if d3_n <= 8:
+            add_op("tbl_closed", "table", "tab_closed", {"columns": c_cols, "rows": flat_c_rows[:8]})
+        else:
+            first_open = True
+            for d_key in domain_order:
+                bucket = grouped.get(d_key)
+                if not bucket:
+                    continue
+                b_rows = bucket["rows"]
+                det_id = f"closed_det_{d_key}"
+                tbl_id = f"tbl_closed_{d_key}"
+                add_op(det_id, "details", "tab_closed", {
+                    "summary": f"{bucket['title']}（{len(b_rows)} 项交付明细）",
+                    "open": first_open,
+                    "style": {"gap": 6},
+                })
+                add_op(tbl_id, "table", det_id, {"columns": c_cols, "rows": b_rows[:8]})
+                first_open = False
     else:
         add_op("closed_empty", "text", "tab_closed", {
             "text": "昨日暂无记录在册的个人闭环单据。",
@@ -364,9 +419,14 @@ def build_secretary_markdown(
         })
     if d3_n > 5 or iss_url:
         add_op("closed_footer", "row", "tab_closed", {"style": {"gap": 8, "alignItems": "center"}})
-        if d3_n > 5:
+        if d3_n > 8:
             add_op("closed_more_txt", "text", "closed_footer", {
-                "text": f"其余 {d3_n - 5} 项已收纳于 Linear 原单",
+                "text": f"共 {d3_n} 项闭环交付，完整跨层账本已归档于 Linear 原单",
+                "style": {"color": "secondary", "fontSize": 13},
+            })
+        elif d3_n > 5:
+            add_op("closed_more_txt", "text", "closed_footer", {
+                "text": f"共 {d3_n} 项闭环交付已同步至 Linear 原单",
                 "style": {"color": "secondary", "fontSize": 13},
             })
         if iss_url:
@@ -375,53 +435,36 @@ def build_secretary_markdown(
                 "open": iss_url,
             })
 
-    add_op("tab_health", "stack", "main_tabs", {"label": "底盘健康", "style": {"gap": 8}})
-    steps: list[dict[str, Any]] = []
-    if cap_t > 0:
-        steps.append({
-            "label": f"工作流底盘雷达 · 绿灯 {cap_g}/{cap_t}",
-            "status": "failed" if cap_r > 0 else "done",
-            "detail": f"黄灯 {cap_y} · 红灯 {cap_r}",
-        })
-    else:
-        steps.append({"label": "工作流底盘雷达", "status": "done", "detail": "本轮未采集离线快照"})
-    l_job = next((r for r in jobs if r.get("job") == "daily-learning"), None)
-    if learning:
-        steps.append({
-            "label": "今日学习合流（灵感猎手）",
-            "status": "done",
-            "detail": f"{len(learning)} 项新卡片/选题已静默路由至 Cindy「灵感猎手」",
-        })
-    else:
-        l_sfx = f"（daily-learning {l_job['status']}）" if l_job else ""
-        steps.append({
-            "label": "今日学习合流（灵感猎手）",
-            "status": "done",
-            "detail": f"今日学习选题已静默路由至 Cindy「灵感猎手」{l_sfx}",
-        })
-    if jobs and not bad_jobs:
-        steps.append({
-            "label": f"本机定时任务巡检（{ok_jobs}/{len(jobs)} 正常）",
-            "status": "done",
-            "detail": "00:00–06:00 CST 自动巡检全部通过",
-        })
-    elif bad_jobs:
-        for r in bad_jobs[:3]:
+    if alert_cnt > 0:
+        add_op("tab_alerts", "stack", "main_tabs", {"label": f"⚠️ 后台提醒 ({alert_cnt})", "style": {"gap": 8}})
+        a_steps: list[dict[str, Any]] = []
+        if cap_r > 0:
+            a_steps.append({
+                "label": f"工作流底盘雷达 · 红灯 {cap_r} 项（绿灯 {cap_g}/{cap_t}）",
+                "status": "failed",
+                "detail": f"黄灯 {cap_y} · 建议运行 capability_radar.py 排查阻塞节点",
+            })
+        for r in bad_jobs[:4]:
             rj = _plain(r.get("job") or "")
             dj = no_herdr(_DISPLAY_JOB_NAMES.get(rj, re.sub(r"(?i)herdr[-_]?", "", rj)))
             sr = str(r.get("status") or "")
             sc = "failed" if ("失败" in sr or "❌" in sr) else "current"
-            steps.append({
-                "label": f"定时巡检 · {dj}",
+            a_steps.append({
+                "label": f"定时任务 · {dj}",
                 "status": sc,
-                "detail": f"{sr} · {no_herdr(_short(r.get('summary') or '异常', 60))}",
+                "detail": f"{sr} · {no_herdr(_short(r.get('summary') or '需排查日志或重跑验证', 64))}",
             })
-    else:
-        steps.append({"label": "本机定时任务巡检", "status": "done", "detail": "暂无巡检异常记录"})
-    add_op("health_steps", "steps", "tab_health", {"items": steps[:5]})
+        add_op("health_steps", "steps", "tab_alerts", {"items": a_steps[:5]})
+    elif learning:
+        add_op("quiet_footer", "text", "root_stack", {
+            "text": f"💡 今日 {len(learning)} 项学习选题与灵感卡片已静默合流至 Cindy「灵感猎手」",
+            "style": {"color": "secondary", "fontSize": 12},
+        })
 
     j_lines = [no_herdr(json.dumps(op, ensure_ascii=False, separators=(",", ":"))) for op in ops]
     return "\n".join([heading, "```cindy-ui", *j_lines, "```"]) + "\n"
+
+
 def publish_buddy_brief(
     target: date, *, title: str, markdown: str, linear_issue: dict[str, Any] | None = None,
     space_label: str = "buddies-daily", agent_name: str = "m2-buddies-daily-r1",

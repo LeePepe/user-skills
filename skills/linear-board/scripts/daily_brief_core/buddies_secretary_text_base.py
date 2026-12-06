@@ -173,9 +173,9 @@ def _goal_objectives(dev_root: Path | None) -> dict[str, dict[str, Any]]:
     for ledger in handoff.glob("*/ledger.md"):
         try: text = ledger.read_text(encoding="utf-8")
         except OSError: continue
-        match = re.search(r"(?m)^\s*-\s*目标[：:]?\s*(.+?)\s*$", text)
+        match = re.search(r"(?im)^\s*-\s*(?:\*\*)?(?:目标|Goal|Objective)(?:\*\*)?[：:]\s*(.+?)\s*$", text)
         if not match: continue
-        objective = re.split(r"\s*/\s*验收[：:]?", match.group(1), maxsplit=1)[0].strip()
+        objective = re.sub(r"^在\s+~/Development/[A-Za-z0-9_./-]+\s*", "", re.split(r"\s*/\s*验收[：:]?", match.group(1), maxsplit=1)[0].strip())
         slug = ledger.parent.name
         repo_match = re.search(r"(?m)^\s*-\s*Repo[：:]\s*([^\s·]+)", text)
         repo_prefix = (repo_match.group(1).rsplit("/", 1)[-1].casefold() + "#") if repo_match else ""

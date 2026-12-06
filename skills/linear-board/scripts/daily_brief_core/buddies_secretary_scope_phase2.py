@@ -109,6 +109,9 @@ def _hub_structured_rows(hub: dict[str, Any]) -> list[dict[str, Any]]:
                 if not isinstance(entry, dict) or _is_m3_work_scope(entry.get("scope"), entry.get("topic_id"), entry.get("target_repo"), entry.get("slot_id"), entry.get("summary"), entry.get("title")): continue
                 summary = _plain(entry.get("summary") or entry.get("title") or "")
                 if not summary or summary.startswith(("{", "[")) or '"label"' in summary or '"workspace_label"' in summary: continue
+                if re.match(r"^\s*你是(?:重建后的)?\s*([A-Za-z0-9_.-]+)?\s*专属\s*M2", summary):
+                    m_role = re.match(r"^\s*你是(?:重建后的)?\s*([A-Za-z0-9_.-]+)?\s*专属\s*M2", summary)
+                    summary = f"完成 {m_role.group(1) or entry.get('target_repo') or entry.get('topic_id') or '专属'} 协同会话挂载与账本对齐"
                 if _is_superseded_or_noise(summary) or re.fullmatch(r"(?:[A-Za-z0-9_-]+\s*\([a-z_]+\)\s*(?:\|\s*)?)+", summary, re.I): continue
                 ident = str(entry.get("issue") or "")
                 has_own_tia = bool(re.fullmatch(r"TIA-\d+", ident))
@@ -166,6 +169,7 @@ def _closed_items_for_secretary(
         if key.casefold() in seen_keys:
             continue
         seen_keys.add(key.casefold())
+        seen_keys.add(f"space:{space.casefold()}")
         for tok in re.findall(r"\[(TIA-\d+|#\d+)\]", " ".join(refs)):
             seen_keys.add(tok.casefold())
         summary = _humanize_summary(str(pr.get("title") or ""), _objective_for(pr, goal_objectives, linear_titles), limit=58)
@@ -182,20 +186,21 @@ def _closed_items_for_secretary(
         if ident:
             seen_keys.add(ident.casefold())
         space = _consolidate_buddy_space(raw_space)
+        seen_keys.add(f"space:{space.casefold()}")
         refs = _refs(iss, issue_urls)[:3]
         summary = _humanize_summary(str(iss.get("title") or ident), _objective_for(iss, goal_objectives, linear_titles), limit=58)
         items.append({"space": space, "summary": summary, "refs": refs, "status": "已关单"})
     for row in buddies:
         space = str(row.get("space") or "").strip()
+        space_norm = re.sub(r"-v\d+(?:[-.]\d+)*$", "", space.casefold())
         row_refs = [str(r) for r in (row.get("refs") or []) if str(r).strip()]
         tokens = [m.casefold() for m in re.findall(r"\[(TIA-\d+|#\d+)\]", " ".join(row_refs))]
-        if tokens and all(t in seen_keys for t in tokens):
+        if f"space:{space_norm}" in seen_keys or (tokens and any(t in seen_keys for t in tokens)):
             continue
         for t in tokens:
             seen_keys.add(t)
-        if not tokens and f"space:{space.casefold()}" in seen_keys:
-            continue
         seen_keys.add(f"space:{space.casefold()}")
+        seen_keys.add(f"space:{space_norm}")
         items.append({"space": space or "Personal", "summary": _plain(row.get("summary") or "完成交付"), "refs": row_refs[:3], "status": "已关单"})
     return items
 
