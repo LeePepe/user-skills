@@ -1,0 +1,179 @@
+"""Wave 33 regression coverage for the read-only SkillOpt miner wrapper."""
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parents[1]
+SCRIPT_DIR = ROOT / "skills" / "skill-retro" / "scripts"
+sys.path.insert(0, str(SCRIPT_DIR))
+
+import skillopt_mine  # noqa: E402
+
+
+def _mode(path: Path) -> int:
+    return stat.S_IMODE(path.stat().st_mode)
+
+
+class SkillOptMinerWrapperTests(unittest.TestCase):
+    def test_prepare_pi_strips_all_envelopes_and_preserves_tree(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="wave33-pi-") as raw:
+            root = Path(raw)
+            sessions, output = root / "sessions", root / "clean"
+            sessions.mkdir()
+            header = {"type": "session", "version": 3, "id": "s1", "cwd": "/repo"}
+            first = {"type": "message", "id": "m1", "parentId": None,
+                     "message": {"role": "user", "content": [
+                         {"type": "text", "text": (
+                             "<cindy-extra-writable-directories>secret wrapper</cindy-extra-writable-directories>\n"
+                             "[Session handoff · internal context]\nold context\n"
+                             "== End of handoff note; the user's new message follows ==\n"
+                             "[客户端说明]\nmetadata line\n\nImplement the requested feature."
+                         )}]}}
+            second = {"type": "message", "id": "m2", "parentId": "m1",
+                      "message": {"role": "user", "content": (
+                          "[消息来源]\nwrapper\n需要回复时再用 cindy_mcp_call_tool call\n\n"
+                          "Keep this intent.\n\n---\n[Scheduled run context]\nnoise"
+                      )}}
+            third = {"type": "message", "id": "m3", "parentId": "m2",
+                     "message": {"role": "assistant", "content": "unchanged"}}
+            path = sessions / "s1.jsonl"
+            path.write_text("\n".join(json.dumps(x) for x in (header, first, second, third)) + "\n")
+            stale = output / "stale.jsonl"
+            output.mkdir()
+            stale.write_text("stale\n")
+
+            report = skillopt_mine.prepare_pi_sessions(sessions, output, max_sessions=35, lookback_hours=168)
+
+            self.assertTrue(report["ok"])
+            self.assertFalse(stale.exists())
+            cleaned = [json.loads(line) for line in (output / "s1.jsonl").read_text().splitlines()]
+            self.assertEqual([r["id"] for r in cleaned if "id" in r], ["s1", "m1", "m2", "m3"])
+            self.assertEqual(cleaned[2]["message"]["content"], "Keep this intent.")
+            user_text = cleaned[1]["message"]["content"][0]["text"]
+            self.assertTrue(user_text.startswith("Implement the requested feature."))
+            self.assertLess(user_text.index("Implement"), 240)
+            self.assertEqual(_mode(output), 0o700)
+            self.assertEqual(_mode(output / "s1.jsonl"), 0o600)
+
+    def test_enrich_tasks_buckets_valid_skills_and_scrubs_pii(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="wave33-enrich-") as raw:
+            root = Path(raw)
+            skills = root / "skills"
+            for name in ("skill-contract", "skill-retro"):
+                (skills / name).mkdir(parents=True)
+                (skills / name / "SKILL.md").write_text("# Skill\n")
+            email = "person@" + "gmail.com"
+            payload = {"tasks": [
+                {"id": "a", "intent": f"Use skills/skill-contract/SKILL.md to audit {email}",
+                 "context_excerpt": f"Email {email}", "attempted_solution": "ran checks"},
+                {"id": "b", "skill_hint": "not-a-skill", "intent": "unclassified weather task"},
+                {"id": "c", "skill_hint": "skill-retro", "intent": "retain the valid hint"},
+            ]}
+            enriched = skillopt_mine.enrich_task_payload(payload, skills, sessions_dir=root / "none", copilot_db=root / "none.db")
+            self.assertTrue(enriched["reviewed"])
+            by_id = {task["id"]: task for task in enriched["tasks"]}
+            self.assertEqual(by_id["a"]["skill_hint"], "skill-contract")
+            self.assertEqual(by_id["b"]["skill_hint"], "")
+            self.assertEqual(by_id["c"]["skill_hint"], "skill-retro")
+            self.assertNotIn(email, json.dumps(enriched))
+            self.assertEqual(enriched["bucket_counts"]["_unassigned"], 1)
+            with self.assertRaises(ValueError):
+                skillopt_mine.enrich_task_payload({"tasks": "wrong"}, skills)
+
+    def test_precheck_reports_new_then_idle_with_watermark(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="wave33-precheck-") as raw:
+            root = Path(raw)
+            sessions = root / "sessions"
+            sessions.mkdir()
+            session = sessions / "s.jsonl"
+            session.write_text('{"type":"session","id":"s"}\n')
+            watermark = root / "state" / "watermark.json"
+            db = root / "missing.db"
+            result = skillopt_mine.check_precheck(sessions, db, watermark, lookback_hours=168)
+            self.assertTrue(result["new_sessions"])
+            skillopt_mine.advance_watermark(watermark, result)
+            idle = skillopt_mine.check_precheck(sessions, db, watermark, lookback_hours=168)
+            self.assertFalse(idle["new_sessions"])
+            self.assertEqual(_mode(watermark), 0o600)
+            time.sleep(0.01)
+            session.write_text('{"type":"session","id":"s"}\n{"type":"message"}\n')
+            os.utime(session, None)
+            renewed = skillopt_mine.check_precheck(sessions, db, watermark, lookback_hours=168)
+            self.assertTrue(renewed["new_sessions"])
+            completed = subprocess.run(
+                [sys.executable, str(SCRIPT_DIR / "skillopt_mine.py"), "precheck", "--cindy-precheck",
+                 "--sessions-dir", str(sessions), "--copilot-db", str(db), "--watermark-file", str(watermark), "--json"],
+                text=True, capture_output=True,
+            )
+            self.assertEqual(completed.returncode, 0)
+            self.assertTrue(completed.stdout.startswith("CINDY_PRECHECK_OK\n"))
+
+    def test_mock_run_stages_only_outside_project(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="wave33-run-") as raw:
+            root = Path(raw)
+            project, skills, sessions, staging, state = (root / n for n in ("repo", "skills", "sessions", "staging", "state"))
+            project.mkdir(); sessions.mkdir(); skills.mkdir()
+            (skills / "skill-contract").mkdir()
+            (skills / "skill-contract" / "SKILL.md").write_text("# Skill contract\n")
+            (sessions / "pi.jsonl").write_text(json.dumps({"type": "session", "id": "p1"}) + "\n")
+            fake = root / "fake-skillopt"
+            fake.write_text("""#!/usr/bin/env python3
+import json, pathlib, sys
+args=sys.argv[1:]
+if args[0] == 'harvest':
+    out=pathlib.Path(args[args.index('--output')+1])
+    source=args[args.index('--source')+1]
+    task={'id':source, 'intent':'Use skills/skill-contract/SKILL.md to verify a change', 'source_sessions':[]}
+    out.write_text(json.dumps({'tasks':[task]}))
+    print(json.dumps({'tasks':[task]}))
+else:
+    print(json.dumps({'accepted':True, 'gate_no_regression':True, 'edits':[{'op':'add','content':'When auditing, run the verification gate.'}]}))
+""", encoding="utf-8")
+            fake.chmod(0o755)
+            args = [
+                str(SCRIPT_DIR / "skillopt_mine.py"), "run", "--sources", "pi,copilot_cli",
+                "--backend", "mock", "--sessions-dir", str(sessions), "--copilot-db", str(root / "missing.db"),
+                "--skills-root", str(skills), "--staging-root", str(staging), "--state-dir", str(state),
+                "--skillopt-bin", str(fake), "--pi-clean-dir", str(root / "pi-clean"), "--project", str(project), "--json",
+            ]
+            completed = subprocess.run([sys.executable, *args], text=True, capture_output=True)
+            self.assertEqual(completed.returncode, 0, completed.stderr)
+            result = json.loads(completed.stdout)
+            self.assertTrue(result["ok"])
+            self.assertEqual(result["accepted_candidate_count"], 1)
+            self.assertFalse((project / ".skillopt-sleep").exists())
+            self.assertEqual(list(project.iterdir()), [])
+            summary = Path(result["summary_path"])
+            self.assertEqual(_mode(summary), 0o600)
+            self.assertEqual(_mode(summary.parent), 0o700)
+            self.assertTrue((state / "skillopt-latest-staging.json").is_file())
+            self.assertTrue((state / "skillopt-mine-watermark.json").is_file())
+            self.assertEqual(_mode(state / "skillopt-latest-staging.json"), 0o600)
+
+    def test_zero_pii_gate_rejects_residual_private_terms(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="wave33-pii-") as raw:
+            root = Path(raw)
+            skills = root / "skills"
+            (skills / "demo").mkdir(parents=True)
+            (skills / "demo" / "SKILL.md").write_text("# Demo\n")
+            relations = root / "relations.json"
+            relations.write_text(json.dumps({"current_user": {"display_names": ["SensitiveAlias"]}}))
+            with mock.patch.dict(os.environ, {"SKILL_CONTRACT_PRIVATE_RELATIONS_PATH": str(relations)}):
+                result = skillopt_mine.enrich_task_payload(
+                    {"tasks": [{"id": "x", "skill_hint": "demo", "intent": "SensitiveAlias runs the audit"}]}, skills
+                )
+                self.assertNotIn("SensitiveAlias", result["tasks"][0]["intent"])
+                self.assertIn("<role_user>", result["tasks"][0]["intent"])
+
+
+if __name__ == "__main__":
+    unittest.main()

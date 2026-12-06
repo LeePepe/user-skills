@@ -25,7 +25,7 @@ description: "3-stage Skill Progressive Self-Evolution (技能复盘、查看昨
 | Positive discussion harvest & 30d instinct pool | `references/progressive-evolution-playbook.md` | `python3 skills/skill-retro/scripts/skill_retro_probe.py harvest-positive --dry-run --json` |
 | Weekly declutter | `references/progressive-evolution-playbook.md` | `python3 skills/skill-retro/scripts/skill_retro.py weekly-declutter --dry-run --json` |
 | Post-T0 efficacy / redundant prior ablation | `references/progressive-evolution-playbook.md` | `python3 skills/skill-retro/scripts/skill_retro.py effectiveness-audit --json` |
-| `skillopt-sleep` & `/skillopt-loop` / `/harnessopt-loop` | [agentopt-and-harnessopt-playbook.md](references/agentopt-and-harnessopt-playbook.md) | `python3 skills/skill-contract/scripts/skill_contract.py audit --skill <name> --strict` |
+| read-only SkillOpt / `/skillopt-loop` / `/harnessopt-loop` | [agentopt-and-harnessopt-playbook.md](references/agentopt-and-harnessopt-playbook.md) | `python3 skills/skill-retro/scripts/skillopt_mine.py run --backend mock --dry-run --json` |
 | verification | `references/eval-cases.json` (Script-Only Regression Drawer; never view) | `python3 skills/skill-contract/scripts/skill_contract.py eval --skill skill-retro --strict` |
 
 Falcon `falcon-health`/`jev-health` report anomalies; probe/triage accept --falcon-db
