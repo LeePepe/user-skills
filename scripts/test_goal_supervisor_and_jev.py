@@ -45,23 +45,23 @@ class GoalSupervisorAndJevTests(unittest.TestCase):
         ), patch.dict(
             jev_client.os.environ,
             {
-                "FALCON_BASE_URL": "http://falcon.test:19823",
-                "RAVEN_BASE_URL": "http://raven.test:7024",
+                "FALCON_BASE_URL": "http://127.0.0.1:19823",
+                "RAVEN_BASE_URL": "http://127.0.0.1:7024",
             },
             clear=False,
         ), patch.object(jev_client.urllib.request, "urlopen", side_effect=OSError("offline")) as urlopen:
             result = jev_client.jev_decide("state", {}, falcon_only=True)
         self.assertIsNone(result)
         self.assertEqual(urlopen.call_count, 1)
-        self.assertIn("falcon.test:19823", urlopen.call_args.args[0].full_url)
+        self.assertIn("127.0.0.1:19823", urlopen.call_args.args[0].full_url)
 
         with patch.object(jev_client, "_unittest_active", return_value=False), patch.object(
             jev_client, "_resolve_auth_token", return_value=("token", None)
         ), patch.dict(
             jev_client.os.environ,
             {
-                "FALCON_BASE_URL": "http://falcon.test:19823",
-                "RAVEN_BASE_URL": "http://raven.test:7024",
+                "FALCON_BASE_URL": "http://127.0.0.1:19823",
+                "RAVEN_BASE_URL": "http://127.0.0.1:7024",
             },
             clear=False,
         ), patch.object(
@@ -70,7 +70,7 @@ class GoalSupervisorAndJevTests(unittest.TestCase):
             result = jev_client.jev_decide("state", {})
         self.assertEqual(result, {"decision": "raven"})
         self.assertEqual(urlopen.call_count, 2)
-        self.assertIn("raven.test:7024", urlopen.call_args.args[0].full_url)
+        self.assertIn("127.0.0.1:7024", urlopen.call_args.args[0].full_url)
 
     def test_jev_resolves_skill_keyed_falcon_source_key(self):
         jev_client = load_jev_client()

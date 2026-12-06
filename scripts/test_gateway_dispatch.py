@@ -83,8 +83,9 @@ elif args[:2] == ["agent", "prompt"]:
         text = PROFILES.read_text(encoding="utf-8")
         for group in ("group/steering", "group/reviewing", "group/coding", "group/coding-escalated", "group/designer"):
             self.assertIn(group, text)
-        self.assertIn('fallback_models: {claude: "opus", copilot: "gemini-4-carbon", codex: "gpt-6.1-sol"}', text)
-        self.assertIn('fallback_models: {copilot: "gemini-4-argon"}', text)
+        self.assertIn('primary_models: [gemini-4-carbon, gemini-4-neon]', text)
+        self.assertIn('fallback_models: {claude: "opus", copilot: "gemini-4-carbon"}', text)
+        self.assertIn('fallback_models: {copilot: "gemini-4-neon"}', text)
         self.assertIn("gemini-4-carbon: google", text)
         self.assertIn("mai-code-2: microsoft", text)
         self.assertIn("grok-4.7: xai", text)  # Explicit user model compatibility remains.
@@ -208,12 +209,12 @@ elif args[:2] == ["agent", "prompt"]:
 
         text = PROFILES.read_text(encoding="utf-8")
         group = text.split("    designer:\n", 1)[1].split("\ntiers:", 1)[0]
-        self.assertIn("default_vendor_family: [google]", group)
-        self.assertIn("primary_models: [gemini-4-argon, gemini-4-neon]", group)
+        self.assertIn("default_vendor_family: [google, xai]", group)
+        self.assertIn("primary_models: [gemini-4-neon, grok-4.7]", group)
         blocks = re.findall(r"\n      designer:\n((?:        - [^\n]+\n)+)", text)
         self.assertEqual(len(blocks), 2)
         for block in blocks:
-            self.assertEqual(re.findall(r"model: ([^,]+),", block), ["gemini-4-argon", "gemini-4-neon"])
+            self.assertEqual(re.findall(r"model: ([^,]+),", block), ["gemini-4-neon", "grok-4.7"])
             for line in block.splitlines():
                 self.assertIn("effort: high, context: long_context", line)
                 self.assertIn("--reasoning-effort high --context long_context", line)
@@ -366,15 +367,18 @@ elif args[:2] == ["agent", "prompt"]:
             )
             self.assertTrue(applied["ok"])
             self.assertEqual(set(applied["updated_targets"]), {"magpie", "copilot", "raven", "falcon"})
-            self.assertEqual(applied["jevs_default_model"], "microsoft-decision-1-1")
+            self.assertEqual(applied["jevs_default_model"], "gpt-6-luna-decisions")
+            self.assertEqual(applied["falcon_default_model"], "microsoft-decision-1-1")
             self.assertEqual(applied["raven_default_chain"][0], "gpt-6-luna")
             self.assertEqual((magpie_dir / "affinity.json").read_text(encoding="utf-8").strip(), "{}")
 
             # Verify secrets are preserved and idempotent second check passes
             magpie_after = json.loads((magpie_dir / "providers.json").read_text(encoding="utf-8"))
             self.assertEqual(magpie_after["providers"][0]["key"], "secret-1")
+            decide = next(p for p in magpie_after["providers"] if p["id"] == "raven-decide")
+            self.assertEqual(decide["models"], ["microsoft-decision-1-1", "microsoft-decision-1"])
             steering = next(g for g in magpie_after["groups"] if g["id"] == "steering")
-            self.assertEqual(steering["members"][0], "raven-local/gpt-6-luna:high")
+            self.assertEqual(steering["members"], ["raven-local/gemini-4-carbon:high", "raven-local/gemini-4-neon:high"])
 
             check2 = mod.sync_gateway_config(
                 magpie_dir=magpie_dir,

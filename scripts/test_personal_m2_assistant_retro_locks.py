@@ -235,7 +235,7 @@ class PersonalM2AssistantRetroLocksTests(unittest.TestCase):
         sent_payloads: list[dict] = []
         resp = MagicMock()
         resp.__enter__.return_value.read.return_value = json.dumps(
-            {"model": "microsoft-decision-1.1", "answers": {"has_unmapped_domain": {"type": "noul", "noul": 0.05}}}
+            {"model": "gpt-6-luna-decisions", "answers": {"has_unmapped_domain": {"type": "noul", "noul": 0.05}}}
         ).encode("utf-8")
 
         def fake_urlopen(req, timeout=1.5):
@@ -259,8 +259,10 @@ class PersonalM2AssistantRetroLocksTests(unittest.TestCase):
                 },
             )
         self.assertEqual(len(sent_payloads), 1)
-        self.assertNotIn("matched_session_id", sent_payloads[0]["questions"])
-        self.assertIn("has_unmapped_domain", sent_payloads[0]["questions"])
+        self.assertEqual(sent_payloads[0]["model"], "gpt-6-luna-decisions")
+        question_names = [question["name"] for question in sent_payloads[0]["questions"]]
+        self.assertEqual(question_names, ["has_unmapped_domain"])
+        self.assertNotIn("matched_session_id", question_names)
         assert mixed is not None
         self.assertEqual(mixed["answers"]["matched_session_id"]["choice"], "NONE_NEW_SPACE")
         self.assertAlmostEqual(mixed["answers"]["has_unmapped_domain"]["noul"], 0.05)

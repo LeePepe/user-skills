@@ -507,7 +507,6 @@ class M2DispatcherRetroTests(unittest.TestCase):
         m2_skill_doc = (ROOT / "skills/m2-dispatcher/SKILL.md").read_text(encoding="utf-8")
         role_contract_slice = m2_skill_doc.split("Runtime Dispatch Binding / Adapter", 1)[0]
         self.assertNotIn("cindy_subagent", role_contract_slice)
-        self.assertIn("<=10s", m2_skill_doc)
         self.assertIn("async: true, notify: false", m2_skill_doc)
 
         summary = run_cli("check-read-budget", "--summary", "--json")

@@ -1,7 +1,5 @@
-# GTT runtime profiles — role to model, CLI, and launch parameters.
 version: 2
 updated: 2026-12-04
-
 gateway:
   enabled: true
   magpie_base_url: "http://127.0.0.1:3425/v1"
@@ -12,15 +10,15 @@ gateway:
   healthcheck_timeout_ms: 200
   raven_default_chain: [gpt-6-luna, gpt-5.6-luna, gpt-6.2-sol, gpt-6.1-sol]
   groups:
-    jevs: {id: "group/jevs", routing: order, primary_models: [microsoft-decision-1-1, microsoft-decision-1]}
+    jevs: {id: "group/jevs", routing: order, primary_models: [gpt-6-luna-decisions, microsoft-decision-1-1, microsoft-decision-1], raven_decide_models: [microsoft-decision-1-1, microsoft-decision-1]}
     steering:
       id: "group/steering"
       roles: [team_lead, arbitration, planner, research_arbiter]
       routing: pace
       stays: session
       claude_mode: direct_quota_gated
-      primary_models: [gpt-6-luna, gpt-5.6-luna, gemini-4-carbon, gemini-4-argon, gpt-6.2-sol, gpt-6.1-sol]
-      fallback_models: {claude: "opus", copilot: "gemini-4-carbon", codex: "gpt-6.1-sol"}
+      primary_models: [gemini-4-carbon, gemini-4-neon]
+      fallback_models: {claude: "opus", copilot: "gemini-4-carbon"}
     reviewing:
       id: "group/reviewing"
       roles: [planner_reviewer, code_reviewer, research_primary, research_co]
@@ -28,16 +26,16 @@ gateway:
       stays: turn
       default_vendor_family: [google, openai]
       alt_by_excluded_vendor: {google: "group/reviewing-openai", openai: "group/reviewing", microsoft: "group/reviewing"}
-      primary_models: [gemini-4-argon, gpt-6-luna, gpt-5.6-luna, gpt-6.1-terra, gpt-6.2-sol, gpt-6.1-sol]
-      fallback_models: {copilot: "gemini-4-argon", codex: "gpt-6.1-sol"}
-    reviewing_openai: {id: "group/reviewing-openai", routing: order, stays: turn, default_vendor_family: [openai], primary_models: [gpt-6-luna, gpt-5.6-luna, gpt-6.2-sol, gpt-6.1-sol, gpt-6.1-terra], fallback_models: {copilot: "gpt-6.1-sol", codex: "gpt-6.1-sol"}}
+      primary_models: [gemini-4-carbon, gemini-4-neon, gpt-6.1-sol]
+      fallback_models: {copilot: "gemini-4-carbon", codex: "gpt-6.1-sol"}
+    reviewing_openai: {id: "group/reviewing-openai", routing: order, stays: turn, default_vendor_family: [openai], primary_models: [gpt-6.1-sol, gpt-6.2-sol], fallback_models: {copilot: "gpt-6.1-sol", codex: "gpt-6.1-sol"}}
     coding:
       id: "group/coding"
       roles: [writer, explorer, pr_monitor, mechanical]
       routing: smart
       stays: auto
       default_vendor_family: [openai, microsoft]
-      primary_models: [gpt-5.6-luna, gpt-6-luna, mai-code-2, mai-code-2-flash]
+      primary_models: [mai-code-2, gpt-5.6-luna, gpt-6-luna, mai-code-2-flash]
       fallback_models: {copilot: "gpt-5.6-luna", codex: "gpt-5.6-luna"}
       role_fallback_overrides: {pr_monitor: "mai-code-2-flash"}
     coding_escalated:
@@ -46,7 +44,7 @@ gateway:
       routing: order
       stays: session
       default_vendor_family: [openai]
-      primary_models: [gpt-6-luna, gpt-6.2-sol, gpt-6.1-sol]
+      primary_models: [gpt-6.1-sol, gpt-6.2-sol]
       fallback_models: {codex: "gpt-6.1-sol"}
     design_reviewing: {id: "group/design-reviewing", roles: [fresh_eyes], routing: direct, machine_only: mac-mini, default_vendor_family: [openai, google], fallback_models: {codex: "gpt-6-astra", copilot: "gemini-4-carbon"}}
     designer:
@@ -54,18 +52,17 @@ gateway:
       roles: [designer]
       routing: order
       stays: session
-      default_vendor_family: [google]
-      primary_models: [gemini-4-argon, gemini-4-neon]
-      fallback_models: {copilot: "gemini-4-argon"}
-
+      default_vendor_family: [google, xai]
+      primary_models: [gemini-4-neon, grok-4.7]
+      fallback_models: {copilot: "gemini-4-neon"}
 tiers:
   strong: [team_lead, arbitration]
   mid: [planner, planner_reviewer, code_reviewer, writer_escalated, designer, fresh_eyes]
   worker: [writer, explorer, pr_monitor, mechanical]
   research: [research_primary, research_co]
-
 vendors:
   opus: anthropic
+  gpt-6-luna-decisions: openai
   gpt-6-luna: openai
   gpt-6.2-sol: openai
   gpt-6.1-sol: openai
@@ -81,7 +78,6 @@ vendors:
   gemini-4-carbon: google
   kimi: moonshot
   grok-4.7: xai
-
 common:
   herdr_kind_map:
     claude: claude
@@ -108,7 +104,6 @@ common:
       - "~/.agents"
       - "~/.codex"
       - "~/orca"
-      # Trust the handoff-volume ancestor to cover sibling realpaths.
       - "/Volumes/SSD"
       - "/Applications/Xcode.app"
       - "/tmp"
@@ -116,14 +111,12 @@ common:
       - "/var/folders"
       - "/private/var/folders"
     write_flags: "--allow-all --deny-tool 'shell(rm -rf /:*)' --deny-tool 'shell(herdr server stop:*)' --add-dir ~/Development --add-dir ~/.copilot --add-dir ~/.agents --add-dir ~/.codex --add-dir ~/orca --add-dir /Volumes/SSD --add-dir /Applications/Xcode.app --add-dir /tmp --add-dir /private/tmp --add-dir /var/folders --add-dir /private/var/folders --no-ask-user"
-    # --allow-all prevents path/tool prompt blocks while --deny-tool rules retain precedence under 1024B PTY headroom.
     readonly_receipt_flags: &readonly_receipt_flags "--allow-all --deny-tool 'shell(git commit:*)' --deny-tool 'shell(git push:*)' --deny-tool 'shell(git merge:*)' --deny-tool 'shell(git rebase:*)' --deny-tool 'shell(git reset:*)' --deny-tool 'shell(git checkout:*)' --deny-tool 'shell(rm -rf /:*)' --deny-tool 'shell(herdr server stop:*)' --add-dir ~/Development --add-dir ~/.copilot --add-dir ~/.agents --add-dir ~/.codex --add-dir ~/orca --add-dir /Volumes/SSD --add-dir /Applications/Xcode.app --add-dir /tmp --add-dir /private/tmp --add-dir /var/folders --add-dir /private/var/folders --no-ask-user"
     pr_monitor_flags: "--allow-all --deny-tool 'shell(git commit:*)' --deny-tool 'shell(git push:*)' --deny-tool 'shell(git reset:*)' --deny-tool 'shell(rm -rf /:*)' --deny-tool 'shell(herdr server stop:*)' --add-dir ~/Development --add-dir ~/.copilot --add-dir ~/.agents --add-dir ~/.codex --add-dir ~/orca --add-dir /Volumes/SSD --add-dir /Applications/Xcode.app --add-dir /tmp --add-dir /private/tmp --add-dir /var/folders --add-dir /private/var/folders --no-ask-user"
   readonly_flags:
     codex: "exec -s read-only"
     cursor_agent: "--mode ask"
     copilot: "--allow-all --deny-tool 'shell(git commit:*)' --deny-tool 'shell(git push:*)' --deny-tool 'shell(git merge:*)' --deny-tool 'shell(git rebase:*)' --deny-tool 'shell(git reset:*)' --deny-tool 'shell(git checkout:*)' --deny-tool 'shell(rm -rf /:*)' --deny-tool 'shell(herdr server stop:*)' --add-dir ~/Development --add-dir ~/.copilot --add-dir ~/.agents --add-dir ~/.codex --add-dir ~/orca --add-dir /Volumes/SSD --add-dir /Applications/Xcode.app --add-dir /tmp --add-dir /private/tmp --add-dir /var/folders --add-dir /private/var/folders --no-ask-user"
-
 machines:
   mac-mini:
     allowed_cli: [claude, codex, copilot]
@@ -135,24 +128,27 @@ machines:
         - {cli: claude, model: opus, vendor: anthropic, flags: "--model opus --allowedTools Bash Read Write Edit Grep Glob"}
         - {cli: copilot, model: gemini-4-carbon, vendor: google, effort: high, context: long_context, context_window: 936k, flags: "--model gemini-4-carbon --reasoning-effort high --context long_context --allow-all --deny-tool 'shell(rm -rf /:*)' --deny-tool 'shell(herdr server stop:*)' --add-dir ~/Development --add-dir ~/.copilot --add-dir ~/.agents --add-dir ~/.codex --add-dir ~/orca --add-dir /Volumes/SSD --add-dir /tmp --add-dir /private/tmp --add-dir /var/folders --add-dir /private/var/folders --no-ask-user"}
     mid:
-      planner: {cli: codex, model: gpt-6.1-sol, vendor: openai, effort: high, context: long_context, context_window: 1000000, sandbox: danger-full-access, flags: "-m gpt-6.1-sol -c model_reasoning_effort=\"high\" -c model_context_window=1000000 -s danger-full-access -a never", writes: handoff-only}
-      planner_reviewer: {cli: copilot, model: gemini-4-argon, vendor: google, effort: high, context: long_context, context_window: 983k, flags: "--model gemini-4-argon --reasoning-effort high --context long_context --allow-all --deny-tool 'shell(git commit:*)' --deny-tool 'shell(git push:*)' --deny-tool 'shell(git merge:*)' --deny-tool 'shell(git rebase:*)' --deny-tool 'shell(git reset:*)' --deny-tool 'shell(git checkout:*)' --deny-tool 'shell(rm -rf /:*)' --deny-tool 'shell(herdr server stop:*)' --add-dir ~/Development --add-dir ~/.copilot --add-dir ~/.agents --add-dir ~/.codex --add-dir ~/orca --add-dir /Volumes/SSD --add-dir /tmp --add-dir /private/tmp --add-dir /var/folders --add-dir /private/var/folders --no-ask-user"}
+      planner: {cli: copilot, model: gemini-4-neon, vendor: google, effort: high, context: long_context, flags: "--model gemini-4-neon --reasoning-effort high --context long_context --allow-all --deny-tool 'shell(rm -rf /:*)' --deny-tool 'shell(herdr server stop:*)' --add-dir ~/Development --add-dir ~/.copilot --add-dir ~/.agents --add-dir ~/.codex --add-dir ~/orca --add-dir /Volumes/SSD --add-dir /tmp --add-dir /private/tmp --add-dir /var/folders --add-dir /private/var/folders --no-ask-user", writes: handoff-only}
+      planner_reviewer: {cli: copilot, model: gemini-4-carbon, vendor: google, effort: high, context: long_context, context_window: 983k, flags: "--model gemini-4-carbon --reasoning-effort high --context long_context --allow-all --deny-tool 'shell(git commit:*)' --deny-tool 'shell(git push:*)' --deny-tool 'shell(git merge:*)' --deny-tool 'shell(git rebase:*)' --deny-tool 'shell(git reset:*)' --deny-tool 'shell(git checkout:*)' --deny-tool 'shell(rm -rf /:*)' --deny-tool 'shell(herdr server stop:*)' --add-dir ~/Development --add-dir ~/.copilot --add-dir ~/.agents --add-dir ~/.codex --add-dir ~/orca --add-dir /Volumes/SSD --add-dir /tmp --add-dir /private/tmp --add-dir /var/folders --add-dir /private/var/folders --no-ask-user"}
       code_reviewer:
-        - {cli: copilot, model: gemini-4-argon, vendor: google, effort: high, context: long_context, context_window: 983k, flags: "--model gemini-4-argon --reasoning-effort high --context long_context --allow-all --deny-tool 'shell(git commit:*)' --deny-tool 'shell(git push:*)' --deny-tool 'shell(git merge:*)' --deny-tool 'shell(git rebase:*)' --deny-tool 'shell(git reset:*)' --deny-tool 'shell(git checkout:*)' --deny-tool 'shell(rm -rf /:*)' --deny-tool 'shell(herdr server stop:*)' --add-dir ~/Development --add-dir ~/.copilot --add-dir ~/.agents --add-dir ~/.codex --add-dir ~/orca --add-dir /Volumes/SSD --add-dir /tmp --add-dir /private/tmp --add-dir /var/folders --add-dir /private/var/folders --no-ask-user"}
+        - {cli: copilot, model: gemini-4-carbon, vendor: google, effort: high, context: long_context, context_window: 983k, flags: "--model gemini-4-carbon --reasoning-effort high --context long_context --allow-all --deny-tool 'shell(git commit:*)' --deny-tool 'shell(git push:*)' --deny-tool 'shell(git merge:*)' --deny-tool 'shell(git rebase:*)' --deny-tool 'shell(git reset:*)' --deny-tool 'shell(git checkout:*)' --deny-tool 'shell(rm -rf /:*)' --deny-tool 'shell(herdr server stop:*)' --add-dir ~/Development --add-dir ~/.copilot --add-dir ~/.agents --add-dir ~/.codex --add-dir ~/orca --add-dir /Volumes/SSD --add-dir /tmp --add-dir /private/tmp --add-dir /var/folders --add-dir /private/var/folders --no-ask-user"}
+        - {cli: copilot, model: gemini-4-neon, vendor: google, effort: high, context: long_context, flags: "--model gemini-4-neon --reasoning-effort high --context long_context --allow-all --deny-tool 'shell(git commit:*)' --deny-tool 'shell(git push:*)' --deny-tool 'shell(git merge:*)' --deny-tool 'shell(git rebase:*)' --deny-tool 'shell(git reset:*)' --deny-tool 'shell(git checkout:*)' --deny-tool 'shell(rm -rf /:*)' --deny-tool 'shell(herdr server stop:*)' --add-dir ~/Development --add-dir ~/.copilot --add-dir ~/.agents --add-dir ~/.codex --add-dir ~/orca --add-dir /Volumes/SSD --add-dir /tmp --add-dir /private/tmp --add-dir /var/folders --add-dir /private/var/folders --no-ask-user"}
         - {cli: codex, model: gpt-6.1-sol, vendor: openai, effort: high, context: long_context, context_window: 1000000, flags: "exec -m gpt-6.1-sol -c model_reasoning_effort=\"high\" -c model_context_window=1000000 -s read-only"}
       fresh_eyes: {cli: codex, model: gpt-6-astra, vendor: openai, effort: high, context: long_context, flags: "-m gpt-6-astra -c model_reasoning_effort=\"high\" -c model_context_window=1000000 -s read-only", fallback: {cli: copilot, model: gemini-4-carbon, vendor: google, effort: high, context: long_context, flags: *readonly_receipt_flags}}
       designer:
-        - {cli: copilot, model: gemini-4-argon, vendor: google, effort: high, context: long_context, context_window: 983k, flags: "--model gemini-4-argon --reasoning-effort high --context long_context --allow-all --deny-tool 'shell(rm -rf /:*)' --deny-tool 'shell(herdr server stop:*)' --add-dir ~/Development --add-dir ~/.copilot --add-dir ~/.agents --add-dir ~/.codex --add-dir ~/orca --add-dir /Volumes/SSD --add-dir /tmp --add-dir /private/tmp --add-dir /var/folders --add-dir /private/var/folders --no-ask-user"}
         - {cli: copilot, model: gemini-4-neon, vendor: google, effort: high, context: long_context, flags: "--model gemini-4-neon --reasoning-effort high --context long_context --allow-all --deny-tool 'shell(rm -rf /:*)' --deny-tool 'shell(herdr server stop:*)' --add-dir ~/Development --add-dir ~/.copilot --add-dir ~/.agents --add-dir ~/.codex --add-dir ~/orca --add-dir /Volumes/SSD --add-dir /tmp --add-dir /private/tmp --add-dir /var/folders --add-dir /private/var/folders --no-ask-user"}
+        - {cli: copilot, model: grok-4.7, vendor: xai, effort: high, context: long_context, flags: "--model grok-4.7 --reasoning-effort high --context long_context --allow-all --deny-tool 'shell(rm -rf /:*)' --deny-tool 'shell(herdr server stop:*)' --add-dir ~/Development --add-dir ~/.copilot --add-dir ~/.agents --add-dir ~/.codex --add-dir ~/orca --add-dir /Volumes/SSD --add-dir /tmp --add-dir /private/tmp --add-dir /var/folders --add-dir /private/var/folders --no-ask-user"}
       writer_escalated: {cli: codex, model: gpt-6.1-sol, vendor: openai, effort: high, context: long_context, context_window: 1000000, sandbox: danger-full-access, flags: "-m gpt-6.1-sol -c model_reasoning_effort=\"high\" -c model_context_window=1000000 -s danger-full-access -a never"}
     worker:
       writer:
-        - {cli: copilot, model: gpt-5.6-luna, vendor: openai, effort: high, context: long_context, flags: "--model gpt-5.6-luna --reasoning-effort high --context long_context --allow-all --deny-tool 'shell(rm -rf /:*)' --deny-tool 'shell(herdr server stop:*)' --add-dir ~/Development --add-dir ~/.copilot --add-dir ~/.agents --add-dir ~/.codex --add-dir ~/orca --add-dir /Volumes/SSD --add-dir /tmp --add-dir /private/tmp --add-dir /var/folders --add-dir /private/var/folders --no-ask-user"}
         - {cli: copilot, model: mai-code-2, vendor: microsoft, effort: high, flags: "--model mai-code-2 --reasoning-effort high --allow-all --deny-tool 'shell(rm -rf /:*)' --deny-tool 'shell(herdr server stop:*)' --add-dir ~/Development --add-dir ~/.copilot --add-dir ~/.agents --add-dir ~/.codex --add-dir ~/orca --add-dir /Volumes/SSD --add-dir /tmp --add-dir /private/tmp --add-dir /var/folders --add-dir /private/var/folders --no-ask-user"}
+        - {cli: copilot, model: gpt-5.6-luna, vendor: openai, effort: high, context: long_context, flags: "--model gpt-5.6-luna --reasoning-effort high --context long_context --allow-all --deny-tool 'shell(rm -rf /:*)' --deny-tool 'shell(herdr server stop:*)' --add-dir ~/Development --add-dir ~/.copilot --add-dir ~/.agents --add-dir ~/.codex --add-dir ~/orca --add-dir /Volumes/SSD --add-dir /tmp --add-dir /private/tmp --add-dir /var/folders --add-dir /private/var/folders --no-ask-user"}
+        - {cli: copilot, model: gpt-6-luna, vendor: openai, effort: high, context: long_context, flags: "--model gpt-6-luna --reasoning-effort high --context long_context --allow-all --deny-tool 'shell(rm -rf /:*)' --deny-tool 'shell(herdr server stop:*)' --add-dir ~/Development --add-dir ~/.copilot --add-dir ~/.agents --add-dir ~/.codex --add-dir ~/orca --add-dir /Volumes/SSD --add-dir /tmp --add-dir /private/tmp --add-dir /var/folders --add-dir /private/var/folders --no-ask-user"}
         - {cli: copilot, model: mai-code-2-flash, vendor: microsoft, effort: high, flags: "--model mai-code-2-flash --reasoning-effort high --allow-all --deny-tool 'shell(rm -rf /:*)' --deny-tool 'shell(herdr server stop:*)' --add-dir ~/Development --add-dir ~/.copilot --add-dir ~/.agents --add-dir ~/.codex --add-dir ~/orca --add-dir /Volumes/SSD --add-dir /tmp --add-dir /private/tmp --add-dir /var/folders --add-dir /private/var/folders --no-ask-user"}
       explorer:
-        - {cli: copilot, model: gpt-5.6-luna, vendor: openai, effort: high, context: long_context, flags: "--model gpt-5.6-luna --reasoning-effort high --context long_context --allow-all --deny-tool 'shell(git commit:*)' --deny-tool 'shell(git push:*)' --deny-tool 'shell(git merge:*)' --deny-tool 'shell(git rebase:*)' --deny-tool 'shell(git reset:*)' --deny-tool 'shell(git checkout:*)' --deny-tool 'shell(rm -rf /:*)' --deny-tool 'shell(herdr server stop:*)' --add-dir ~/Development --add-dir ~/.copilot --add-dir ~/.agents --add-dir ~/.codex --add-dir ~/orca --add-dir /Volumes/SSD --add-dir /tmp --add-dir /private/tmp --add-dir /var/folders --add-dir /private/var/folders --no-ask-user"}
         - {cli: copilot, model: mai-code-2, vendor: microsoft, effort: high, flags: "--model mai-code-2 --reasoning-effort high --allow-all --deny-tool 'shell(git commit:*)' --deny-tool 'shell(git push:*)' --deny-tool 'shell(git merge:*)' --deny-tool 'shell(git rebase:*)' --deny-tool 'shell(git reset:*)' --deny-tool 'shell(git checkout:*)' --deny-tool 'shell(rm -rf /:*)' --deny-tool 'shell(herdr server stop:*)' --add-dir ~/Development --add-dir ~/.copilot --add-dir ~/.agents --add-dir ~/.codex --add-dir ~/orca --add-dir /Volumes/SSD --add-dir /tmp --add-dir /private/tmp --add-dir /var/folders --add-dir /private/var/folders --no-ask-user"}
+        - {cli: copilot, model: gpt-5.6-luna, vendor: openai, effort: high, context: long_context, flags: "--model gpt-5.6-luna --reasoning-effort high --context long_context --allow-all --deny-tool 'shell(git commit:*)' --deny-tool 'shell(git push:*)' --deny-tool 'shell(git merge:*)' --deny-tool 'shell(git rebase:*)' --deny-tool 'shell(git reset:*)' --deny-tool 'shell(git checkout:*)' --deny-tool 'shell(rm -rf /:*)' --deny-tool 'shell(herdr server stop:*)' --add-dir ~/Development --add-dir ~/.copilot --add-dir ~/.agents --add-dir ~/.codex --add-dir ~/orca --add-dir /Volumes/SSD --add-dir /tmp --add-dir /private/tmp --add-dir /var/folders --add-dir /private/var/folders --no-ask-user"}
+        - {cli: copilot, model: gpt-6-luna, vendor: openai, effort: high, context: long_context, flags: "--model gpt-6-luna --reasoning-effort high --context long_context --allow-all --deny-tool 'shell(git commit:*)' --deny-tool 'shell(git push:*)' --deny-tool 'shell(git merge:*)' --deny-tool 'shell(git rebase:*)' --deny-tool 'shell(git reset:*)' --deny-tool 'shell(git checkout:*)' --deny-tool 'shell(rm -rf /:*)' --deny-tool 'shell(herdr server stop:*)' --add-dir ~/Development --add-dir ~/.copilot --add-dir ~/.agents --add-dir ~/.codex --add-dir ~/orca --add-dir /Volumes/SSD --add-dir /tmp --add-dir /private/tmp --add-dir /var/folders --add-dir /private/var/folders --no-ask-user"}
         - {cli: copilot, model: mai-code-2-flash, vendor: microsoft, effort: high, flags: "--model mai-code-2-flash --reasoning-effort high --allow-all --deny-tool 'shell(git commit:*)' --deny-tool 'shell(git push:*)' --deny-tool 'shell(git merge:*)' --deny-tool 'shell(git rebase:*)' --deny-tool 'shell(git reset:*)' --deny-tool 'shell(git checkout:*)' --deny-tool 'shell(rm -rf /:*)' --deny-tool 'shell(herdr server stop:*)' --add-dir ~/Development --add-dir ~/.copilot --add-dir ~/.agents --add-dir ~/.codex --add-dir ~/orca --add-dir /Volumes/SSD --add-dir /tmp --add-dir /private/tmp --add-dir /var/folders --add-dir /private/var/folders --no-ask-user"}
       pr_monitor:
         - {cli: copilot, model: mai-code-2-flash, vendor: microsoft, effort: high, flags: "--model mai-code-2-flash --reasoning-effort high --allow-all --deny-tool 'shell(git commit:*)' --deny-tool 'shell(git push:*)' --deny-tool 'shell(git reset:*)' --deny-tool 'shell(rm -rf /:*)' --deny-tool 'shell(herdr server stop:*)' --add-dir ~/Development --add-dir ~/.copilot --add-dir ~/.agents --add-dir ~/.codex --add-dir ~/orca --add-dir /Volumes/SSD --add-dir /tmp --add-dir /private/tmp --add-dir /var/folders --add-dir /private/var/folders --no-ask-user"}
@@ -161,34 +157,36 @@ machines:
         - {cli: copilot, model: gpt-5.6-luna, vendor: openai, effort: high, context: long_context, flags: "--model gpt-5.6-luna --reasoning-effort high --context long_context --allow-all --deny-tool 'shell(rm -rf /:*)' --deny-tool 'shell(herdr server stop:*)' --add-dir ~/Development --add-dir ~/.copilot --add-dir ~/.agents --add-dir ~/.codex --add-dir ~/orca --add-dir /Volumes/SSD --add-dir /tmp --add-dir /private/tmp --add-dir /var/folders --add-dir /private/var/folders --no-ask-user"}
         - {cli: copilot, model: mai-code-2-flash, vendor: microsoft, effort: high, flags: "--model mai-code-2-flash --reasoning-effort high --allow-all --deny-tool 'shell(rm -rf /:*)' --deny-tool 'shell(herdr server stop:*)' --add-dir ~/Development --add-dir ~/.copilot --add-dir ~/.agents --add-dir ~/.codex --add-dir ~/orca --add-dir /Volumes/SSD --add-dir /tmp --add-dir /private/tmp --add-dir /var/folders --add-dir /private/var/folders --no-ask-user"}
     research:
-      research_primary: {cli: copilot, model: gemini-4-argon, vendor: google, effort: high, context: long_context, context_window: 983k, flags: "--model gemini-4-argon --reasoning-effort high --context long_context --allow-all --deny-tool 'shell(git commit:*)' --deny-tool 'shell(git push:*)' --deny-tool 'shell(git merge:*)' --deny-tool 'shell(git rebase:*)' --deny-tool 'shell(git reset:*)' --deny-tool 'shell(git checkout:*)' --deny-tool 'shell(rm -rf /:*)' --deny-tool 'shell(herdr server stop:*)' --add-dir ~/Development --add-dir ~/.copilot --add-dir ~/.agents --add-dir ~/.codex --add-dir ~/orca --add-dir /Volumes/SSD --add-dir /tmp --add-dir /private/tmp --add-dir /var/folders --add-dir /private/var/folders --no-ask-user"}
+      research_primary: {cli: copilot, model: gemini-4-carbon, vendor: google, effort: high, context: long_context, context_window: 983k, flags: "--model gemini-4-carbon --reasoning-effort high --context long_context --allow-all --deny-tool 'shell(git commit:*)' --deny-tool 'shell(git push:*)' --deny-tool 'shell(git merge:*)' --deny-tool 'shell(git rebase:*)' --deny-tool 'shell(git reset:*)' --deny-tool 'shell(git checkout:*)' --deny-tool 'shell(rm -rf /:*)' --deny-tool 'shell(herdr server stop:*)' --add-dir ~/Development --add-dir ~/.copilot --add-dir ~/.agents --add-dir ~/.codex --add-dir ~/orca --add-dir /Volumes/SSD --add-dir /tmp --add-dir /private/tmp --add-dir /var/folders --add-dir /private/var/folders --no-ask-user"}
       research_co:
         - {cli: codex, model: gpt-6.1-sol, vendor: openai, effort: high, context: long_context, context_window: 1000000, flags: "-m gpt-6.1-sol -c model_reasoning_effort=\"high\" -c model_context_window=1000000 -s read-only"}
       research_arbiter: {ref: arbitration}
-
   macbook:
     allowed_cli: [codex, copilot]
     strong:
       team_lead: {cli: copilot, model: gemini-4-carbon, vendor: google, effort: high, context: long_context, context_window: 936k, flags: "--model gemini-4-carbon --reasoning-effort high --context long_context --allow-all --deny-tool 'shell(rm -rf /:*)' --deny-tool 'shell(herdr server stop:*)' --add-dir ~/Development --add-dir ~/.copilot --add-dir ~/.agents --add-dir ~/.codex --add-dir ~/orca --add-dir /Volumes/SSD --add-dir /tmp --add-dir /private/tmp --add-dir /var/folders --add-dir /private/var/folders"}
       arbitration: {cli: copilot, model: gemini-4-carbon, vendor: google, effort: high, context: long_context, context_window: 936k, flags: "--model gemini-4-carbon --reasoning-effort high --context long_context --allow-all --deny-tool 'shell(rm -rf /:*)' --deny-tool 'shell(herdr server stop:*)' --add-dir ~/Development --add-dir ~/.copilot --add-dir ~/.agents --add-dir ~/.codex --add-dir ~/orca --add-dir /Volumes/SSD --add-dir /tmp --add-dir /private/tmp --add-dir /var/folders --add-dir /private/var/folders --no-ask-user"}
     mid:
-      planner: {cli: codex, model: gpt-6.1-sol, vendor: openai, effort: high, context: long_context, context_window: 1000000, sandbox: danger-full-access, flags: "-m gpt-6.1-sol -c model_reasoning_effort=\"high\" -c model_context_window=1000000 -s danger-full-access -a never", writes: handoff-only}
-      planner_reviewer: {cli: copilot, model: gemini-4-argon, vendor: google, effort: high, context: long_context, context_window: 983k, flags: "--model gemini-4-argon --reasoning-effort high --context long_context --allow-all --deny-tool 'shell(git commit:*)' --deny-tool 'shell(git push:*)' --deny-tool 'shell(git merge:*)' --deny-tool 'shell(git rebase:*)' --deny-tool 'shell(git reset:*)' --deny-tool 'shell(git checkout:*)' --deny-tool 'shell(rm -rf /:*)' --deny-tool 'shell(herdr server stop:*)' --add-dir ~/Development --add-dir ~/.copilot --add-dir ~/.agents --add-dir ~/.codex --add-dir ~/orca --add-dir /Volumes/SSD --add-dir /tmp --add-dir /private/tmp --add-dir /var/folders --add-dir /private/var/folders --no-ask-user"}
+      planner: {cli: copilot, model: gemini-4-neon, vendor: google, effort: high, context: long_context, flags: "--model gemini-4-neon --reasoning-effort high --context long_context --allow-all --deny-tool 'shell(rm -rf /:*)' --deny-tool 'shell(herdr server stop:*)' --add-dir ~/Development --add-dir ~/.copilot --add-dir ~/.agents --add-dir ~/.codex --add-dir ~/orca --add-dir /Volumes/SSD --add-dir /tmp --add-dir /private/tmp --add-dir /var/folders --add-dir /private/var/folders --no-ask-user", writes: handoff-only}
+      planner_reviewer: {cli: copilot, model: gemini-4-carbon, vendor: google, effort: high, context: long_context, context_window: 983k, flags: "--model gemini-4-carbon --reasoning-effort high --context long_context --allow-all --deny-tool 'shell(git commit:*)' --deny-tool 'shell(git push:*)' --deny-tool 'shell(git merge:*)' --deny-tool 'shell(git rebase:*)' --deny-tool 'shell(git reset:*)' --deny-tool 'shell(git checkout:*)' --deny-tool 'shell(rm -rf /:*)' --deny-tool 'shell(herdr server stop:*)' --add-dir ~/Development --add-dir ~/.copilot --add-dir ~/.agents --add-dir ~/.codex --add-dir ~/orca --add-dir /Volumes/SSD --add-dir /tmp --add-dir /private/tmp --add-dir /var/folders --add-dir /private/var/folders --no-ask-user"}
       code_reviewer:
-        - {cli: copilot, model: gemini-4-argon, vendor: google, effort: high, context: long_context, context_window: 983k, flags: "--model gemini-4-argon --reasoning-effort high --context long_context --allow-all --deny-tool 'shell(git commit:*)' --deny-tool 'shell(git push:*)' --deny-tool 'shell(git merge:*)' --deny-tool 'shell(git rebase:*)' --deny-tool 'shell(git reset:*)' --deny-tool 'shell(git checkout:*)' --deny-tool 'shell(rm -rf /:*)' --deny-tool 'shell(herdr server stop:*)' --add-dir ~/Development --add-dir ~/.copilot --add-dir ~/.agents --add-dir ~/.codex --add-dir ~/orca --add-dir /Volumes/SSD --add-dir /tmp --add-dir /private/tmp --add-dir /var/folders --add-dir /private/var/folders --no-ask-user"}
+        - {cli: copilot, model: gemini-4-carbon, vendor: google, effort: high, context: long_context, context_window: 983k, flags: "--model gemini-4-carbon --reasoning-effort high --context long_context --allow-all --deny-tool 'shell(git commit:*)' --deny-tool 'shell(git push:*)' --deny-tool 'shell(git merge:*)' --deny-tool 'shell(git rebase:*)' --deny-tool 'shell(git reset:*)' --deny-tool 'shell(git checkout:*)' --deny-tool 'shell(rm -rf /:*)' --deny-tool 'shell(herdr server stop:*)' --add-dir ~/Development --add-dir ~/.copilot --add-dir ~/.agents --add-dir ~/.codex --add-dir ~/orca --add-dir /Volumes/SSD --add-dir /tmp --add-dir /private/tmp --add-dir /var/folders --add-dir /private/var/folders --no-ask-user"}
+        - {cli: copilot, model: gemini-4-neon, vendor: google, effort: high, context: long_context, flags: "--model gemini-4-neon --reasoning-effort high --context long_context --allow-all --deny-tool 'shell(git commit:*)' --deny-tool 'shell(git push:*)' --deny-tool 'shell(git merge:*)' --deny-tool 'shell(git rebase:*)' --deny-tool 'shell(git reset:*)' --deny-tool 'shell(git checkout:*)' --deny-tool 'shell(rm -rf /:*)' --deny-tool 'shell(herdr server stop:*)' --add-dir ~/Development --add-dir ~/.copilot --add-dir ~/.agents --add-dir ~/.codex --add-dir ~/orca --add-dir /Volumes/SSD --add-dir /tmp --add-dir /private/tmp --add-dir /var/folders --add-dir /private/var/folders --no-ask-user"}
         - {cli: codex, model: gpt-6.1-sol, vendor: openai, effort: high, context: long_context, context_window: 1000000, flags: "exec -m gpt-6.1-sol -c model_reasoning_effort=\"high\" -c model_context_window=1000000 -s read-only"}
       designer:
-        - {cli: copilot, model: gemini-4-argon, vendor: google, effort: high, context: long_context, context_window: 983k, flags: "--model gemini-4-argon --reasoning-effort high --context long_context --allow-all --deny-tool 'shell(rm -rf /:*)' --deny-tool 'shell(herdr server stop:*)' --add-dir ~/Development --add-dir ~/.copilot --add-dir ~/.agents --add-dir ~/.codex --add-dir ~/orca --add-dir /Volumes/SSD --add-dir /tmp --add-dir /private/tmp --add-dir /var/folders --add-dir /private/var/folders --no-ask-user"}
         - {cli: copilot, model: gemini-4-neon, vendor: google, effort: high, context: long_context, flags: "--model gemini-4-neon --reasoning-effort high --context long_context --allow-all --deny-tool 'shell(rm -rf /:*)' --deny-tool 'shell(herdr server stop:*)' --add-dir ~/Development --add-dir ~/.copilot --add-dir ~/.agents --add-dir ~/.codex --add-dir ~/orca --add-dir /Volumes/SSD --add-dir /tmp --add-dir /private/tmp --add-dir /var/folders --add-dir /private/var/folders --no-ask-user"}
+        - {cli: copilot, model: grok-4.7, vendor: xai, effort: high, context: long_context, flags: "--model grok-4.7 --reasoning-effort high --context long_context --allow-all --deny-tool 'shell(rm -rf /:*)' --deny-tool 'shell(herdr server stop:*)' --add-dir ~/Development --add-dir ~/.copilot --add-dir ~/.agents --add-dir ~/.codex --add-dir ~/orca --add-dir /Volumes/SSD --add-dir /tmp --add-dir /private/tmp --add-dir /var/folders --add-dir /private/var/folders --no-ask-user"}
       writer_escalated: {cli: codex, model: gpt-6.1-sol, vendor: openai, effort: high, context: long_context, context_window: 1000000, sandbox: danger-full-access, flags: "-m gpt-6.1-sol -c model_reasoning_effort=\"high\" -c model_context_window=1000000 -s danger-full-access -a never"}
     worker:
       writer:
-        - {cli: copilot, model: gpt-5.6-luna, vendor: openai, effort: high, context: long_context, flags: "--model gpt-5.6-luna --reasoning-effort high --context long_context --allow-all --deny-tool 'shell(rm -rf /:*)' --deny-tool 'shell(herdr server stop:*)' --add-dir ~/Development --add-dir ~/.copilot --add-dir ~/.agents --add-dir ~/.codex --add-dir ~/orca --add-dir /Volumes/SSD --add-dir /tmp --add-dir /private/tmp --add-dir /var/folders --add-dir /private/var/folders --no-ask-user"}
         - {cli: copilot, model: mai-code-2, vendor: microsoft, effort: high, flags: "--model mai-code-2 --reasoning-effort high --allow-all --deny-tool 'shell(rm -rf /:*)' --deny-tool 'shell(herdr server stop:*)' --add-dir ~/Development --add-dir ~/.copilot --add-dir ~/.agents --add-dir ~/.codex --add-dir ~/orca --add-dir /Volumes/SSD --add-dir /tmp --add-dir /private/tmp --add-dir /var/folders --add-dir /private/var/folders --no-ask-user"}
+        - {cli: copilot, model: gpt-5.6-luna, vendor: openai, effort: high, context: long_context, flags: "--model gpt-5.6-luna --reasoning-effort high --context long_context --allow-all --deny-tool 'shell(rm -rf /:*)' --deny-tool 'shell(herdr server stop:*)' --add-dir ~/Development --add-dir ~/.copilot --add-dir ~/.agents --add-dir ~/.codex --add-dir ~/orca --add-dir /Volumes/SSD --add-dir /tmp --add-dir /private/tmp --add-dir /var/folders --add-dir /private/var/folders --no-ask-user"}
+        - {cli: copilot, model: gpt-6-luna, vendor: openai, effort: high, context: long_context, flags: "--model gpt-6-luna --reasoning-effort high --context long_context --allow-all --deny-tool 'shell(rm -rf /:*)' --deny-tool 'shell(herdr server stop:*)' --add-dir ~/Development --add-dir ~/.copilot --add-dir ~/.agents --add-dir ~/.codex --add-dir ~/orca --add-dir /Volumes/SSD --add-dir /tmp --add-dir /private/tmp --add-dir /var/folders --add-dir /private/var/folders --no-ask-user"}
         - {cli: copilot, model: mai-code-2-flash, vendor: microsoft, effort: high, flags: "--model mai-code-2-flash --reasoning-effort high --allow-all --deny-tool 'shell(rm -rf /:*)' --deny-tool 'shell(herdr server stop:*)' --add-dir ~/Development --add-dir ~/.copilot --add-dir ~/.agents --add-dir ~/.codex --add-dir ~/orca --add-dir /Volumes/SSD --add-dir /tmp --add-dir /private/tmp --add-dir /var/folders --add-dir /private/var/folders --no-ask-user"}
       explorer:
-        - {cli: copilot, model: gpt-5.6-luna, vendor: openai, effort: high, context: long_context, flags: "--model gpt-5.6-luna --reasoning-effort high --context long_context --allow-all --deny-tool 'shell(git commit:*)' --deny-tool 'shell(git push:*)' --deny-tool 'shell(git merge:*)' --deny-tool 'shell(git rebase:*)' --deny-tool 'shell(git reset:*)' --deny-tool 'shell(git checkout:*)' --deny-tool 'shell(rm -rf /:*)' --deny-tool 'shell(herdr server stop:*)' --add-dir ~/Development --add-dir ~/.copilot --add-dir ~/.agents --add-dir ~/.codex --add-dir ~/orca --add-dir /Volumes/SSD --add-dir /tmp --add-dir /private/tmp --add-dir /var/folders --add-dir /private/var/folders --no-ask-user"}
         - {cli: copilot, model: mai-code-2, vendor: microsoft, effort: high, flags: "--model mai-code-2 --reasoning-effort high --allow-all --deny-tool 'shell(git commit:*)' --deny-tool 'shell(git push:*)' --deny-tool 'shell(git merge:*)' --deny-tool 'shell(git rebase:*)' --deny-tool 'shell(git reset:*)' --deny-tool 'shell(git checkout:*)' --deny-tool 'shell(rm -rf /:*)' --deny-tool 'shell(herdr server stop:*)' --add-dir ~/Development --add-dir ~/.copilot --add-dir ~/.agents --add-dir ~/.codex --add-dir ~/orca --add-dir /Volumes/SSD --add-dir /tmp --add-dir /private/tmp --add-dir /var/folders --add-dir /private/var/folders --no-ask-user"}
+        - {cli: copilot, model: gpt-5.6-luna, vendor: openai, effort: high, context: long_context, flags: "--model gpt-5.6-luna --reasoning-effort high --context long_context --allow-all --deny-tool 'shell(git commit:*)' --deny-tool 'shell(git push:*)' --deny-tool 'shell(git merge:*)' --deny-tool 'shell(git rebase:*)' --deny-tool 'shell(git reset:*)' --deny-tool 'shell(git checkout:*)' --deny-tool 'shell(rm -rf /:*)' --deny-tool 'shell(herdr server stop:*)' --add-dir ~/Development --add-dir ~/.copilot --add-dir ~/.agents --add-dir ~/.codex --add-dir ~/orca --add-dir /Volumes/SSD --add-dir /tmp --add-dir /private/tmp --add-dir /var/folders --add-dir /private/var/folders --no-ask-user"}
+        - {cli: copilot, model: gpt-6-luna, vendor: openai, effort: high, context: long_context, flags: "--model gpt-6-luna --reasoning-effort high --context long_context --allow-all --deny-tool 'shell(git commit:*)' --deny-tool 'shell(git push:*)' --deny-tool 'shell(git merge:*)' --deny-tool 'shell(git rebase:*)' --deny-tool 'shell(git reset:*)' --deny-tool 'shell(git checkout:*)' --deny-tool 'shell(rm -rf /:*)' --deny-tool 'shell(herdr server stop:*)' --add-dir ~/Development --add-dir ~/.copilot --add-dir ~/.agents --add-dir ~/.codex --add-dir ~/orca --add-dir /Volumes/SSD --add-dir /tmp --add-dir /private/tmp --add-dir /var/folders --add-dir /private/var/folders --no-ask-user"}
         - {cli: copilot, model: mai-code-2-flash, vendor: microsoft, effort: high, flags: "--model mai-code-2-flash --reasoning-effort high --allow-all --deny-tool 'shell(git commit:*)' --deny-tool 'shell(git push:*)' --deny-tool 'shell(git merge:*)' --deny-tool 'shell(git rebase:*)' --deny-tool 'shell(git reset:*)' --deny-tool 'shell(git checkout:*)' --deny-tool 'shell(rm -rf /:*)' --deny-tool 'shell(herdr server stop:*)' --add-dir ~/Development --add-dir ~/.copilot --add-dir ~/.agents --add-dir ~/.codex --add-dir ~/orca --add-dir /Volumes/SSD --add-dir /tmp --add-dir /private/tmp --add-dir /var/folders --add-dir /private/var/folders --no-ask-user"}
       pr_monitor:
         - {cli: copilot, model: mai-code-2-flash, vendor: microsoft, effort: high, flags: "--model mai-code-2-flash --reasoning-effort high --allow-all --deny-tool 'shell(git commit:*)' --deny-tool 'shell(git push:*)' --deny-tool 'shell(git reset:*)' --deny-tool 'shell(rm -rf /:*)' --deny-tool 'shell(herdr server stop:*)' --add-dir ~/Development --add-dir ~/.copilot --add-dir ~/.agents --add-dir ~/.codex --add-dir ~/orca --add-dir /Volumes/SSD --add-dir /tmp --add-dir /private/tmp --add-dir /var/folders --add-dir /private/var/folders --no-ask-user"}
@@ -197,23 +195,13 @@ machines:
         - {cli: copilot, model: gpt-5.6-luna, vendor: openai, effort: high, context: long_context, flags: "--model gpt-5.6-luna --reasoning-effort high --context long_context --allow-all --deny-tool 'shell(rm -rf /:*)' --deny-tool 'shell(herdr server stop:*)' --add-dir ~/Development --add-dir ~/.copilot --add-dir ~/.agents --add-dir ~/.codex --add-dir ~/orca --add-dir /Volumes/SSD --add-dir /tmp --add-dir /private/tmp --add-dir /var/folders --add-dir /private/var/folders --no-ask-user"}
         - {cli: copilot, model: mai-code-2-flash, vendor: microsoft, effort: high, flags: "--model mai-code-2-flash --reasoning-effort high --allow-all --deny-tool 'shell(rm -rf /:*)' --deny-tool 'shell(herdr server stop:*)' --add-dir ~/Development --add-dir ~/.copilot --add-dir ~/.agents --add-dir ~/.codex --add-dir ~/orca --add-dir /Volumes/SSD --add-dir /tmp --add-dir /private/tmp --add-dir /var/folders --add-dir /private/var/folders --no-ask-user"}
     research:
-      research_primary: {cli: copilot, model: gemini-4-argon, vendor: google, effort: high, context: long_context, context_window: 983k, flags: "--model gemini-4-argon --reasoning-effort high --context long_context --allow-all --deny-tool 'shell(git commit:*)' --deny-tool 'shell(git push:*)' --deny-tool 'shell(git merge:*)' --deny-tool 'shell(git rebase:*)' --deny-tool 'shell(git reset:*)' --deny-tool 'shell(git checkout:*)' --deny-tool 'shell(rm -rf /:*)' --deny-tool 'shell(herdr server stop:*)' --add-dir ~/Development --add-dir ~/.copilot --add-dir ~/.agents --add-dir ~/.codex --add-dir ~/orca --add-dir /Volumes/SSD --add-dir /tmp --add-dir /private/tmp --add-dir /var/folders --add-dir /private/var/folders --no-ask-user"}
+      research_primary: {cli: copilot, model: gemini-4-carbon, vendor: google, effort: high, context: long_context, context_window: 983k, flags: "--model gemini-4-carbon --reasoning-effort high --context long_context --allow-all --deny-tool 'shell(git commit:*)' --deny-tool 'shell(git push:*)' --deny-tool 'shell(git merge:*)' --deny-tool 'shell(git rebase:*)' --deny-tool 'shell(git reset:*)' --deny-tool 'shell(git checkout:*)' --deny-tool 'shell(rm -rf /:*)' --deny-tool 'shell(herdr server stop:*)' --add-dir ~/Development --add-dir ~/.copilot --add-dir ~/.agents --add-dir ~/.codex --add-dir ~/orca --add-dir /Volumes/SSD --add-dir /tmp --add-dir /private/tmp --add-dir /var/folders --add-dir /private/var/folders --no-ask-user"}
       research_co: {cli: codex, model: gpt-6.1-sol, vendor: openai, effort: high, context: long_context, context_window: 1000000, flags: "-m gpt-6.1-sol -c model_reasoning_effort=\"high\" -c model_context_window=1000000 -s read-only"}
       research_arbiter: {ref: arbitration}
-
 notes:
-  mac_mini_strong_claude_quota: >
-    On mac-mini only, before starting strong team_lead or arbitration when the first
-    profile entry is claude/opus, run quota_precheck (weekly_remaining_pct < 20 or unreadable
-    → start on copilot/gemini-4-carbon). See bots-and-agents.md Measurement.
   model_assignment: >
-    strong uses opus with claude and gemini-4-carbon with copilot (group/steering prioritizes luna: gpt-6-luna, gpt-5.6-luna, gemini-4-carbon, gemini-4-argon, gpt-6.2-sol, gpt-6.1-sol);
-    mid uses gpt-6.1-sol with codex, gemini-4-argon with copilot for reviewing, and gemini-4-argon + gemini-4-neon for designer; Fresh Eyes (mac-mini only) uses codex/gpt-6-astra, copilot/gemini-4-carbon on unavailability;
-    worker (writer, explorer, pr_monitor, mechanical) uses copilot with gpt-5.6-luna, mai-code-2, and mai-code-2-flash; writer/explorer prioritize gpt-5.6-luna -> mai-code-2 -> mai-code-2-flash;
-    writer_escalated (codex gpt-6-luna / gpt-6.2-sol / gpt-6.1-sol) is reserved for V3 Round 2 fix escalation (never Round 1);
-    pr_monitor uses mai-code-2-flash -> gpt-5.6-luna; jevs uses microsoft-decision-1-1 -> microsoft-decision-1 on /v1/systemone;
-    all Copilot/Codex entries enforce effort: high and long_context; research uses gemini-4-argon (copilot) and gpt-6.1-sol (codex).
-  diagnostic_goal_tl: >
-    Diagnostic Goals only (CLI / team-lead / TL slowness, effectiveness, or skill routing):
-    TL is copilot/gemini-4-carbon on MacBook and Mac mini (skip claude/opus and quota_precheck).
-    Day-to-day TL stays gemini-4-carbon on MacBook and claude/opus on Mac mini. See bots-and-agents.md.
+    strong uses opus with claude and gemini-4-carbon with copilot; planner uses gemini-4-neon at high effort;
+    gateway steering orders gemini-4-carbon -> gemini-4-neon, reviewing orders gemini-4-carbon -> gemini-4-neon -> gpt-6.1-sol;
+    coding orders mai-code-2 -> gpt-5.6-luna -> gpt-6-luna -> mai-code-2-flash, coding-escalated orders gpt-6.1-sol -> gpt-6.2-sol;
+    designer orders gemini-4-neon -> grok-4.7; writer/explorer use the coding order; jevs logically orders gpt-6-luna-decisions via Raven /v1/decisions -> microsoft-decision-1-1 -> microsoft-decision-1 via Falcon/Raven /v1/systemone;
+    Magpie 0.1.3026 raven-decide exposes only /v1/systemone with microsoft-decision-1-1 -> microsoft-decision-1; all Copilot entries enforce high effort and long_context where supported.
