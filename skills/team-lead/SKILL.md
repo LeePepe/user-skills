@@ -36,7 +36,7 @@ description: "Goal/Task 多智能体编排、独立 Worktree 修 Bug、pre-revie
 | Task（本地 `keep / drop`） | 垂直切片（或 `Expand -> Migrate -> Contract`），声明 `Owned Paths`、`Interfaces` 与验证 | 前置 Tasks | 本地验证通过，同分支连续 commit（并发子 Worktree 经 `keep` 合回、`drop` 丢弃） |
 
 - **废除碎 PR 洪流**：Tasks 默认同分支 commit；真并发／实验才开子 Worktree，验证后 `keep`（`git merge`）合回销毁；子任务禁开 PR。
-- **非阻塞后台派发与冲突自治**：M1 拆解、判冲突，选 `herdr-dispatch.sh` 或原生子任务，**必须保证是 `background`（异步后台）模式**；派发即释放 Turn，禁同步阻塞；`≤3` 文件收尾由 `agent-retro` 软巡检。
+- **非阻塞后台派发与冲突自治**：M1 拆解、判冲突，选用 `herdr-dispatch.sh` 或原生子任务时使用 `background` 模式；`≤3` 文件收尾由 `agent-retro` 软巡检。
 
 ## 双阶段与双入口衔接（Phase 0 共创设计 → Phase 1 自治执行）
 
@@ -55,7 +55,7 @@ description: "Goal/Task 多智能体编排、独立 Worktree 修 Bug、pre-revie
 
 ### 会话粘性、上下文污染度阈值与原生 Goal 引擎挂载
 
-- **Sticky TL & Context-Noise Threshold**：活动 ledger 下追问继承合同。`≤8` 文件由 `Steering` 直读；跨仓、全量 `Obsolete Test Manifest` 或长日志 `>8` 文件派只读 `Explorer`（回 `<15` 行摘要与 R10）；修改异步派 `Writer` 并释放 Turn。
+- **Sticky TL & Context-Noise Threshold**：活动 ledger 下追问继承合同。`≤8` 文件由 `Steering` 直读；跨仓、全量 `Obsolete Test Manifest` 或长日志 `>8` 文件派只读 `Explorer`（回 `<15` 行摘要与 R10）；修改以 `background` 异步派 `Writer`。
 - **Native Goal Binding**：ledger、brief 与 Git 为事实源；原生 Goal／Todo 仅进程内投影。验收＋R10 后 complete；`TASK_BLOCKED`／`NEED_GO`／`NEED_OWNER_DECISION`／V3 两轮失败标 `blocked`。
 
 ## 合同角色（`Steering / Writer / Reviewer + Layer-0 脚本`）
@@ -65,7 +65,7 @@ description: "Goal/Task 多智能体编排、独立 Worktree 修 Bug、pre-revie
 | Steering / 主控（TL / `group/steering`） | 探查规划、加载 `my-designer` 写 `spec.md`／`design.md`、冲突判定、以 `background` 异步派发与裁决（`EVT=RULING`） |
 | Primary Designer（`designer` / `group/designer`） | Gemini 4 `gemini-4-argon` / `gemini-4-neon`；10 个 UI Demo Prompt（`v01..v10`／`app01..app04`），不改 Spec 或生产代码 |
 | Fresh Eyes Design Cross-Reviewer（`fresh_eyes`） | Astra（`gpt-6-astra`）；异厂商 Phase 0 Spec / Phase 1 Visual Traceback，不自审、不改实现；Discoverability／运动姿态／8-Symptom 检查与回退见 `bots-and-agents.md` |
-| 探查者（Explorer，可选） | `>8` 文件高噪声搜索时只读核实事实（附 `file:line`）并写 R10 回执（R11） |
+| 探查者（Explorer，可选） | `>8` 文件探查时只读核实事实（附 `file:line`）并写 R10 回执（R11） |
 | Task 写者（Writer / `writer_escalated`） | 实现、验证与 commit（同分支或子 Worktree `keep` 合回退出）；守 **5s Foreground-to-Background Rule**（`>5s` 走异步，禁 `gh run watch`／`sleep >= 30`）；超界 `set-status --status handback`；首轮 `group/coding`，V3 第 2 轮 `writer_escalated` |
 | 独立验收（Reviewer） | Goal 收口执行 **1 次** V1–V5 双轴跨厂商审查（若 PR CI 已跑 `codex-review-target` 则复用） |
 | CI / 发布监控（`ci-monitor.py` / `pr_monitor`） | 默认后台跑 `skills/team-lead/scripts/ci-monitor.py`（Layer 0、0 Token），不为纯状态轮询启动 LLM；仅失败诊断回退 `pr_monitor` |
