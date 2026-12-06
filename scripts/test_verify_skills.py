@@ -813,8 +813,8 @@ assert.equal(await handlers.get("before_agent_start")?.({ prompt: "/grilling" },
 
         self.assertIn("worker: [writer, explorer, pr_monitor, mechanical]", content)
         self.assertIn("copilot_allowlist:", content)
-        self.assertIn('fallback_models: {claude: "opus", copilot: "gemini-4-carbon", codex: "gpt-6.1-sol"}', content)
-        self.assertIn('fallback_models: {copilot: "gemini-4-argon"}', content)
+        self.assertIn('fallback_models: {claude: "opus", copilot: "gemini-4-carbon"}', content)
+        self.assertIn('fallback_models: {copilot: "gemini-4-neon"}', content)
         self.assertIn("gemini-4-carbon: google", content)
         self.assertIn("mai-code-2: microsoft", content)
         self.assertNotIn("gemini-3.8-flash", content)
@@ -838,7 +838,7 @@ assert.equal(await handlers.get("before_agent_start")?.({ prompt: "/grilling" },
                 block,
                 re.MULTILINE,
             )
-            self.assertEqual(models, ["gemini-4-argon", "gpt-6.1-sol"])
+            self.assertEqual(models, ["gemini-4-carbon", "gemini-4-neon", "gpt-6.1-sol"])
 
         designer_blocks = re.findall(
             r"designer:\n((?:[ \t]+- \{[^\n]+\}\n)+)",
@@ -851,7 +851,7 @@ assert.equal(await handlers.get("before_agent_start")?.({ prompt: "/grilling" },
                 block,
                 re.MULTILINE,
             )
-            self.assertEqual(models, ["gemini-4-argon", "gemini-4-neon"])
+            self.assertEqual(models, ["gemini-4-neon", "grok-4.7"])
 
         writer_blocks = re.findall(
             r"\n[ \t]+writer:\n((?:[ \t]+- \{[^\n]+\}\n)+)",
@@ -864,7 +864,7 @@ assert.equal(await handlers.get("before_agent_start")?.({ prompt: "/grilling" },
                 block,
                 re.MULTILINE,
             )
-            self.assertEqual(models, ["gpt-5.6-luna", "mai-code-2", "mai-code-2-flash"])
+            self.assertEqual(models, ["mai-code-2", "gpt-5.6-luna", "gpt-6-luna", "mai-code-2-flash"])
 
         explorer_blocks = re.findall(
             r"explorer:\n((?:[ \t]+- \{[^\n]+\}\n)+)",
@@ -877,11 +877,11 @@ assert.equal(await handlers.get("before_agent_start")?.({ prompt: "/grilling" },
                 block,
                 re.MULTILINE,
             )
-            self.assertEqual(models, ["gpt-5.6-luna", "mai-code-2", "mai-code-2-flash"])
+            self.assertEqual(models, ["mai-code-2", "gpt-5.6-luna", "gpt-6-luna", "mai-code-2-flash"])
         long_context_models = {"gemini-4-carbon", "gemini-4-argon", "gemini-4-neon", "gpt-6-astra", "gpt-6.1-sol", "gpt-5.6-luna", "grok-4.7"}
         for line in content.splitlines():
             stripped = line.strip()
-            if stripped.startswith("- {cli: copilot,") or stripped.startswith("planner_reviewer: {cli: copilot,") or stripped.startswith("research_primary: {cli: copilot,") or stripped.startswith("team_lead: {cli: copilot,") or stripped.startswith("arbitration: {cli: copilot,"):
+            if stripped.startswith("- {cli: copilot,") or stripped.startswith("planner: {cli: copilot,") or stripped.startswith("planner_reviewer: {cli: copilot,") or stripped.startswith("research_primary: {cli: copilot,") or stripped.startswith("team_lead: {cli: copilot,") or stripped.startswith("arbitration: {cli: copilot,"):
                 self.assertIn("effort: high", stripped, f"Missing effort: high on copilot profile line: {stripped}")
                 self.assertIn("--reasoning-effort high", stripped, f"Missing --reasoning-effort high on copilot profile line: {stripped}")
                 model_match = re.search(r"model:\s*([^,\s]+)", stripped)
@@ -1146,14 +1146,18 @@ assert.equal(await handlers.get("before_agent_start")?.({ prompt: "/grilling" },
             self.assertNotIn("艺术家", text)
             self.assertNotIn("writer_stays_and_cleans_own_worktree", text)
             self.assertNotIn("weekly_remaining_pct", text)
-        for text in (skill_text, agents_text):
-            for token in ("Primary Designer", "gemini-4-argon", "gemini-4-neon", "Fresh Eyes", "gpt-6-astra"):
-                self.assertIn(token, text)
+        for token in ("Primary Designer", "gemini-4-argon", "gemini-4-neon", "Fresh Eyes", "gpt-6-astra"):
+            self.assertIn(token, skill_text)
+        for token in ("Primary Designer", "gemini-4-neon", "grok-4.7", "Fresh Eyes", "gpt-6-astra", "gpt-6-luna-decisions"):
+            self.assertIn(token, agents_text)
         for token in ("Discoverability", "Default/Active/Disabled", "Pose change through movement",
                       "prefers-reduced-motion", "8-Symptom Diagnostic Menu", "Speak Design"):
             self.assertIn(token, agents_text)
         self.assertIn("group/designer", profiles_text)
-        self.assertIn("primary_models: [gemini-4-argon, gemini-4-neon]", profiles_text)
+        self.assertIn("primary_models: [gemini-4-neon, grok-4.7]", profiles_text)
+        self.assertIn("primary_models: [gemini-4-carbon, gemini-4-neon]", profiles_text)
+        self.assertIn("primary_models: [mai-code-2, gpt-5.6-luna, gpt-6-luna, mai-code-2-flash]", profiles_text)
+        self.assertIn("gpt-6-luna-decisions: openai", profiles_text)
         self.assertIn("gemini-4-neon: google", profiles_text)
         self.assertIn("gpt-6-astra: openai", profiles_text)
         self.assertEqual(profiles_text.count("fresh_eyes: {cli: codex, model: gpt-6-astra"), 1)
@@ -1627,13 +1631,21 @@ try {
   else process.env.HERDR_ENV = prevHerdr;
 }
 """
-        probe_proc = subprocess.run(
-            ["node", "--experimental-strip-types", "--input-type=module", "-e", node_probe],
-            cwd=REPO_ROOT,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
+        with tempfile.TemporaryDirectory(prefix="m2-probe-home-") as isolated_home:
+            isolated_home_path = Path(isolated_home)
+            (isolated_home_path / ".agents").mkdir(parents=True, exist_ok=True)
+            (isolated_home_path / ".agents" / "skills").symlink_to(SKILLS_DIR, target_is_directory=True)
+            (isolated_home_path / "Development").mkdir(parents=True, exist_ok=True)
+            (isolated_home_path / "Development" / "user-skills").symlink_to(REPO_ROOT, target_is_directory=True)
+            probe_env = {**os.environ, "HOME": isolated_home}
+            probe_proc = subprocess.run(
+                ["node", "--experimental-strip-types", "--input-type=module", "-e", node_probe],
+                cwd=REPO_ROOT,
+                env=probe_env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
         self.assertEqual(
             probe_proc.returncode,
             0,
