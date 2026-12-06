@@ -36,7 +36,7 @@
     {
       "id": "EV-002",
       "title": "L1 records four buckets, four layers, L1-L3 hierarchy, and bridge safety",
-      "cmd": "grep -q 'Jev truth table' skills/linear-board/references/daily-brief-and-bot.md && grep -q 'Ack → dispatch → wait → result-comment → owner-reassign' skills/linear-board/references/daily-brief-and-bot.md && grep -q 'TIA-375..TIA-389' skills/linear-board/references/daily-brief-and-bot.md",
+      "cmd": "grep -q 'Jev truth table' skills/linear-board/references/daily-brief-and-bot.md && grep -q 'Ack → dispatch → wait → result-comment → owner-reassign' skills/linear-board/references/daily-brief-and-bot.md && grep -q '\\[Root\\]' skills/linear-board/references/daily-brief-and-bot.md",
       "expect_exit": 0,
       "registered_at": "2026-11-15",
       "platforms": [

@@ -68,7 +68,7 @@ description: "总工作流开放能力图谱与能力雷达盘点 (open workflow
 
 ## Progressive 6DQ Discovery Ladder
 
-6DQ 是帮助 Agent 在开发过程中由浅入深、渐进式发现问题的诊断阶梯（**Progressive Discovery Ladder**），而不是在一开始就束缚 Agent 的前置一刀切教条（**Not an upfront all-at-once constraint**）。
+6DQ 按开发阶段由浅入深渐进启用检查（**Progressive Discovery Ladder**），不在启动阶段一次性施加全部门禁（**Not an upfront all-at-once constraint**）。
 
 1. **Stage 1 — D1（动工轻检：环境与 Worktree 隔离）**：只做秒级分支、路径、依赖和隔离确认，让 Agent 放心探索编码。
 2. **Stage 2 — L1（内环快反：单测与静态检查）**：完成最小代码切片后立刻跑局部单测、语法和静态检查，第一时间暴露函数级逻辑错误。
@@ -89,7 +89,7 @@ Canonical companions:
 - [skills-drift-check.py](scripts/skills-drift-check.py)
 - [owner_decision_gate.py](scripts/owner_decision_gate.py)（`TK-12` 95% `auto_safe_default` 默认自决 + 5% `cindy_single_exit` 四红线阻塞出口，`~/.local/state/workflow-hub/owner-decision-ledger.jsonl` 幂等去重与 `goal-queue.py` 解封）
 - [capability_radar.py](scripts/capability_radar.py)（本地零 Token 四层盘点；`--profile auto|personal|work`：auto 优先本地工作技能，再按硬件／主机名识别，默认 personal；Mac mini 个人视图 31 节点／22 话题，MBP 工作视图 35 节点／24 话题；`--json` ≤15KB，`--full` 完整输出，`--write-state` 原子快照）
-- 双机彻底分家：personal 的工作技能层为 `excluded_by_profile` / `count=null`，不扫描 job skills；work 只读本机目录，缺失为 `unavailable` / `count=null`；不探查跨机清单。节点、断链与话题按 profile 剔除；带显式 Goal 与叶子角色的裸聊会话单独计为 `delegated_leaf_execution`，不污染野生裸聊热点；博客站点上的产品 UI demo 按 Goal／分支归因。
+- 双机彻底分家：personal 的工作技能层为 `excluded_by_profile` / `count=null`，不扫描 job skills；work 只读本机目录，缺失为 `unavailable` / `count=null`；不探查跨机清单。节点、断链与话题按 profile 剔除；带显式 Goal 与叶子角色的会话单独计为 `delegated_leaf_execution`，不计入无技能会话统计；博客站点上的产品 UI demo 按 Goal／分支归因。
 - 遥测只读优先使用 `~/.local/share/aidata/warehouse/aidata.duckdb`（需要宿主的 `duckdb` Python 包），文件缺失时兼容本机旧 SQLite `~/Development/AIDash/aidata/L3_merge/warehouse.db`；`--aidata-db` 可显式指定，未支持技能归因的采集源仍独立隔离。
 - [otter-workspace.template.json](references/otter-workspace.template.json)
 ## When-to-Read L1 抽屉 + 必跑 L2 CLI 路由表
