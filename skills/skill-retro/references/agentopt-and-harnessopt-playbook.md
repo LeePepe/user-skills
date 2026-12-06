@@ -49,7 +49,17 @@ SKILLOPT_SLEEP_HANDOFF_DIR=./handoff-stage ~/.local/bin/skillopt-sleep dry-run \
 
 Use `--backend mock` first to sanity-check `harvest -> mine -> replay -> consolidate -> gate` at zero token cost, then `--backend copilot` or `--backend handoff` (`PROMPTS.md` + `pending.json` inside `SKILLOPT_SLEEP_HANDOFF_DIR`; exits `3` while awaiting external completion) for bounded proposals. Always pass canonical `--skill-root "$HOME/Development/user-skills/skills"` (never symlinked `~/.agents/skills`, which `realpath` containment rejects) and pass the Zero-PII `--preferences` guard on `dry-run` / `run` so candidate diffs never overfit trace-harvested PII; reject and auto-rollback any proposal failing `python3 skills/skill-contract/scripts/skill_contract.py audit --strict --no-cache`.
 
-## 3. Empirical Harvest Gotchas (Worktrees & Cindy `pi-agent-home`)
+## 3. One-Command Read-Only Miner
+
+Run Cindy envelope stripping, dual-source harvest, skill bucketing, Zero-PII review, and isolated staging in one command:
+
+```bash
+python3 skills/skill-retro/scripts/skillopt_mine.py run --sources pi,copilot_cli --backend mock --dry-run --json
+```
+
+Use `precheck --cindy-precheck` before the command; `run` without `--dry-run` stages accepted rules and advances the local watermark while preserving the live skill files.
+
+## 4. Empirical Harvest Gotchas (Worktrees & Cindy `pi-agent-home`)
 
 1. **Git Worktree `cwd` Mismatch -> Use `--scope all`**:
    Subagents and TLs execute inside `~/Development/worktrees/<wt>` or global bot `cwd` rather than `$HOME/Development/user-skills`. Project-scoped `harvest --project "$HOME/Development/user-skills"` on `claude`, `pi`, or cross-worktree `copilot_cli` sessions can therefore return `0` tasks; pass `--scope all` (bounded with `--max-sessions 30` or `--lookback-hours 168`) to capture worktree transcripts.
@@ -66,7 +76,7 @@ SKILLOPT_SLEEP_AGENT_MARKERS="<cindy-extra-,[客户端说明],[Task delivery],[F
   --scope all --max-sessions 30 --output ./harvest-pi.json --progress
 ```
 
-## 4. `/skillopt-loop` vs `/harnessopt-loop` Separation of Duties
+## 5. `/skillopt-loop` vs `/harnessopt-loop` Separation of Duties
 
 Never co-mutate skill prose and executable scripts in the same optimization round; apples-to-apples attribution requires holding one surface fixed while gating the other in an isolated worktree:
 
