@@ -609,7 +609,10 @@ class M2DispatcherRetroTests(unittest.TestCase):
 
             dispatch_cmd = doc["m1_dispatch_cmd"]
             self.assertIn("git -C", dispatch_cmd)
-            self.assertIn("worktree add -B feat/demo-watch", dispatch_cmd)
+            self.assertIn("worktree add -b feat/demo-watch", dispatch_cmd)
+            self.assertNotIn("worktree add -B", dispatch_cmd)
+            self.assertIn("show-ref --verify --quiet refs/heads/feat/demo-watch", dispatch_cmd)
+            self.assertIn("rev-parse --path-format=absolute --git-common-dir", dispatch_cmd)
             self.assertIn("herdr-dispatch.sh", dispatch_cmd)
             self.assertIn("--new-workspace --no-reuse-existing --role team_lead", dispatch_cmd)
             self.assertIn("demo-watch-goal-tl-r1", dispatch_cmd)
@@ -617,6 +620,59 @@ class M2DispatcherRetroTests(unittest.TestCase):
             self.assertIn("git checkout main && git pull --ff-only origin main", dispatch_cmd)
             self.assertIn("git worktree remove --force", dispatch_cmd)
             self.assertIn("herdr_workspace_id", dispatch_cmd)
+
+            # Verify generated worktree-preparation shell prefix against real git repos:
+            # 1) creates new branch/worktree from origin/main
+            # 2) reuses valid linked worktree on feat/<goal>
+            # 3) fails closed on non-worktree directory or wrong-repo worktree
+            # 4) preserves existing unmerged commits on feat/<goal> without resetting
+            origin = root / "origin.git"
+            subprocess.run(["git", "init", "--bare", str(origin)], check=True, capture_output=True)
+            subprocess.run(["git", "init", "-b", "main", str(repo_dir)], check=True, capture_output=True)
+            for cmd in (
+                ["git", "-C", str(repo_dir), "config", "user.email", "test@example.com"],
+                ["git", "-C", str(repo_dir), "config", "user.name", "Test User"],
+                ["git", "-C", str(repo_dir), "remote", "add", "origin", str(origin)],
+            ):
+                subprocess.run(cmd, check=True, capture_output=True)
+            (repo_dir / "README.md").write_text("init\n", encoding="utf-8")
+            subprocess.run(["git", "-C", str(repo_dir), "add", "README.md"], check=True, capture_output=True)
+            subprocess.run(["git", "-C", str(repo_dir), "commit", "-m", "init"], check=True, capture_output=True)
+            subprocess.run(["git", "-C", str(repo_dir), "push", "-u", "origin", "main"], check=True, capture_output=True)
+
+            wt_path = root / "wt-demo"
+            wt_res = run_receipt_watch(
+                "--goal", "demo-watch",
+                "--repo", str(repo_dir),
+                "--worktree-dir", str(wt_path),
+                "--buddy-workspace", str(buddy_ws),
+                "--json",
+            )
+            self.assertEqual(wt_res.returncode, 0, wt_res.stderr)
+            prep_cmd = json.loads(wt_res.stdout)["m1_dispatch_cmd"].split(") && ", 1)[0] + ")"
+
+            # 1) fresh creation from origin/main
+            p1 = subprocess.run(["bash", "-c", prep_cmd], capture_output=True, text=True)
+            self.assertEqual(p1.returncode, 0, p1.stderr)
+            self.assertTrue((wt_path / ".git").is_file())
+            # 2) idempotent reuse on valid linked worktree
+            p2 = subprocess.run(["bash", "-c", prep_cmd], capture_output=True, text=True)
+            self.assertEqual(p2.returncode, 0, p2.stderr)
+            # 3) preserve unmerged commit when worktree is removed and re-added
+            (wt_path / "wip.txt").write_text("unmerged work\n", encoding="utf-8")
+            subprocess.run(["git", "-C", str(wt_path), "add", "wip.txt"], check=True, capture_output=True)
+            subprocess.run(["git", "-C", str(wt_path), "commit", "-m", "wip"], check=True, capture_output=True)
+            wip_sha = subprocess.run(["git", "-C", str(wt_path), "rev-parse", "HEAD"], check=True, capture_output=True, text=True).stdout.strip()
+            subprocess.run(["git", "-C", str(repo_dir), "worktree", "remove", "--force", str(wt_path)], check=True, capture_output=True)
+            p3 = subprocess.run(["bash", "-c", prep_cmd], capture_output=True, text=True)
+            self.assertEqual(p3.returncode, 0, p3.stderr)
+            readded_sha = subprocess.run(["git", "-C", str(wt_path), "rev-parse", "HEAD"], check=True, capture_output=True, text=True).stdout.strip()
+            self.assertEqual(readded_sha, wip_sha)
+            # 4) fail closed if path is a plain directory instead of a linked worktree of repo_dir
+            subprocess.run(["git", "-C", str(repo_dir), "worktree", "remove", "--force", str(wt_path)], check=True, capture_output=True)
+            wt_path.mkdir()
+            p4 = subprocess.run(["bash", "-c", prep_cmd], capture_output=True, text=True)
+            self.assertNotEqual(p4.returncode, 0)
 
             # Execute generated Node ESM preRunHook across missing, small, and ready states.
             hook_file = root / "hook.mjs"

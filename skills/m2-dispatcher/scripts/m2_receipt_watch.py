@@ -110,7 +110,16 @@ def _build_m1_dispatch_cmd(
         prompt,
     ]
     prepare_worktree_cmd = (
-        f"(test -d {wt_q} || git -C {repo_q} worktree add -B {branch_q} {wt_q} origin/main)"
+        f"(if [ -e {wt_q} ]; then "
+        f"test -f {wt_q}/.git && "
+        f"test -n \"$(git -C {repo_q} rev-parse --path-format=absolute --git-common-dir 2>/dev/null)\" && "
+        f"test \"$(git -C {wt_q} rev-parse --path-format=absolute --git-common-dir 2>/dev/null)\" = "
+        f"\"$(git -C {repo_q} rev-parse --path-format=absolute --git-common-dir 2>/dev/null)\" && "
+        f"test \"$(git -C {wt_q} rev-parse --path-format=absolute --show-toplevel 2>/dev/null)\" = {wt_q} && "
+        f"test \"$(git -C {wt_q} branch --show-current 2>/dev/null)\" = {branch_q}; "
+        f"elif git -C {repo_q} show-ref --verify --quiet refs/heads/{branch_q}; then "
+        f"git -C {repo_q} worktree add {wt_q} {branch_q}; "
+        f"else git -C {repo_q} worktree add -b {branch_q} {wt_q} origin/main; fi)"
     )
     return f"{prepare_worktree_cmd} && " + " ".join(shlex.quote(part) for part in dispatch_parts)
 
