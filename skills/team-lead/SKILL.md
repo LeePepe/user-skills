@@ -42,33 +42,34 @@ description: "Goal/Task 多智能体编排、独立 Worktree 修 Bug、pre-revie
 
 | 阶段 | 角色形态 | 触发信号 | 核心产出与边界 |
 |---|---|---|---|
-| **Phase 0：交互共创期** | **Co-Design 顾问态** | 有产品／交互／架构未决项 | 只读探查（R11）＋每次对齐 1–2 决策点＋UI 设计 → 落盘 `spec.md`；**未获 GO 不改代码** |
-| **Phase 1：自治执行期** | **Steering 执行态** | Owner 拍板（GO）或直接指令 | 锁 `spec.md`（`Mandate`）→ 判定冲突并以 `background` 异步派 `Writer`，收口 1 次异构审查＋`ci-monitor.py` |
+| **Phase 0：共创期** | **Co-Design 顾问态** | 有产品/交互/架构未决项 | 只读探查（R11）＋每次对齐 1–2 决策点＋UI 设计 → 落盘 `spec.md`；**未获 GO 不改代码** |
+| **Phase 1：执行期** | **Steering 执行态** | Owner 拍板（GO）或直接指令 | 锁 `spec.md`（`Mandate`）→ 判冲突并以 `background` 派 `Writer`，收口 1 次异构审查＋`ci-monitor.py` |
 
-- **`M2-Dispatcher` 边界**：M2 **只改文档**（`spec.md`、`design.md`、`ledger.md`、`handoff/**`、`briefs/*.md`），**只启动或唤醒 M1**（`herdr-dispatch.sh --new-workspace --role team_lead --name <goal>-goal-tl-r1`），实现与冲突由 M1 负责；见 [`m2-dispatcher`](../m2-dispatcher/SKILL.md)。
-- **唯一 `Steering` 铁律**：进入 `<goal>-goal-tl-r1` 后当前 `Steering`（TL）为唯一主控，**never spawns a second `Steering`** 或独立 `Planner`；以 `background` 派叶子 `Writer`／`Reviewer` 并跑 Layer 0 `ci-monitor.py`。
-- **Phase 0 动作与分屏**：① 探查（R11，`>8` 文件派 `Explorer` 附 `file:line`；UI 核对 `shared-design-system` upstream primitives）；② 收敛（`codebase-design`）；③ UI 设计（加载 `my-designer` 写 `design.md`／`spec.md`，`writes: handoff-only`，Plan A+C）；④ 冻结 `spec.md` 与 `briefs/<task>.md`；分屏见末节。
+- **`M2-Dispatcher` 边界**：M2 只改文档（`handoff/**`，单文件 `spec.md` `<=80` 行）并启唤 M1（`herdr-dispatch.sh --new-workspace --role team_lead --name <goal>-goal-tl-r1`）；M1 收到单文件 `spec.md` 后，在独立 worktree 生成 `ledger.md`、`queue.json`、`briefs/*.md`（及按需 `design.md`）再派 `Writer`/`Reviewer`；见 [`m2-dispatcher`](../m2-dispatcher/SKILL.md)。
+- **大 JSON/数据脚本化**：`>1000` 行或 `>100 KB` 的 JSON/catalog 文件用 `python3`/`jq` 确定性脚本检查、转换、去重与校验，不作全文件 LLM `read` 或手写补丁。
+- **唯一 `Steering`**：`<goal>-goal-tl-r1` 内当前 `Steering`（TL）为唯一主控，**never spawns a second `Steering`** 或独立 `Planner`；以 `background` 派 `Writer`/`Reviewer` 并跑 Layer 0 `ci-monitor.py`。
+- **Phase 0 动作**：① 探查（R11，`>8` 文件派 `Explorer` 附 `file:line`；UI 核对 `shared-design-system` upstream primitives）；② 收敛（`codebase-design`）；③ UI 设计（`my-designer` 写 `design.md`/`spec.md`，`writes: handoff-only`，Plan A+C）；④ 冻结 `spec.md` 与 `briefs/<task>.md`。
 
 ### 任务收集与批量／热追加队列（Batch Mode 姿势 1 & Hot-Append 姿势 3 — Bot 与 TL 协同）
 
-`skills/team-lead/scripts/goal-queue.py` 以 `.queue.lock` 原子同步 queue 与 ledger，按 `(repo, paths)` 推导波次：Batch 走 `enqueue --batch-json` → `next-wave --mark-in-progress` → `set-status --status done` 直至 `drained: true`；已有 TL 时 Hot-Append 只 `enqueue` 记 `EVT=HOT_APPEND`，TL `idle`／`done` 时唤醒，收口前重跑 `next-wave`。Feedback 队列传 schema 1 manifest，详见 [`ledger.md`](references/ledger.md)。
+`skills/team-lead/scripts/goal-queue.py` 以 `.queue.lock` 原子同步 queue 与 ledger，按 `(repo, paths)` 推导波次：Batch 走 `enqueue --batch-json` → `next-wave --mark-in-progress` → `set-status --status done` 至 `drained: true`；Hot-Append `enqueue` 记 `EVT=HOT_APPEND`，TL `idle`/`done` 时唤醒，收口前重跑 `next-wave`。Feedback 传 schema 1 manifest，见 [`ledger.md`](references/ledger.md)。
 
-### 会话粘性、上下文污染度阈值与原生 Goal 引擎挂载
+### 会话粘性、上下文阈值与原生 Goal
 
-- **Sticky TL & Context-Noise Threshold**：活动 ledger 下追问继承合同。`≤8` 文件由 `Steering` 直读；跨仓、全量 `Obsolete Test Manifest` 或长日志 `>8` 文件派只读 `Explorer`（回 `<15` 行摘要与 R10）；修改以 `background` 异步派 `Writer`。
-- **Native Goal Binding**：ledger、brief 与 Git 为事实源；原生 Goal／Todo 仅进程内投影。验收＋R10 后 complete；`TASK_BLOCKED`／`NEED_GO`／`NEED_OWNER_DECISION`／V3 两轮失败标 `blocked`。
+- **Sticky TL & Context-Noise Threshold**：活动 ledger 继承合同。`≤8` 文件 `Steering` 直读；`>8` 文件（跨仓、`Obsolete Test Manifest`、长日志）派只读 `Explorer`（`<15` 行摘要＋R10）；修改以 `background` 派 `Writer`。
+- **Native Goal Binding**：ledger/brief/Git 为事实源；原生 Goal/Todo 为投影。验收＋R10 后 complete；`TASK_BLOCKED`/`NEED_GO`/`NEED_OWNER_DECISION`/V3 两轮败标 `blocked`。
 
 ## 合同角色（`Steering / Writer / Reviewer + Layer-0 脚本`）
 
 | 合同角色 | 职责 |
 |---|---|
-| Steering / 主控（TL / `group/steering`） | 探查规划、加载 `my-designer` 写 `spec.md`／`design.md`、冲突判定、以 `background` 异步派发与裁决（`EVT=RULING`） |
-| Primary Designer（`designer` / `group/designer`） | Gemini 4 `gemini-4-argon` / `gemini-4-neon`；10 个 UI Demo Prompt（`v01..v10`／`app01..app04`），不改 Spec 或生产代码 |
-| Fresh Eyes Design Cross-Reviewer（`fresh_eyes`） | Astra（`gpt-6-astra`）；异厂商 Phase 0 Spec / Phase 1 Visual Traceback，不自审、不改实现；Discoverability／运动姿态／8-Symptom 检查与回退见 `bots-and-agents.md` |
-| 探查者（Explorer，可选） | `>8` 文件探查时只读核实事实（附 `file:line`）并写 R10 回执（R11） |
-| Task 写者（Writer / `writer_escalated`） | 实现、验证与 commit（同分支或子 Worktree `keep` 合回退出）；守 **5s Foreground-to-Background Rule**（`>5s` 走异步，禁 `gh run watch`／`sleep >= 30`）；超界 `set-status --status handback`；首轮 `group/coding`，V3 第 2 轮 `writer_escalated` |
-| 独立验收（Reviewer） | Goal 收口执行 **1 次** V1–V5 双轴跨厂商审查（若 PR CI 已跑 `codex-review-target` 则复用） |
-| CI / 发布监控（`ci-monitor.py` / `pr_monitor`） | 默认后台跑 `skills/team-lead/scripts/ci-monitor.py`（Layer 0、0 Token），不为纯状态轮询启动 LLM；仅失败诊断回退 `pr_monitor` |
+| Steering（TL / `group/steering`） | 探查规划、`my-designer` 写 `spec.md`/`design.md`、判冲突、`background` 异步派发与裁决（`EVT=RULING`） |
+| Primary Designer（`designer`/`group/designer`） | Gemini 4 `gemini-4-argon`/`gemini-4-neon`；10 个 UI Demo Prompt（`v01..v10`/`app01..app04`），不改 Spec/代码 |
+| Fresh Eyes（`fresh_eyes`） | Astra（`gpt-6-astra`）；异厂商 Phase 0 Spec/Phase 1 Visual Traceback，不自审、不改实现；细节见 `bots-and-agents.md` |
+| 探查者（Explorer，可选） | `>8` 文件只读核实（附 `file:line`）并写 R10（R11） |
+| Task 写者（Writer / `writer_escalated`） | 实现、验证与 commit（同分支或子 Worktree `keep` 合回）；守 **5s Foreground-to-Background Rule**（`>5s` 异步，禁 `gh run watch`/`sleep >= 30`）；超界 `set-status --status handback`；首轮 `group/coding`，V3 第 2 轮 `writer_escalated` |
+| 独立验收（Reviewer） | Goal 收口执行 **1 次** V1–V5 双轴跨厂商审查（PR CI 已跑 `codex-review-target` 则复用） |
+| CI/发布监控（`ci-monitor.py`/`pr_monitor`） | 后台跑 `skills/team-lead/scripts/ci-monitor.py`（Layer 0、0 Token），不为纯状态轮询启动 LLM；仅失败回退 `pr_monitor` |
 
 参考索引：[`bots-and-agents.md`](references/bots-and-agents.md)、[`ledger.md`](references/ledger.md)、[`playbook.md`](references/playbook.md)、[`playbook-herdr-sop.md`](references/playbook-herdr-sop.md)、[`playbook-narrative-extract.md`](references/playbook-narrative-extract.md)、[`playbook-retro-loop.md`](references/playbook-retro-loop.md)、[`workflow-refine-roadmap.md`](references/workflow-refine-roadmap.md)、[`runtime-profiles.yaml`](references/runtime-profiles.yaml)（Script-Only Data Drawer）、[`operator-policy.json`](references/operator-policy.json)、[`dispatch-recipes.json`](references/dispatch-recipes.json)、[`eval-cases.json`](references/eval-cases.json)。
 
