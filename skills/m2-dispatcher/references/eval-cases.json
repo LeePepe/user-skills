@@ -373,7 +373,47 @@
         "skills/m2-dispatcher/references/pr-dag-auto-heal.md"
       ],
       "registered_at": "2026-12-04"
+    },
+    {
+      "id": "EV-M2-018",
+      "title": "Slim <=80-line single-spec handoff and >1000-line / >100 KB deterministic JSON script rules",
+      "tags": [
+        "slim-spec-handoff",
+        "large-json-script",
+        "counter-case"
+      ],
+      "file": "skills/m2-dispatcher/SKILL.md",
+      "must_contain": [
+        "handoff/<goal>/spec.md",
+        "<=80",
+        ">1000",
+        ">100 KB",
+        "jq",
+        "python3"
+      ],
+      "cmd": "python3 -c 'import json,pathlib,subprocess,tempfile\np=pathlib.Path('\"'\"'skills/m2-dispatcher/scripts/m2_preflight.py'\"'\"')\nwith tempfile.TemporaryDirectory() as d:\n    big=pathlib.Path(d)/'\"'\"'catalog.json'\"'\"'\n    big.write_text(json.dumps({'\"'\"'items'\"'\"':[{'\"'\"'id'\"'\"':i,'\"'\"'pad'\"'\"':'\"'\"'x'\"'\"'*120} for i in range(1100)],'\"'\"'meta'\"'\"':{'\"'\"'schema'\"'\"':'\"'\"'v2'\"'\"'}}, indent=2), encoding='\"'\"'utf-8'\"'\"')\n    spec_lines=len(pathlib.Path('\"'\"'skills/m2-dispatcher/SKILL.md'\"'\"').read_text(encoding='\"'\"'utf-8'\"'\"').splitlines())\n    r=subprocess.run(['\"'\"'python3'\"'\"',str(p),'\"'\"'facts'\"'\"','\"'\"'--json-file'\"'\"',str(big),'\"'\"'--key-path'\"'\"','\"'\"'meta.schema'\"'\"','\"'\"'--json'\"'\"'],capture_output=True,text=True)\n    x=json.loads(r.stdout)\n    print(json.dumps({'\"'\"'ok'\"'\"':r.returncode==0 and x['\"'\"'found'\"'\"'] and json.loads(x['\"'\"'value_preview'\"'\"'])=='\"'\"'v2'\"'\"' and len(big.read_text().splitlines())>1000 and big.stat().st_size>100000 and spec_lines<180,'\"'\"'found'\"'\"':x['\"'\"'found'\"'\"']}))\n'",
+      "expect_exit": 0,
+      "expect_json_subset": {
+        "ok": true,
+        "found": true
+      },
+      "negative_cmd": [
+        "python3",
+        "skills/m2-dispatcher/scripts/m2_preflight.py",
+        "check-write-path",
+        "--path",
+        "skills/team-lead/SKILL.md",
+        "--json"
+      ],
+      "expect_fail_exit": 1,
+      "negative_stdout_contains": [
+        "\"allowed\":false"
+      ],
+      "negative_stderr_contains": [
+        "skills/m2-dispatcher/references/pr-dag-auto-heal.md"
+      ],
+      "registered_at": "2026-12-06"
     }
   ],
-  "updated": "2026-12-03"
+  "updated": "2026-12-06"
 }
