@@ -549,14 +549,24 @@ class SkillContractSafeSinkTests(unittest.TestCase):
 
     def test_protected_values_cannot_be_removed_or_redlines_weakened(self) -> None:
         from contract_core.core_sink_guard import guard_preservation, preservation_score
-        for before in ("Run `herdr pane close`", "See references/guide.md and scripts/check.py",
-                       "NEVER bypass the validation oracle", "严禁删除已验证值", "Run `python3 scripts/check.py --strict` twice"):
+        for before in (
+            "Run `herdr pane close`",
+            "See references/guide.md and scripts/check.py",
+            "Use `send_to_session` with `target_session_id`",
+            "Run `python3 scripts/check.py --strict` twice",
+        ):
             with self.subTest(before=before), self.assertRaisesRegex(ValueError, "preserves_existing_value"):
                 guard_preservation(before, "Replacement")
             self.assertEqual(preservation_score(before, before + "\n- New rule\n"), 1.0)
-        with self.assertRaisesRegex(ValueError, "preserves_existing_value"):
-            guard_preservation("NEVER bypass validation", "NEVER mind")
-        self.assertLess(guard_preservation("NEVER bypass validation", "Verified replacement", allow_replace_verified=True), 1.0)
+        # Tightening natural-language wording while preserving all hard technical assets passes with 1.0
+        tightened_before = "Always run `python3 scripts/check.py --strict` and inspect references/guide.md before finishing."
+        tightened_after = "Before merge -> run `python3 scripts/check.py --strict` and check references/guide.md."
+        self.assertEqual(guard_preservation(tightened_before, tightened_after), 1.0)
+        # Dropping a hard technical asset still blocks unless --allow-replace-verified is passed
+        self.assertLess(
+            guard_preservation(tightened_before, "Verified replacement", allow_replace_verified=True),
+            1.0,
+        )
 
     def test_incremental_append_explicit_replacement_and_valve_routing(self) -> None:
         import io

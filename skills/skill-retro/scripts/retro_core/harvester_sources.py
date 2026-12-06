@@ -15,7 +15,7 @@ from skill_runtime.cli_contract import (
     strip_herdr_origin_comments,
 )
 
-from .instinct_pool import scrub_zero_pii_text
+from .instinct_pool import distill_imperative_rule, scrub_zero_pii_text
 
 CONVERGENCE_SIGNAL_RE = re.compile(
     r"(?:按这个方案|拍板|铁律|以后都按|定死|/grill-me|\bRedlines?\b|\bHard\s+Guardrails?\b"
@@ -121,7 +121,7 @@ def distill_sentence_from_texts(
     pattern: re.Pattern[str],
     compiled_terms: Sequence[re.Pattern[str]],
 ) -> tuple[str, bool]:
-    """Extract a redacted 1-sentence architectural rule/decision without dumping raw transcripts."""
+    """Extract a redacted 1-sentence raw evidence snippet without dumping raw transcripts."""
     for block in reversed(list(texts)):
         for raw_line in block.splitlines():
             line = re.sub(r"^[\s>*#\-0-9.)`]+", "", raw_line).strip()
@@ -130,7 +130,7 @@ def distill_sentence_from_texts(
             if pattern.search(line):
                 parts = re.split(r"(?<=[。！？!?；;])\s+|\n", line)
                 chosen = next((p.strip() for p in parts if pattern.search(p) and len(p.strip()) >= 10), line)
-                scrubbed = scrub_zero_pii_text(chosen, max_chars=180, compiled_terms=compiled_terms)
+                scrubbed = scrub_zero_pii_text(chosen, max_chars=220, compiled_terms=compiled_terms)
                 if scrubbed:
                     return (scrubbed, bool(EXPLICIT_RULING_SIGNAL_RE.search(chosen)))
     return ("", False)
@@ -194,21 +194,28 @@ def _evaluate_session_turns(
 ) -> None:
     turns = len(user_texts)
     if turns >= 6:
-        sentence, explicit = distill_sentence_from_texts(
+        raw_evidence, explicit = distill_sentence_from_texts(
             user_texts,
             pattern=CONVERGENCE_SIGNAL_RE,
             compiled_terms=compiled_terms,
         )
-        if sentence:
-            pos_out.append(
-                {
-                    "polarity": "positive_co_creation",
-                    "rule_summary": sentence,
-                    "evidence_refs": [evidence_ptr],
-                    "domain_hint": infer_domain_hint("\n".join(user_texts), cwd_hint),
-                    "high_confidence_explicit_ruling": explicit,
-                }
+        if raw_evidence:
+            rule_summary = distill_imperative_rule(
+                raw_evidence,
+                use_jev=False,
+                compiled_terms=compiled_terms,
             )
+            if rule_summary:
+                pos_out.append(
+                    {
+                        "polarity": "positive_co_creation",
+                        "raw_evidence": raw_evidence,
+                        "rule_summary": rule_summary,
+                        "evidence_refs": [evidence_ptr],
+                        "domain_hint": infer_domain_hint("\n".join(user_texts), cwd_hint),
+                        "high_confidence_explicit_ruling": explicit,
+                    }
+                )
     if turns >= 5 and not invoked_skills:
         bare_info = classify_bare_topic(user_texts, cwd_hint)
         if bare_info is not None:

@@ -23,6 +23,7 @@ from .harvester_sources import (
 from .instinct_pool import (
     _load_zero_pii_scrubbers,
     compute_instinct_id,
+    distill_imperative_rule,
     resolve_instinct_pool_path,
     upsert_candidates,
 )
@@ -168,17 +169,25 @@ def _scan_tier_a_handoffs(
                         doc_sources.append((f"receipts/{rp.stem}", rp.read_text(encoding="utf-8", errors="replace")))
 
         for doc_tag, body in doc_sources:
-            sentence, explicit = distill_sentence_from_texts(
+            raw_evidence, explicit = distill_sentence_from_texts(
                 [body],
                 pattern=_HANDOFF_RULE_LINE_RE,
                 compiled_terms=compiled_terms,
             )
-            if sentence:
+            if raw_evidence:
+                rule_summary = distill_imperative_rule(
+                    raw_evidence,
+                    use_jev=False,
+                    compiled_terms=compiled_terms,
+                )
+                if not rule_summary:
+                    continue
                 dom = infer_domain_hint(body, goal.name)
                 pos_candidates.append(
                     {
                         "polarity": "positive_co_creation",
-                        "rule_summary": sentence,
+                        "raw_evidence": raw_evidence,
+                        "rule_summary": rule_summary,
                         "evidence_refs": [f"handoff:{goal.name}#{doc_tag}"],
                         "domain_hint": dom,
                         "high_confidence_explicit_ruling": bool(
@@ -246,6 +255,8 @@ def harvest_positive_discussions(
                 if ref not in refs:
                     refs.append(ref)
             existing["evidence_refs"] = refs
+            if not existing.get("raw_evidence") and cand.get("raw_evidence"):
+                existing["raw_evidence"] = cand["raw_evidence"]
             existing["high_confidence_explicit_ruling"] = bool(
                 existing.get("high_confidence_explicit_ruling") or cand.get("high_confidence_explicit_ruling")
             )
