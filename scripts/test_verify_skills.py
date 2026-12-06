@@ -1373,6 +1373,7 @@ import skillSlashExpander, {
   expandShortcutMacros,
   extractShortcutInvocations,
   extractSkillTokens,
+  isAllowedM2SpecPath,
   isExplicitBuddyM2Text,
   isLikelyImageArgument,
   isLikelySlowForegroundCommand,
@@ -1500,6 +1501,48 @@ const buddyM2Res = await runCase({}, {
 });
 assert.ok(buddyM2Res.startRes?.message?.content?.[0]?.text?.includes('<skill-context name="m2-dispatcher"'), "Expected Buddy-dispatched [M2] session to auto-inject m2-dispatcher");
 assert.equal(buddyM2Res.editRes?.block, true, "Expected Buddy-dispatched [M2] session to enforce M2 spec-only guard");
+
+// 4) Resident Buddy self-workspace files (AGENTS.md, .agents/skills/hand-off/SKILL.md, MEMORY.md, HTML gallery previews)
+//    are allowed even when m2-dispatcher is active, while traversal outside workspace or into repo code stays blocked
+const buddyWsDir = path.join(fakeHome, "Library/Application Support/CindyGlobal/owners/o1/bots/bot_123/workspace");
+fs.mkdirSync(buddyWsDir, { recursive: true });
+assert.equal(isAllowedM2SpecPath("AGENTS.md", buddyWsDir), true);
+assert.equal(isAllowedM2SpecPath(".agents/skills/hand-off/SKILL.md", buddyWsDir), true);
+assert.equal(isAllowedM2SpecPath("MEMORY.md", buddyWsDir), true);
+assert.equal(isAllowedM2SpecPath("previews/gallery-v01.html", buddyWsDir), true);
+assert.equal(isAllowedM2SpecPath(path.join(buddyWsDir, "AGENTS.md"), os.tmpdir()), true);
+assert.equal(isAllowedM2SpecPath("../../../../../Development/user-skills/README.md", buddyWsDir), false);
+assert.equal(isAllowedM2SpecPath("src/app.ts", os.tmpdir()), false);
+async function runActiveBuddyWsChecks() {
+  const prevHerdr = process.env.HERDR_ENV;
+  const prevSub = process.env.CINDY_PI_SUBAGENT_RUN_DIR;
+  try {
+    delete process.env.HERDR_ENV;
+    delete process.env.CINDY_PI_SUBAGENT_RUN_DIR;
+    const handlers = new Map();
+    const pi = { on(event, fn) { handlers.set(event, fn); }, appendEntry() {} };
+    skillSlashExpander(pi);
+    const ctx = { cwd: buddyWsDir };
+    await handlers.get("session_start")?.({}, ctx);
+    const startRes = await handlers.get("before_agent_start")?.({ prompt: "/m2-dispatcher\n更新伙伴自身 AGENTS.md 与 .agents/skills/hand-off/SKILL.md" }, ctx);
+    assert.ok(startRes?.message?.content?.[0]?.text?.includes('<skill-context name="m2-dispatcher"'));
+    assert.equal(await handlers.get("tool_call")?.({ toolName: "edit", input: { path: "AGENTS.md" } }, ctx), undefined);
+    assert.equal(await handlers.get("tool_call")?.({ toolName: "write", input: { file_path: ".agents/skills/hand-off/SKILL.md" } }, ctx), undefined);
+    assert.equal(await handlers.get("tool_call")?.({ toolName: "write", input: { path: "MEMORY.md" } }, ctx), undefined);
+    assert.equal(await handlers.get("tool_call")?.({ toolName: "write", input: { path: "gallery/v01-preview.html" } }, ctx), undefined);
+    assert.equal(
+      (await handlers.get("tool_call")?.({ toolName: "edit", input: { path: path.join(fakeDev, "user-skills", "src/app.ts") } }, ctx))?.block,
+      true,
+      "Expected active M2 Buddy editing repo file outside workspace/handoff to be blocked",
+    );
+  } finally {
+    if (prevHerdr === undefined) delete process.env.HERDR_ENV;
+    else process.env.HERDR_ENV = prevHerdr;
+    if (prevSub === undefined) delete process.env.CINDY_PI_SUBAGENT_RUN_DIR;
+    else process.env.CINDY_PI_SUBAGENT_RUN_DIR = prevSub;
+  }
+}
+await runActiveBuddyWsChecks();
 
 const herdrRes = await runCase({ HERDR_ENV: "1" });
 assert.equal(herdrRes.startRes, undefined, "Expected HERDR_ENV=1 worker session not to auto-inject m2-dispatcher");

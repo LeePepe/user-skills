@@ -9,14 +9,14 @@ description: "个人跨 M2 唯一入口 (/m2)：拆解派发任务到 M2 窗口�
 ## 触发与边界
 
 - `/personal-m2-assistant <跨 M2 指令>` 与 `/m2 <跨 M2 指令>`（由 [`skill-slash-expander.ts`](../m2-dispatcher/scripts/skill-slash-expander.ts) 展开）。
-- **汇总状态直查子命令（`subcommand_only` + `sync_linear_on_status=true`）**：支持 `/personal-m2-assistant status`（及 `--status`、`汇总`、`查状态`、`汇总状态`、`状态汇总`、`查看状态`，含 `/m2 status` / `/m2 汇总`），仅子参数触发、不新增顶层 slash；跳过 `--plan` 与 `ask_user`，直跑 `python3 skills/personal-m2-assistant/scripts/m2-router.py --status --sync-linear` 输出 `unified_rollup_markdown`。
+- **汇总状态直查子命令（`subcommand_only` + `sync_linear_on_status=true`）**：支持 `/personal-m2-assistant status`（`--status`、`汇总`、`查状态`、`汇总状态`、`状态汇总`、`查看状态`，含 `/m2 status`/`/m2 汇总`），仅子参数触发、不增顶层 slash；跳过 `--plan` 与 `ask_user`，直跑 `python3 skills/personal-m2-assistant/scripts/m2-router.py --status --sync-linear` 输出 `unified_rollup_markdown`。
 - **宿主无关三层角色契约与 `Default = M2`（`Explicit-M3-Only` 铁律）**：
-  - **默认协调角色一律为 `M2`（`Explicit-M3-Only`）**：**只有 Owner 明确指定为 `M3` 的会话/入口（或显式 `/m2` M3 入口）才作为 `M3` 运行；其余所有领域会话、交互窗口或协调者一律默认走 `Domain M2`！** 严禁任何同级领域会话（如 `全局视图` 属于 `Domain M2`，绝不是 `M3`）自行升格自封 `M3` 或套娃派生无头假 `M2`。
-  - **角色层（Tool-Agnostic，严禁把 `Domain M2` 等同于单一宿主）**：显式 M3 只管按业务话题直接转发给常驻 **`Domain M2`**（领域深度讨论与 `spec.md`/`design.md` 定标协调者，无论运行在 Cindy、Copilot CLI、Claude Code、Codex 或 Cursor）；**杜绝 `M3 -> headless fake M2 -> M1 TL -> Writer` 四层双包**，修改实现一律交**单层 `M1`**。M3 不预设 `Hot-Append` 或替 `M2` 拆 Goal，是否 `Hot-Append` 还是新建独立 Goal（`handoff/<goal-2>/spec.md` + 独立 TL/Task/PR）由 `M2-Dispatcher` 判定。
-  - **运行态派发适配层（`Runtime Dispatch Adapter`）**：派发按当前宿主工具动态绑定（`--transport cindy|herdr|dsh|stdout`：Cindy 会话、Herdr/CLI 窗格或 ADE），角色定义严禁写死单一工具。
+  - **默认协调角色一律为 `M2`（`Explicit-M3-Only`）**：**只有 Owner 明确指定为 `M3` 的会话/入口（或显式 `/m2` M3 入口）才作为 `M3` 运行；其余所有领域会话、交互窗口或协调者一律默认走 `Domain M2`！** 严禁同级会话（如 `全局视图` 属 `Domain M2`，绝非 `M3`）自封 `M3` 或套娃派生无头假 `M2`。
+  - **角色层（Tool-Agnostic，禁等同单一宿主）**：显式 M3 只管按业务话题直接转发给常驻 **`Domain M2`**（领域讨论与 `spec.md`/`design.md` 定标协调者）；**杜绝 `M3 -> headless fake M2 -> M1 TL -> Writer` 四层双包**，代码实现交**单层 `M1`**。M3 不预设 `Hot-Append` 或替 `M2` 拆 Goal，`Hot-Append` vs 新建 `handoff/<goal-2>/spec.md` 归 `M2-Dispatcher` 判定。
+  - **运行态派发适配层（`Runtime Dispatch Adapter`）**：按宿主动态绑定（`--transport cindy|herdr|dsh|stdout`），角色禁写死单一工具。
 - **M3 补全 Context 与改写 `sub_prompt`**：
-  - `sub_prompt`（`[Dispatched instruction]`）：将多目标口语改写为目标 M2 清晰自包含中文指令（执行与 Phase 0 均保留专属 `sub_prompt`，不混发总 `message`）。
-  - `rag_context_hint`（`[RAG/context hint]`）：仅补已核实短指针（2~5 行：单据/PR/Build、真实路径、前置结论），禁写猜测路径或英文说教。
+  - `sub_prompt`（`[Dispatched instruction]`）：改写为目标 M2 清晰自包含中文指令（执行与 Phase 0 均保留专属 `sub_prompt`，不混发总 `message`）。
+  - `rag_context_hint`（`[RAG/context hint]`）：仅补已核实短指针（2~5 行：单据/PR/Build、真实路径、前置结论），禁猜测路径或英文说教。
 - 含“新的任务：”“新的讨论：”“单开一个 M2/Agent”（含“开两个新的 agent”）且未指定 `session_id` 时，强制走 `NEW_M2`，不误绑旧长会话。
 - Jev 输出四档 `m2_disposition`：`NEW_M2_EXPLICIT`、`NEW_M2_TOPIC_SHIFT`、`REUSE_EXISTING_M2`、`REPLACE_STALE_M2`；新域不因同仓盲绑旧窗，跨话题保留旧窗并建独立 Space。
 - 业务话题与仓库映射唯一事实源是 [`m2-domain-map.json`](references/m2-domain-map.json)；`space`/`space_aliases` 为 Space 路由源，issue-cache 缺字段时按 Space、slug 与关键词回填。
@@ -43,10 +43,10 @@ description: "个人跨 M2 唯一入口 (/m2)：拆解派发任务到 M2 窗口�
 - `m2-board-hook.sh` 的 `agentStop` / `sessionEnd` hook 以锁、指纹和 60s 节流防空转；Linear 同步按设备分片保留 Work / Non-Work、Backlog 与最近完成。
 - **Cindy 传输适配器与回传桥接（`Runtime Dispatch Adapter: transport=cindy` / `auto_cindy_when_from_cindy` / `cindy_bridge.py`）**：
   - **`--transport` 与自动选路（`auto_cindy_when_from_cindy`）**：`--transport` 支持 `("auto", "herdr", "cindy", "dsh", "stdout")`。当 `transport="auto"` 且调用方来自 Cindy（传 `--source-cindy-session-id`、`--auto-detect-cindy-source` 或处 Cindy MCP 环境）时，将目标 M2 `transport` 解析为 `"cindy"`；非 Cindy 默认 `"herdr"`。
-  - **🚨 Owner 硬性红线（`M1-in-Herdr`）**：走 `transport="cindy"` 时，**仅 M3 -> M2 开启/复用本机 Cindy 会话承载 Domain M2**（供对齐 `spec.md` / `design.md`）；**一旦拍板进入代码实现，M1 必须始终在 Herdr 中运行（Domain M2 调 `herdr-dispatch.sh` 在独立 git worktree 启动单层 M1 Team Lead），严禁把 M1 开在 Cindy 会话里或套无头伪 M2！**
-  - **Cindy M2 发现、替换与派发**：经 `cindy_helper.call_tool(name="list_sessions", args={"limit": 50})` 发现本机已有会话（`[M2] <space>` / `topic_id` / `working_dir`），**无条件排除发起方 M3 自身的 `source_cindy_session_id` 及 `M3`/`大总管`/`总管` 会话**；`REPLACE_STALE_M2` 新建干净会话并可经 `archive_sessions` 归档旧窗（禁对 Cindy 调 `herdr pane close`）。`NEW_M2` 走 `create`（禁传 `target_session_id`，传 `title="[M2] <space>"`, `working_dir`, `device="local"`, `message="/m2-dispatcher\n\n..."` → `cindy.send_to_session.create`）；`EXISTING_M2` 走 `jump`（传 `target_session_id` → `cindy.send_to_session.jump`）。
-  - **严禁读写 `cindy-*.db` SQLite**；未提供来源会话时置 `cindy_callback_status="unconfigured"`，不把 Herdr ID（`m2-*-r1`、`wK7:p1`）当 Cindy Session ID，本机锁定 `local`。区分 `accepted`/`resumed`/`already-active`、`queued`（`delivery_state="pending"`）、`unknown`（`DELIVERY_UNKNOWN` 经 `delivery_id` / `list_session_queue` / `get_chat_history` 对账）与 `failed`，按 `event_key = "{plan_id}:{slot_id}:r{run_seq}:{terminal_status}"` 去重。
-  - `--watch` 支持 Herdr（`herdr agent get <target>`）与 Cindy M2（轮询 `get_task_digest` + `list_session_queue` + `get_chat_history` + `handoff/<goal>/ledger.md` M1 状态，免 `pane_id` 白名单防误删）；进 `idle`/`done`/`blocked`/`missing` 时回传报告并附 `Session URL`（`sessionUrl`）。
+  - **🚨 Owner 硬性红线（`M1-in-Herdr`）与 Cindy M2 非阻塞多角色编排**：走 `transport="cindy"` 时，**仅 M3 -> M2 开启/复用本机 Cindy 会话承载 Domain M2**（主对话 `<=10s` 返回不堵队列；M2 可用 `cindy_subagent` `scout`/`planner`/`reviewer`/`worker`、`>15s` 传 `async: true, notify: false`，`cindy_orca` 右侧抽屉 Worker，或 `get_chat_history`/`send_to_session(target_session_id=...)` 调查起草审方案；当前禁用 `freehand` `acp`）；**一旦定标明确 Goal + Plan 进入代码实现，M1 必须始终在 Herdr 中运行（经无头 `herdr-dispatch.sh --role team_lead`），严禁把 M1 开在 Cindy 会话里（禁 `send_to_session` create 模式建 M1）或套无头伪 M2！**
+  - **Cindy M2 发现、替换与派发**：经 `cindy_helper.call_tool(name="list_sessions", args={"limit": 50})` 发现已有会话（`[M2] <space>` / `topic_id` / `working_dir`），**无条件排除发起方 M3 自身的 `source_cindy_session_id` 及 `M3`/`大总管`/`总管` 会话**；`REPLACE_STALE_M2` 新建干净会话并可经 `archive_sessions` 归档旧窗（禁对 Cindy 调 `herdr pane close`）。`NEW_M2` 走 `create`（禁传 `target_session_id`，传 `title="[M2] <space>"`, `working_dir`, `device="local"`, `message="/m2-dispatcher\n\n..."` → `cindy.send_to_session.create`）；`EXISTING_M2` 走 `jump`（传 `target_session_id` → `cindy.send_to_session.jump`）。
+  - **严禁读写 `cindy-*.db` SQLite**；未提供来源会话置 `cindy_callback_status="unconfigured"`，不把 Herdr ID（`m2-*-r1`、`wK7:p1`）当 Cindy Session ID，本机锁定 `local`。区分 `accepted`/`resumed`/`already-active`、`queued`（`delivery_state="pending"`）、`unknown`（`DELIVERY_UNKNOWN` 经 `delivery_id` / `list_session_queue` / `get_chat_history` 对账）与 `failed`，按 `event_key = "{plan_id}:{slot_id}:r{run_seq}:{terminal_status}"` 去重。
+- `--watch` 支持 Herdr（`herdr agent get <target>`）与 Cindy M2（轮询 `get_task_digest` + `list_session_queue` + `get_chat_history` + `handoff/<goal>/ledger.md` M1 状态，免 `pane_id` 白名单防误删）；进 `idle`/`done`/`blocked`/`missing` 时回传报告附 `Session URL`（`sessionUrl`）。
 
 ## CLI
 
@@ -67,7 +67,7 @@ python3 skills/personal-m2-assistant/scripts/m2-router.py --watch \
 
 常用离线参数：`--targets-json`、`--mock-jev-json`、`--mock-magpie-json`、`--mock-cindy-mcp-json`、`--domain-map-file`、`--handoff-root`、`--rag-top-k`、`--preview-md-file`、`--transport cindy|herdr|dsh|stdout`、`--no-herdr`、`--no-dsh`。完整参数以 `--help` 为准。
 
-JSON 输出默认启用 stdout 预算锁：`--json` 默认 `<=12288` bytes，`--summary`/`--compact` 默认 `<=4096` bytes，`--full` 可输出完整负载，`--max-bytes <N>` 可覆盖预算（`N>=1`）。`--plan-out`/`--output` 可将完整 `--plan` JSON 落盘；`--dir`/`--handoff-dir` 是 `--handoff-root` 别名。
+JSON 输出默认启用 stdout 预算锁：`--json` `<=12288` bytes，`--summary`/`--compact` `<=4096` bytes，`--full` 输出完整负载，`--max-bytes <N>` 覆盖预算（`N>=1`）。`--plan-out`/`--output` 将完整 `--plan` JSON 落盘；`--dir`/`--handoff-dir` 为 `--handoff-root` 别名。
 
 ## 相关节点与验证
 
