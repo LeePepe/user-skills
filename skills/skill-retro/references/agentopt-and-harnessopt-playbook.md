@@ -26,9 +26,14 @@ Conservative anti-castration defaults in `~/.skillopt-sleep/config.json`:
 }
 ```
 
-**Preferences Rule 4 — Private & Single-Repo Domain Isolation**: route enterprise/work workflows to work-local skills; route single-repo UI tokens, component names, and business paths to that repository's `AGENTS.md` or `tech-context.md`; promote to public shared skills only domain-agnostic cross-project rules expressed with semantic roles and RFC 2606 identifiers.
+## 2. Four Locked Preferences & Bilingual Feedback Workflow
 
-## 2. Bilingual Feedback Env Vars & Read-Only Harvest Workflow
+Apply these preferences to every harvest, dry-run, and run; classify each candidate as `work`, `single_repo`, or `general` before staging:
+
+1. **Imperative Specification Style**: write every rule as `<Trigger/Condition> -> <Deterministic Action>` without slogans, rationale filler, or conversational prefixes.
+2. **Technical Asset Preservation**: preserve CLI commands, `--flags`, exit codes, relative `skills/<name>/...` paths, and schema keys exactly.
+3. **100% Zero-PII Role Abstraction**: never emit personal names, corporate aliases, absolute user-home paths, internal hostnames, or non-example emails; use semantic roles or RFC 2606 example fixtures.
+4. **Private & Single-Repo Domain Isolation**: route work-specific workflows and private mappings to MBP local work skills or 0600 local state; route single-repository UI tokens, symbols, and paths to that repository's `AGENTS.md` or `tech-context.md`; promote only domain-agnostic cross-project rules to public shared skills.
 
 Pass Chinese/English implicit correction filters when mining local logs, and **never** pass `--auto-adopt` or run `adopt` against an unreviewed main checkout:
 
@@ -45,11 +50,11 @@ SKILLOPT_SLEEP_HANDOFF_DIR=./handoff-stage ~/.local/bin/skillopt-sleep dry-run \
   --project "$HOME/Development/user-skills" \
   --skill-root "$HOME/Development/user-skills/skills" \
   --tasks-file ./harvest-copilot.json \
-  --preferences "Zero-PII anti-overfitting: NEVER emit personal names, corporate aliases, or non-example emails harvested from traces; express rules via semantic roles (current_user, manager, skip_manager, 1:1_direct) backed by ~/.local/state/wat-context/private-relations.json and synthetic RFC fixtures (alice, bob, mgr@example.com)." \
+  --preferences "Imperative Specification Style: use <Trigger/Condition> -> <Deterministic Action> without slogans; Technical Asset Preservation: preserve CLI commands, --flags, exit codes, relative skills/<name>/... paths, and schema keys; 100% Zero-PII Role Abstraction: use semantic roles and RFC 2606 fixtures; Private & Single-Repo Domain Isolation: classify as work, single_repo, or general and keep work/private mappings local, repo-specific paths in AGENTS.md or tech-context.md, and only domain-agnostic rules in public shared skills." \
   --backend handoff --max-tasks 4 --progress --json
 ```
 
-Use `--backend mock` first to sanity-check `harvest -> mine -> replay -> consolidate -> gate` at zero token cost, then `--backend copilot` or `--backend handoff` (`PROMPTS.md` + `pending.json` inside `SKILLOPT_SLEEP_HANDOFF_DIR`; exits `3` while awaiting external completion) for bounded proposals. Always pass canonical `--skill-root "$HOME/Development/user-skills/skills"` (never symlinked `~/.agents/skills`, which `realpath` containment rejects) and pass the Zero-PII `--preferences` guard on `dry-run` / `run` so candidate diffs never overfit trace-harvested PII; reject and auto-rollback any proposal failing `python3 skills/skill-contract/scripts/skill_contract.py audit --strict --no-cache`.
+Use `--backend mock` first to sanity-check `harvest -> mine -> replay -> consolidate -> gate` at zero token cost, then `--backend copilot` or `--backend handoff` (`PROMPTS.md` + `pending.json` inside `SKILLOPT_SLEEP_HANDOFF_DIR`; exits `3` while awaiting external completion) for bounded proposals. Always pass canonical `--skill-root "$HOME/Development/user-skills/skills"` (never symlinked `~/.agents/skills`, which `realpath` containment rejects) and pass the four locked preferences on `dry-run` / `run`; keep `work` and `single_repo` candidates local and mark only `general` candidates as public-promotable. Reject and auto-rollback any proposal failing `python3 skills/skill-contract/scripts/skill_contract.py audit --strict --no-cache`.
 
 ## 3. One-Command Read-Only Miner
 

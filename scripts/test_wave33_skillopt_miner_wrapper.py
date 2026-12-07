@@ -163,6 +163,49 @@ else:
             self.assertTrue((state / "skillopt-mine-watermark.json").is_file())
             self.assertEqual(_mode(state / "skillopt-latest-staging.json"), 0o600)
 
+    def test_discover_skills_follows_symlinks_and_routes_work_tasks(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="wave33-symlinks-") as raw:
+            root = Path(raw)
+            user_repo = root / "user-skills" / "skills"
+            job_repo = root / "job skills"
+            agents_hub = root / ".agents" / "skills"
+            agents_hub.mkdir(parents=True)
+            for name in ("skill-retro", "my-designer"):
+                (user_repo / name).mkdir(parents=True)
+                (user_repo / name / "SKILL.md").write_text(f"# {name}\n")
+                (agents_hub / name).symlink_to(user_repo / name)
+            for name in ("pr-auto-review", "my-pr-supervisor"):
+                (job_repo / name).mkdir(parents=True)
+                (job_repo / name / "SKILL.md").write_text(f"# {name}\n")
+                (agents_hub / name).symlink_to(job_repo / name)
+
+            discovered = skillopt_mine.discover_skills(agents_hub)
+            self.assertEqual(discovered, {"skill-retro", "my-designer", "pr-auto-review", "my-pr-supervisor"})
+
+            payload = {
+                "tasks": [
+                    {
+                        "id": "t_pra_1",
+                        "project": "/tmp/worktrees/w7432878c",
+                        "intent": "Read ~/Development/handoff/pr-auto-review/review-7432878-r4-gpt61-prompt.md; return the report",
+                        "context_excerpt": "diff mentions design.md in another repo",
+                    },
+                    {
+                        "id": "t_pra_2",
+                        "project": "/tmp/handoff",
+                        "intent": "Load the pr-auto-review skill. Read pending payload ~/Development/handoff/pr-auto-review/pending.json.",
+                        "context_excerpt": "reviewing design.md changes",
+                    },
+                ]
+            }
+            enriched = skillopt_mine.enrich_task_payload(payload, agents_hub)
+            by_id = {t["id"]: t for t in enriched["tasks"]}
+            self.assertEqual(by_id["t_pra_1"]["skill_hint"], "pr-auto-review")
+            self.assertEqual(by_id["t_pra_1"]["skill_tier"], "work")
+            self.assertEqual(by_id["t_pra_2"]["skill_hint"], "pr-auto-review")
+            self.assertEqual(by_id["t_pra_2"]["skill_tier"], "work")
+            self.assertEqual(enriched["tier_bucket_counts"].get("work"), 2)
+
     def test_zero_pii_gate_rejects_residual_private_terms(self) -> None:
         with tempfile.TemporaryDirectory(prefix="wave33-pii-") as raw:
             root = Path(raw)
@@ -225,10 +268,10 @@ else:
                 self.assertEqual(mine[mine.index("--target-skill-path") + 1], str(target))
                 self.assertEqual(mine[mine.index("--skill-root") + 1], str(target.parent.parent))
                 task_payload = json.loads(Path(mine[mine.index("--tasks-file") + 1]).read_text())
-                self.assertEqual([task["skill_hint"] for task in task_payload["tasks"]], [""])
-                self.assertFalse(task_payload["multi_skill_fanout"])
-                self.assertFalse(task_payload["multi_skill_report"])
-                self.assertEqual(mine[mine.index("--model") + 1] if "--model" in mine else "", model)
+                self.assertEqual([task["skill_hint"] for task in task_payload["tasks"]], ["demo"])
+                self.assertEqual([task["skill_tier"] for task in task_payload["tasks"]], ["single_repo"])
+                expected_model = model or "gemini-4-neon"
+                self.assertEqual(mine[mine.index("--model") + 1] if "--model" in mine else "", expected_model)
 
 
 if __name__ == "__main__":

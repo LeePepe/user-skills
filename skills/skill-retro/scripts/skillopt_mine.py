@@ -14,13 +14,20 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+import tempfile
 from typing import Any, Mapping, Sequence
 from urllib.request import pathname2url
 
 SCRIPT_DIR = Path(__file__).resolve().parent
-SKILLS_ROOT_DEFAULT = SCRIPT_DIR.parents[1]
-REPO_DEFAULT = SKILLS_ROOT_DEFAULT.parent
-CONTRACT_SCRIPTS = SKILLS_ROOT_DEFAULT / "skill-contract" / "scripts"
+SKILLS_ROOT_FALLBACK = SCRIPT_DIR.parents[1]
+REPO_DEFAULT = SKILLS_ROOT_FALLBACK.parent
+AGENTS_SKILLS_DEFAULT = Path("~/.agents/skills").expanduser()
+SKILLS_ROOT_DEFAULT = (
+    AGENTS_SKILLS_DEFAULT
+    if AGENTS_SKILLS_DEFAULT.is_dir() and any(AGENTS_SKILLS_DEFAULT.glob("*/SKILL.md"))
+    else SKILLS_ROOT_FALLBACK
+)
+CONTRACT_SCRIPTS = SKILLS_ROOT_FALLBACK / "skill-contract" / "scripts"
 if str(CONTRACT_SCRIPTS) not in sys.path:
     sys.path.insert(0, str(CONTRACT_SCRIPTS))
 
@@ -37,15 +44,23 @@ DEFAULT_PI_OUT = Path("~/.cache/skillopt-pi-clean/agent/sessions/cindy").expandu
 DEFAULT_STAGING = Path("~/.skillopt-sleep/staging").expanduser()
 DEFAULT_STATE = Path("~/.local/state/skill-retro").expanduser()
 PREFERENCES = (
-    "Zero-PII anti-overfitting: use semantic roles and RFC 2606 identifiers; emit concise imperative rules that preserve existing contracts; Rule 4 (Private & Single-Repo Domain Isolation): route enterprise/work workflows to work-local skills; "
-    "route repo-specific UI tokens, component names, and business paths to local AGENTS.md or tech-context.md; promote only domain-agnostic cross-project rules to public shared skills."
+    "Imperative Specification Style & Zero-PII Role Abstraction: "
+    "1. Write every rule strictly in imperative specification form (`<Trigger/Condition> -> <Deterministic Action>`), with zero explanatory slogans, rationale filler, or conversational prefixes; "
+    "2. Preserve all concrete technical assets (`CLI commands`, `--flags`, `exit=0/1/2`, relative `skills/<name>/...` paths, schema keys) intact; "
+    "3. Enforce 100% Zero-PII: NEVER emit personal names, corporate aliases, absolute user-home paths, internal hostnames, or non-example emails; abstract identities to semantic roles (`<role_user>`, `current_user`, `manager`, `skip_manager`, `1:1_direct`) or RFC 2606 example fixtures (`alice@example.com`); "
+    "4. Private & Single-Repo Domain Isolation: classify candidates as `work`, `single_repo`, or `general`; route enterprise or work-specific workflows to work-local skills, internal tools, and private relation mappings exclusively to MBP local work skills or 0600 local state files; route single-repository UI tokens, view/component symbols, and repo-specific paths to that repository's local AGENTS.md or tech-context.md; promote only domain-agnostic, cross-project engineering rules (using semantic roles and RFC 2606 example identifiers) into public shared skills."
 )
 FEEDBACK_ENV = {
     "SKILLOPT_SLEEP_NEG_FEEDBACK": "不对,重来,别阉割,还是老问题,假测试,漏了,错了,不要这样,回退",
     "SKILLOPT_SLEEP_POS_FEEDBACK": "好,可以,完美,通过,没问题,就这样",
+    "SKILLOPT_SLEEP_COPILOT_MODEL": "gemini-4-neon",
+    "SKILLOPT_SLEEP_WORKERS": "6",
 }
 _CINDY_TAG_RE = re.compile(r"<cindy-extra-([^ >]+)[^>]*>.*?</cindy-extra-\1>", re.I | re.S)
-_CONTEXT_BLOCK_RE = re.compile(r"^\s*\[(?:客户端说明|消息来源|Task delivery)\][^\n]*(?:\n(?!\s*\n).*)*\n?", re.I | re.M)
+_CONTEXT_BLOCK_RE = re.compile(
+    r"^\s*\[(?:客户端说明|消息来源|Task delivery)\][^\n]*(?:\n(?!\s*\n).*)*\n?",
+    re.I | re.M,
+)
 _HANDOFF_RE = re.compile(
     r"\[(?:Session handoff|Session context rebuild)\s*·\s*internal context\].*?"
     r"==\s*End of (?:handoff|rebuild) note; the user's new message follows\s*==",
@@ -136,7 +151,9 @@ def _pi_files(sessions_dir: Path, lookback_hours: float, max_sessions: int) -> l
     return sorted(files, key=lambda item: item.stat().st_mtime, reverse=True)[:max_sessions]
 
 
-def prepare_pi_sessions(sessions_dir: Path, out_dir: Path, *, max_sessions: int = 35, lookback_hours: float = 168) -> dict[str, Any]:
+def prepare_pi_sessions(
+    sessions_dir: Path, out_dir: Path, *, max_sessions: int = 35, lookback_hours: float = 168
+) -> dict[str, Any]:
     sessions_dir, out_dir = sessions_dir.expanduser(), out_dir.expanduser()
     selected = _pi_files(sessions_dir, lookback_hours, max_sessions) if sessions_dir.is_dir() else []
     _mkdir_private(out_dir)
@@ -201,7 +218,9 @@ def source_snapshot(sessions_dir: Path, copilot_db: Path, lookback_hours: float)
         "copilot_latest_updated_at": _copilot_latest(copilot_db),
     }
 
-def check_precheck(sessions_dir: Path, copilot_db: Path, watermark_file: Path, *, lookback_hours: float = 168) -> dict[str, Any]:
+def check_precheck(
+    sessions_dir: Path, copilot_db: Path, watermark_file: Path, *, lookback_hours: float = 168
+) -> dict[str, Any]:
     current = source_snapshot(sessions_dir, copilot_db, lookback_hours)
     wm = _load_json(watermark_file)
     prior_pi = wm.get("pi_latest_mtime_ns") if isinstance(wm, dict) else None
@@ -230,11 +249,94 @@ def advance_watermark(path: Path, snapshot: Mapping[str, Any]) -> None:
 
 
 def discover_skills(skills_root: Path) -> set[str]:
-    try:
-        with os.scandir(skills_root) as entries:
-            return {e.name for e in entries if not e.name.startswith(".") and e.is_dir() and (Path(e.path) / "SKILL.md").is_file()}
-    except OSError:
+    root = skills_root.expanduser()
+    if not root.is_dir():
         return set()
+    found: set[str] = set()
+    for entry in root.iterdir():
+        try:
+            if (entry.is_dir() or entry.is_symlink()) and (entry / "SKILL.md").resolve().is_file():
+                found.add(entry.name)
+        except (OSError, RuntimeError):
+            continue
+    return found
+
+
+def classify_skill_tier(skill_name: str, skills_root: Path) -> str:
+    """Classify a discovered skill without promoting local work or repo state."""
+    if not skill_name or skill_name == "_unassigned":
+        return "unassigned"
+    work_names = {
+        "pr-auto-review", "my-pr-supervisor", "flightbook-program-status", "snr-exp-pr-lifecycle",
+        "exp-platform", "wat-email", "teams-send", "workiq", "sapphire", "sapphire-telemetry-analysis",
+        "dsat-pipeline", "run-feedback-triage-task", "review-qa-de-fix", "bug-triage", "triage-bug",
+        "feedback-query", "work-decomposer", "intern-recruiting", "trigger-verify-build",
+        "azure-cost-optimization", "azure-hosted-copilot-sdk", "azure-observability", "azure-rbac",
+        "bing-crash-autopilot", "figma-mcp", "picasso-websocket-client", "postmortem",
+        "studio-edge-vision-message-flow",
+    }
+    candidate = skills_root.expanduser() / skill_name
+    try:
+        resolved_str = str(candidate.resolve()).lower()
+        if "job skills" in resolved_str or "job-skills" in resolved_str:
+            return "work"
+        if "user-skills" in resolved_str or "/.agents/skills/" in resolved_str:
+            return "general"
+    except (OSError, RuntimeError):
+        pass
+    if skill_name in work_names:
+        return "work"
+    # A skill outside the shared hubs belongs to the repository-local tier.
+    return "single_repo"
+
+
+_HANDOFF_PATH_SKILL_RE = re.compile(
+    r"(?:handoff|worktrees)/(?P<slug>[a-z0-9][a-z0-9_-]*)",
+    re.I,
+)
+_SLUG_SKILL_PREFIXES: tuple[tuple[str, str], ...] = (
+    ("pr-auto-review", "pr-auto-review"),
+    ("pra-", "pr-auto-review"),
+    ("g743", "pr-auto-review"),
+    ("w743", "pr-auto-review"),
+    ("c743", "pr-auto-review"),
+    ("gpt743", "pr-auto-review"),
+    ("s743", "pr-auto-review"),
+    ("p743", "pr-auto-review"),
+    ("my-pr-supervisor", "my-pr-supervisor"),
+    ("pr-sup", "my-pr-supervisor"),
+    ("flightbook", "flightbook-program-status"),
+    ("snr-exp", "snr-exp-pr-lifecycle"),
+    ("wat-email", "wat-email"),
+    ("email-dsh", "wat-email"),
+    ("wat-teams", "teams-send"),
+    ("teams-", "teams-send"),
+    ("sapphire-telemetry", "sapphire-telemetry-analysis"),
+    ("sapphire", "sapphire"),
+    ("dsat", "dsat-pipeline"),
+    ("feedback-triage", "run-feedback-triage-task"),
+    ("exp-", "exp-platform"),
+    ("webiq-", "my-designer"),
+    ("aidash-metrics", "aidash-metrics"),
+    ("aidash-", "aidash-metrics"),
+    ("agent-retro", "agent-retro"),
+    ("skill-retro", "skill-retro"),
+    ("skill-contract", "skill-contract"),
+)
+
+
+def _infer_skill_from_handoff_or_worktree(text: str, valid_skills: set[str]) -> str:
+    for match in _HANDOFF_PATH_SKILL_RE.finditer(text):
+        slug = match.group("slug").lower()
+        if slug in valid_skills:
+            return slug
+        for prefix, mapped in _SLUG_SKILL_PREFIXES:
+            if slug.startswith(prefix) and mapped in valid_skills:
+                return mapped
+    if re.search(r"\b(?:review-\d+-r\d+|pr\d+-(?:gpt|gemini)|-brief\.md\b.*?-report\.(?:json|md)\b)", text, re.I):
+        if "pr-auto-review" in valid_skills:
+            return "pr-auto-review"
+    return ""
 
 
 def _session_evidence(source_sessions: Any, sessions_dir: Path | None, copilot_db: Path | None) -> str:
@@ -280,20 +382,43 @@ def _task_payload(raw: Any) -> tuple[list[dict[str, Any]], dict[str, Any] | None
     raise ValueError("tasks file must be a list or an object containing a tasks list")
 
 
-def enrich_task_payload(raw: Any, skills_root: Path, *, sessions_dir: Path | None = None, copilot_db: Path | None = None) -> dict[str, Any]:
+def enrich_task_payload(
+    raw: Any, skills_root: Path, *, sessions_dir: Path | None = None, copilot_db: Path | None = None
+) -> dict[str, Any]:
     tasks, wrapper = _task_payload(raw)
     valid_skills = discover_skills(skills_root)
     terms = load_private_relation_terms()
     buckets: dict[str, list[dict[str, Any]]] = {}
+    tier_buckets: dict[str, list[dict[str, Any]]] = {
+        "work": [], "single_repo": [], "general": [], "unassigned": []
+    }
     scrub_fields = ("intent", "context_excerpt", "attempted_solution", "reference", "rubric")
     for task in tasks:
+        primary_text = "\n".join(str(task.get(key, "")) for key in ("title", "intent", "project", "source"))
         combined = "\n".join(str(task.get(key, "")) for key in scrub_fields + ("title", "source", "project"))
         evidence = _session_evidence(task.get("source_sessions"), sessions_dir, copilot_db)
         existing = str(task.get("skill_hint") or "").strip().lower()
+        path_hint = _infer_skill_from_handoff_or_worktree(primary_text, valid_skills)
+        primary_mentioned = sorted(extract_skills_from_text(primary_text) & valid_skills)
+        primary_inferred = infer_domain_hint(primary_text, str(task.get("project") or task.get("id") or ""))
         mentioned = sorted(extract_skills_from_text(combined + "\n" + evidence) & valid_skills)
         inferred = infer_domain_hint(combined + "\n" + evidence, str(task.get("project") or task.get("id") or ""))
-        hint = existing if existing in valid_skills else (mentioned[0] if mentioned else inferred if inferred in valid_skills else "")
+        if existing in valid_skills:
+            hint = existing
+        elif path_hint:
+            hint = path_hint
+        elif primary_mentioned:
+            hint = primary_mentioned[0]
+        elif primary_inferred in valid_skills:
+            hint = primary_inferred
+        elif mentioned:
+            hint = mentioned[0]
+        elif inferred in valid_skills:
+            hint = inferred
+        else:
+            hint = ""
         task["skill_hint"] = hint
+        task["skill_tier"] = classify_skill_tier(hint, skills_root)
         for field in scrub_fields:
             if field in task:
                 task[field] = scrub_zero_pii_text(task[field], max_chars=2000)
@@ -301,11 +426,13 @@ def enrich_task_payload(raw: Any, skills_root: Path, *, sessions_dir: Path | Non
         if findings:
             raise ValueError("Zero-PII validation failed after scrubbing: " + ",".join(x["code"] for x in findings))
         buckets.setdefault(hint or "_unassigned", []).append(task)
+        tier_buckets.setdefault(task["skill_tier"], []).append(task)
     result = wrapper if wrapper is not None else {}
     result["tasks"] = tasks
     result["reviewed"] = True
     result["skill_buckets"] = buckets
     result["bucket_counts"] = {name: len(rows) for name, rows in buckets.items()}
+    result["tier_bucket_counts"] = {name: len(rows) for name, rows in tier_buckets.items() if rows}
     return result
 
 
@@ -326,6 +453,11 @@ def _run_process(cmd: list[str], *, project: Path, env: Mapping[str, str], expec
     return proc
 
 
+def resolve_skill_md_and_root(skills_root: Path, skill: str) -> tuple[Path, Path]:
+    candidate = (skills_root.expanduser() / skill / "SKILL.md").resolve()
+    return candidate, candidate.parent.parent
+
+
 def _parse_stdout(proc: subprocess.CompletedProcess[str]) -> dict[str, Any]:
     try:
         value = json.loads(proc.stdout)
@@ -335,7 +467,7 @@ def _parse_stdout(proc: subprocess.CompletedProcess[str]) -> dict[str, Any]:
 
 
 def run_pipeline(args: argparse.Namespace) -> dict[str, Any]:
-    project, skills_root = args.project.expanduser().resolve(), args.skills_root.expanduser()
+    project, skills_root = args.project.expanduser().resolve(), args.skills_root.expanduser().resolve()
     sessions_dir, copilot_db = args.sessions_dir.expanduser(), args.copilot_db.expanduser()
     state_dir, staging_root = args.state_dir.expanduser(), args.staging_root.expanduser()
     _mkdir_private(state_dir); _mkdir_private(staging_root)
@@ -343,7 +475,30 @@ def run_pipeline(args: argparse.Namespace) -> dict[str, Any]:
     run_dir = _mkdir_private(staging_root / run_id)
     artifacts = _mkdir_private(run_dir / "artifacts")
     runtime_project = _mkdir_private(run_dir / "runtime-project")
+    sleep_home = _mkdir_private(run_dir / "sleep-home")
+    copilot_home = _mkdir_private(run_dir / "copilot-home")
+    user_copilot_cfg = Path("~/.copilot/config.json").expanduser()
+    if user_copilot_cfg.is_file():
+        shutil.copy2(user_copilot_cfg, copilot_home / "config.json")
+        (copilot_home / "config.json").chmod(0o600)
+    _write_json_0600(
+         Path("~/.skillopt-sleep/config.json").expanduser(),
+        {
+            "auto_adopt": False,
+            "redact_secrets": True,
+            "gate_mode": "on",
+            "gate_metric": "mixed",
+            "gate_no_regression": True,
+            "gate_edit_ablation": False,
+            "multi_skill_fanout": False,
+            "evolve_skill": True,
+            "evolve_memory": False,
+            "max_tokens_per_night": 120000,
+            "preferences": PREFERENCES,
+        },
+    )
     env = dict(os.environ)
+    env.setdefault("SKILLOPT_SLEEP_COPILOT_HOME", str(copilot_home))
     for key, value in FEEDBACK_ENV.items():
         env.setdefault(key, value)
     sources = [x.strip() for x in str(args.sources).split(",") if x.strip()]
@@ -357,10 +512,11 @@ def run_pipeline(args: argparse.Namespace) -> dict[str, Any]:
     merged: list[dict[str, Any]] = []
     by_id: dict[str, dict[str, Any]] = {}
     binary = _binary(args.skillopt_bin)
+    lookback_hours_int = str(max(0, int(round(float(args.lookback_hours)))))
     for source in sources:
         output = artifacts / f"harvest-{source}.json"
         cmd = [binary, "harvest", "--project", str(project), "--source", source, "--scope", "all",
-               "--lookback-hours", str(max(0, int(round(float(args.lookback_hours))))), "--max-sessions", str(args.max_sessions),
+               "--lookback-hours", lookback_hours_int, "--max-sessions", str(args.max_sessions),
                "--max-tasks", str(args.max_tasks), "--output", str(output), "--json"]
         if source == "pi": cmd += ["--pi-home", str(pi_home)]
         else:
@@ -369,11 +525,18 @@ def run_pipeline(args: argparse.Namespace) -> dict[str, Any]:
         payload = _load_json(output) or _parse_stdout(proc)
         tasks, _ = _task_payload(payload)
         harvested[source] = tasks
-        for task in tasks:
-            key = str(task.get("id") or hashlib.sha256(compact_json_dumps(task).encode()).hexdigest())
-            if key not in by_id:
-                by_id[key] = task
-                merged.append(task)
+    per_source_cap = max(1, (args.max_tasks + len(sources) - 1) // len(sources))
+    interleaved: list[dict[str, Any]] = []
+    for idx in range(max((len(rows) for rows in harvested.values()), default=0)):
+        for source in sources:
+            rows = harvested.get(source, [])
+            if idx < len(rows):
+                interleaved.append(rows[idx])
+    for task in interleaved:
+        key = str(task.get("id") or hashlib.sha256(compact_json_dumps(task).encode()).hexdigest())
+        if key not in by_id and len(merged) < max(args.max_tasks, per_source_cap * len(sources)):
+            by_id[key] = task
+            merged.append(task)
     enriched = enrich_task_payload({"tasks": merged[: args.max_tasks]}, skills_root, sessions_dir=sessions_dir, copilot_db=copilot_db)
     buckets = enriched["skill_buckets"]
     _write_json_0600(artifacts / "tasks-reviewed.json", enriched)
@@ -382,33 +545,50 @@ def run_pipeline(args: argparse.Namespace) -> dict[str, Any]:
     for skill, tasks in buckets.items():
         if skill == "_unassigned" or skill not in discover_skills(skills_root):
             continue
-        target_skill_md = (skills_root / skill / "SKILL.md").resolve()
-        if not target_skill_md.is_file():
-            continue
-        single_tasks = [{**task, "skill_hint": ""} for task in tasks]
         task_file = artifacts / f"tasks-{skill}.json"
-        _write_json_0600(task_file, {"tasks": single_tasks, "reviewed": True, "multi_skill_fanout": False, "multi_skill_report": False})
+        _write_json_0600(task_file, {"tasks": tasks, "reviewed": True})
+        target_skill_md, real_skill_root = resolve_skill_md_and_root(skills_root, skill)
         subcommand = "dry-run" if args.dry_run or args.backend == "mock" else "run"
-        cmd = [binary, subcommand, "--project", str(runtime_project), "--scope", "all", "--backend", args.backend,
+        cmd = [binary, subcommand, "--project", str(runtime_project), "--claude-home", str(sleep_home / ".claude"),
+               "--scope", "all", "--backend", args.backend,
                "--max-tasks", str(args.max_tasks), "--target-skill-path", str(target_skill_md),
-               "--skill-root", str(target_skill_md.parent.parent), "--tasks-file", str(task_file), "--preferences", PREFERENCES, "--json"]
-        if model := str(getattr(args, "model", "") or "").strip():
-            cmd += ["--model", model]
+               "--skill-root", str(real_skill_root), "--tasks-file", str(task_file), "--preferences", PREFERENCES, "--json"]
+        if args.model:
+            cmd += ["--model", str(args.model)]
         raw_outcome = _parse_stdout(_run_process(cmd, project=runtime_project, env=env))
-        pii_findings = scan_text_for_pii(json.dumps(raw_outcome, ensure_ascii=False), sensitive_terms=load_private_relation_terms())
-        outcome = {"accepted": False, "gate_action": "pii_blocked", "pii_codes": [x["code"] for x in pii_findings]} if pii_findings else raw_outcome
+        rep = raw_outcome.get("report") if isinstance(raw_outcome.get("report"), Mapping) else raw_outcome
+        pii_findings = scan_text_for_pii(json.dumps(rep, ensure_ascii=False), sensitive_terms=load_private_relation_terms())
+        outcome = {"accepted": False, "gate_action": "pii_blocked", "pii_codes": [x["code"] for x in pii_findings]} if pii_findings else dict(rep)
         gate_ok = bool(outcome.get("accepted")) and not bool(outcome.get("holdout_leaked"))
         gate_ok = gate_ok and outcome.get("gate_no_regression", True) is not False
         edits = outcome.get("edits") if isinstance(outcome.get("edits"), list) else []
-        row = {"skill": skill, "accepted": gate_ok, "outcome": outcome}
+        rejected_edits = outcome.get("rejected_edits") if isinstance(outcome.get("rejected_edits"), list) else []
+        row = {
+            "skill": skill,
+            "skill_tier": classify_skill_tier(skill, skills_root),
+            "promotable_to_public": classify_skill_tier(skill, skills_root) == "general",
+            "accepted": gate_ok,
+            "outcome": outcome,
+        }
         results.append(row)
         if gate_ok:
-            candidates.extend({"skill": skill, "edit": edit} for edit in edits)
+            candidates.extend(
+                {
+                    "skill": skill,
+                    "skill_tier": row["skill_tier"],
+                    "promotable_to_public": row["skill_tier"] == "general",
+                    "edit": edit,
+                }
+                for edit in edits
+            )
+        elif rejected_edits:
+            row["proposed_unaccepted_edits"] = rejected_edits
     snapshot = source_snapshot(sessions_dir, copilot_db, args.lookback_hours)
     summary = {
         "ok": True, "run_id": run_id, "dry_run": bool(args.dry_run), "sources": sources,
         "harvested": {name: len(rows) for name, rows in harvested.items()},
         "task_count": len(enriched["tasks"]), "bucket_counts": enriched["bucket_counts"],
+        "tier_bucket_counts": enriched.get("tier_bucket_counts", {}),
         "accepted_candidate_count": len(candidates), "candidates": candidates, "results": results,
         "watermark_advanced": not args.dry_run,
     }
@@ -448,7 +628,7 @@ def build_parser() -> SelfDisclosingArgumentParser:
     run.add_argument("--max-sessions", type=int, default=30)
     run.add_argument("--max-tasks", type=int, default=8)
     run.add_argument("--backend", choices=("copilot", "mock"), default="copilot")
-    run.add_argument("--model", default="")
+    run.add_argument("--model", default=os.environ.get("SKILLOPT_SLEEP_COPILOT_MODEL", "gemini-4-neon"))
     run.add_argument("--dry-run", action="store_true")
     run.add_argument("--json", action="store_true")
     run.add_argument("--sessions-dir", type=Path, default=DEFAULT_SESSIONS)
