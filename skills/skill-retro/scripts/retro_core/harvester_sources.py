@@ -124,6 +124,9 @@ def distill_sentence_from_texts(
     """Extract a redacted 1-sentence raw evidence snippet without dumping raw transcripts."""
     for block in reversed(list(texts)):
         for raw_line in block.splitlines():
+            raw_leading = raw_line.lstrip()
+            if raw_leading.startswith(("#", "|")):
+                continue
             line = re.sub(r"^[\s>*#\-0-9.)`]+", "", raw_line).strip()
             if len(line) < 12 or any(marker in line for marker in CINDY_NOISE_MARKERS):
                 continue

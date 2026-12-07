@@ -370,12 +370,13 @@ def upsert_candidates(
             max_chars=260,
             compiled_terms=compiled_terms,
         )
-        rule_summary = distill_imperative_rule(
-            raw.get("rule_summary") or raw_evidence,
-            use_jev=False,
-            max_chars=220,
-            compiled_terms=compiled_terms,
-        )
+        rule_summary_source = raw.get("rule_summary") or raw_evidence
+        if polarity == "positive_co_creation":
+            rule_summary = distill_imperative_rule(
+                rule_summary_source, use_jev=False, max_chars=220, compiled_terms=compiled_terms
+            )
+        else:
+            rule_summary = scrub_zero_pii_text(rule_summary_source, max_chars=220, compiled_terms=compiled_terms)
         if not rule_summary:
             continue
         rule_key = str(raw.get("rule_key") or rule_summary)
