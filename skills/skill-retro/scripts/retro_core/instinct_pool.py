@@ -16,7 +16,7 @@ from typing import Any, Callable, Mapping, Sequence
 from skill_runtime.cli_contract import redact_payload, redact_text
 from skill_runtime.fs_guard import is_safe_local_dir
 
-from .rule_distiller import distill_imperative_rule_text
+from .rule_distiller import distill_imperative_rule_text, is_valid_imperative_rule
 
 DEFAULT_INSTINCT_POOL_PATH = Path("~/.local/state/skill-retro/candidate-instincts.jsonl")
 INSTINCT_POOL_ENV_VAR = "SKILL_RETRO_INSTINCT_POOL_PATH"
@@ -785,6 +785,7 @@ __all__ = [
     "compute_instinct_id",
     "distill_imperative_rule",
     "format_iso_utc",
+    "is_valid_imperative_rule",
     "list_instincts",
     "normalize_rule_key",
     "parse_iso_utc",

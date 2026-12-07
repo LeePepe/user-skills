@@ -24,6 +24,24 @@ _TECHNICAL_SIGNAL_RE = re.compile(
     re.I,
 )
 _CLAUSE_SPLIT_RE = re.compile(r"(?<=[。！？!?;；])\s*")
+_HEADER_RE = re.compile(r"^(?:#{1,6}\s*|(?:axis|phase|section)\s+\d+\s*[:：-]?)", re.I)
+_FRAGMENT_RE = re.compile(r"^(?:&|\||-\>|=\>|and\b|or\b|but\b|with\b|[,;:，；：])", re.I)
+_EN_ACTION_RE = re.compile(
+    r"\b(?:accept|add|append|apply|audit|build|call|capture|check|close|compare|configure|create|crystallize|deduplicat\w*|delete|disable|discuss|emit|enforce|ensure|evaluate|execute|fallback|follow|forward|inspect|keep|load|merge|open|pass|prefer|preserve|propose|read|record|reject|remove|resolve|retry|return|review|route|run|scan|skip|strip|sync|test|treat|update|use|validate|verify|write)\b",
+    re.I,
+)
+_ZH_ACTION_RE = re.compile(r"(?:使用|执行|调用|保留|跳过|通过|输出|写入|读取|同步|路由|检查|校验|扫描|传入|禁止|不得|避免|采用|遵循|按|生成|合并|去重|解析|校准|关闭|清理|提交|验证)")
+
+
+def is_valid_imperative_rule(text: str) -> bool:
+    cleaned = _WHITESPACE_RE.sub(" ", str(text or "").strip())
+    if len(cleaned) < 10 or "|" in cleaned or _HEADER_RE.search(cleaned) or _FRAGMENT_RE.search(cleaned):
+        return False
+    if cleaned.isascii() and len(re.findall(r"[A-Za-z0-9][A-Za-z0-9_./+-]*", cleaned)) < 2:
+        return False
+    arrow = re.search(r"(?:->|=>)", cleaned)
+    action_side = cleaned[arrow.end():].strip() if arrow else cleaned
+    return bool(_EN_ACTION_RE.search(action_side) or _ZH_ACTION_RE.search(action_side))
 
 
 def _load_jev_client_module() -> Any | None:
@@ -99,7 +117,7 @@ def distill_imperative_rule_text(
     if not scrubbed_raw:
         return ""
     baseline = deterministic_imperative_clean(scrubbed_raw)
-    if not baseline:
+    if not is_valid_imperative_rule(baseline):
         return ""
     required_backticks = _BACKTICK_TOKEN_RE.findall(baseline)
 
@@ -133,7 +151,11 @@ def distill_imperative_rule_text(
             cleaned_jev = strip_distillation_prefixes(
                 scrub_fn(raw_rewritten, max_chars=max_chars, env=env, compiled_terms=compiled_terms)
             )
-            if cleaned_jev and all(f"`{tok}`" in cleaned_jev for tok in required_backticks):
+            if (
+                is_valid_imperative_rule(cleaned_jev)
+                and all(f"`{tok}`" in cleaned_jev for tok in required_backticks)
+            ):
                 candidate = cleaned_jev
 
-    return scrub_fn(candidate, max_chars=max_chars, env=env, compiled_terms=compiled_terms)
+    final = scrub_fn(candidate, max_chars=max_chars, env=env, compiled_terms=compiled_terms)
+    return final if is_valid_imperative_rule(final) else ""
