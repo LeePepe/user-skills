@@ -28,6 +28,8 @@ When sinking a lesson (`sink-rule` / "落实到skill"), enforce strict role and 
 <a id="zero-pii-role-abstraction-contract"></a>
 ## Zero-PII Role-Abstraction Contract
 
+When authoring test fixtures or documentation examples -> use RFC 2606 synthetic email addresses such as `alice@example.com`.
+
 Skills (`SKILL.md`, `references/**`, `scripts/**`, `tests/**`) must never hardcode real human names, corporate/account aliases, or real-looking personal/colleague emails (`@microsoft.com`, `@gmail.com`, `@qq.com`, `@163.com`). Use synthetic RFC fixtures (`alice`, `bob`, `alice_corp`, `bob_mgr`, `alice@corp.test`, `mgr@example.com`) and express routing via semantic role/state predicates (`sender.role == "manager"` / `"skip_manager"`, `chat_type == "1:1_direct"`, `@current_user`, `auth_token_expired`, `ci_gate_blocked`).
 
 `audit [--strict]` loads optional local terms (`>=3` chars) from git-ignored `0600` `~/.local/state/wat-context/private-relations.json` (`0700` dir; env override `SKILL_CONTRACT_PRIVATE_RELATIONS_PATH`), skipping local-term checks with `0` crash when absent in CI while always enforcing non-example email hygiene (`private-relation-term`, `non-example-email`):

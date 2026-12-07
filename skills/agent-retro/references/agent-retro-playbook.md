@@ -79,3 +79,7 @@
 - **I5 wild glue**: `>=5` sessions repeating `herdr` reads, receipt/ledger polling, or `gh pr view` loops become upstream `m2-dispatcher`/`team-lead` crystallization candidates.
 - **Jev and M1**: `triage --use-jev` calls `team-lead/scripts/jev_client.py` with a 1.5-second bound; `--mock-jev-json` never contacts live Jev.
 - **Horizon entry**: `agent_retro.py horizon --days 7 --min-turns 40 --min-duration-min 15 --json` profiles HZN1..HZN5; `probe`/`triage`/`rollup` accept `--layer horizon`.
+
+## 7. Live connectivity boundary
+
+When troubleshooting live network or host connectivity (VPN, SSH, or Herdr reconnect) -> run non-interactive read-only diagnostics and approved reconnect commands directly, answer from live output, and keep `agent_retro.py` scoped to historical trajectory retro.

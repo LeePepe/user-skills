@@ -66,3 +66,7 @@ gh api --hostname "$GH_HOST" graphql -f threadId="$THREAD_ID" \
 ## 6. R4 session skill pollution lock (`check-skill-scope`)
 
 Run `python3 skills/m2-dispatcher/scripts/m2_preflight.py check-skill-scope --events-jsonl <session/events.jsonl> --max-skills 3 --json` (alias `check-session-skills`) before loading broad skill mixes in one M2 turn. It resolves distinct valid skill slugs from `skill` tool calls (`arguments.skill`), `skill.invoked` / `skill.invoked_ref`, and `view`/`read`/`cat` reads of `skills/<slug>/SKILL.md`; reading `references/*.md` of an already-loaded skill is exempt. `skill_count <= max_skills` exits `0`; otherwise it exits `1` with `code=R4_SESSION_SKILL_POLLUTION`, `wave_split`, and a self-disclosing pointer to this drawer.
+
+## 7. Goal closeout
+
+When `GOAL_DONE` is recorded and the delivery receipt is complete -> close the corresponding temporary Goal workspace while keeping the shared main workspace and active Goals open.

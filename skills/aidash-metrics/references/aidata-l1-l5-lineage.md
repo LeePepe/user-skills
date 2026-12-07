@@ -13,6 +13,8 @@ This drawer records the observed AIDash source contract. Physical names are auth
 
 ## Metric extension rules
 
+When running multi-device telemetry aggregation queries or generating snapshots -> deduplicate and merge records by `device_id`.
+
 - Preserve SSOT, null, coverage, window, sample and freshness semantics. Separate observed values from estimates.
 - Prompt → L0 → `references/*.md` needs retained source/path evidence and a modeled file-hit fact; a sanitized `tool_calls` list is insufficient.
 - Prompt → L0 → `scripts/*.py` needs an honest per-call fact for count, mean/P95 milliseconds and outcome; do not infer latency from aggregate ROI rows.

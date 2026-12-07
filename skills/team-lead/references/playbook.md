@@ -48,6 +48,8 @@
 
 完整七步命令流、显式 allowlist 与 Node.js Socket 订阅脚本见 [`playbook-herdr-sop.md`](./playbook-herdr-sop.md)（推荐直接调 [`scripts/herdr-dispatch.sh`](../scripts/herdr-dispatch.sh)）：
 - **Step 1–4 分屏与派发**：核对 `HERDR_*` ID → `herdr pane split --pane "$HERDR_PANE_ID" --direction right|down --cwd "$TASK_WORKTREE" --no-focus` → `herdr agent start`（`--` 后严禁重复传 `codex`/`copilot` 二进制名）→ 文件指针派发。
+- When dispatching leaf execution or review panes via `herdr-dispatch.sh` -> pass `--role writer` or `--role reviewer` explicitly.
+- When configuring runtime tokens or service credentials -> read values from environment variables.
 - **Socket 阻塞告警与解卡边界**：`goal-supervisor.py notify-bridge` 仅在 `status == "blocked"` 时写入 `handoff/<goal_folder>/alerts/blocked-<agent>-<ts>.md` 供协调者 bot 读取。**通知桥 ≠ 解卡**（不自动发按键，不处理 `working`/`idle`/`done`）；**GOAL_DONE 关窗与 blocked alerts 两条独立**。
 - **Step 5–7 对账与回收**：对账顺序 `磁盘 R10 回执 → Git SHA → CI/发布读回 → Herdr 状态`。PR 开启后由 Layer-0 `ci-monitor.py`（失败诊断回退 `pr_monitor`）做 Job 级 Fail-Fast。`PR_MERGED` 且 R10 落盘后执行 `git worktree remove "$TASK_WORKTREE"` 清理已合并工作树；记录 `EVT=GOAL_DONE` 后关闭 TL pane/workspace（保留未合并/`HOLD` Worktree 不阻断关窗）。
 
