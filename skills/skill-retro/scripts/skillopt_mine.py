@@ -14,7 +14,6 @@ import shutil
 import sqlite3
 import subprocess
 import sys
-import tempfile
 from typing import Any, Mapping, Sequence
 from urllib.request import pathname2url
 
@@ -38,18 +37,15 @@ DEFAULT_PI_OUT = Path("~/.cache/skillopt-pi-clean/agent/sessions/cindy").expandu
 DEFAULT_STAGING = Path("~/.skillopt-sleep/staging").expanduser()
 DEFAULT_STATE = Path("~/.local/state/skill-retro").expanduser()
 PREFERENCES = (
-    "Zero-PII anti-overfitting: use semantic roles and RFC example identifiers; "
-    "emit concise imperative rules that preserve existing contracts."
+    "Zero-PII anti-overfitting: use semantic roles and RFC 2606 identifiers; emit concise imperative rules that preserve existing contracts; Rule 4 (Private & Single-Repo Domain Isolation): route enterprise/work workflows to work-local skills; "
+    "route repo-specific UI tokens, component names, and business paths to local AGENTS.md or tech-context.md; promote only domain-agnostic cross-project rules to public shared skills."
 )
 FEEDBACK_ENV = {
     "SKILLOPT_SLEEP_NEG_FEEDBACK": "不对,重来,别阉割,还是老问题,假测试,漏了,错了,不要这样,回退",
     "SKILLOPT_SLEEP_POS_FEEDBACK": "好,可以,完美,通过,没问题,就这样",
 }
 _CINDY_TAG_RE = re.compile(r"<cindy-extra-([^ >]+)[^>]*>.*?</cindy-extra-\1>", re.I | re.S)
-_CONTEXT_BLOCK_RE = re.compile(
-    r"^\s*\[(?:客户端说明|消息来源|Task delivery)\][^\n]*(?:\n(?!\s*\n).*)*\n?",
-    re.I | re.M,
-)
+_CONTEXT_BLOCK_RE = re.compile(r"^\s*\[(?:客户端说明|消息来源|Task delivery)\][^\n]*(?:\n(?!\s*\n).*)*\n?", re.I | re.M)
 _HANDOFF_RE = re.compile(
     r"\[(?:Session handoff|Session context rebuild)\s*·\s*internal context\].*?"
     r"==\s*End of (?:handoff|rebuild) note; the user's new message follows\s*==",
@@ -140,9 +136,7 @@ def _pi_files(sessions_dir: Path, lookback_hours: float, max_sessions: int) -> l
     return sorted(files, key=lambda item: item.stat().st_mtime, reverse=True)[:max_sessions]
 
 
-def prepare_pi_sessions(
-    sessions_dir: Path, out_dir: Path, *, max_sessions: int = 35, lookback_hours: float = 168
-) -> dict[str, Any]:
+def prepare_pi_sessions(sessions_dir: Path, out_dir: Path, *, max_sessions: int = 35, lookback_hours: float = 168) -> dict[str, Any]:
     sessions_dir, out_dir = sessions_dir.expanduser(), out_dir.expanduser()
     selected = _pi_files(sessions_dir, lookback_hours, max_sessions) if sessions_dir.is_dir() else []
     _mkdir_private(out_dir)
@@ -207,9 +201,7 @@ def source_snapshot(sessions_dir: Path, copilot_db: Path, lookback_hours: float)
         "copilot_latest_updated_at": _copilot_latest(copilot_db),
     }
 
-def check_precheck(
-    sessions_dir: Path, copilot_db: Path, watermark_file: Path, *, lookback_hours: float = 168
-) -> dict[str, Any]:
+def check_precheck(sessions_dir: Path, copilot_db: Path, watermark_file: Path, *, lookback_hours: float = 168) -> dict[str, Any]:
     current = source_snapshot(sessions_dir, copilot_db, lookback_hours)
     wm = _load_json(watermark_file)
     prior_pi = wm.get("pi_latest_mtime_ns") if isinstance(wm, dict) else None
@@ -238,7 +230,11 @@ def advance_watermark(path: Path, snapshot: Mapping[str, Any]) -> None:
 
 
 def discover_skills(skills_root: Path) -> set[str]:
-    return {p.parent.name for p in skills_root.glob("*/SKILL.md") if p.is_file()}
+    try:
+        with os.scandir(skills_root) as entries:
+            return {e.name for e in entries if not e.name.startswith(".") and e.is_dir() and (Path(e.path) / "SKILL.md").is_file()}
+    except OSError:
+        return set()
 
 
 def _session_evidence(source_sessions: Any, sessions_dir: Path | None, copilot_db: Path | None) -> str:
@@ -284,9 +280,7 @@ def _task_payload(raw: Any) -> tuple[list[dict[str, Any]], dict[str, Any] | None
     raise ValueError("tasks file must be a list or an object containing a tasks list")
 
 
-def enrich_task_payload(
-    raw: Any, skills_root: Path, *, sessions_dir: Path | None = None, copilot_db: Path | None = None
-) -> dict[str, Any]:
+def enrich_task_payload(raw: Any, skills_root: Path, *, sessions_dir: Path | None = None, copilot_db: Path | None = None) -> dict[str, Any]:
     tasks, wrapper = _task_payload(raw)
     valid_skills = discover_skills(skills_root)
     terms = load_private_relation_terms()
@@ -341,7 +335,7 @@ def _parse_stdout(proc: subprocess.CompletedProcess[str]) -> dict[str, Any]:
 
 
 def run_pipeline(args: argparse.Namespace) -> dict[str, Any]:
-    project, skills_root = args.project.expanduser().resolve(), args.skills_root.expanduser().resolve()
+    project, skills_root = args.project.expanduser().resolve(), args.skills_root.expanduser()
     sessions_dir, copilot_db = args.sessions_dir.expanduser(), args.copilot_db.expanduser()
     state_dir, staging_root = args.state_dir.expanduser(), args.staging_root.expanduser()
     _mkdir_private(state_dir); _mkdir_private(staging_root)
@@ -366,7 +360,7 @@ def run_pipeline(args: argparse.Namespace) -> dict[str, Any]:
     for source in sources:
         output = artifacts / f"harvest-{source}.json"
         cmd = [binary, "harvest", "--project", str(project), "--source", source, "--scope", "all",
-               "--lookback-hours", str(args.lookback_hours), "--max-sessions", str(args.max_sessions),
+               "--lookback-hours", str(max(0, int(round(float(args.lookback_hours))))), "--max-sessions", str(args.max_sessions),
                "--max-tasks", str(args.max_tasks), "--output", str(output), "--json"]
         if source == "pi": cmd += ["--pi-home", str(pi_home)]
         else:
@@ -388,12 +382,18 @@ def run_pipeline(args: argparse.Namespace) -> dict[str, Any]:
     for skill, tasks in buckets.items():
         if skill == "_unassigned" or skill not in discover_skills(skills_root):
             continue
+        target_skill_md = (skills_root / skill / "SKILL.md").resolve()
+        if not target_skill_md.is_file():
+            continue
+        single_tasks = [{**task, "skill_hint": ""} for task in tasks]
         task_file = artifacts / f"tasks-{skill}.json"
-        _write_json_0600(task_file, {"tasks": tasks, "reviewed": True})
+        _write_json_0600(task_file, {"tasks": single_tasks, "reviewed": True, "multi_skill_fanout": False, "multi_skill_report": False})
         subcommand = "dry-run" if args.dry_run or args.backend == "mock" else "run"
         cmd = [binary, subcommand, "--project", str(runtime_project), "--scope", "all", "--backend", args.backend,
-               "--max-tasks", str(args.max_tasks), "--target-skill-path", str(skills_root / skill / "SKILL.md"),
-               "--skill-root", str(skills_root), "--tasks-file", str(task_file), "--preferences", PREFERENCES, "--json"]
+               "--max-tasks", str(args.max_tasks), "--target-skill-path", str(target_skill_md),
+               "--skill-root", str(target_skill_md.parent.parent), "--tasks-file", str(task_file), "--preferences", PREFERENCES, "--json"]
+        if model := str(getattr(args, "model", "") or "").strip():
+            cmd += ["--model", model]
         raw_outcome = _parse_stdout(_run_process(cmd, project=runtime_project, env=env))
         pii_findings = scan_text_for_pii(json.dumps(raw_outcome, ensure_ascii=False), sensitive_terms=load_private_relation_terms())
         outcome = {"accepted": False, "gate_action": "pii_blocked", "pii_codes": [x["code"] for x in pii_findings]} if pii_findings else raw_outcome
@@ -448,6 +448,7 @@ def build_parser() -> SelfDisclosingArgumentParser:
     run.add_argument("--max-sessions", type=int, default=30)
     run.add_argument("--max-tasks", type=int, default=8)
     run.add_argument("--backend", choices=("copilot", "mock"), default="copilot")
+    run.add_argument("--model", default="")
     run.add_argument("--dry-run", action="store_true")
     run.add_argument("--json", action="store_true")
     run.add_argument("--sessions-dir", type=Path, default=DEFAULT_SESSIONS)

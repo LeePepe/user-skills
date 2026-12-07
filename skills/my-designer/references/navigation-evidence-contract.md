@@ -34,4 +34,6 @@ Respect safe areas and dock clearance for visible text/controls; capture full sc
 - **4 Zero-Score Veto Signatures (`vision-audit`)**: any screenshot exhibiting **`blank_screen`**, **`target_screen_not_opened`**, **`system_permission_alert_occlusion`** (OS permission dialog covering app UI), or **`safe_area_text_clipping`** (top Dynamic Island/status bar or bottom Home Indicator slicing text/controls) receives an immediate **`score = 0` / `pass = false` (`P0` veto)** regardless of aesthetic polish.
 - **Cross-Platform `Worst-of-Platforms` Aggregation**: when grading multi-platform captures (`--platforms mobile,desktop`), `overall_score = min(platform_scores)`—never use an arithmetic mean that lets desktop polish mask a broken mobile layout.
 
+When verifying rendered UI screenshots during Phase 1 Visual Traceback -> inspect rendered pixel, layout, and semantic content directly, checking hierarchy, alignment, clipping, and visual completeness beyond file existence.
+
 A reviewer must be able to reproduce the route without inventing architecture.

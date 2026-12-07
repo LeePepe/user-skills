@@ -16,7 +16,7 @@ from typing import Any, Callable, Mapping, Sequence
 from skill_runtime.cli_contract import redact_payload, redact_text
 from skill_runtime.fs_guard import is_safe_local_dir
 
-from .rule_distiller import distill_imperative_rule_text
+from .rule_distiller import distill_imperative_rule_text, is_valid_imperative_rule
 
 DEFAULT_INSTINCT_POOL_PATH = Path("~/.local/state/skill-retro/candidate-instincts.jsonl")
 INSTINCT_POOL_ENV_VAR = "SKILL_RETRO_INSTINCT_POOL_PATH"
@@ -370,12 +370,13 @@ def upsert_candidates(
             max_chars=260,
             compiled_terms=compiled_terms,
         )
-        rule_summary = distill_imperative_rule(
-            raw.get("rule_summary") or raw_evidence,
-            use_jev=False,
-            max_chars=220,
-            compiled_terms=compiled_terms,
-        )
+        rule_summary_source = raw.get("rule_summary") or raw_evidence
+        if polarity == "positive_co_creation":
+            rule_summary = distill_imperative_rule(
+                rule_summary_source, use_jev=False, max_chars=220, compiled_terms=compiled_terms
+            )
+        else:
+            rule_summary = scrub_zero_pii_text(rule_summary_source, max_chars=220, compiled_terms=compiled_terms)
         if not rule_summary:
             continue
         rule_key = str(raw.get("rule_key") or rule_summary)
@@ -785,6 +786,7 @@ __all__ = [
     "compute_instinct_id",
     "distill_imperative_rule",
     "format_iso_utc",
+    "is_valid_imperative_rule",
     "list_instincts",
     "normalize_rule_key",
     "parse_iso_utc",

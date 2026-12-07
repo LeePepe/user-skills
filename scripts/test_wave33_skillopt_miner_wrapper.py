@@ -24,6 +24,10 @@ def _mode(path: Path) -> int:
 
 
 class SkillOptMinerWrapperTests(unittest.TestCase):
+    def test_preferences_define_domain_isolation_tiers(self) -> None:
+        for token in ("work-local skills", "AGENTS.md", "tech-context.md", "semantic roles", "RFC 2606", "public shared skills"):
+            self.assertIn(token, skillopt_mine.PREFERENCES)
+
     def test_prepare_pi_strips_all_envelopes_and_preserves_tree(self) -> None:
         with tempfile.TemporaryDirectory(prefix="wave33-pi-") as raw:
             root = Path(raw)
@@ -152,7 +156,7 @@ else:
             self.assertEqual(result["accepted_candidate_count"], 1)
             self.assertFalse((project / ".skillopt-sleep").exists())
             self.assertEqual(list(project.iterdir()), [])
-            summary = Path(result["summary_path"])
+            summary = Path(result["summary_path"]).expanduser()
             self.assertEqual(_mode(summary), 0o600)
             self.assertEqual(_mode(summary.parent), 0o700)
             self.assertTrue((state / "skillopt-latest-staging.json").is_file())
@@ -173,6 +177,58 @@ else:
                 )
                 self.assertNotIn("SensitiveAlias", result["tasks"][0]["intent"])
                 self.assertIn("<role_user>", result["tasks"][0]["intent"])
+
+    def test_run_follows_skill_symlinks_isolates_fanout_and_forwards_model(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="wave33-symlink-") as raw:
+            root = Path(raw)
+            project, sessions, skills, real_skills = (root / n for n in ("repo", "sessions", "skills", "physical-skills"))
+            project.mkdir(); sessions.mkdir(); skills.mkdir(); (real_skills / "demo").mkdir(parents=True)
+            (real_skills / "demo" / "SKILL.md").write_text("# Demo\n")
+            (skills / "demo").symlink_to(real_skills / "demo", target_is_directory=True)
+            (sessions / "pi.jsonl").write_text(json.dumps({"type": "session", "id": "p1"}) + "\n")
+            self.assertIn("demo", skillopt_mine.discover_skills(skills))
+            fake = root / "fake-skillopt"
+            fake.write_text("""#!/usr/bin/env python3
+import json, os, pathlib, sys
+args=sys.argv[1:]
+with open(os.environ['SKILLOPT_TEST_LOG'], 'a') as out:
+    out.write(json.dumps(args) + '\\n')
+if args[0] == 'harvest':
+    out=pathlib.Path(args[args.index('--output')+1])
+    task={'id':'pi', 'intent':'Use skills/demo/SKILL.md to verify a change', 'source_sessions':[]}
+    out.write_text(json.dumps({'tasks':[task]}))
+    print(json.dumps({'tasks':[task]}))
+else:
+    print(json.dumps({'accepted':True, 'gate_no_regression':True, 'edits':[]}))
+""", encoding="utf-8")
+            fake.chmod(0o755)
+            for model in ("gpt-test", ""):
+                suffix = model or "default"
+                log = root / f"calls-{suffix}.jsonl"
+                args = [
+                    sys.executable, str(SCRIPT_DIR / "skillopt_mine.py"), "run", "--sources", "pi",
+                    "--lookback-hours", "168.0", "--backend", "mock", "--sessions-dir", str(sessions),
+                    "--copilot-db", str(root / "missing.db"), "--skills-root", str(skills),
+                    "--staging-root", str(root / f"staging-{suffix}"), "--state-dir", str(root / f"state-{suffix}"),
+                    "--skillopt-bin", str(fake), "--pi-clean-dir", str(root / f"pi-clean-{suffix}"),
+                    "--project", str(project), "--json",
+                ]
+                if model:
+                    args += ["--model", model]
+                env = dict(os.environ, SKILLOPT_TEST_LOG=str(log))
+                completed = subprocess.run(args, text=True, capture_output=True, env=env)
+                self.assertEqual(completed.returncode, 0, completed.stderr)
+                calls = [json.loads(line) for line in log.read_text().splitlines()]
+                harvest, mine = calls[0], calls[1]
+                self.assertEqual(harvest[harvest.index("--lookback-hours") + 1], "168")
+                target = (real_skills / "demo" / "SKILL.md").resolve()
+                self.assertEqual(mine[mine.index("--target-skill-path") + 1], str(target))
+                self.assertEqual(mine[mine.index("--skill-root") + 1], str(target.parent.parent))
+                task_payload = json.loads(Path(mine[mine.index("--tasks-file") + 1]).read_text())
+                self.assertEqual([task["skill_hint"] for task in task_payload["tasks"]], [""])
+                self.assertFalse(task_payload["multi_skill_fanout"])
+                self.assertFalse(task_payload["multi_skill_report"])
+                self.assertEqual(mine[mine.index("--model") + 1] if "--model" in mine else "", model)
 
 
 if __name__ == "__main__":

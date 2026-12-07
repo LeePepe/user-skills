@@ -13,6 +13,8 @@ A desensitized, fast recovery reference for two trusted Macs connected through a
 
 ## Ten-second diagnostic loop
 
+When troubleshooting live network or host connectivity (VPN, SSH, or Herdr reconnect) -> run non-interactive read-only diagnostics and approved reconnect commands directly, answer from live output, and keep `bootstrap_hub.py` scoped to asset mounting.
+
 Run locally on the Mac that cannot reach the peer:
 
 ```bash

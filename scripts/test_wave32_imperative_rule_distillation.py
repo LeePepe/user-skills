@@ -17,7 +17,7 @@ for _path in (SKILL_CONTRACT_SCRIPTS, SKILL_RETRO_SCRIPTS):
         sys.path.insert(0, str(_path))
 
 from contract_core import core_sink_guard  # noqa: E402
-from retro_core import harvester_sources, instinct_pool, positive_harvester  # noqa: E402
+from retro_core import harvester_sources, instinct_pool, positive_harvester, rule_distiller  # noqa: E402
 from skill_retro_core import brief_emitter  # noqa: E402
 
 
@@ -168,6 +168,57 @@ class Wave32ImperativeRuleDistillationTests(unittest.TestCase):
             self.assertIn("`python3 skills/skill-retro/scripts/skill_retro.py harvest-positive --dry-run`", bullet)
             self.assertEqual(approved["sink_result"]["instinct_id"], inst_id)
             self.assertEqual(approved["record"]["sink_receipt"]["instinct_id"], inst_id)
+
+    def test_a1_rejects_fragment_headers_and_noun_phrases_but_accepts_imperatives(self) -> None:
+        invalid = (
+            "Axis 2: Code Quality & Redlines",
+            "Axis 1: Scope & Spec",
+            "& CI gate",
+            "| Metric | Threshold |",
+            "## Review Checklist",
+            "Phase 1: Discovery",
+            "Cross-device telemetry snapshot",
+        )
+        valid = (
+            "Run `skill_contract.py audit --strict` before committing changes.",
+            "When aggregating devices -> preserve one record per `device_id`.",
+            "多设备遥测聚合时，按 `device_id` 去重并生成快照。",
+            "当审查完成 -> 执行 `scripts/verify` 并检查结果。",
+        )
+        for text in invalid:
+            with self.subTest(invalid=text):
+                self.assertFalse(rule_distiller.is_valid_imperative_rule(text))
+                self.assertEqual(instinct_pool.distill_imperative_rule(text, use_jev=False), "")
+        for text in valid:
+            with self.subTest(valid=text):
+                self.assertTrue(rule_distiller.is_valid_imperative_rule(text))
+                self.assertTrue(instinct_pool.distill_imperative_rule(text, use_jev=False))
+
+        raw = "After edits, run `scripts/check.py --strict`."
+        invalid_jev = {"answers": {"imperative_rule": "& CI gate `scripts/check.py --strict`"}}
+        self.assertEqual(instinct_pool.distill_imperative_rule(raw, use_jev=True, mock_jev_response=invalid_jev), raw)
+
+        with tempfile.TemporaryDirectory(prefix="wave32-fragments-") as raw_dir:
+            root = Path(raw_dir)
+            handoff = root / "handoff"
+            goal = handoff / "invalid-goal"
+            goal.mkdir(parents=True)
+            (goal / "spec.md").write_text(
+                "# Demo\n- Hard Guardrail: Axis 2: Code Quality & Redlines\n",
+                encoding="utf-8",
+            )
+            (goal / "ledger.md").write_text("EVT=GOAL_DONE\n", encoding="utf-8")
+            report = positive_harvester.harvest_positive_discussions(
+                handoff_root=handoff,
+                sessions_dir=root / "missing-pi",
+                copilot_dir=root / "missing-copilot",
+                aidata_dir=root / "missing-aidata",
+                pool_path=root / "state" / "pool.jsonl",
+                watermark_file=root / "state" / "watermark.json",
+                now="2026-12-06T12:00:00Z",
+            )
+            self.assertEqual(report["harvested_counts"]["total"], 0)
+            self.assertEqual(report["pool_upsert"]["created_count"], 0)
 
     def test_b_brief_emitter_prompt_and_skill_contract_imperative_style_gates(self) -> None:
         report = {

@@ -26,6 +26,8 @@ Conservative anti-castration defaults in `~/.skillopt-sleep/config.json`:
 }
 ```
 
+**Preferences Rule 4 — Private & Single-Repo Domain Isolation**: route enterprise/work workflows to work-local skills; route single-repo UI tokens, component names, and business paths to that repository's `AGENTS.md` or `tech-context.md`; promote to public shared skills only domain-agnostic cross-project rules expressed with semantic roles and RFC 2606 identifiers.
+
 ## 2. Bilingual Feedback Env Vars & Read-Only Harvest Workflow
 
 Pass Chinese/English implicit correction filters when mining local logs, and **never** pass `--auto-adopt` or run `adopt` against an unreviewed main checkout:
