@@ -28,9 +28,15 @@ EXPLICIT_RULING_SIGNAL_RE = re.compile(
 )
 SKILL_MENTION_RE = re.compile(
     r"(?:<skill-context\s+name=[\"'](?P<ctx>[a-z0-9][a-z0-9_-]*)[\"']"
-    r"|(?:^|[\s\"'/`])skills/(?P<path>[a-z0-9][a-z0-9_-]*)/(?:SKILL\.md|references/|scripts/)"
+    r"|(?:^|[\s\"'/`])(?:\.agents/)?skills/(?P<path>[a-z0-9][a-z0-9_-]*)/(?:SKILL\.md|references/|scripts/)"
+    r"|\bLoad\s+the\s+(?P<load>[a-z0-9][a-z0-9_-]*)\s+skill\b"
     r"|(?:^|\s)/(?P<slash>howto|grill-me|skill-retro|skill-contract|team-lead|linear-board|workflow-hub|"
-    r"code-review|my-designer|design-studio|xcode-cli|repo-kit|retro-loop|story-craft|save-tool|deep-research)\b)",
+    r"code-review|my-designer|design-studio|xcode-cli|repo-kit|retro-loop|story-craft|save-tool|deep-research|"
+    r"agent-bootstrap|agent-retro|m2-dispatcher|personal-m2-assistant|aidash-metrics|apple-qa-explorer|"
+    r"pr-auto-review|my-pr-supervisor|flightbook-program-status|snr-exp-pr-lifecycle|exp-platform|"
+    r"wat-email|teams-send|workiq|sapphire|sapphire-telemetry-analysis|dsat-pipeline|"
+    r"run-feedback-triage-task|review-qa-de-fix|bug-triage|triage-bug|feedback-query|work-decomposer|"
+    r"trigger-verify-build)\b)",
     re.I,
 )
 CINDY_NOISE_MARKERS = (
@@ -60,8 +66,22 @@ _BARE_TOPIC_BUCKETS: tuple[tuple[str, re.Pattern[str], str], ...] = (
     ("skill-evolution", re.compile(r"\b(?:SKILL\.md|eval-cases\.json|skill_contract|sink-rule|instincts)\b", re.I), "skill-contract"),
 )
 DOMAIN_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
-    ("skill-retro", re.compile(r"\bskill[-_]retro\b|candidate-instincts|handoff-distill|harvest-positive", re.I)),
+    ("pr-auto-review", re.compile(r"\bpr[-_]auto[-_]review\b|review-authors\.json|dual-model\s+PR\s+review", re.I)),
+    ("my-pr-supervisor", re.compile(r"\bmy[-_]pr[-_]supervisor\b|my-prs\.json|pr_eval_extractor", re.I)),
+    ("flightbook-program-status", re.compile(r"\bflightbook[-_]program[-_]status\b|\bFlightBook\b|validate_exp\.py", re.I)),
+    ("snr-exp-pr-lifecycle", re.compile(r"\bsnr[-_]exp[-_]pr[-_]lifecycle\b|snrcode", re.I)),
+    ("exp-platform", re.compile(r"\bexp[-_]platform\b|msn~iceapps~sapphire|bing~coreuxvisualframework", re.I)),
+    ("wat-email", re.compile(r"\bwat[-_]email\b|email-dsh-digest|wat_email\.py", re.I)),
+    ("teams-send", re.compile(r"\bteams[-_]send\b|wat[-_]teams|teams-cli|coalesce_conversation_bursts", re.I)),
+    ("sapphire-telemetry-analysis", re.compile(r"\bsapphire[-_]telemetry[-_]analysis\b|SapphireNotificationNRT|SapphireTelemetryProd", re.I)),
+    ("sapphire", re.compile(r"\bbing-growth-sapphire-app\b|\bSapphireCDN\b", re.I)),
+    ("dsat-pipeline", re.compile(r"\bdsat[-_]pipeline\b|AI\s+Feedback\s+Triage", re.I)),
+    ("skill-retro", re.compile(r"\bskill[-_]retro\b|candidate-instincts|handoff-distill|harvest-positive|skillopt_mine", re.I)),
     ("skill-contract", re.compile(r"\bskill[-_]contract\b|sink-rule|eval-cases\.json|Zero-PII|core_facts", re.I)),
+    ("agent-retro", re.compile(r"\bagent[-_]retro\b|trajectory\s+retro", re.I)),
+    ("agent-bootstrap", re.compile(r"\bagent[-_]bootstrap\b|bootstrap_hub\.py|~/.agents", re.I)),
+    ("m2-dispatcher", re.compile(r"\bm2[-_]dispatcher\b|m2_preflight\.py|m2_receipt_watch", re.I)),
+    ("personal-m2-assistant", re.compile(r"\bpersonal[-_]m2[-_]assistant\b|m2_router", re.I)),
     ("howto", re.compile(r"\bhowto\b|how-to-nodes|howto_map_sink|howto_flow", re.I)),
     ("workflow-hub", re.compile(r"\bworkflow[-_]hub\b|capability-radar", re.I)),
     ("linear-board", re.compile(r"\blinear[-_]board\b|daily-brief|每日秘书|TIA-\d+", re.I)),
@@ -99,7 +119,7 @@ def infer_domain_hint(text: str, fallback_slug: str = "") -> str:
 def extract_skills_from_text(text: str) -> set[str]:
     found: set[str] = set()
     for match in SKILL_MENTION_RE.finditer(text):
-        sk = match.group("ctx") or match.group("path") or match.group("slash")
+        sk = match.group("ctx") or match.group("path") or match.group("load") or match.group("slash")
         if sk:
             found.add(sk.lower())
     return found
@@ -124,15 +144,16 @@ def distill_sentence_from_texts(
     """Extract a redacted 1-sentence raw evidence snippet without dumping raw transcripts."""
     for block in reversed(list(texts)):
         for raw_line in block.splitlines():
-            raw_leading = raw_line.lstrip()
-            if raw_leading.startswith(("#", "|")):
+            if raw_line.lstrip().startswith("#"):
                 continue
             line = re.sub(r"^[\s>*#\-0-9.)`]+", "", raw_line).strip()
-            if len(line) < 12 or any(marker in line for marker in CINDY_NOISE_MARKERS):
+            if len(line) < 15 or any(marker in line for marker in CINDY_NOISE_MARKERS):
                 continue
             if pattern.search(line):
                 parts = re.split(r"(?<=[。！？!?；;])\s+|\n", line)
-                chosen = next((p.strip() for p in parts if pattern.search(p) and len(p.strip()) >= 10), line)
+                chosen = next((p.strip() for p in parts if pattern.search(p) and len(p.strip()) >= 12), line)
+                if not distill_imperative_rule(chosen, use_jev=False, compiled_terms=compiled_terms):
+                    continue
                 scrubbed = scrub_zero_pii_text(chosen, max_chars=220, compiled_terms=compiled_terms)
                 if scrubbed:
                     return (scrubbed, bool(EXPLICIT_RULING_SIGNAL_RE.search(chosen)))
