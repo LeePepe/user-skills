@@ -1,13 +1,24 @@
 """Isolated CLI extension; legacy commands retain their existing facade."""
 from __future__ import annotations
 
+from datetime import datetime, timezone
+import json
 from pathlib import Path
 import sys
 
 from skill_runtime.cli_contract import SelfDisclosingArgumentParser, redact_payload, redact_text
 from skill_retro_core.cli import _render_json_payload
 from .effectiveness import effectiveness_audit
+from .freshness import DEFAULT_PATHS as FRESHNESS_DEFAULT_PATHS, precheck_freshness
 from .handoff_distill import DEFAULT_ARCHIVE_DIR, handoff_distill
+from .outcome_ledger import (
+    DEFAULT_OUTCOME_PATH,
+    STATES as OUTCOME_STATES,
+    advance_outcome,
+    append_outcome,
+    list_outcomes,
+    precheck_exposure,
+)
 from .instinct_pool import (
     VALID_STATUSES,
     list_instincts,
@@ -23,7 +34,10 @@ from .positive_harvester import (
 )
 from .weekly_declutter import run_weekly_declutter
 
-COMMANDS = ("handoff-distill", "effectiveness-audit", "harvest-positive", "instincts", "weekly-declutter")
+COMMANDS = (
+    "handoff-distill", "effectiveness-audit", "harvest-positive", "instincts", "weekly-declutter",
+    "append", "advance", "list", "precheck-exposure", "precheck-freshness", "outcome-ledger",
+)
 _SUMMARY_MAX_BYTES = 8_000
 _DEFAULT_MAX_BYTES = 8_000
 _PLAYBOOK_REF = "skills/skill-retro/references/progressive-evolution-playbook.md"
@@ -116,12 +130,72 @@ def _dispatch_instincts(sub_args: list[str]) -> tuple[dict, bool, bool]:
 def dispatch(argv: list[str] | None = None) -> int | None:
     args = list(sys.argv[1:] if argv is None else argv)
     if args and args[0] in {"-h", "--help"}:
-        print("Watermark & distillation subcommands: handoff-distill | effectiveness-audit | harvest-positive | instincts | weekly-declutter\n")
+        print("skill_retro.py commands: probe | triage | diagnose | verify-findings | uptake-check | emit-briefs | emit-relay | record-m1-receipt | rollup | roi | handoff-distill | effectiveness-audit | harvest-positive | instincts | weekly-declutter | outcome-ledger | precheck-freshness\n")
+        return 0
     if not args or args[0] not in COMMANDS:
         return None
     try:
         if args[0] == "instincts":
             payload, is_summary, is_full = _dispatch_instincts(args[1:])
+        elif args[0] in {"append", "advance", "list", "precheck-exposure", "outcome-ledger"}:
+            action_args = args[1:]
+            if args[0] == "outcome-ledger":
+                if not action_args or action_args[0] not in {"append", "advance", "list", "precheck-exposure"}:
+                    raise ValueError("outcome-ledger requires append, advance, list, or precheck-exposure")
+                command, action_args = action_args[0], action_args[1:]
+            else:
+                command = args[0]
+            parser = _RetroParser(prog=f"skill_retro.py {command}")
+            _add_common_output_flags(parser)
+            parser.add_argument("--path", type=Path, default=DEFAULT_OUTCOME_PATH)
+            if command == "append":
+                parser.add_argument("--record-json", "--json-record", required=True, help="Outcome JSON object or path to a JSON file.")
+            elif command == "advance":
+                parser.add_argument("outcome_id")
+                parser.add_argument("state", choices=OUTCOME_STATES)
+                parser.add_argument("--state-reason", required=True)
+                parser.add_argument("--owner", action="store_true", default=False)
+                parser.add_argument("--samples", type=int, default=None)
+                parser.add_argument("--min-samples", type=int, default=None)
+                parser.add_argument("--exposure-as-of", default=None)
+            elif command == "list":
+                parser.add_argument("--state", choices=OUTCOME_STATES, default=None)
+            ns = parser.parse_args(action_args)
+            if command == "append":
+                raw = ns.record_json
+                if raw.startswith("@"):
+                    raw = Path(raw[1:]).expanduser().read_text(encoding="utf-8")
+                elif not raw.lstrip().startswith("{") and Path(raw).expanduser().is_file():
+                    raw = Path(raw).expanduser().read_text(encoding="utf-8")
+                payload = append_outcome(json.loads(raw), ns.path)
+            elif command == "advance":
+                payload = advance_outcome(
+                    ns.outcome_id, ns.state, state_reason=ns.state_reason, path=ns.path,
+                    owner=ns.owner, samples=ns.samples, min_samples=ns.min_samples,
+                    exposure_as_of=ns.exposure_as_of,
+                )
+            elif command == "list":
+                now = datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+                payload = {
+                    "as_of": now,
+                    "coverage": {"status": "complete", "as_of": now, "reason": None},
+                    "outcomes": list_outcomes(ns.path, state=ns.state),
+                }
+            else:
+                payload = precheck_exposure(ns.path)
+            is_summary, is_full = bool(ns.summary), bool(ns.full_output)
+        elif args[0] == "precheck-freshness":
+            parser = _RetroParser(prog="skill_retro.py precheck-freshness")
+            _add_common_output_flags(parser)
+            for source, default_path in FRESHNESS_DEFAULT_PATHS.items():
+                parser.add_argument(f"--{source.replace('_', '-')}", type=Path, default=default_path)
+            parser.add_argument("--outcome-path", type=Path, default=DEFAULT_OUTCOME_PATH)
+            ns = parser.parse_args(args[1:])
+            paths = {source: getattr(ns, source) for source in FRESHNESS_DEFAULT_PATHS}
+            payload, exit_code = precheck_freshness(paths, outcome_path=ns.outcome_path)
+            _rendered = _render_json_payload(redact_payload(payload), summary=bool(ns.summary), force_full=bool(ns.full_output), max_bytes=_SUMMARY_MAX_BYTES if ns.summary else _DEFAULT_MAX_BYTES)
+            print(_rendered)
+            return exit_code
         else:
             parser = _RetroParser(prog=f"skill_retro.py {args[0]}")
             _add_common_output_flags(parser)
@@ -210,4 +284,6 @@ def dispatch(argv: list[str] | None = None) -> int | None:
         return 2
     max_bytes = _SUMMARY_MAX_BYTES if is_summary else _DEFAULT_MAX_BYTES
     print(_render_json_payload(redact_payload(payload), summary=is_summary, force_full=is_full, max_bytes=max_bytes))
+    if args[0] in {"precheck-exposure", "outcome-ledger"} and isinstance(payload, dict) and payload.get("action") == "skip":
+        return 2
     return 0
