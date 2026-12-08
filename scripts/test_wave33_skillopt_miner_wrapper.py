@@ -32,6 +32,17 @@ class SkillOptMinerWrapperTests(unittest.TestCase):
         for token in ("Progressive Disclosure & File Budgets", "<=180 lines", "<=160 lines", "<=25 lines", "One-In-One-Out"):
             self.assertIn(token, skillopt_mine.PREFERENCES)
 
+    def test_preferences_require_evidence_backed_single_real_eval(self) -> None:
+        for token in (
+            "6. Evidence-Backed Single Real Eval (No Mock Pairing)",
+            "real historical evidence",
+            "add 1 real eval case",
+            "active_cases <= 15",
+            "One-In-One-Out",
+            "do not fabricate synthetic mock positive/counter pairs or prose-echo tests",
+        ):
+            self.assertIn(token, skillopt_mine.PREFERENCES)
+
     def test_prepare_pi_strips_all_envelopes_and_preserves_tree(self) -> None:
         with tempfile.TemporaryDirectory(prefix="wave33-pi-") as raw:
             root = Path(raw)

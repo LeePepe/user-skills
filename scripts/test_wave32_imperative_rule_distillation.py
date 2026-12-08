@@ -19,6 +19,7 @@ for _path in (SKILL_CONTRACT_SCRIPTS, SKILL_RETRO_SCRIPTS):
 from contract_core import core_sink_guard  # noqa: E402
 from retro_core import harvester_sources, instinct_pool, positive_harvester, rule_distiller  # noqa: E402
 from skill_retro_core import brief_emitter  # noqa: E402
+import skillopt_mine  # noqa: E402
 
 
 class Wave32ImperativeRuleDistillationTests(unittest.TestCase):
@@ -241,6 +242,23 @@ class Wave32ImperativeRuleDistillationTests(unittest.TestCase):
             self.assertIn("Imperative Specification Style", writer_md)
             self.assertIn("Imperative Specification Style Gate", reviewer_md)
             self.assertIn("FAIL", reviewer_md)
+            self.assertIn("Evidence-Backed Single Real Eval (No Mock Pairing)", skillopt_mine.PREFERENCES)
+            for token in (
+                "add 1 real eval case grounded in actual historical evidence",
+                "active_cases <= 15",
+                "One-In-One-Out",
+                "do not fabricate synthetic mock positive/counter pairs or prose-echo tests",
+                "Positive + Counter-Case Replay",
+            ):
+                self.assertIn(token.lower(), writer_md.lower())
+            for token in (
+                "Require 1 real executable eval case grounded in actual historical evidence",
+                "active_cases <= 15",
+                "One-In-One-Out",
+                "do not fabricate synthetic mock positive/counter pairs or prose-echo tests",
+                "Positive + Counter-Case Replay",
+            ):
+                self.assertIn(token.lower(), reviewer_md.lower())
 
             compact = brief_emitter._build_compact_writer_brief(
                 skill="skill-retro",
@@ -251,6 +269,14 @@ class Wave32ImperativeRuleDistillationTests(unittest.TestCase):
                 evidence_samples=[],
             )
             self.assertIn("Imperative Specification Style", compact)
+            for token in (
+                "add 1 real eval case grounded in actual historical evidence",
+                "active_cases <= 15",
+                "One-In-One-Out",
+                "do not fabricate synthetic mock positive/counter pairs or prose-echo tests",
+                "Positive + Counter-Case Replay",
+            ):
+                self.assertIn(token, compact)
             self.assertLessEqual(len(compact.encode("utf-8")), brief_emitter._EMITTED_BRIEF_MAX_BYTES)
 
         prompt_md = (ROOT / ".github" / "prompts" / "skillopt-loop.prompt.md").read_text(encoding="utf-8")
