@@ -199,6 +199,101 @@ class IssueBriefSkillTests(unittest.TestCase):
             bad_parsed = json.loads(bad_proc.stdout)
             self.assertFalse(bad_parsed["ok"])
 
+    def test_cli_aliases_guidance_and_inspect_issue_soft_advisory(self) -> None:
+        script = ROOT / "skills" / "issue-brief" / "scripts" / "verify_issue_format.py"
+        valid_md = ISSUE_BRIEF.render_dual_zone_issue(
+            tldr="待办事项已收敛，确认后即可继续执行。",
+            items=[
+                {"what": "修复格式契约", "why": "保持写入可验证", "checked": True},
+                {"what": "补齐兼容参数", "why": "减少调用方摩擦"},
+            ],
+            cursor="inspect-cli-test",
+            ai_context_md="- `source`: `TIA-137`",
+        )
+        invalid_md = "plain body without Dual-Zone fields\n"
+
+        def run(*args: str, input_text: str | None = None):
+            return subprocess.run(
+                [sys.executable, str(script), *args],
+                input=input_text,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            valid_path = Path(tmp) / "valid.md"
+            invalid_path = Path(tmp) / "invalid.md"
+            valid_path.write_text(valid_md, encoding="utf-8")
+            invalid_path.write_text(invalid_md, encoding="utf-8")
+
+            for alias in ("--file", "--input", "-f", "-i"):
+                proc = run("verify", alias, str(valid_path), "--json")
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                self.assertTrue(json.loads(proc.stdout)["ok"])
+                self.assertEqual(proc.stderr, "")
+
+            for alias in ("--file", "--input"):
+                proc = run("verify", alias, str(invalid_path), "--json")
+                self.assertEqual(proc.returncode, 2)
+                self.assertFalse(json.loads(proc.stdout)["ok"])
+                self.assertLessEqual(len(proc.stderr.splitlines()), 3)
+                self.assertIn("skills/issue-brief/references/dual-zone-spec.md", proc.stderr)
+
+            unknown = run("verify", "--definitely-unknown", str(valid_path))
+            self.assertEqual(unknown.returncode, 2)
+            self.assertLessEqual(len(unknown.stderr.splitlines()), 3)
+            self.assertIn("skills/issue-brief/references/dual-zone-spec.md", unknown.stderr)
+
+            issue = {
+                "identifier": "TIA-137",
+                "id": "tia-137-uuid",
+                "title": "Keep issue inspection objective",
+                "state": {"name": "Todo"},
+                "priority": 2,
+                "assignee": {"id": "assignee-1"},
+                "description": valid_md,
+            }
+            issue_path = Path(tmp) / "issue.json"
+            wrapped_path = Path(tmp) / "wrapped-issue.json"
+            issue_path.write_text(json.dumps(issue), encoding="utf-8")
+            wrapped_path.write_text(json.dumps({"issue": issue}), encoding="utf-8")
+
+            for input_args, input_text in (
+                (("--input", str(issue_path)), None),
+                (("--input", "-"), json.dumps({"issue": issue})),
+            ):
+                proc = run("inspect-issue", *input_args, input_text=input_text)
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                facts = json.loads(proc.stdout)
+                self.assertTrue(facts["dual_zone_ok"])
+                self.assertEqual(facts["identifier"], "TIA-137")
+                self.assertEqual(facts["assignee_id"], "assignee-1")
+                self.assertEqual(facts["checkbox_open_count"], 1)
+                self.assertEqual(facts["checkbox_checked_count"], 1)
+                self.assertEqual(facts["checkbox_total_count"], 2)
+                self.assertEqual(proc.stderr, "")
+
+            invalid_issue = dict(issue, description=invalid_md)
+            wrapped_path.write_text(json.dumps({"issue": invalid_issue}), encoding="utf-8")
+            advisory = run("inspect", "--input", str(wrapped_path), "--summary")
+            self.assertEqual(advisory.returncode, 0)
+            self.assertFalse(json.loads(advisory.stdout)["dual_zone_ok"])
+            self.assertLessEqual(len(advisory.stderr.splitlines()), 3)
+            self.assertIn("skills/issue-brief/references/dual-zone-spec.md", advisory.stderr)
+            self.assertLessEqual(len(advisory.stdout.encode("utf-8")), 8192)
+
+            missing = run("inspect-issue", "--input", str(Path(tmp) / "missing.json"))
+            self.assertEqual(missing.returncode, 2)
+            self.assertFalse(json.loads(missing.stdout)["ok"])
+            self.assertLessEqual(len(missing.stderr.splitlines()), 3)
+            self.assertIn("skills/issue-brief/references/dual-zone-spec.md", missing.stderr)
+
+            invalid_json = run("inspect-issue", "--input", "-", input_text="not-json")
+            self.assertEqual(invalid_json.returncode, 2)
+            self.assertFalse(json.loads(invalid_json.stdout)["ok"])
+            self.assertLessEqual(len(invalid_json.stderr.splitlines()), 3)
+
     def test_multica_skills_autopilot_renders_dual_zone_and_supports_update_issue_id(self) -> None:
         raw_skill_retro = {
             "ok": True,

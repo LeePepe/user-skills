@@ -49,6 +49,16 @@ Every automated or agent-authored Multica / Linear issue must separate **Owner d
 
 - `render_dual_zone_issue(*, tldr, items, cursor, ai_context_md="", ai_payload=None, extra_comments=None, heading=None, footer=None) -> str`
 - `verify_dual_zone_issue(markdown_text, *, max_human_lines=45, require_cursor=True, allow_compact_table=True) -> dict[str, Any]`
+- CLI compatibility:
+  - `verify <path>` remains valid; `verify --file <path>`, `--input <path>`, `-f <path>`, and `-i <path>` are aliases for the optional positional path. Missing paths read piped stdin; TTY input without a source returns `2` with remediation on stderr.
+  - `render` accepts positional `[input_path]` or `--input <path>` / `-i <path>`, plus `--output <path>` / `-o <path>`. `--json` is a compatibility no-op; stdout remains Markdown unless an output path is supplied.
+  - Verify stdout stays structured JSON. Passing verification is silent on stderr; violations, unreadable inputs, and argparse errors return `2` with at most three remediation lines.
+- `inspect-issue` / `inspect` is a read-only, facts-only collector:
+  - JSON source -> `inspect-issue --input <issue.json>` or pipe `multica issue get ... --output json` into `--input -`.
+  - Live read -> `inspect-issue TIA-137 [--multica-bin <path>]`; the default is `$MULTICA_CLI_PATH` or `multica` on `PATH`.
+  - Output includes identifiers, title, status, priority, assignee, description/checkbox facts, cursor, TL;DR/details flags, Dual-Zone report, and the first 20 Upper-Zone lines.
+  - Parsed issue JSON always exits `0`, including `dual_zone_ok: false`; invalid JSON, unreadable files, missing binaries, and failed subprocesses exit `2` with `{"ok": false, "error": ...}`.
+  - `--summary` emits compact JSON bounded to 8KB; `--max-human-lines` and `--no-require-cursor` only alter the reported fact check.
 - CLI exit codes:
-  - `0`: Compliant Dual-Zone Markdown (`{"ok": true, ...}`).
-  - `2`: Contract violation or unreadable input (`{"ok": false, "violations": [...]}`).
+  - `0`: Compliant `verify`, successful `render`, or successfully parsed `inspect-issue` facts.
+  - `2`: Contract violation, unreadable/invalid input, argparse error, or failed read-only issue lookup.
