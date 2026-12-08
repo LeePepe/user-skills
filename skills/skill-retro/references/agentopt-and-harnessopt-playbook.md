@@ -35,6 +35,7 @@ Apply these preferences to every harvest, dry-run, and run; classify each candid
 3. **100% Zero-PII Role Abstraction**: never emit personal names, corporate aliases, absolute user-home paths, internal hostnames, or non-example emails; use semantic roles or RFC 2606 example fixtures.
 4. **Private & Single-Repo Domain Isolation**: route work-specific workflows and private mappings to MBP local work skills or 0600 local state; route single-repository UI tokens, symbols, and paths to that repository's `AGENTS.md` or `tech-context.md`; promote only domain-agnostic cross-project rules to public shared skills.
 5. **Progressive Disclosure & File Budgets**: keep L0 `SKILL.md` <=180 lines / 16KB (routing and core workflow only, description <=320 chars), sink detailed rules into L1 `references/*.md` (<=160 lines / 16KB), keep fenced code blocks <=25 lines and executable scripts <=800 lines soft / <=1000 lines hard, and apply One-In-One-Out replacement when a reference drawer is at capacity.
+6. **Evidence-Backed Single Real Eval (No Mock Pairing)**: when a rule has real historical evidence and an executable CLI/snippet check, add 1 real eval case (`active_cases <= 15` with One-In-One-Out); do not fabricate synthetic mock positive/counter pairs or prose-echo tests.
 
 Pass Chinese/English implicit correction filters when mining local logs, and **never** pass `--auto-adopt` or run `adopt` against an unreviewed main checkout:
 
