@@ -272,6 +272,7 @@ else:
                 self.assertEqual(json.loads(config.read_text())["preferences"], skillopt_mine.PREFERENCES)
                 calls = [json.loads(line) for line in log.read_text().splitlines()]
                 harvest, mine = calls[0], calls[1]
+                self.assertEqual(harvest[harvest.index("--preferences") + 1], skillopt_mine.PREFERENCES)
                 self.assertEqual(mine[mine.index("--preferences") + 1], skillopt_mine.PREFERENCES)
                 self.assertEqual(harvest[harvest.index("--lookback-hours") + 1], "168")
                 target = (real_skills / "demo" / "SKILL.md").resolve()

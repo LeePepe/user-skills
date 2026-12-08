@@ -518,7 +518,7 @@ def run_pipeline(args: argparse.Namespace) -> dict[str, Any]:
         output = artifacts / f"harvest-{source}.json"
         cmd = [binary, "harvest", "--project", str(project), "--source", source, "--scope", "all",
                "--lookback-hours", lookback_hours_int, "--max-sessions", str(args.max_sessions),
-               "--max-tasks", str(args.max_tasks), "--output", str(output), "--json"]
+               "--max-tasks", str(args.max_tasks), "--output", str(output), "--preferences", PREFERENCES, "--json"]
         if source == "pi": cmd += ["--pi-home", str(pi_home)]
         else:
             cmd += ["--copilot-cli-session-store", str(copilot_db)]
