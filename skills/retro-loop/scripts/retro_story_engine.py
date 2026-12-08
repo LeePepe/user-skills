@@ -1045,6 +1045,22 @@ def route_retro_candidate(
         "ref": ref,
         "scope": scope,
     }
+    join_keys = ("goal_id", "spec_sha", "pr", "release", "cohort")
+    for key in join_keys:
+        value = candidate.get(key)
+        proposal[key] = None if value is None or value is False or value == 0 or value == "" or value == "0" else value
+    missing_join_keys = [key for key in join_keys if not proposal[key]]
+    supplied_coverage = candidate.get("coverage") if isinstance(candidate.get("coverage"), Mapping) else {}
+    coverage_status = "partial" if missing_join_keys else str(supplied_coverage.get("status") or "complete")
+    if coverage_status not in {"complete", "partial", "unavailable"}:
+        coverage_status = "partial"
+    proposal["coverage"] = {
+        "status": coverage_status,
+        "as_of": supplied_coverage.get("as_of") or candidate.get("source_as_of") or proposal["ts"],
+        "reason": supplied_coverage.get("reason") or (
+            "missing_join_keys=" + ",".join(missing_join_keys) if missing_join_keys else None
+        ),
+    }
     for extra_key in (
         "layer",
         "category",

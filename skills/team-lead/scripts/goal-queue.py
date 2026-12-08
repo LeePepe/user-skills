@@ -104,6 +104,8 @@ LIVE_STEER_STATUSES: frozenset[str] = ACTIVE_STATUSES
 PENDING_STATUSES: frozenset[str] = frozenset({"planned", "ready"})
 TERMINAL_STATUSES: frozenset[str] = frozenset({"done", "cancelled"})
 EVENT_ID_RE: re.Pattern[str] = re.compile(r"\bid=E(\d+)\b")
+SPEC_SHA_RE: re.Pattern[str] = re.compile(r"^[0-9a-fA-F]{40,64}$")
+PR_JOIN_KEY_RE: re.Pattern[str] = re.compile(r"^[^\s|#]+#[1-9][0-9]*@[0-9a-fA-F]{40,64}$")
 GLOB_META_RE: re.Pattern[str] = re.compile(r"[*?\[\]]")
 INPUT_SYSTEM_FIELDS: frozenset[str] = frozenset(
     {"status", "pr", "note", "superseded_by", "auto_depends_on", "mandate"}
@@ -591,10 +593,26 @@ def _render_tasks_table(tasks: Sequence[dict[str, Any]]) -> str:
     return "\n".join(lines) + "\n"
 
 
+def _parse_ledger_event_fields(ledger_text: str) -> list[dict[str, str]]:
+    """Parse EVT rows while accepting historical rows without optional join keys."""
+    parsed: list[dict[str, str]] = []
+    for line in ledger_text.splitlines():
+        if "EVT=" not in line:
+            continue
+        fields: dict[str, str] = {}
+        for match in re.finditer(r"(?P<key>[A-Za-z_][A-Za-z0-9_-]*)=(?P<value>[^|\s]+)", line):
+            fields[match.group("key")] = match.group("value").strip()
+        if fields.get("EVT"):
+            parsed.append(fields)
+    return parsed
+
+
 def _next_event_number(ledger_text: str) -> int:
     max_id = 0
-    for match in EVENT_ID_RE.finditer(ledger_text):
-        max_id = max(max_id, int(match.group(1)))
+    for event in _parse_ledger_event_fields(ledger_text):
+        match = re.fullmatch(r"E(\d+)", event.get("id", ""))
+        if match:
+            max_id = max(max_id, int(match.group(1)))
     return max_id + 1
 
 
@@ -636,6 +654,17 @@ def _sync_ledger(
             parts.append(f"task={_sanitize_field(evt['task'])}")
         if evt.get("ref"):
             parts.append(f"ref={_sanitize_field(evt['ref'])}")
+        task_record = next((item for item in tasks if str(item.get("task_id")) == str(evt.get("task") or "")), {})
+        mandate = task_record.get("mandate") if isinstance(task_record.get("mandate"), dict) else {}
+        if evt.get("spec_sha") is not None:
+            spec_sha = str(evt.get("spec_sha") or "").strip()
+        else:
+            spec_sha = str(mandate.get("spec_sha") or _sha256_file(handoff_dir / "spec.md") or "").strip()
+        if spec_sha and SPEC_SHA_RE.fullmatch(spec_sha):
+            parts.append(f"spec_sha={_sanitize_field(spec_sha)}")
+        pr = str(evt.get("pr") or task_record.get("pr") or "").strip()
+        if PR_JOIN_KEY_RE.fullmatch(pr):
+            parts.append(f"pr={_sanitize_field(pr)}")
         if evt.get("note"):
             parts.append(f"note={_sanitize_field(evt['note'])}")
         event_lines.append(" | ".join(parts))
