@@ -437,6 +437,115 @@ class GraphTests(RadarFixture):
         self.assertEqual(topics["alpha-topic"]["coverage_status"], "repo_local_only")
         self.assertEqual(topics["unknown-topic"]["coverage_status"], "gap")
 
+    def test_p0_5_six_stage_ladder_is_aligned_across_contract_docs(self):
+        skill = (REPO_ROOT / "skills/workflow-hub/SKILL.md").read_text(encoding="utf-8")
+        reference = (REPO_ROOT / "skills/workflow-hub/references/seven-rings-and-progressive-6dq.md").read_text(encoding="utf-8")
+        nodes = (REPO_ROOT / "skills/workflow-hub/references/how-to-nodes.md").read_text(encoding="utf-8")
+        for text in (skill, reference):
+            for stage in ("D1", "L1", "L2", "G2", "L3", "R1"):
+                self.assertIn(stage, text)
+        self.assertIn("Release Readback", skill)
+        self.assertIn("release_sync.py readback", skill)
+        self.assertIn("TestFlight / Production Readback", skill)
+        self.assertIn("D1→L1→L2→G2→L3→R1", nodes)
+
+    def test_self_evolution_loops_require_fresh_readonly_watermarks(self):
+        evidence_paths = (
+            self.home / ".local/state/skill-contract/evolution-queue.json",
+            self.home / ".local/share/falcon/falcon.sqlite",
+            self.home / ".agents/vault/knowledge/index.md",
+            self.dev / "AIDash/aidata/L5_apps/digest/state/proposals.jsonl",
+        )
+        for path in evidence_paths:
+            self.write(path, "{}\n")
+        self.write_json(evidence_paths[-1], {
+            "goal_id": "goal-fresh", "ts": RECENT,
+            "coverage": {"status": "complete", "as_of": RECENT, "reason": "ok"},
+        })
+        for path in evidence_paths:
+            timestamp = (NOW_DT - timedelta(days=1)).timestamp()
+            os.utime(path, (timestamp, timestamp))
+
+        personal = self.snapshot(profile="personal")["nodes_and_edges"]
+        loops = {loop["loop_id"]: loop for loop in personal["self_evolution_loops"]}
+        for loop_id in ("l1", "l2", "l3", "l4"):
+            self.assertEqual(loops[loop_id]["status"], "active")
+            self.assertEqual(loops[loop_id]["reason"], "ok")
+            self.assertTrue(loops[loop_id]["as_of"])
+        self.assertEqual(personal["summary_counts"]["self_evolution_loops_active"], 4)
+        self.assertEqual(personal["summary_counts"]["self_evolution_loops_unavailable"], 0)
+        self.assertNotIn("🟢 已建成", json.dumps(personal["self_evolution_loops"], ensure_ascii=False))
+
+        stale_time = (NOW_DT - timedelta(days=8)).timestamp()
+        os.utime(evidence_paths[0], (stale_time, stale_time))
+        stale = self.snapshot(profile="personal")["nodes_and_edges"]
+        l1 = next(loop for loop in stale["self_evolution_loops"] if loop["loop_id"] == "l1")
+        self.assertEqual((l1["status"], l1["reason"]), ("unavailable", "stale_evidence"))
+        self.assertNotEqual(l1["status"], 0)
+
+        work = self.snapshot(profile="work")["nodes_and_edges"]
+        work_loops = {loop["loop_id"]: loop for loop in work["self_evolution_loops"]}
+        self.assertEqual((work_loops["l4"]["status"], work_loops["l4"]["reason"]),
+                         ("unavailable", "excluded_by_profile"))
+        self.assertIsNone(work_loops["l4"]["as_of"])
+        self.assertIn("unavailable=", radar.render_radar_markdown({"nodes_and_edges": work}))
+
+    def test_missing_loop_evidence_and_work_profile_are_never_active_or_zero(self):
+        for profile in ("personal", "work"):
+            loops = self.snapshot(profile=profile)["nodes_and_edges"]["self_evolution_loops"]
+            by_id = {loop["loop_id"]: loop for loop in loops}
+            for loop_id in ("l1", "l2", "l3", "l4"):
+                self.assertEqual(by_id[loop_id]["status"], "unavailable")
+                self.assertIn(by_id[loop_id]["reason"], {"missing_evidence", "excluded_by_profile"})
+                self.assertNotIn(by_id[loop_id]["status"], {0, "active", "🟢"})
+            for loop_id in ("l5", "l6", "l7"):
+                self.assertEqual(by_id[loop_id]["status"], "backlog")
+                self.assertEqual(by_id[loop_id]["backlog_issue"], "TIA-1174")
+
+    def test_read_proposals_jsonl_is_additive_tolerant_and_readonly(self):
+        path = self.dev / "AIDash/aidata/L5_apps/digest/state/proposals.jsonl"
+        self.write(path, "\n".join([
+            json.dumps({"goal_id": "goal-1", "spec_sha": "abc123", "pr": 379,
+                        "release": None, "cohort": "wave-1", "ts": RECENT,
+                        "coverage": {"status": "complete", "as_of": RECENT, "reason": "ok"}}),
+            "{malformed-json",
+            json.dumps({"goal_id": "goal-2", "spec_sha": "def456", "pr": "#380",
+                        "release": "v1.2.0", "cohort": None, "ts": RECENT,
+                        "coverage": {"status": "partial", "as_of": RECENT, "reason": "pending-release"}}),
+            json.dumps({"goal_id": "goal-3", "coverage": {"status": "unavailable",
+                        "as_of": RECENT, "reason": "source-down"}}),
+        ]) + "\n")
+        before = (path.read_bytes(), path.stat().st_mtime_ns)
+        result = radar.read_proposals_jsonl(path, now_dt=NOW_DT, stale_after_days=7)
+        self.assertEqual((result["record_count"], result["malformed_lines"]), (3, 1))
+        self.assertEqual(result["coverage"]["status"], "partial")
+        self.assertEqual(result["records"][0]["goal_id"], "goal-1")
+        self.assertEqual(result["records"][0]["spec_sha"], "abc123")
+        self.assertEqual(result["records"][0]["pr"], 379)
+        self.assertIsNone(result["records"][0]["release"])
+        self.assertEqual(result["records"][1]["coverage"]["status"], "partial")
+        self.assertEqual(result["records"][2]["coverage"]["status"], "unavailable")
+        self.assertIsNone(result["records"][2]["cohort"])
+        self.assertEqual(result["join_keys_present"]["goal_id"], 3)
+        self.assertEqual((path.read_bytes(), path.stat().st_mtime_ns), before)
+
+        old_path = self.dev / "AIDash/state-old.jsonl"
+        self.write_json(old_path, {"goal_id": "old", "ts": "2026-11-01T00:00:00Z"})
+        stale = radar.read_proposals_jsonl(old_path, now_dt=NOW_DT, stale_after_days=7)
+        self.assertEqual(stale["coverage"], {
+            "status": "unavailable", "as_of": "2026-11-01T00:00:00Z",
+            "reason": "stale_evidence",
+        })
+        missing = radar.read_proposals_jsonl(self.dev / "missing.jsonl", now_dt=NOW_DT)
+        self.assertEqual(missing["coverage"], {
+            "status": "unavailable", "as_of": None, "reason": "missing_evidence",
+        })
+
+        compact = json.loads(radar.format_radar_json(self.snapshot(), summary=True))
+        for loop in compact["nodes_and_edges"]["self_evolution_loops"]:
+            self.assertTrue({"loop_id", "status", "as_of", "reason", "backlog_issue"} <= set(loop))
+        self.assertLessEqual(len(json.dumps(compact, ensure_ascii=False, separators=(",", ":")).encode()), 15000)
+
 
 class BareChatTests(RadarFixture):
     def test_confirmed_vs_unattributed_noise_filtering_and_no_prompt_leak(self):

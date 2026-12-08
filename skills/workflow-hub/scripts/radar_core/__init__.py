@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from .bare_chat_probe import collect_bare_chat_gaps
-from .graph_and_topics import build_nodes_and_edges, build_topic_join_matrix
+from .graph_and_topics import build_nodes_and_edges, build_topic_join_matrix, read_proposals_jsonl
 from .inventory_probe import collect_four_layer_inventory, resolve_host_profile
 from .render_and_cli import (
     DEFAULT_COMPACT_JSON_MAX_BYTES,
@@ -36,6 +36,7 @@ __all__ = [
     "compute_host_scope",
     "format_radar_json",
     "parse_utc_now",
+    "read_proposals_jsonl",
     "render_radar_markdown",
     "resolve_host_profile",
     "run_radar_cli",
