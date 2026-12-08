@@ -19,8 +19,10 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 from pathlib import Path
 import re
+import subprocess
 import sys
 from typing import Any, Sequence
 
@@ -444,32 +446,191 @@ def verify_dual_zone_issue(
     }
 
 
+CONTRACT_GUIDE = "skills/issue-brief/references/dual-zone-spec.md"
+MAX_INSPECT_PREVIEW_LINES = 20
+MAX_INSPECT_PREVIEW_LINE_CHARS = 240
+
+
+def _guidance(message: str) -> None:
+    print(f"{message} See {CONTRACT_GUIDE}.", file=sys.stderr)
+
+
+class _SelfDisclosingArgumentParser(argparse.ArgumentParser):
+    def error(self, message: str) -> None:
+        self.print_usage(sys.stderr)
+        _guidance(f"Invalid arguments: {message}.")
+        raise SystemExit(2)
+
+
 def _read_input_text(path_arg: str | None) -> str:
     if not path_arg or path_arg == "-":
         return sys.stdin.read()
     return Path(path_arg).read_text(encoding="utf-8")
 
 
+def _resolve_input_path(positional: str | None, option: str | None, *, default: str | None) -> str | None:
+    if positional and option:
+        raise ValueError("provide the input either positionally or with --input, not both")
+    return option or positional or default
+
+
+def _issue_value(issue: dict[str, Any], *keys: str) -> Any:
+    for key in keys:
+        value = issue.get(key)
+        if value is not None:
+            return value
+    return None
+
+
+def _nested_value(value: Any, *keys: str) -> Any:
+    if not isinstance(value, dict):
+        return None
+    for key in keys:
+        nested = value.get(key)
+        if nested is not None:
+            return nested
+    return None
+
+
+def _checkbox_counts(markdown_text: str) -> tuple[int, int]:
+    opened = checked = 0
+    for line in markdown_text.splitlines():
+        match = re.match(r"^\s*[-*+]\s*\[([ xX])\]\s+\S+", line)
+        if match is None:
+            continue
+        if match.group(1).lower() == "x":
+            checked += 1
+        else:
+            opened += 1
+    return opened, checked
+
+
+def inspect_issue_facts(
+    issue_payload: Any,
+    *,
+    max_human_lines: int = 45,
+    require_cursor: bool = True,
+) -> dict[str, Any]:
+    if isinstance(issue_payload, dict) and isinstance(issue_payload.get("issue"), dict):
+        issue = issue_payload["issue"]
+    elif isinstance(issue_payload, dict):
+        issue = issue_payload
+    else:
+        raise ValueError("issue JSON must be an object or contain an 'issue' object")
+
+    description = str(issue.get("description") or "")
+    report = verify_dual_zone_issue(
+        description,
+        max_human_lines=max_human_lines,
+        require_cursor=require_cursor,
+    )
+    open_count, checked_count = _checkbox_counts(description)
+    details_match = DETAILS_OPEN_RE.search(description)
+    upper_text = description[: details_match.start()] if details_match else description
+    preview_lines = [line[:MAX_INSPECT_PREVIEW_LINE_CHARS] for line in upper_text.splitlines()[:MAX_INSPECT_PREVIEW_LINES]]
+
+    assignee = _issue_value(issue, "assignee", "assignee_id")
+    status = _issue_value(issue, "status", "state")
+    return {
+        "identifier": _issue_value(issue, "identifier"),
+        "id": _issue_value(issue, "id"),
+        "title": _issue_value(issue, "title"),
+        "status": _nested_value(status, "name", "type") or status,
+        "priority": _issue_value(issue, "priority"),
+        "assignee_id": _nested_value(assignee, "id", "identifier") or (assignee if isinstance(assignee, str) else None),
+        "description_length": len(description),
+        "checkbox_open_count": open_count,
+        "checkbox_checked_count": checked_count,
+        "checkbox_total_count": open_count + checked_count,
+        "cursor": report["cursor"],
+        "has_tldr": report["has_tldr"],
+        "has_ai_details": report["has_ai_details"],
+        "dual_zone_ok": report["ok"],
+        "dual_zone_violations": report["violations"],
+        "upper_zone_preview": preview_lines,
+    }
+
+
+def _read_issue_json(ns: argparse.Namespace) -> Any:
+    if ns.input and ns.issue_id:
+        raise ValueError("provide either --input or an issue identifier, not both")
+    input_path = _resolve_input_path(None, ns.input, default=None)
+    if input_path:
+        return json.loads(_read_input_text(input_path))
+    if not ns.issue_id:
+        raise ValueError("provide --input <json_file_or_dash> or an issue identifier")
+
+    multica_bin = ns.multica_bin or os.environ.get("MULTICA_CLI_PATH") or "multica"
+    completed = subprocess.run(
+        [multica_bin, "issue", "get", ns.issue_id, "--output", "json"],
+        capture_output=True,
+        text=True,
+        timeout=15,
+        check=False,
+    )
+    if completed.returncode != 0:
+        detail = completed.stderr.strip() or f"exit={completed.returncode}"
+        raise RuntimeError(f"multica issue get failed: {detail}")
+    return json.loads(completed.stdout)
+
+
+def _compact_inspect_summary(report: dict[str, Any]) -> dict[str, Any]:
+    summary = dict(report)
+    for key in ("identifier", "id", "title", "status", "assignee_id", "cursor"):
+        value = summary.get(key)
+        if isinstance(value, str):
+            summary[key] = value[:240]
+    summary["upper_zone_preview"] = [str(line)[:160] for line in report["upper_zone_preview"][:10]]
+    summary["dual_zone_violations"] = report["dual_zone_violations"][:20]
+    encoded = json.dumps(summary, ensure_ascii=False, separators=(",", ":"))
+    if len(encoded.encode("utf-8")) > 8192:
+        summary["dual_zone_violations"] = [
+            {"code": violation.get("code"), "message": str(violation.get("message", ""))[:120]}
+            for violation in report["dual_zone_violations"][:20]
+        ]
+        summary["upper_zone_preview"] = []
+    encoded = json.dumps(summary, ensure_ascii=False, separators=(",", ":"))
+    if len(encoded.encode("utf-8")) > 8192:
+        summary["priority"] = str(summary.get("priority") or "")[:80]
+        summary["dual_zone_violations"] = [
+            {"code": violation.get("code")}
+            for violation in report["dual_zone_violations"][:20]
+        ]
+    return summary
+
+
 def _build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(
+    parser = _SelfDisclosingArgumentParser(
         prog="verify_issue_format.py",
-        description="Render and verify Dual-Zone Multica / Linear issue Markdown.",
+        description="Render, verify, and inspect Dual-Zone Multica / Linear issue Markdown.",
     )
     sub = parser.add_subparsers(dest="subcommand", required=True)
 
     p_render = sub.add_parser("render", help="Render structured JSON into Dual-Zone Markdown.")
-    p_render.add_argument("--input", default="-", help="JSON input path or '-' for stdin.")
-    p_render.add_argument("--output", type=Path, default=None, help="Optional output Markdown path.")
+    p_render.add_argument("input_path", nargs="?", help="JSON input path or '-' for stdin.")
+    p_render.add_argument("--input", "-i", dest="input_option", help="JSON input path or '-' for stdin.")
+    p_render.add_argument("--output", "-o", type=Path, default=None, help="Optional output Markdown path.")
+    p_render.add_argument("--json", action="store_true", help="Compatibility flag; Markdown output remains unchanged.")
     p_render.add_argument("--verify", action="store_true", default=True, help="Verify rendered output before returning.")
     p_render.add_argument("--no-verify", dest="verify", action="store_false")
 
     p_verify = sub.add_parser("verify", help="Verify a Markdown file or stdin against the Dual-Zone contract.")
-    p_verify.add_argument("path", nargs="?", default="-", help="Markdown file path or '-' for stdin.")
+    p_verify.add_argument("path", nargs="?", help="Markdown file path or '-' for stdin.")
+    p_verify.add_argument("--file", "--input", "-f", "-i", dest="input_option", help="Markdown file path or '-' for stdin.")
     p_verify.add_argument("--max-human-lines", type=int, default=45)
     p_verify.add_argument("--allow-compact-table", action="store_true", default=True)
     p_verify.add_argument("--forbid-markdown-table", dest="allow_compact_table", action="store_false")
     p_verify.add_argument("--no-require-cursor", dest="require_cursor", action="store_false", default=True)
     p_verify.add_argument("--json", action="store_true", default=True, help="Emit structured JSON report (default).")
+
+    p_inspect = sub.add_parser("inspect-issue", aliases=["inspect"], help="Inspect objective facts from read-only issue JSON.")
+    p_inspect.add_argument("issue_id", nargs="?", help="Issue identifier resolved through the Multica CLI.")
+    p_inspect.add_argument("--input", "-i", help="Issue JSON file or '-' for stdin.")
+    p_inspect.add_argument("--multica-bin", help="Multica executable path (read-only issue get only).")
+    p_inspect.add_argument("--max-human-lines", type=int, default=45)
+    p_inspect.add_argument("--no-require-cursor", dest="require_cursor", action="store_false", default=True)
+    p_inspect.add_argument("--json", action="store_true", help="Emit JSON output (default).")
+    p_inspect.add_argument("--summary", action="store_true", help="Emit compact JSON bounded to 8KB.")
 
     return parser
 
@@ -480,7 +641,8 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     if ns.subcommand == "render":
         try:
-            raw = _read_input_text(ns.input)
+            input_path = _resolve_input_path(ns.input_path, ns.input_option, default="-")
+            raw = _read_input_text(input_path)
             payload = json.loads(raw)
             if not isinstance(payload, dict):
                 raise ValueError("render input must be a JSON object")
@@ -496,16 +658,15 @@ def main(argv: Sequence[str] | None = None) -> int:
                 trailing_comments=payload.get("trailing_comments"),
             )
         except (OSError, UnicodeError, json.JSONDecodeError, KeyError, TypeError, ValueError) as exc:
-            print(
-                json.dumps({"ok": False, "error": f"render failed: {exc}"}, ensure_ascii=False, indent=2),
-                file=sys.stderr,
-            )
+            print(json.dumps({"ok": False, "error": f"render failed: {exc}"}, ensure_ascii=False, indent=2), file=sys.stderr)
+            _guidance("Render input failed; repair the JSON payload or input path.")
             return 2
 
         if ns.verify:
             report = verify_dual_zone_issue(rendered)
             if not report["ok"]:
                 print(json.dumps(report, ensure_ascii=False, indent=2), file=sys.stderr)
+                _guidance("Rendered Markdown violates the Dual-Zone contract.")
                 return 2
 
         if ns.output is not None:
@@ -517,13 +678,18 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     if ns.subcommand == "verify":
         try:
-            md_text = _read_input_text(ns.path)
-        except (OSError, UnicodeError) as exc:
+            default_path = "-" if not sys.stdin.isatty() else None
+            path = _resolve_input_path(ns.path, ns.input_option, default=default_path)
+            if path is None:
+                raise ValueError("no input file provided and stdin is not piped")
+            md_text = _read_input_text(path)
+        except (OSError, UnicodeError, ValueError) as exc:
             report = {
                 "ok": False,
                 "violations": [{"code": "unreadable-input", "message": f"{type(exc).__name__}: {exc}"}],
             }
             print(json.dumps(report, ensure_ascii=False, indent=2))
+            _guidance("Verification input failed; repair the path or provide Markdown on stdin.")
             return 2
 
         report = verify_dual_zone_issue(
@@ -533,7 +699,32 @@ def main(argv: Sequence[str] | None = None) -> int:
             allow_compact_table=ns.allow_compact_table,
         )
         print(json.dumps(report, ensure_ascii=False, indent=2))
-        return 0 if report["ok"] else 2
+        if not report["ok"]:
+            _guidance("Dual-Zone verification failed; repair the reported contract violations.")
+            return 2
+        return 0
+
+    if ns.subcommand in {"inspect-issue", "inspect"}:
+        try:
+            payload = _read_issue_json(ns)
+            report = inspect_issue_facts(
+                payload,
+                max_human_lines=ns.max_human_lines,
+                require_cursor=ns.require_cursor,
+            )
+        except (OSError, UnicodeError, json.JSONDecodeError, subprocess.SubprocessError, TypeError, ValueError, RuntimeError) as exc:
+            error = {"ok": False, "error": f"inspect-issue failed: {exc}"}
+            print(json.dumps(error, ensure_ascii=False, separators=(",", ":") if ns.summary else (",", ": ")))
+            _guidance("Issue inspection failed; provide valid issue JSON or a readable Multica executable and issue ID.")
+            return 2
+
+        if ns.summary:
+            print(json.dumps(_compact_inspect_summary(report), ensure_ascii=False, separators=(",", ":")))
+        else:
+            print(json.dumps(report, ensure_ascii=False, indent=2))
+        if not report["dual_zone_ok"]:
+            _guidance("Issue facts were collected; the Dual-Zone body has advisory violations.")
+        return 0
 
     return 2
 
