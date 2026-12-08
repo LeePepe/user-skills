@@ -73,8 +73,9 @@ description: "总工作流开放能力图谱与能力雷达盘点 (open workflow
 1. **Stage 1 — D1（动工轻检：环境与 Worktree 隔离）**：只做秒级分支、路径、依赖和隔离确认，让 Agent 放心探索编码。
 2. **Stage 2 — L1（内环快反：单测与静态检查）**：完成最小代码切片后立刻跑局部单测、语法和静态检查，第一时间暴露函数级逻辑错误。
 3. **Stage 3 — L2（边界探查：本地真实集成）**：L1 通过后逐步替换 mock，对接真实序列化、本地存储和接口边界，发现单测掩盖的契约偏差。
-4. **Stage 4 — G2（交接扫描：安全与契约对齐）**：准备提 PR 时运行秘密扫描、权限审计、`design_contract.py` 与 `sync_contract.py --check`。
-5. **Stage 5 — L3 + Release Readback（外环终验：端到端旅程与线上读回）**：合入与发布阶段验证关键用户旅程 E2E、`release_sync.py readback`、`/api/live`、`SHA256SUMS` 与 TestFlight 真实读回。
+4. **Stage 4 — G2（交接扫描：安全与契约对齐）**：提 PR 前运行秘密扫描、权限审计与契约检查，包含 `design_contract.py`、`sync_contract.py --check`。
+5. **Stage 5 — L3（端到端终验：关键旅程与运行态 QA）**：验证关键用户旅程 E2E、运行态 QA 与真实边界交互。
+6. **Stage 6 — R1 / Release Readback（发布读回）**：发布阶段运行 `release_sync.py readback`，核对 `/api/live`、`SHA256SUMS`、TestFlight / Production Readback。
 
 ## Handoff rules
 

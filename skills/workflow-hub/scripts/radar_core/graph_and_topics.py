@@ -2,13 +2,23 @@
 from __future__ import annotations
 
 from datetime import datetime
-import importlib.util
 import json
 from pathlib import Path
-import re
-import sys
 from typing import Any, Mapping, Sequence
 
+from .catalog_bindings import (
+    _NODE_PRIMARY_BINDINGS,
+    _TOPIC_EXPLICIT_BINDINGS,
+    _WORKFLOW_META_SKILLS,
+)
+from .loops_and_proposals import _probe_self_evolution_loops, read_proposals_jsonl
+from .workflow_catalog import (
+    _extract_active_tk_ids,
+    _fallback_parse_howto_catalog,
+    _load_howto_module,
+    _probe_sub_workflows,
+    _verify_closed_loopback_edges,
+)
 from .sanitize_and_io import (
     RadarInputError,
     build_freshness_entry,
@@ -23,243 +33,8 @@ WORK_ONLY_NODE_IDS = frozenset({"I1", "I2", "G2", "Q1", "Q2", "O1", "O2", "O3", 
 WORK_ONLY_EDGE_IDS = frozenset({"TK-08", "TK-09", "TK-10", "TK-14"})
 PERSONAL_ONLY_NODE_IDS = frozenset({"P4", "P5", "P6", "O5", "O6"})
 
-_TK_ID_RE = re.compile(r"\bTK-\d{2}\b")
-_RESOLVED_CELL_RE = re.compile(r"TK-\d{2}\s*[（(]\s*已落地\s*[)）]")
 
 # Canonical node -> primary skill bindings & external repo dependencies complementing howto_flow._SKILL_CLI_ROUTES.
-_NODE_PRIMARY_BINDINGS: dict[str, dict[str, Any]] = {
-    "E1": {"skills": ["team-lead", "m2-dispatcher", "codebase-design"], "external_only": False},
-    "E2": {"skills": ["team-lead", "m2-dispatcher", "linear-board"], "external_only": False},
-    "E3": {"skills": ["team-lead", "ios-debugging-performance", "code-review"], "external_only": False},
-    "E4": {"skills": ["team-lead", "xcode-cli", "ios-concurrency-swiftui", "ios-architecture-testing"], "external_only": False},
-    "E4a": {"skills": ["howto", "team-lead", "linear-board"], "external_only": False},
-    "E5": {"skills": ["deep-research", "codebase-design", "howto"], "external_only": False},
-    "E6": {"skills": ["codebase-design", "m2-dispatcher", "team-lead"], "external_only": False},
-    "E7": {"skills": ["my-designer", "design-studio", "apple-qa-explorer"], "external_only": False},
-    "E8": {"skills": ["aidash-metrics"], "external_only": True, "external_repos": ["shared-telemetry", "AIDash"]},
-    "E9": {"skills": ["repo-kit", "skill-contract", "xcode-cli", "apple-qa-explorer"], "external_only": False},
-    "E10": {"skills": ["team-lead", "m2-dispatcher"], "external_only": False},
-    "E11": {"skills": ["code-review"], "external_only": False},
-    "E12": {"skills": ["xcode-cli"], "external_only": True, "external_repos": ["shared-ci"]},
-    "Q1": {"skills": ["aidash-metrics", "retro-loop"], "external_only": True, "external_repos": ["bing-growth-sapphire-app"]},
-    "Q2": {"skills": ["code-review", "apple-qa-explorer"], "external_only": True, "external_repos": ["bing-growth-sapphire-app"]},
-    "Q3": {"skills": ["retro-loop", "agent-retro", "skill-contract"], "external_only": False},
-    "I1": {"skills": ["howto", "personal-m2-assistant"], "external_only": True, "external_repos": ["dsh-personal-plugins"]},
-    "I2": {"skills": ["howto", "linear-board"], "external_only": True, "external_repos": ["dsh-personal-plugins"]},
-    "I3": {"skills": ["howto", "team-lead", "skill-contract"], "external_only": False},
-    "I4": {"skills": ["knowledge-digest", "issue-brief", "howto"], "external_only": False},
-    "I5": {"skills": ["linear-board", "personal-m2-assistant", "issue-brief"], "external_only": False},
-    "I6": {"skills": ["personal-m2-assistant", "howto"], "external_only": False},
-    "I7": {"skills": ["personal-m2-assistant", "m2-dispatcher"], "external_only": False},
-    "G1": {"skills": ["linear-board", "issue-brief", "team-lead"], "external_only": False},
-    "G2": {"skills": ["linear-board"], "external_only": True, "external_repos": ["FlightBook"]},
-    "P1": {"skills": ["aidash-metrics", "workflow-hub"], "external_only": False, "external_repos": ["AIDash"]},
-    "P2": {"skills": ["aidash-metrics", "layered-data-warehouse"], "external_only": False, "external_repos": ["AIDash"]},
-    "P3": {"skills": ["retro-loop", "agent-retro", "skill-retro"], "external_only": False},
-    "P4": {"skills": ["save-tool"], "external_only": False},
-    "P5": {"skills": ["knowledge-digest", "deep-research"], "external_only": False},
-    "P6": {"skills": ["story-craft"], "external_only": False},
-    "P7": {"skills": ["skill-contract", "skill-retro"], "external_only": False},
-    "P8": {"skills": ["repo-kit"], "external_only": False},
-    "P9": {"skills": ["layered-data-warehouse", "aidash-metrics"], "external_only": False},
-    "O1": {"skills": [], "external_only": False},
-    "O2": {"skills": [], "external_only": False},
-    "O3": {"skills": [], "external_only": False},
-    "O4": {"skills": [], "external_only": False},
-    "O5": {"skills": ["nas-smart-home"], "external_only": False, "private_ops_split": True},
-    "O6": {"skills": ["nas-smart-home"], "external_only": False, "private_ops_split": True},
-}
-
-_TOPIC_EXPLICIT_BINDINGS: dict[str, dict[str, list[str]]] = {
-    "sapphire-notification": {"skills": ["xcode-cli", "ios-concurrency-swiftui", "ios-architecture-testing", "my-designer"], "nodes": ["E1", "E4", "E7", "E9"]},
-    "sapphire-smartbanner": {"skills": ["xcode-cli", "ios-architecture-testing", "codebase-design"], "nodes": ["E1", "E5", "E6", "E4", "E9"]},
-    "sapphire-china-bugs": {"skills": ["team-lead", "m2-dispatcher", "xcode-cli", "ios-debugging-performance"], "nodes": ["E2", "E4a", "E3", "E4", "E9", "E10"]},
-    "sapphire-discovery-kumo": {"skills": ["xcode-cli", "ios-concurrency-swiftui", "my-designer"], "nodes": ["E1", "E6", "E7", "E4", "E9"]},
-    "sapphire-dsat-qa-de": {"skills": ["ios-debugging-performance", "retro-loop", "code-review", "aidash-metrics"], "nodes": ["Q1", "Q2", "Q3", "E3", "E8"]},
-    "webiq-search": {"skills": ["xcode-cli", "ios-concurrency-swiftui", "my-designer", "deep-research"], "nodes": ["E1", "E6", "E7", "E4", "E9"]},
-    "flightbook-status": {"skills": ["linear-board", "issue-brief"], "nodes": ["G2", "G1", "I4", "I5"]},
-    "info-email": {"skills": ["howto", "linear-board", "issue-brief"], "nodes": ["I2", "I3", "I4", "I5", "G1"]},
-    "info-teams": {"skills": ["howto", "personal-m2-assistant"], "nodes": ["I1", "I3", "I4", "I5", "I6"]},
-    "work-recruitment": {"skills": [], "nodes": ["I4", "G1"]},
-    "skills-workflow": {"skills": ["workflow-hub", "m2-dispatcher", "team-lead", "linear-board", "personal-m2-assistant", "issue-brief"], "nodes": ["I7", "G1", "E4", "E10", "I5"]},
-    "skills-howto": {"skills": ["howto", "workflow-hub", "skill-contract"], "nodes": ["P7", "I3", "E5", "E9"]},
-    "skills-design": {"skills": ["my-designer", "design-studio"], "nodes": ["E7", "E9"]},
-    "skills-research-knowledge": {"skills": ["deep-research", "knowledge-digest", "save-tool", "grilling", "grill-me"], "nodes": ["P4", "P5", "E5"]},
-    "skills-retro-story": {"skills": ["agent-retro", "retro-loop", "skill-retro", "story-craft"], "nodes": ["P3", "P6", "P7"]},
-    "skills-repo-ci": {"skills": ["skill-contract", "repo-kit", "code-review", "codebase-design", "agent-bootstrap"], "nodes": ["P7", "P8", "E6", "E9", "E11"]},
-    "skills-debug": {"skills": ["apple-qa-explorer", "ios-debugging-performance"], "nodes": ["E7", "E9", "E3"]},
-    "aidash-aidata": {"skills": ["aidash-metrics", "layered-data-warehouse", "retro-loop", "my-designer"], "nodes": ["P1", "P2", "P9", "E7", "E4"]},
-    "pew-telemetry": {"skills": ["aidash-metrics", "layered-data-warehouse"], "nodes": ["P2", "E8"]},
-    "dsh-plugins": {"skills": ["personal-m2-assistant", "m2-dispatcher", "howto"], "nodes": ["I7", "I1", "I2", "I5"]},
-    "gateway-herdr-jev": {"skills": ["team-lead", "m2-dispatcher", "howto", "skill-contract"], "nodes": ["I3", "E4", "E10"]},
-    "shared-design-system": {"skills": ["my-designer", "design-studio", "xcode-cli", "codebase-design"], "nodes": ["E7", "E6", "E4", "E9"]},
-    "shared-swift-kits": {"skills": ["xcode-cli", "ios-concurrency-swiftui", "ios-architecture-testing", "codebase-design"], "nodes": ["E6", "E4", "E9"]},
-    "shared-telemetry": {"skills": ["aidash-metrics", "xcode-cli", "codebase-design"], "nodes": ["E8", "P2", "E4", "E9"]},
-    "voxpocket": {"skills": ["xcode-cli", "ios-concurrency-swiftui", "ios-architecture-testing", "my-designer", "apple-qa-explorer"], "nodes": ["E1", "E7", "E4", "E9", "E12"]},
-    "vitalstride": {"skills": ["xcode-cli", "ios-concurrency-swiftui", "ios-architecture-testing", "my-designer", "apple-qa-explorer"], "nodes": ["E1", "E7", "E4", "E9", "E12"]},
-    "cyclingapp": {"skills": ["xcode-cli", "ios-concurrency-swiftui", "ios-architecture-testing", "my-designer"], "nodes": ["E1", "E7", "E4", "E9"]},
-    "helix": {"skills": ["codebase-design"], "nodes": ["E1", "E4", "E9"]},
-    "davici": {"skills": ["codebase-design"], "nodes": ["E1", "E4", "E9"]},
-    "nas-smart-home": {"skills": ["nas-smart-home"], "nodes": ["O5", "O6", "I5"]},
-    "learning-and-blog": {"skills": ["knowledge-digest", "story-craft", "save-tool", "deep-research"], "nodes": ["P4", "P5", "P6"]},
-    "financial": {"skills": ["asset-screener", "portfolio-advisor"], "nodes": ["P9", "E1", "E4", "E9"]},
-}
-
-_WORKFLOW_META_SKILLS = frozenset(
-    {
-        "workflow-hub",
-        "howto",
-        "team-lead",
-        "m2-dispatcher",
-        "personal-m2-assistant",
-        "linear-board",
-        "issue-brief",
-        "grilling",
-        "grill-me",
-        "codebase-design",
-    }
-)
-
-
-def _load_howto_module(repo_root: Path) -> Any:
-    howto_script = repo_root / "skills" / "howto" / "scripts" / "howto_flow.py"
-    if not howto_script.is_file():
-        return None
-    howto_dir = str(howto_script.parent)
-    added = False
-    if howto_dir not in sys.path:
-        sys.path.insert(0, howto_dir)
-        added = True
-    try:
-        spec = importlib.util.spec_from_file_location("radar_howto_flow_mod", howto_script)
-        if spec is None or spec.loader is None:
-            return None
-        mod = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(mod)
-        return mod
-    except Exception:
-        return None
-    finally:
-        if added and howto_dir in sys.path:
-            sys.path.remove(howto_dir)
-
-
-def _fallback_parse_howto_catalog(nodes_doc: Path) -> dict[str, Any]:
-    text = nodes_doc.read_text(encoding="utf-8")
-    nodes: list[dict[str, Any]] = []
-    broken_edges: list[dict[str, Any]] = []
-    current_group = ""
-    section_mode = ""
-    l3_ids = {"P2", "P3", "P7", "P8"}
-    l2_ids = {"I7", "E6", "E10", "E11"}
-
-    for raw_line in text.splitlines():
-        stripped = raw_line.strip()
-        m_group = re.match(r"^###\s+Group\s+([ABC])\s*[：:]", stripped)
-        if m_group:
-            current_group = m_group.group(1).upper()
-            section_mode = "nodes"
-            continue
-        if stripped.startswith("## §4"):
-            section_mode = "tk"
-            continue
-        if stripped.startswith("## §5"):
-            section_mode = ""
-            continue
-        if not stripped.startswith("|"):
-            continue
-        cols = [c.strip() for c in stripped.strip("|").split("|")]
-        if len(cols) < 5 or all(not c or set(c) <= {"-", ":"} for c in cols):
-            continue
-        if cols[0] in {"节点", "ID", "层", "Repo 版图"}:
-            continue
-        if section_mode == "nodes" and len(cols) >= 6:
-            m_nid = re.match(r"^([EQIGPO]\d+[a-z]?)\s*(.*)$", cols[0])
-            if not m_nid:
-                continue
-            nid = m_nid.group(1)
-            title = m_nid.group(2).strip() or nid
-            layer = "L3" if nid in l3_ids else ("L2" if nid in l2_ids else "L1")
-            nodes.append(
-                {
-                    "id": nid,
-                    "title": title,
-                    "group": current_group,
-                    "cybernetic_layer": layer,
-                    "trigger": cols[1],
-                    "inbound_internal": cols[2],
-                    "calls": cols[3],
-                    "points_to": cols[4],
-                    "broken_edge": cols[5],
-                }
-            )
-        elif section_mode == "tk" and len(cols) >= 5 and re.fullmatch(r"TK-\d{2}", cols[0]):
-            broken_edges.append(
-                {
-                    "id": cols[0],
-                    "edge": cols[1],
-                    "trigger_notify": cols[2],
-                    "owned_paths": cols[3],
-                    "acceptance_gate": cols[4],
-                }
-            )
-    return {"nodes": nodes, "broken_edges": broken_edges}
-
-
-def _extract_active_tk_ids(broken_edge_cell: str) -> list[str]:
-    cleaned = _RESOLVED_CELL_RE.sub("", str(broken_edge_cell or ""))
-    seen: list[str] = []
-    for tok in _TK_ID_RE.findall(cleaned):
-        if tok not in seen:
-            seen.append(tok)
-    return seen
-
-
-def _file_contains_tokens(path: Path, *tokens: str) -> bool:
-    if not is_safe_regular_file(path):
-        return False
-    try:
-        text = path.read_text(encoding="utf-8", errors="ignore")
-    except OSError:
-        return False
-    return all(tok in text for tok in tokens)
-
-
-def _verify_closed_loopback_edges(repo_root: Path) -> dict[str, str]:
-    """Verify TK-07, TK-12, and TK-13 against real executable code and regression tests under repo_root."""
-    test_suite = repo_root / "scripts" / "test_zero_manual_loopback.py"
-    if not is_safe_regular_file(test_suite):
-        return {}
-    closed: dict[str, str] = {}
-    jev_client = repo_root / "skills" / "team-lead" / "scripts" / "jev_client.py"
-    auto_loopback = repo_root / "skills" / "skill-contract" / "scripts" / "contract_core" / "core_auto_loopback.py"
-    core_cli = repo_root / "skills" / "skill-contract" / "scripts" / "contract_core" / "core_cli.py"
-    owner_gate = repo_root / "skills" / "workflow-hub" / "scripts" / "owner_decision_gate.py"
-    story_pool = repo_root / "skills" / "story-craft" / "scripts" / "story_candidate_pool.py"
-
-    if (
-        _file_contains_tokens(jev_client, "def extract_orthogonal_tags")
-        and is_safe_regular_file(auto_loopback)
-        and _file_contains_tokens(core_cli, "auto-harvest-jev")
-    ):
-        closed["TK-07"] = (
-            "verified code+tests: jev_client.extract_orthogonal_tags + "
-            "core_auto_loopback.py (auto-harvest-jev) + test_zero_manual_loopback.py"
-        )
-    if _file_contains_tokens(owner_gate, "auto_safe_default", "cindy_single_exit", "owner-decision-ledger.jsonl"):
-        closed["TK-12"] = (
-            "verified code+tests: owner_decision_gate.py (auto_safe_default + "
-            "cindy_single_exit + owner-decision-ledger.jsonl) + test_zero_manual_loopback.py"
-        )
-    if (
-        _file_contains_tokens(story_pool, "ingest-completed-goals", "candidates.jsonl")
-        and _file_contains_tokens(core_cli, "enqueue-evolution")
-    ):
-        closed["TK-13"] = (
-            "verified code+tests: story_candidate_pool.py (ingest-completed-goals + candidates.jsonl) + "
-            "skill_contract.py enqueue-evolution + test_zero_manual_loopback.py"
-        )
-    return closed
 
 
 def _evaluate_single_node(
@@ -397,111 +172,6 @@ def _probe_broken_edges(
     return items
 
 
-def _probe_sub_workflows(
-    repo_root: Path,
-    *,
-    dev_root: Path,
-    home_dir: Path,
-) -> list[dict[str, Any]]:
-    sw_path = repo_root / "skills" / "workflow-hub" / "references" / "sub-workflow-specs.json"
-    if not sw_path.is_file():
-        return []
-    try:
-        doc = json.loads(sw_path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return []
-    specs = doc.get("active_specs", []) if isinstance(doc, Mapping) else []
-    results: list[dict[str, Any]] = []
-
-    for item in specs:
-        if not isinstance(item, Mapping):
-            continue
-        sw_id = str(item.get("id") or "").strip()
-        if not sw_id:
-            continue
-        owned_raw = [str(p) for p in item.get("owned_paths", []) if str(p).strip()]
-        existing_owned = 0
-        sanitized_owned: list[str] = []
-        for raw_p in owned_raw:
-            sanitized_owned.append(sanitize_radar_text(raw_p, home_dir=home_dir))
-            resolved_p = _expand_logical_probe_path(raw_p, repo_root=repo_root, dev_root=dev_root, home_dir=home_dir)
-            if resolved_p.exists():
-                existing_owned += 1
-        raw_spec_path = str(item.get("spec_path") or "").strip()
-        spec_exists = (
-            _expand_logical_probe_path(raw_spec_path, repo_root=repo_root, dev_root=dev_root, home_dir=home_dir).is_file()
-            if raw_spec_path
-            else False
-        )
-        if owned_raw and existing_owned == len(owned_raw):
-            status = "implemented"
-        elif existing_owned > 0 or spec_exists:
-            status = "partial"
-        else:
-            status = "planned"
-        results.append(
-            {
-                "id": sw_id,
-                "title": str(item.get("title") or sw_id),
-                "rings": list(item.get("rings", [])),
-                "status": status,
-                "owned_paths_present": f"{existing_owned}/{len(owned_raw)}",
-                "spec_present": spec_exists,
-                "owned_paths": sanitized_owned,
-            }
-        )
-    return results
-
-
-def _expand_logical_probe_path(
-    raw_path: str,
-    *,
-    repo_root: Path,
-    dev_root: Path,
-    home_dir: Path,
-) -> Path:
-    if raw_path.startswith("~/Development/user-skills"):
-        suffix = raw_path[len("~/Development/user-skills") :].lstrip("/")
-        return repo_root / suffix if suffix else repo_root
-    if raw_path.startswith("~/Development"):
-        suffix = raw_path[len("~/Development") :].lstrip("/")
-        return dev_root / suffix if suffix else dev_root
-    if raw_path.startswith("~/"):
-        return home_dir / raw_path[2:]
-    return Path(raw_path).expanduser()
-
-
-def _probe_self_evolution_loops(howto_mod: Any) -> list[dict[str, Any]]:
-    raw_loops: Sequence[Mapping[str, Any]] = getattr(howto_mod, "SELF_EVOLUTION_LOOPS", ()) if howto_mod else ()
-    if not raw_loops:
-        raw_loops = (
-            {"id": "l1", "type": "core", "status": "🟢 已建成", "name": "① 演化 Skill 与门禁", "dest": "反哺 Stage 02/03/04"},
-            {"id": "l2", "type": "core", "status": "🟢 已建成", "name": "② 演化 Falcon/Raven 快思考", "dest": "反哺 Stage 01/02"},
-            {"id": "l3", "type": "core", "status": "🟢 已建成", "name": "③ 演化产品与设计审美库", "dest": "反哺 Stage 01/02/05"},
-            {"id": "l4", "type": "core", "status": "🟢 已建成", "name": "④ 演化个人认知与博客", "dest": "反哺 Stage 03/05"},
-            {"id": "l5", "type": "backlog", "status": "📋 Backlog · TIA-1174", "name": "⑤ 演化 Shared 跨仓组件", "dest": "反哺 Stage 02/03"},
-            {"id": "l6", "type": "backlog", "status": "📋 Backlog · TIA-1174", "name": "⑥ 演化模型与 M2 路由", "dest": "反哺 Stage 01/03"},
-            {"id": "l7", "type": "backlog", "status": "📋 Backlog · TIA-1174", "name": "⑦ 真机异常转 QA 探针", "dest": "反哺 Stage 04"},
-        )
-    loops: list[dict[str, Any]] = []
-    for lp in raw_loops:
-        lid = str(lp.get("id") or "")
-        ltype = str(lp.get("type") or "")
-        raw_status = str(lp.get("status") or "")
-        is_backlog = ltype == "backlog" or "TIA-1174" in raw_status or lid in {"l5", "l6", "l7"}
-        loops.append(
-            {
-                "loop_id": lid,
-                "name": str(lp.get("name") or lid),
-                "tier": "backlog" if is_backlog else "core",
-                "status": "backlog" if is_backlog else "active",
-                "backlog_issue": "TIA-1174" if is_backlog else None,
-                "destination": str(lp.get("dest") or ""),
-            }
-        )
-    return loops
-
-
 def build_nodes_and_edges(
     *,
     repo_root: Path,
@@ -567,7 +237,9 @@ def build_nodes_and_edges(
         verified_closed_edges=verified_closed,
     )
     sub_workflows = _probe_sub_workflows(repo_root, dev_root=dev_root, home_dir=home_dir)
-    loops = _probe_self_evolution_loops(howto_mod)
+    loops = _probe_self_evolution_loops(
+        howto_mod, home_dir=home_dir, dev_root=dev_root, now_dt=now_dt, profile=profile
+    )
 
     lamp_counts = {"green": 0, "yellow": 0, "orange": 0, "red": 0}
     readiness_counts = {"closed_loop": 0, "partial": 0, "unmapped_stub": 0, "remote_unverified": 0}
@@ -596,6 +268,8 @@ def build_nodes_and_edges(
             "broken_edges_open": sum(1 for e in broken_edges if e["probe_status"] == "open"),
             "sub_workflows_total": len(sub_workflows),
             "self_evolution_loops_total": len(loops),
+            "self_evolution_loops_active": sum(1 for lp in loops if lp["status"] == "active"),
+            "self_evolution_loops_unavailable": sum(1 for lp in loops if lp["status"] == "unavailable"),
             "self_evolution_loops_backlog": sum(1 for lp in loops if lp["status"] == "backlog"),
         },
         "nodes": evaluated_nodes,

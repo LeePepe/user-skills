@@ -22,7 +22,7 @@ L1 只写节点独有 Internal；复用走 Calls，交接走 PointsTo（`Inbound
 | E6 Design/Decompose | Manual/E1/P9 | 宿主层/Bridge Seam/复用视图拆解，冻结 spec_sha 与 Tasks | E5 | E1, E4 | TK-04 |
 | E7 UI/Visual | Manual/E1/E11 | Apple 原生系统动态外观跟随、四态双外观截图与 Visual Traceback | E9 | E4, G1, I5 | 版本 pin/框选 |
 | E8 Telemetry | Manual/Pulse | Kusto/Databricks 队列与基线核验，空字段不作差分依据 | — | Q1, G1, G2 | 证据快照基线 |
-| E9 Verify 6DQ | Hook/E3/E4/E7/E10/E12 | D1→L1→L2→G2→L3 渐进验证阶梯与确定性门禁读回 | — | E10, E12, I5 | 仓库 verify 覆盖 |
+| E9 Verify 6DQ | Hook/E3/E4/E7/E10/E12 | D1→L1→L2→G2→L3→R1 渐进验证阶梯与确定性门禁读回 | — | E10, E12, I5 | 仓库 verify 覆盖 |
 | E10 PR | PR/Pulse/E1/E3/P7/P8 | 建 PR、precheck 盯梢、DAG 自愈与 CI/Worktree 回收 | E11, I3, E4, E9, I5 | E12, G2 | TK-10/TK-14 |
 | E11 Review PR | Webhook/Pulse/E10/Q2 | V1–V5 双轴跨厂商代码审查，含 UI 视觉回溯归因 | E7 | E10, Q2 | 已成型 |
 | E12 Release | Manual/CI/E1/E2/E3/E10 | 签名/公证/hash 产物构建、发版门禁与线上真实读回 | E9, E8, I5 | G2, Q1, Q3 | TK-10/TK-14 |

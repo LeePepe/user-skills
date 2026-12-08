@@ -31,10 +31,11 @@ constraint.** The stages are:
    smallest useful slice exists.
 3. **L2** — replace mocks incrementally with local real serialization, storage and
    boundary integration.
-4. **G2** — before PR handoff, run secret scanning, permission review,
-   `design_contract.py` and `sync_contract.py --check`.
-5. **L3 + Release Readback** — verify the key E2E journey, `release_sync.py
-   readback`, `/api/live`, `SHA256SUMS`, TestFlight and FlightBook evidence.
+4. **G2** — before PR handoff, run pre-PR secret scanning, permission audit and
+   contract checks including `design_contract.py` and `sync_contract.py --check`.
+5. **L3** — verify the end-to-end key journey and runtime QA evidence.
+6. **R1 / Release Readback** — run `release_sync.py readback` and verify
+   `/api/live`, `SHA256SUMS`, plus TestFlight / Production Readback evidence.
 
 Each stage records the command, evidence, first failure and next smallest repair.
 Passing an earlier stage never implies that later delivery readback has passed.
