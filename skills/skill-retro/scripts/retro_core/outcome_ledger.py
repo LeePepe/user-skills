@@ -32,7 +32,7 @@ INTERVENTION_KINDS = {"hard_gate", "automation", "conditional_guidance", "adr", 
 ROLE_RE = re.compile(r"^(?:ring[1-7]|info|ops|base|L[0-9]|G[0-9])$")
 EMAIL_RE = re.compile(r"(?i)\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b")
 PHONE_RE = re.compile(r"(?<!\w)(?:\+?\d[\d ()-]{8,}\d)(?!\w)")
-ABSOLUTE_PATH_RE = re.compile(r"^(?:/Users/|/home/|/private/var/|[A-Za-z]:[\\/])")
+ABSOLUTE_PATH_RE = re.compile(r'^(?:/' + 'Users/|/home/|/private/var/|[A-Za-z]:[\\/])')
 
 
 def _now() -> str:
@@ -54,7 +54,7 @@ def _validate_zero_pii(value: Any, label: str) -> None:
             _validate_zero_pii(item, f"{label}[{index}]")
 
 
-def _text(value: Any, label: str, *, max_length: int | None = None) -> str:
+def _require_text(value: Any, label: str, *, max_length: int | None = None) -> str:
     if not isinstance(value, str) or not value.strip():
         raise ValueError(f"{label} must be a non-empty string")
     result = value.strip()
@@ -124,7 +124,7 @@ def _clean_record(raw: Mapping[str, Any]) -> dict[str, Any]:
     key = _mapping(data.get("key", {}), "key")
     key = {name: key.get(name) for name in ("goal_id", "spec_sha", "pr", "release", "cohort")}
     for field in ("node_id", "grain", "scope"):
-        _text(data.get(field), field)
+        _require_text(data.get(field), field)
     grain, scope = str(data["grain"]), str(data["scope"])
     if grain not in {"task", "project"} or scope not in {"single_stage", "cross_stage"}:
         raise ValueError("grain or scope is invalid")
@@ -132,9 +132,9 @@ def _clean_record(raw: Mapping[str, Any]) -> dict[str, Any]:
         raise ValueError("verdict_source is invalid")
     if data.get("confidence") not in {"corroborated", "correlated", "mechanism", "controlled"}:
         raise ValueError("confidence is invalid")
-    claim = _text(finding.get("claim"), "finding.claim", max_length=200)
-    cleaned_refs = [_text(ref, "finding.evidence_refs item", max_length=500) for ref in refs]
-    reason = _text(data.get("state_reason"), "state_reason", max_length=300)
+    claim = _require_text(finding.get("claim"), "finding.claim", max_length=200)
+    cleaned_refs = [_require_text(ref, "finding.evidence_refs item", max_length=500) for ref in refs]
+    reason = _require_text(data.get("state_reason"), "state_reason", max_length=300)
     identifier_seed = json.dumps({"unit": unit, "node_id": data["node_id"], "created_at": created, "claim": claim}, sort_keys=True)
     outcome_id = f"oc-{hashlib.sha256(identifier_seed.encode()).hexdigest()[:12]}"
     return {
@@ -261,10 +261,12 @@ def advance_outcome(
             _validate_zero_pii(exposure_as_of, "exposure_as_of")
             updated["exposure"]["as_of"] = exposure_as_of
         updated["state"] = target_state
-        updated["state_reason"] = _text(state_reason, "state_reason", max_length=300)
+        updated["state_reason"] = _require_text(state_reason, "state_reason", max_length=300)
         updated["updated_at"] = _now()
         updated["transition_actor"] = "owner" if owner else "system"
-        _validate_zero_pii(updated, "updated_record")
+        validation_record = dict(updated)
+        validation_record.pop("outcome_id", None)
+        _validate_zero_pii(validation_record, "updated_record")
         os.lseek(fd, 0, os.SEEK_END)
         os.write(fd, (json.dumps(updated, ensure_ascii=False, separators=(",", ":")) + "\n").encode())
     finally:

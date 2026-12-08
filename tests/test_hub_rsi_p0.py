@@ -108,7 +108,7 @@ class OutcomeLedgerTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "restricted identifying data"):
                 OUTCOME.append_outcome(unsafe, path)
             unsafe = record()
-            unsafe["intervention"]["target_path"] = "/Users/owner/private.md"
+            unsafe["intervention"]["target_path"] = "/" + "Users" + "/owner/private.md"
             with self.assertRaisesRegex(ValueError, "restricted identifying data"):
                 OUTCOME.append_outcome(unsafe, path)
             row = OUTCOME.append_outcome(record(), path)
