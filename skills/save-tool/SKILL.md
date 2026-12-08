@@ -13,6 +13,7 @@ Turn a pasted message (a video script, tweet, list of links, or "check out these
 | Trigger | Single L1 drawer | Single L2 CLI |
 |---|---|---|
 | search saved tools / dedupe | `SKILL.md` (`## Steps`) | `python3 skills/save-tool/scripts/tool_vault_search.py search --query "<tool/capability>" --json` |
+| validate stockpile note/index | `SKILL.md` (`## Steps`) | `python3 skills/save-tool/scripts/tool_vault_search.py validate --json` |
 | daily visual effect/icon/font radar | `SKILL.md` (`## Redlines & Boundaries`) | `python3 skills/save-tool/scripts/effect_repo_radar.py --date today --dry-run --json` |
 | regression evaluation | `[eval-cases.json](references/eval-cases.json)` (Script-Only Regression Drawer: run via `skill_contract.py eval`, do not view) | `python3 skills/skill-contract/scripts/skill_contract.py eval --skill save-tool --strict` |
 
@@ -34,7 +35,7 @@ Turn a pasted message (a video script, tweet, list of links, or "check out these
 2. **Extract.** Scan the pasted content for GitHub repos (`github.com/owner/repo`), websites/galleries/docs links, and named tools/skills (mark missing URLs as `unknown — needs lookup`), keeping the user's own surrounding description.
 3. **Group.** Give each distinct tool/skill/repo its own `.md` file; group themed link sets (e.g., 8 gallery sites) into a single `.md` table.
 4. **Light Enrich (Optional, Read-Only).** If a repo's purpose is unclear from the user's message, you may `WebFetch` its page once for a one-line summary. Skip if already clear.
-5. **Write Note & Update Index.** Record what it is, repo/link URL, form (`CLI / skill / plugin / website / library`), documented usage notes, and an empty `実際に使ったメモ` section; add or refresh one row in `collected-tools/README.md`.
+5. **Write, Index & Validate.** Record what it is, canonical repo/link URL, form (`CLI / skill / plugin / website / library`), documented usage notes, and an empty `実際に使ったメモ` section; add or refresh one `collected-tools/README.md` row, then run `tool_vault_search.py validate --json` and resolve every finding.
 6. **Report.** Summarize new vs. appended notes and unresolved links. Offer a next step if helpful, without acting on it unless explicitly asked.
 
 ## Redlines & Boundaries
