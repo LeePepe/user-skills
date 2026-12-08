@@ -48,6 +48,18 @@
       "pushed_at": "2026-12-02T08:00:00Z",
       "bucket_id": "apple_native_motion",
       "readme": "# Noise\n![CI](https://img.shields.io/github/actions/workflow/status/foo/bar/ci.yml)\n![Stars](https://api.star-history.com/svg?repos=foo/bar)\n"
+    },
+    {
+      "full_name": "stackotter/delta-client",
+      "html_url": "https://github.com/stackotter/delta-client",
+      "description": "An open source Minecraft Java Edition game client built for speed",
+      "stargazers_count": 85,
+      "language": "Swift",
+      "default_branch": "main",
+      "pushed_at": "2026-12-02T08:00:00Z",
+      "bucket_id": "apple_native_motion",
+      "topics": ["hacktoberfest", "metal", "minecraft"],
+      "readme": "# Delta\n![Demo](./docs/gameplay.gif)\n"
     }
   ]
 }

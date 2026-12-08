@@ -1,7 +1,7 @@
 {
   "schema": "skill-eval-cases/v2",
   "skill": "save-tool",
-  "updated": "2026-12-03",
+  "updated": "2026-12-09",
   "trigger_evals": [
     {
       "query": "save this GitHub repository and CLI tool link to collected-tools for later",
@@ -188,6 +188,65 @@
         "skills/save-tool/references/eval-cases.json"
       ],
       "registered_at": "2026-12-03"
+    },
+    {
+      "id": "EV-010",
+      "title": "Deterministic stockpile validator accepts clean indexed fixture",
+      "tags": [
+        "cli",
+        "validation",
+        "zero-execution"
+      ],
+      "cmd": "python3 -c \"import sys,tempfile; from pathlib import Path; sys.path.insert(0,'skills/save-tool/scripts'); from tool_vault_search import main; t=tempfile.TemporaryDirectory(); v=Path(t.name); (v/'README.md').write_text('| file | kind | summary |\\n| alpha.md | library | Alpha |\\n',encoding='utf-8'); (v/'alpha.md').write_text('# Alpha\\n- link: https://github.com/Example/alpha\\n## 実際に使ったメモ\\n',encoding='utf-8'); raise SystemExit(main(['validate','--vault-dir',str(v),'--json']))\"",
+      "expect_exit": 0,
+      "expect_json_subset": {
+        "ok": true,
+        "zero_execution": true
+      },
+      "registered_at": "2026-12-09"
+    },
+    {
+      "id": "EV-011",
+      "title": "Stockpile validator rejects duplicate and unsafe note metadata",
+      "tags": [
+        "counter-case",
+        "negative",
+        "validation"
+      ],
+      "negative_cmd": "python3 -c \"import sys,tempfile; from pathlib import Path; sys.path.insert(0,'skills/save-tool/scripts'); from tool_vault_search import main; t=tempfile.TemporaryDirectory(); v=Path(t.name); (v/'README.md').write_text('| alpha.md | library | Alpha |\\n',encoding='utf-8'); (v/'alpha.md').write_text('# Alpha\\nhttps://github.com/Example/alpha/tree/main\\n',encoding='utf-8'); (v/'beta.md').write_text('# Beta\\nhttps://github.com/example/alpha.git\\n## 実際に使ったメモ\\n',encoding='utf-8'); raise SystemExit(main(['validate','--vault-dir',str(v),'--json']))\"",
+      "expect_fail_exit": 1,
+      "negative_stdout_contains": [
+        "duplicate_repo_url",
+        "uncanonicalized_github_url"
+      ],
+      "registered_at": "2026-12-09"
+    },
+    {
+      "id": "EV-012",
+      "title": "Stockpile validator isolates design vault paths",
+      "tags": [
+        "counter-case",
+        "negative",
+        "isolation"
+      ],
+      "negative_cmd": "python3 skills/save-tool/scripts/tool_vault_search.py validate --vault-dir /tmp/design-studio --json",
+      "expect_fail_exit": 1,
+      "negative_stdout_contains": [
+        "vault_isolation_error"
+      ],
+      "registered_at": "2026-12-09"
+    },
+    {
+      "id": "EV-013",
+      "title": "Effect radar rejects game clients and preserves learning silence",
+      "tags": [
+        "cli",
+        "media-gate",
+        "regression"
+      ],
+      "cmd": "python3 -m unittest scripts.test_effect_repo_radar.EffectRepoRadarTests.test_off_topic_game_client_rejected_in_offline_fixtures scripts.test_effect_repo_radar.EffectRepoRadarTests.test_daily_learning_confluence_merges_topics_and_vault_cards_and_stays_silent_on_no_new_topic -q",
+      "expect_exit": 0,
+      "registered_at": "2026-12-09"
     }
   ]
 }

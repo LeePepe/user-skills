@@ -18,6 +18,7 @@ from skill_runtime import (  # noqa: E402
     compact_json_dumps, hybrid_search, is_safe_local_dir,
     load_markdown_vault_corpus, redact_text, resolve_vendor_repos_root,
 )
+from tool_vault_audit import validate_tool_vault  # noqa: E402
 
 REFERENCE = "skills/save-tool/SKILL.md"
 DEFAULT_COLLECTED_TOOLS_DIR = (Path(os.environ["COLLECTED_TOOLS_DIR"]).expanduser() if os.environ.get("COLLECTED_TOOLS_DIR", "").strip() else next((p for p in (Path.home() / ".agents/vault/tools", Path.home() / "Development/Personal/tools") if p.is_dir()), Path.home() / "Development/Personal/collected-tools"))
@@ -148,6 +149,9 @@ def _build_parser() -> argparse.ArgumentParser:
     p_search.add_argument("--vault-dir", "--vault", dest="vault_dir", type=Path, default=DEFAULT_COLLECTED_TOOLS_DIR)
     p_search.add_argument("--scope", dest="corpus_scope", default="collected-tools", help="Corpus scope (strictly collected-tools)")
     p_search.add_argument("--json", action="store_true", help="Emit bounded JSON output (<=12KB)")
+    p_validate = sub.add_parser("validate", help="Validate stockpile notes and README index without executing code")
+    p_validate.add_argument("--vault-dir", "--vault", dest="vault_dir", type=Path, default=DEFAULT_COLLECTED_TOOLS_DIR)
+    p_validate.add_argument("--json", action="store_true", help="Emit bounded JSON output (<=12KB)")
     return parser
 
 
@@ -176,7 +180,14 @@ def main(argv: list[str] | None = None) -> int:
             out = compact_json_dumps(res, max_bytes=ACI_MAX_BYTES, preserve_keys=("ok", "corpus_scope", "query", "hit_count", "hits"))
         print(out)
         return 0 if res.get("ok") else 1
-    return 1
+    try:
+        res = validate_tool_vault(args.vault_dir, assert_dir_fn=_assert_collected_tools_dir)
+    except VaultIsolationError as exc:
+        res = {"ok": False, "status": "vault_isolation_error", "error": redact_text(str(exc)),
+               "zero_execution": True, "corpus_scope": "collected-tools"}
+    print(compact_json_dumps(res, max_bytes=ACI_MAX_BYTES, preserve_keys=("ok", "status", "error", "zero_execution", "corpus_scope", "findings"))
+          if args.json else json.dumps(res, ensure_ascii=False, indent=2))
+    return 0 if res.get("ok") else 1
 
 
 if __name__ == "__main__":

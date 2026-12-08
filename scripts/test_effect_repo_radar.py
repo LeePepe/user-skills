@@ -435,6 +435,31 @@ class EffectRepoRadarTests(unittest.TestCase):
             self.assertFalse((jobs_root / "daily-brief").exists())
             self.assertEqual(list(personal_tools.iterdir()), [])
 
+    def test_off_topic_game_client_rejected_in_offline_fixtures(self) -> None:
+        fixtures = ROOT / "skills" / "save-tool" / "scripts" / "data" / "eval-fixtures.json"
+        with tempfile.TemporaryDirectory() as tmp:
+            result = RADAR.discover_daily_repos(
+                RADAR.parse_target_date("2026-12-03"),
+                count=3,
+                jobs_root=Path(tmp) / "jobs",
+                fixtures_json=fixtures,
+                force=True,
+            )
+        slugs = {repo["full_name"] for repo in result["selected_repos"]}
+        self.assertNotIn("stackotter/delta-client", slugs)
+        self.assertIn("example-apple/swiftui-mesh-glass", slugs)
+
+    def test_learning_render_imports_remain_backward_compatible_after_split(self) -> None:
+        from effect_radar_core.discovery_and_render import (
+            collect_daily_learning_items,
+            render_digest_markdown,
+            write_local_job_artifacts,
+        )
+
+        self.assertTrue(callable(collect_daily_learning_items))
+        self.assertTrue(callable(render_digest_markdown))
+        self.assertTrue(callable(write_local_job_artifacts))
+
 
 if __name__ == "__main__":
     unittest.main()
