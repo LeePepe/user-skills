@@ -28,6 +28,10 @@ class SkillOptMinerWrapperTests(unittest.TestCase):
         for token in ("work-local skills", "AGENTS.md", "tech-context.md", "semantic roles", "RFC 2606", "public shared skills"):
             self.assertIn(token, skillopt_mine.PREFERENCES)
 
+    def test_preferences_include_progressive_disclosure_budgets(self) -> None:
+        for token in ("Progressive Disclosure & File Budgets", "<=180 lines", "<=160 lines", "<=25 lines", "One-In-One-Out"):
+            self.assertIn(token, skillopt_mine.PREFERENCES)
+
     def test_prepare_pi_strips_all_envelopes_and_preserves_tree(self) -> None:
         with tempfile.TemporaryDirectory(prefix="wave33-pi-") as raw:
             root = Path(raw)
@@ -245,6 +249,8 @@ else:
     print(json.dumps({'accepted':True, 'gate_no_regression':True, 'edits':[]}))
 """, encoding="utf-8")
             fake.chmod(0o755)
+            home = root / "home"
+            home.mkdir()
             for model in ("gpt-test", ""):
                 suffix = model or "default"
                 log = root / f"calls-{suffix}.jsonl"
@@ -258,11 +264,16 @@ else:
                 ]
                 if model:
                     args += ["--model", model]
-                env = dict(os.environ, SKILLOPT_TEST_LOG=str(log))
+                env = dict(os.environ, SKILLOPT_TEST_LOG=str(log), HOME=str(home))
                 completed = subprocess.run(args, text=True, capture_output=True, env=env)
                 self.assertEqual(completed.returncode, 0, completed.stderr)
+                config = home / ".skillopt-sleep" / "config.json"
+                self.assertEqual(_mode(config), 0o600)
+                self.assertEqual(json.loads(config.read_text())["preferences"], skillopt_mine.PREFERENCES)
                 calls = [json.loads(line) for line in log.read_text().splitlines()]
                 harvest, mine = calls[0], calls[1]
+                self.assertEqual(harvest[harvest.index("--preferences") + 1], skillopt_mine.PREFERENCES)
+                self.assertEqual(mine[mine.index("--preferences") + 1], skillopt_mine.PREFERENCES)
                 self.assertEqual(harvest[harvest.index("--lookback-hours") + 1], "168")
                 target = (real_skills / "demo" / "SKILL.md").resolve()
                 self.assertEqual(mine[mine.index("--target-skill-path") + 1], str(target))

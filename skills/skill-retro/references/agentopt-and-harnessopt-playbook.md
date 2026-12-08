@@ -26,7 +26,7 @@ Conservative anti-castration defaults in `~/.skillopt-sleep/config.json`:
 }
 ```
 
-## 2. Four Locked Preferences & Bilingual Feedback Workflow
+## 2. Five Locked Preferences & Bilingual Feedback Workflow
 
 Apply these preferences to every harvest, dry-run, and run; classify each candidate as `work`, `single_repo`, or `general` before staging:
 
@@ -34,6 +34,7 @@ Apply these preferences to every harvest, dry-run, and run; classify each candid
 2. **Technical Asset Preservation**: preserve CLI commands, `--flags`, exit codes, relative `skills/<name>/...` paths, and schema keys exactly.
 3. **100% Zero-PII Role Abstraction**: never emit personal names, corporate aliases, absolute user-home paths, internal hostnames, or non-example emails; use semantic roles or RFC 2606 example fixtures.
 4. **Private & Single-Repo Domain Isolation**: route work-specific workflows and private mappings to MBP local work skills or 0600 local state; route single-repository UI tokens, symbols, and paths to that repository's `AGENTS.md` or `tech-context.md`; promote only domain-agnostic cross-project rules to public shared skills.
+5. **Progressive Disclosure & File Budgets**: keep L0 `SKILL.md` <=180 lines / 16KB (routing and core workflow only, description <=320 chars), sink detailed rules into L1 `references/*.md` (<=160 lines / 16KB), keep fenced code blocks <=25 lines and executable scripts <=800 lines soft / <=1000 lines hard, and apply One-In-One-Out replacement when a reference drawer is at capacity.
 
 Pass Chinese/English implicit correction filters when mining local logs, and **never** pass `--auto-adopt` or run `adopt` against an unreviewed main checkout:
 
@@ -50,11 +51,11 @@ SKILLOPT_SLEEP_HANDOFF_DIR=./handoff-stage ~/.local/bin/skillopt-sleep dry-run \
   --project "$HOME/Development/user-skills" \
   --skill-root "$HOME/Development/user-skills/skills" \
   --tasks-file ./harvest-copilot.json \
-  --preferences "Imperative Specification Style: use <Trigger/Condition> -> <Deterministic Action> without slogans; Technical Asset Preservation: preserve CLI commands, --flags, exit codes, relative skills/<name>/... paths, and schema keys; 100% Zero-PII Role Abstraction: use semantic roles and RFC 2606 fixtures; Private & Single-Repo Domain Isolation: classify as work, single_repo, or general and keep work/private mappings local, repo-specific paths in AGENTS.md or tech-context.md, and only domain-agnostic rules in public shared skills." \
+  --preferences "Imperative Specification Style: use <Trigger/Condition> -> <Deterministic Action> without slogans; Technical Asset Preservation: preserve CLI commands, --flags, exit codes, relative skills/<name>/... paths, and schema keys; 100% Zero-PII Role Abstraction: use semantic roles and RFC 2606 fixtures; Private & Single-Repo Domain Isolation: classify as work, single_repo, or general and keep work/private mappings local, repo-specific paths in AGENTS.md or tech-context.md, and only domain-agnostic rules in public shared skills; Progressive Disclosure & File Budgets: keep L0 SKILL.md <=180 lines / 16KB, L1 references/*.md <=160 lines / 16KB, fenced code blocks <=25 lines, scripts <=800 lines soft / <=1000 hard, and use One-In-One-Out replacement at capacity." \
   --backend handoff --max-tasks 4 --progress --json
 ```
 
-Use `--backend mock` first to sanity-check `harvest -> mine -> replay -> consolidate -> gate` at zero token cost, then `--backend copilot` or `--backend handoff` (`PROMPTS.md` + `pending.json` inside `SKILLOPT_SLEEP_HANDOFF_DIR`; exits `3` while awaiting external completion) for bounded proposals. Always pass canonical `--skill-root "$HOME/Development/user-skills/skills"` (never symlinked `~/.agents/skills`, which `realpath` containment rejects) and pass the four locked preferences on `dry-run` / `run`; keep `work` and `single_repo` candidates local and mark only `general` candidates as public-promotable. Reject and auto-rollback any proposal failing `python3 skills/skill-contract/scripts/skill_contract.py audit --strict --no-cache`.
+Use `--backend mock` first to sanity-check `harvest -> mine -> replay -> consolidate -> gate` at zero token cost, then `--backend copilot` or `--backend handoff` (`PROMPTS.md` + `pending.json` inside `SKILLOPT_SLEEP_HANDOFF_DIR`; exits `3` while awaiting external completion) for bounded proposals. Always pass canonical `--skill-root "$HOME/Development/user-skills/skills"` (never symlinked `~/.agents/skills`, which `realpath` containment rejects) and pass all five locked preferences on `dry-run` / `run`; keep `work` and `single_repo` candidates local and mark only `general` candidates as public-promotable. Reject and auto-rollback any proposal failing `python3 skills/skill-contract/scripts/skill_contract.py audit --strict --no-cache`.
 
 ## 3. One-Command Read-Only Miner
 
