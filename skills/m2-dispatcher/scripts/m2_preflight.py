@@ -294,6 +294,7 @@ def _parser() -> argparse.ArgumentParser:
     add_compat(parser); parser.add_argument("--json", action="store_true")
     parser.add_argument("--session-dir", "--dir", "--handoff-dir", "--handoff-root", dest="session_dir", default=None)
     sub = parser.add_subparsers(dest="command", required=True, parser_class=_M2PreflightArgumentParser)
+    outcome = sub.add_parser("record-outcome"); outcome.add_argument("--advance-id"); outcome.add_argument("--state", required=True); outcome.add_argument("--samples", type=int); outcome.add_argument("--exposure-as-of"); outcome.add_argument("--ledger-path", required=True); outcome.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
     ledger = sub.add_parser("ledger-delta"); add_compat(ledger, suppress=True); ledger.add_argument("--handoff-dir", required=True)
     ledger.add_argument("--since-line", type=int); ledger.add_argument("--tail", type=int, default=20)
     ledger.add_argument("--task-offset", type=int, default=0, help="offset into the non-terminal-first task snapshot")
@@ -324,6 +325,11 @@ def _parser() -> argparse.ArgumentParser:
     return parser
 def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
+    if args.command == "record-outcome":
+        sys.path.insert(0, str(SCRIPT_REPO_ROOT / "skills/skill-retro/scripts")); from retro_core import outcome_ledger
+        try: row = outcome_ledger.advance_outcome(args.advance_id, args.state, path=Path(args.ledger_path), samples=args.samples, exposure_as_of=args.exposure_as_of, state_reason="M2 preflight lifecycle decision")
+        except (OSError, ValueError, ImportError) as exc: return _fail(f"cannot record outcome: {exc}")
+        _emit({"ok": True, "outcome_id": row["outcome_id"], "state": row["state"]}, True); return 0
     if args.command == "ledger-delta": return _ledger_delta(args)
     if args.command == "supersede-goal":
         if args.apply:
@@ -341,5 +347,4 @@ def main(argv: list[str] | None = None) -> int:
     if args.command in {"check-skill-scope", "check-session-skills"}: return check_skill_scope(args, _emit)
     if args.command in {"check-read-budget", "check-context-read-budget"}: return check_read_budget(args, _emit)
     return _check_write_path(args)
-if __name__ == "__main__":
-    raise SystemExit(main())
+if __name__ == "__main__": raise SystemExit(main())

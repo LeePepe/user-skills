@@ -33,10 +33,13 @@ from .positive_harvester import (
     harvest_positive_discussions,
 )
 from .weekly_declutter import run_weekly_declutter
+from .info_flow_retro import scan_info_flow
+from .ring5_escape import classify_ring5_escape
 
 COMMANDS = (
     "handoff-distill", "effectiveness-audit", "harvest-positive", "instincts", "weekly-declutter",
     "append", "advance", "list", "precheck-exposure", "precheck-freshness", "outcome-ledger",
+    "info-flow-retro", "ring5-escape", "record-outcome", "verify-findings-record-outcome",
 )
 _SUMMARY_MAX_BYTES = 8_000
 _DEFAULT_MAX_BYTES = 8_000
@@ -130,13 +133,112 @@ def _dispatch_instincts(sub_args: list[str]) -> tuple[dict, bool, bool]:
 def dispatch(argv: list[str] | None = None) -> int | None:
     args = list(sys.argv[1:] if argv is None else argv)
     if args and args[0] in {"-h", "--help"}:
-        print("skill_retro.py commands: probe | triage | diagnose | verify-findings | uptake-check | emit-briefs | emit-relay | record-m1-receipt | rollup | roi | handoff-distill | effectiveness-audit | harvest-positive | instincts | weekly-declutter | outcome-ledger | precheck-freshness\n")
+        print("skill_retro.py commands: probe | triage | diagnose | verify-findings | uptake-check | emit-briefs | emit-relay | record-m1-receipt | rollup | roi | handoff-distill | effectiveness-audit | harvest-positive | instincts | weekly-declutter | outcome-ledger | precheck-freshness | info-flow-retro | ring5-escape | record-outcome\n")
         return 0
-    if not args or args[0] not in COMMANDS:
+    if not args:
+        return None
+    if args[0] == "verify-findings":
+        if "--record-outcome" not in args:
+            return None
+        args[0] = "verify-findings-record-outcome"
+    if args[0] not in COMMANDS:
         return None
     try:
+        exit_code = 0
         if args[0] == "instincts":
             payload, is_summary, is_full = _dispatch_instincts(args[1:])
+        elif args[0] == "verify-findings-record-outcome":
+            parser = _RetroParser(prog="skill_retro.py verify-findings")
+            group = parser.add_mutually_exclusive_group(required=True)
+            group.add_argument("--findings-json", "--input", dest="findings_json")
+            group.add_argument("--findings-file", type=Path, default=None)
+            parser.add_argument("--cwd", "--worktree", "--repo", "--dir", "--root", "--target-dir", dest="cwd", type=Path, default=None)
+            parser.add_argument("--timeout", dest="timeout_sec", type=float, default=10.0)
+            parser.add_argument("--strict", action="store_true", default=False)
+            parser.add_argument("--record-outcome", action="store_true", default=False)
+            parser.add_argument("--ledger-path", type=Path, default=DEFAULT_OUTCOME_PATH)
+            parser.add_argument("--goal-id", default=None)
+            parser.add_argument("--intervention-kind", choices=("hard_gate", "automation", "conditional_guidance", "adr", "preference_sample", "no_action"), default="hard_gate")
+            parser.add_argument("--target-path", default=None)
+            _add_common_output_flags(parser)
+            ns = parser.parse_args(args[1:])
+            from skill_retro_core.verify_findings import verify_blind_review_findings
+            findings_input = ns.findings_json if ns.findings_json is not None else str(ns.findings_file)
+            payload = verify_blind_review_findings(findings_input, cwd=ns.cwd, timeout_sec=ns.timeout_sec,
+                                                   summary=ns.summary, record_outcome=True, ledger_path=ns.ledger_path,
+                                                   goal_id=ns.goal_id, intervention_kind=ns.intervention_kind,
+                                                   target_path=ns.target_path)
+            is_summary, is_full = bool(ns.summary), bool(ns.full_output)
+            if ns.strict and (payload["confirmed_auto_fix"] or payload["owner_tradeoffs"]):
+                exit_code = 1
+            else:
+                exit_code = 0
+        elif args[0] == "info-flow-retro":
+            parser = _RetroParser(prog="skill_retro.py info-flow-retro")
+            _add_common_output_flags(parser)
+            parser.add_argument("--email-dir", type=Path, default=None)
+            parser.add_argument("--teams-dir", type=Path, default=None)
+            parser.add_argument("--ledger-path", type=Path, default=DEFAULT_OUTCOME_PATH)
+            parser.add_argument("--reply-hours", type=float, default=24)
+            parser.add_argument("--duplicate-hours", type=float, default=24)
+            parser.add_argument("--now", default=None, help="Optional ISO-8601 clock override.")
+            parser.add_argument("--dry-run", action="store_true", default=False)
+            parser.add_argument("--report-path", type=Path, default=None, help="Optional private 0600 JSON report.")
+            parser.add_argument("--goal-id", default=None)
+            ns = parser.parse_args(args[1:])
+            payload = scan_info_flow(email_dir=ns.email_dir, teams_dir=ns.teams_dir, ledger_path=ns.ledger_path,
+                                     reply_hours=ns.reply_hours, duplicate_hours=ns.duplicate_hours, now=ns.now,
+                                     dry_run=ns.dry_run, report_path=ns.report_path, goal_id=ns.goal_id)
+            is_summary, is_full = bool(ns.summary), bool(ns.full_output)
+            exit_code = 0 if payload.get("recorded_outcome_ids") or payload.get("new_anomalies", 0) else 2
+        elif args[0] == "ring5-escape":
+            parser = _RetroParser(prog="skill_retro.py ring5-escape")
+            _add_common_output_flags(parser)
+            parser.add_argument("--evidence-json", required=True, help="Evidence JSON object, @file, or existing JSON file path.")
+            parser.add_argument("--ledger-path", type=Path, default=DEFAULT_OUTCOME_PATH)
+            parser.add_argument("--dry-run", action="store_true", default=False)
+            parser.add_argument("--goal-id", default=None)
+            ns = parser.parse_args(args[1:])
+            raw = ns.evidence_json
+            if raw.startswith("@"):
+                raw = Path(raw[1:]).expanduser().read_text(encoding="utf-8")
+            elif not raw.lstrip().startswith("{") and Path(raw).expanduser().is_file():
+                raw = Path(raw).expanduser().read_text(encoding="utf-8")
+            payload = classify_ring5_escape(json.loads(raw), ledger_path=ns.ledger_path, dry_run=ns.dry_run, goal_id=ns.goal_id)
+            is_summary, is_full = bool(ns.summary), bool(ns.full_output)
+        elif args[0] == "record-outcome":
+            parser = _RetroParser(prog="skill_retro.py record-outcome")
+            _add_common_output_flags(parser)
+            parser.add_argument("--record-json", default=None, help="Outcome JSON object, @file, or existing JSON file path.")
+            parser.add_argument("--ledger-path", type=Path, default=DEFAULT_OUTCOME_PATH)
+            parser.add_argument("--advance-id", default=None)
+            parser.add_argument("--state", choices=OUTCOME_STATES, default=None)
+            parser.add_argument("--state-reason", default=None)
+            parser.add_argument("--samples", type=int, default=None)
+            parser.add_argument("--exposure-as-of", default=None)
+            parser.add_argument("--dry-run", action="store_true", default=False)
+            ns = parser.parse_args(args[1:])
+            if ns.advance_id:
+                if not ns.state or not ns.state_reason:
+                    raise ValueError("--advance-id requires --state and --state-reason")
+                if ns.dry_run:
+                    payload = {"dry_run": True, "outcome_id": ns.advance_id, "state": ns.state}
+                else:
+                    payload = advance_outcome(ns.advance_id, ns.state, state_reason=ns.state_reason,
+                                              samples=ns.samples, exposure_as_of=ns.exposure_as_of, path=ns.ledger_path)
+            else:
+                if not ns.record_json:
+                    raise ValueError("--record-json is required unless --advance-id is supplied")
+                if ns.state or ns.samples is not None or ns.exposure_as_of:
+                    raise ValueError("state/exposure options require --advance-id")
+                raw = ns.record_json
+                if raw.startswith("@"):
+                    raw = Path(raw[1:]).expanduser().read_text(encoding="utf-8")
+                elif not raw.lstrip().startswith("{") and Path(raw).expanduser().is_file():
+                    raw = Path(raw).expanduser().read_text(encoding="utf-8")
+                record = json.loads(raw)
+                payload = {"dry_run": True, "record": record} if ns.dry_run else append_outcome(record, ns.ledger_path)
+            is_summary, is_full = bool(ns.summary), bool(ns.full_output)
         elif args[0] in {"append", "advance", "list", "precheck-exposure", "outcome-ledger"}:
             action_args = args[1:]
             if args[0] == "outcome-ledger":
@@ -286,4 +388,4 @@ def dispatch(argv: list[str] | None = None) -> int | None:
     print(_render_json_payload(redact_payload(payload), summary=is_summary, force_full=is_full, max_bytes=max_bytes))
     if args[0] in {"precheck-exposure", "outcome-ledger"} and isinstance(payload, dict) and payload.get("action") == "skip":
         return 2
-    return 0
+    return exit_code
