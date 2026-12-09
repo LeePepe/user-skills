@@ -39,12 +39,14 @@ from .positive_harvester import (
 from .weekly_declutter import run_weekly_declutter
 from .info_flow_retro import scan_info_flow
 from .ring5_escape import classify_ring5_escape
+from .ops_drill import list_drills, record_drill
+from .tolerance_budget import evaluate_budget
 
 COMMANDS = (
     "handoff-distill", "effectiveness-audit", "harvest-positive", "instincts", "weekly-declutter",
     "append", "advance", "list", "precheck-exposure", "precheck-freshness", "outcome-ledger",
     "info-flow-retro", "ring5-escape", "record-outcome", "record-exposure", "attach-evidence",
-    "advance-deployment", "rebuild-outcome-index", "verify-findings-record-outcome",
+    "advance-deployment", "rebuild-outcome-index", "verify-findings-record-outcome", "ops-drill", "budget-eval",
 )
 _SUMMARY_MAX_BYTES = 8_000
 _DEFAULT_MAX_BYTES = 8_000
@@ -165,7 +167,7 @@ def _outcome_public_receipt(payload: object) -> object:
 def dispatch(argv: list[str] | None = None) -> int | None:
     args = list(sys.argv[1:] if argv is None else argv)
     if args and args[0] in {"-h", "--help"}:
-        print("skill_retro.py commands: probe | triage | diagnose | verify-findings | uptake-check | emit-briefs | emit-relay | record-m1-receipt | rollup | roi | handoff-distill | effectiveness-audit | harvest-positive | instincts | weekly-declutter | outcome-ledger | precheck-freshness | info-flow-retro | ring5-escape | record-outcome | record-exposure | attach-evidence | advance-deployment | rebuild-outcome-index\n")
+        print("skill_retro.py commands: probe | triage | diagnose | verify-findings | uptake-check | emit-briefs | emit-relay | record-m1-receipt | rollup | roi | handoff-distill | effectiveness-audit | harvest-positive | instincts | weekly-declutter | outcome-ledger | precheck-freshness | info-flow-retro | ring5-escape | record-outcome | record-exposure | attach-evidence | advance-deployment | rebuild-outcome-index | ops-drill | budget-eval\n")
         return 0
     if not args:
         return None
@@ -179,6 +181,47 @@ def dispatch(argv: list[str] | None = None) -> int | None:
         exit_code = 0
         if args[0] == "instincts":
             payload, is_summary, is_full = _dispatch_instincts(args[1:])
+        elif args[0] == "ops-drill":
+            parser = _RetroParser(prog="skill_retro.py ops-drill")
+            _add_common_output_flags(parser)
+            sub = parser.add_subparsers(dest="drill_action", parser_class=_RetroParser)
+            p_record = sub.add_parser("record", help="Record a local operational recovery drill.")
+            _add_common_output_flags(p_record)
+            from .ops_drill import _GAP_LABELS, _OBJECT_LABELS, _SCENARIOS
+            p_record.add_argument("--object", dest="object_label", required=True, choices=sorted(_OBJECT_LABELS))
+            p_record.add_argument("--scenario", required=True, choices=sorted(_SCENARIOS))
+            p_record.add_argument("--duration-seconds", type=float, required=True)
+            p_record.add_argument("--result", required=True, choices=("passed", "failed", "partial", "blocked"))
+            p_record.add_argument("--gap", dest="gap_items", action="append", choices=sorted(_GAP_LABELS), default=[])
+            p_record.add_argument("--drilled-at", default=None)
+            p_record.add_argument("--pool-path", type=Path, default=None)
+            p_list = sub.add_parser("list", help="Show allowlisted operational drill statistics.")
+            _add_common_output_flags(p_list)
+            p_list.add_argument("--pool-path", type=Path, default=None)
+            ns = parser.parse_args(args[1:])
+            if ns.drill_action == "record":
+                payload = record_drill(object_label=ns.object_label, scenario=ns.scenario,
+                                       duration_seconds=ns.duration_seconds, result=ns.result,
+                                       gap_items=ns.gap_items, drilled_at=ns.drilled_at, pool_path=ns.pool_path)
+            elif ns.drill_action == "list":
+                payload = list_drills(pool_path=ns.pool_path)
+            else:
+                parser.error("ops-drill requires record or list")
+            is_summary, is_full = bool(ns.summary), bool(ns.full_output)
+        elif args[0] == "budget-eval":
+            parser = _RetroParser(prog="skill_retro.py budget-eval")
+            _add_common_output_flags(parser)
+            parser.add_argument("--input-json", required=True, help="JSON object, @file, or existing JSON file path.")
+            parser.add_argument("--ledger-path", type=Path, default=None)
+            parser.add_argument("--now", default=None, help="Optional ISO-8601 clock override.")
+            ns = parser.parse_args(args[1:])
+            raw = ns.input_json
+            if raw.startswith("@"):
+                raw = Path(raw[1:]).expanduser().read_text(encoding="utf-8")
+            elif not raw.lstrip().startswith("{") and Path(raw).expanduser().is_file():
+                raw = Path(raw).expanduser().read_text(encoding="utf-8")
+            payload = evaluate_budget(json.loads(raw), now=ns.now, ledger_path=ns.ledger_path)
+            is_summary, is_full = bool(ns.summary), bool(ns.full_output)
         elif args[0] == "verify-findings-record-outcome":
             parser = _RetroParser(prog="skill_retro.py verify-findings")
             group = parser.add_mutually_exclusive_group(required=True)
@@ -189,6 +232,8 @@ def dispatch(argv: list[str] | None = None) -> int | None:
             parser.add_argument("--strict", action="store_true", default=False)
             parser.add_argument("--record-outcome", action="store_true", default=False)
             parser.add_argument("--ledger-path", type=Path, default=DEFAULT_OUTCOME_PATH)
+            parser.add_argument("--architecture-pool-path", type=Path, default=None)
+            parser.add_argument("--project-id", default=None)
             parser.add_argument("--goal-id", default=None)
             parser.add_argument("--intervention-kind", choices=("hard_gate", "automation", "conditional_guidance", "adr", "preference_sample", "no_action"), default="hard_gate")
             parser.add_argument("--target-path", default=None)
@@ -198,7 +243,9 @@ def dispatch(argv: list[str] | None = None) -> int | None:
             findings_input = ns.findings_json if ns.findings_json is not None else str(ns.findings_file)
             payload = verify_blind_review_findings(findings_input, cwd=ns.cwd, timeout_sec=ns.timeout_sec,
                                                    summary=ns.summary, record_outcome=True, ledger_path=ns.ledger_path,
-                                                   goal_id=ns.goal_id, intervention_kind=ns.intervention_kind,
+                                                   architecture_pool_path=ns.architecture_pool_path, project_id=ns.project_id,
+                                                   goal_id=ns.goal_id,
+                                                   intervention_kind=ns.intervention_kind,
                                                    target_path=ns.target_path)
             is_summary, is_full = bool(ns.summary), bool(ns.full_output)
             if ns.strict and (payload["confirmed_auto_fix"] or payload["owner_tradeoffs"]):

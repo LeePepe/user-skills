@@ -1,7 +1,10 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import fcntl
 import hashlib
+import json
+import os
 import shlex
 from .common import *
 
@@ -304,6 +307,8 @@ def verify_blind_review_findings(
     summary: bool=False,
     record_outcome: bool=False,
     ledger_path: Path | str | None=None,
+    architecture_pool_path: Path | str | None=None,
+    project_id: str | None=None,
     goal_id: str | None=None,
     intervention_kind: str="hard_gate",
     target_path: str | None=None,
@@ -311,10 +316,10 @@ def verify_blind_review_findings(
     """Run the 3-Gate Zero-Owner-Referee Repro-Filter on blind-review findings.
 
     - Gate 1 (`No Repro, No Fix`): executes `repro_cmd` / `repro_check` (bounded `<=10s`).
-      Unreproduced findings classify as `FALSE_POSITIVE_UNREPRODUCED` (`action="AUTO_DROP"`).
+      Unreproduced non-architecture findings classify as `FALSE_POSITIVE_UNREPRODUCED` (`action="AUTO_DROP"`).
     - Gate 2 (`Class A / B / C Triage`):
       - `Class A` (`contract_breach` + `reproduced == True`) -> `action="AUTO_FIX"`
-      - `Class B` (`architecture_smell` or unverified subjective refactor) -> `action="AUTO_DROP"`
+      - `Class B` (`architecture_smell`) -> `action="ARCHIVE_ARCHITECTURE_SMELL"` in the project pool; unreproduced items remain marked unreproduced.
       - `Class C` (`tradeoff` + `reproduced == True`) -> `action="OWNER_DECISION_BRIEF"`
     """
     eff_cwd = Path(cwd).expanduser().resolve() if cwd is not None else Path.cwd().resolve()
@@ -331,6 +336,7 @@ def verify_blind_review_findings(
     findings = _load_findings_payload(findings_input)
     confirmed_auto_fix: list[dict[str, Any]] = []
     dropped_findings: list[dict[str, Any]] = []
+    architecture_smell_pool: list[dict[str, Any]] = []
     owner_tradeoffs: list[dict[str, Any]] = []
     all_results: list[dict[str, Any]] = []
 
@@ -351,9 +357,14 @@ def verify_blind_review_findings(
             ' '.join(cmd) if isinstance(cmd, list) else str(cmd or '')
         ) if cmd is not None else ''
 
-        if not reproduced:
+        if category == 'architecture_smell':
+            classification = 'CLASS_B_ARCHITECTURE_SMELL'
+            finding_class = 'Class B'
+            action = 'ARCHIVE_ARCHITECTURE_SMELL'
+            target_bucket = architecture_smell_pool
+        elif not reproduced:
             classification = 'FALSE_POSITIVE_UNREPRODUCED'
-            finding_class = 'Class B' if category == 'architecture_smell' else 'Unreproduced'
+            finding_class = 'Unreproduced'
             action = 'AUTO_DROP'
             target_bucket = dropped_findings
         elif category == 'contract_breach':
@@ -361,11 +372,6 @@ def verify_blind_review_findings(
             finding_class = 'Class A'
             action = 'AUTO_FIX'
             target_bucket = confirmed_auto_fix
-        elif category == 'architecture_smell':
-            classification = 'CLASS_B_ARCHITECTURE_SMELL'
-            finding_class = 'Class B'
-            action = 'AUTO_DROP'
-            target_bucket = dropped_findings
         else:
             classification = 'CLASS_C_TRADEOFF'
             finding_class = 'Class C'
@@ -391,6 +397,54 @@ def verify_blind_review_findings(
             record['stderr_snippet'] = repro_res['stderr_snippet']
         target_bucket.append(record)
         all_results.append(record)
+
+    recorded_pool_path: str | None = None
+    if architecture_smell_pool:
+        env_path = os.environ.get("SKILL_RETRO_ARCHITECTURE_SMELL_POOL", "").strip()
+        pool_path = Path(architecture_pool_path).expanduser() if architecture_pool_path is not None else Path(env_path or "~/.local/state/skill-retro/architecture-smell-pool.jsonl").expanduser()
+        if pool_path.is_symlink():
+            raise ValueError("refusing symlinked architecture evidence pool")
+        pool_path.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
+        os.chmod(pool_path.parent, 0o700)
+        from retro_core.outcome_ledger import private_reference
+        if pool_path.is_symlink():
+            raise ValueError("refusing symlinked architecture evidence pool")
+        if project_id is None:
+            project_id = str(eff_cwd)
+        project_key = private_reference(str(project_id), profile="architecture-project", path=pool_path)
+        fd = os.open(pool_path, os.O_CREAT | os.O_RDWR | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0), 0o600)
+        try:
+            os.fchmod(fd, 0o600)
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            os.lseek(fd, 0, os.SEEK_SET)
+            existing_data = b""
+            while chunk := os.read(fd, 65536):
+                existing_data += chunk
+            known_keys = set()
+            for line in existing_data.splitlines():
+                with contextlib.suppress(json.JSONDecodeError):
+                    existing = json.loads(line)
+                    if isinstance(existing, dict) and existing.get("project_key") == project_key and existing.get("finding_key"):
+                        known_keys.add(str(existing["finding_key"]))
+            os.lseek(fd, 0, os.SEEK_END)
+            for record in architecture_smell_pool:
+                key = private_reference(f"{project_key}:{record['id']}", profile="architecture-finding", path=pool_path)
+                if key in known_keys:
+                    continue
+                zero_pii = {
+                    "schema": "architecture-smell-pool/v1", "project_key": project_key, "finding_key": key,
+                    "claim_key": private_reference(str(record["title"]), profile="architecture-claim", path=pool_path),
+                    "category": record["category"], "classification": record["classification"],
+                    "action": record["action"], "reproduced": record["reproduced"],
+                    "repro_reason": record["repro_reason"],
+                }
+                encoded = json.dumps(zero_pii, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8") + b"\n"
+                os.write(fd, encoded)
+                os.fsync(fd)
+                known_keys.add(key)
+        finally:
+            os.close(fd)
+        recorded_pool_path = "architecture-smell-pool.jsonl"
 
     recorded_outcomes: list[str] = []
     if record_outcome:
@@ -429,10 +483,13 @@ def verify_blind_review_findings(
             'total': len(all_results),
             'confirmed_auto_fix': len(confirmed_auto_fix),
             'dropped_findings': len(dropped_findings),
+            'architecture_smell_pool': len(architecture_smell_pool),
             'owner_tradeoffs': len(owner_tradeoffs),
         },
         'confirmed_auto_fix': confirmed_auto_fix[:10] if summary else confirmed_auto_fix,
         'dropped_findings': dropped_findings[:10] if summary else dropped_findings,
+        'architecture_smell_pool': architecture_smell_pool[:10] if summary else architecture_smell_pool,
+        'architecture_pool_recorded': bool(recorded_pool_path),
         'owner_tradeoffs': owner_tradeoffs[:10] if summary else owner_tradeoffs,
         'recorded_outcome_ids': recorded_outcomes,
     }
