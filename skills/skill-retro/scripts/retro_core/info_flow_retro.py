@@ -260,7 +260,8 @@ def scan_info_flow(
         "coverage": {"status": "complete" if all(source_available.values()) else "partial", "sources_available": source_available},
         "counts": {"items_scanned": sum(len(rows) for rows in all_rows.values()), "anomalies": len(unique_anomalies),
                    "by_category": {key: counts.get(key, 0) for key in ("missed_reply", "overdue", "summary_mismatch", "duplicate_push")}},
-        "anomalies": unique_anomalies, "recorded_outcome_ids": recorded, "dry_run": bool(dry_run),
+        "anomalies": unique_anomalies, "recorded_outcome_ids": recorded,
+        "new_anomalies": len(unique_anomalies) if dry_run else len(recorded), "dry_run": bool(dry_run),
     }
     if report_path is not None:
         _info_flow_write_private_report(Path(report_path), output)

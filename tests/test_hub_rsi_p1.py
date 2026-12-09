@@ -73,6 +73,18 @@ class InfoFlowTests(unittest.TestCase):
         row["body"] = "Do not ship 4 by 2026-12-11; owner: current_user"
         self.assertTrue(INFO._info_flow_summary_mismatch(row))
 
+    def test_cli_returns_exit_two_when_no_new_anomalies(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for source in (root / "email", root / "teams"):
+                write_jsonl(source / "items.jsonl", [])
+                write_jsonl(source / "decisions.jsonl", [])
+            result = subprocess.run([sys.executable, str(RETRO), "info-flow-retro", "--email-dir", str(root / "email"),
+                                     "--teams-dir", str(root / "teams"), "--ledger-path", str(root / "ledger.jsonl"),
+                                     "--now", "2026-12-09T00:00:00Z"], capture_output=True, text=True, cwd=ROOT)
+            self.assertEqual(result.returncode, 2, result.stderr)
+            self.assertEqual(json.loads(result.stdout)["new_anomalies"], 0)
+
 
 class Ring5Tests(unittest.TestCase):
     def test_first_failed_stage_and_inconclusive_full_green(self) -> None:
@@ -87,6 +99,14 @@ class Ring5Tests(unittest.TestCase):
         out = RING5.classify_ring5_escape({"escaped": True, "stages": green}, dry_run=True)
         self.assertEqual(out["state"], "inconclusive")
         self.assertIsNone(out["attribution"]["detect_gap"])
+
+    def test_explicit_gap_without_event_evidence_is_inconclusive(self) -> None:
+        out = RING5.classify_ring5_escape({"escaped": True, "detect_gap": "L2"}, dry_run=True)
+        self.assertEqual(out["state"], "inconclusive")
+        self.assertIsNone(out["attribution"]["detect_gap"])
+        out = RING5.classify_ring5_escape({"escaped": True, "detect_gap": "L2", "events": {"L2": "failed"}}, dry_run=True)
+        self.assertEqual(out["state"], "observed")
+        self.assertEqual(out["attribution"]["detect_gap"], "L2")
 
 
 class OutcomeBridgeTests(unittest.TestCase):

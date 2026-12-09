@@ -190,6 +190,7 @@ def dispatch(argv: list[str] | None = None) -> int | None:
                                      reply_hours=ns.reply_hours, duplicate_hours=ns.duplicate_hours, now=ns.now,
                                      dry_run=ns.dry_run, report_path=ns.report_path, goal_id=ns.goal_id)
             is_summary, is_full = bool(ns.summary), bool(ns.full_output)
+            exit_code = 0 if payload.get("recorded_outcome_ids") or payload.get("new_anomalies", 0) else 2
         elif args[0] == "ring5-escape":
             parser = _RetroParser(prog="skill_retro.py ring5-escape")
             _add_common_output_flags(parser)

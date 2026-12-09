@@ -66,10 +66,15 @@ def classify_ring5_escape(evidence: Mapping[str, Any], *, ledger_path: Path | st
     escaped = bool(evidence.get("escaped", evidence.get("escape", False)))
     all_green = len(events) == len(_RING5_STAGES) and all(_ring5_passes(events.get(stage)) is True for stage in _RING5_STAGES)
     explicit = _ring5_stage_value(evidence.get("detect_gap") or evidence.get("failed_stage") or evidence.get("escape_stage"))
+    explicit_evidence = evidence.get("events", evidence.get("event_evidence"))
+    corroborating_events = _ring5_event_map({"stages": explicit_evidence}) if isinstance(explicit_evidence, (Mapping, list)) else {}
+    has_event_evidence = bool(corroborating_events) and (explicit is None or explicit in corroborating_events)
     if not escaped:
         state, reason, detect_gap = "inconclusive", "escape_not_explicitly_observed", None
-    elif explicit:
+    elif explicit and has_event_evidence:
         detect_gap, state, reason = explicit, "observed", f"escape_evidence_identifies_{explicit}"
+    elif explicit:
+        state, reason, detect_gap = "inconclusive", "explicit_detect_gap_lacks_event_evidence", None
     elif all_green:
         state, reason, detect_gap = "inconclusive", "all_stages_green_without_counterexample_attribution", None
     else:
