@@ -64,25 +64,31 @@ def classify_ring5_escape(evidence: Mapping[str, Any], *, ledger_path: Path | st
         raise ValueError("evidence must be an object")
     events = _ring5_event_map(evidence)
     escaped = bool(evidence.get("escaped", evidence.get("escape", False)))
-    all_green = len(events) == len(_RING5_STAGES) and all(_ring5_passes(events.get(stage)) is True for stage in _RING5_STAGES)
+    complete_stage_evidence = (
+        set(events) == set(_RING5_STAGES)
+        and all(_ring5_passes(events.get(stage)) is not None for stage in _RING5_STAGES)
+    )
+    all_green = complete_stage_evidence and all(_ring5_passes(events.get(stage)) is True for stage in _RING5_STAGES)
     explicit = _ring5_stage_value(evidence.get("detect_gap") or evidence.get("failed_stage") or evidence.get("escape_stage"))
     explicit_evidence = evidence.get("events", evidence.get("event_evidence"))
     corroborating_events = _ring5_event_map({"stages": explicit_evidence}) if isinstance(explicit_evidence, (Mapping, list)) else {}
     has_event_evidence = bool(corroborating_events) and (explicit is None or explicit in corroborating_events)
     if not escaped:
         state, reason, detect_gap = "inconclusive", "escape_not_explicitly_observed", None
-    elif explicit and has_event_evidence:
+    elif explicit and has_event_evidence and complete_stage_evidence:
         detect_gap, state, reason = explicit, "observed", f"escape_evidence_identifies_{explicit}"
     elif explicit:
-        state, reason, detect_gap = "inconclusive", "explicit_detect_gap_lacks_event_evidence", None
+        state, reason, detect_gap = "inconclusive", "explicit_detect_gap_lacks_complete_stage_evidence", None
     elif all_green:
         state, reason, detect_gap = "inconclusive", "all_stages_green_without_counterexample_attribution", None
-    else:
-        failed = [stage for stage in _RING5_STAGES if stage in events and _ring5_passes(events[stage]) is False]
-        if failed and all(stage in events and _ring5_passes(events[stage]) is True for stage in _RING5_STAGES[:_RING5_STAGES.index(failed[0])]):
+    elif complete_stage_evidence:
+        failed = [stage for stage in _RING5_STAGES if _ring5_passes(events[stage]) is False]
+        if failed and all(_ring5_passes(events[stage]) is True for stage in _RING5_STAGES[:_RING5_STAGES.index(failed[0])]):
             detect_gap, state, reason = failed[0], "observed", f"first_failed_stage_{failed[0]}"
         else:
             state, reason, detect_gap = "inconclusive", "stage_evidence_incomplete_or_ambiguous", None
+    else:
+        state, reason, detect_gap = "inconclusive", "stage_evidence_incomplete_or_ambiguous", None
 
     timestamp = datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
     ref_data = {"stages": events, "escaped": escaped, "detect_gap": detect_gap}

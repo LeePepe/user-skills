@@ -95,6 +95,9 @@ class Ring5Tests(unittest.TestCase):
                 out = RING5.classify_ring5_escape({"escaped": True, "stages": values}, dry_run=True)
                 self.assertEqual(out["state"], "observed")
                 self.assertEqual(out["attribution"]["detect_gap"], stage)
+        partial = RING5.classify_ring5_escape({"escaped": True, "stages": {"D1": "failed"}}, dry_run=True)
+        self.assertEqual(partial["state"], "inconclusive")
+        self.assertIsNone(partial["attribution"]["detect_gap"])
         green = {name: "passed" for name in ("D1", "L1", "L2", "G2", "L3", "R1")}
         out = RING5.classify_ring5_escape({"escaped": True, "stages": green}, dry_run=True)
         self.assertEqual(out["state"], "inconclusive")
@@ -105,8 +108,8 @@ class Ring5Tests(unittest.TestCase):
         self.assertEqual(out["state"], "inconclusive")
         self.assertIsNone(out["attribution"]["detect_gap"])
         out = RING5.classify_ring5_escape({"escaped": True, "detect_gap": "L2", "events": {"L2": "failed"}}, dry_run=True)
-        self.assertEqual(out["state"], "observed")
-        self.assertEqual(out["attribution"]["detect_gap"], "L2")
+        self.assertEqual(out["state"], "inconclusive")
+        self.assertIsNone(out["attribution"]["detect_gap"])
 
 
 class OutcomeBridgeTests(unittest.TestCase):
