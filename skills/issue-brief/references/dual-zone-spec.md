@@ -54,8 +54,10 @@ Every automated or agent-authored Multica / Linear issue must separate **Owner d
   - `render` accepts positional `[input_path]` or `--input <path>` / `-i <path>`, plus `--output <path>` / `-o <path>`. `--json` is a compatibility no-op; stdout remains Markdown unless an output path is supplied.
   - Verify stdout stays structured JSON. Passing verification is silent on stderr; violations, unreadable inputs, and argparse errors return `2` with at most three remediation lines.
 - `inspect-issue` / `inspect` is a read-only, facts-only collector:
-  - JSON source -> `inspect-issue --input <issue.json>` or pipe `multica issue get ... --output json` into `--input -`.
-  - Live read -> `inspect-issue TIA-137 [--multica-bin <path>]`; the default is `$MULTICA_CLI_PATH` or `multica` on `PATH`.
+  - Target -> `inspect-issue <issue.json|issue_id|->`; `--input` / `--file` / `-i` / `-f` provide the JSON file or `-` explicitly.
+  - Positional `-` or piped stdin with no arguments reads JSON. Existing local files and path-like values (`.json`, `/`, `\`, `.`, `~`) read as files; other values resolve through `multica issue get`.
+  - Live read uses list-arg subprocesses as `issue get <issue_id> --output json`; `--multica-bin` overrides `$MULTICA_CLI_PATH` or `multica` on `PATH`.
+  - Missing path-like files fail `2` without invoking Multica. TTY use without a target fails `2` with self-disclosing guidance.
   - Output includes identifiers, title, status, priority, assignee, description/checkbox facts, cursor, TL;DR/details flags, Dual-Zone report, and the first 20 Upper-Zone lines.
   - Parsed issue JSON always exits `0`, including `dual_zone_ok: false`; invalid JSON, unreadable files, missing binaries, and failed subprocesses exit `2` with `{"ok": false, "error": ...}`.
   - `--summary` emits compact JSON bounded to 8KB; `--max-human-lines` and `--no-require-cursor` only alter the reported fact check.

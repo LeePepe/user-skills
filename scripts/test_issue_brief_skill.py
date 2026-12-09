@@ -294,6 +294,74 @@ class IssueBriefSkillTests(unittest.TestCase):
             self.assertFalse(json.loads(invalid_json.stdout)["ok"])
             self.assertLessEqual(len(invalid_json.stderr.splitlines()), 3)
 
+    def test_cli_inspect_issue_resolves_positional_file_stdin_and_live_id(self) -> None:
+        script = ROOT / "skills" / "issue-brief" / "scripts" / "verify_issue_format.py"
+        valid_md = ISSUE_BRIEF.render_dual_zone_issue(
+            tldr="Issue facts can be inspected without argument roadblocks.",
+            items=[{"what": "Verify issue file compatibility", "why": "Keep read-only collection deterministic"}],
+            cursor="inspect-positional-cli-test",
+            ai_context_md="- `source`: `test`",
+        )
+        issue = {"identifier": "TIA-144", "title": "CLI compatibility", "description": valid_md}
+        issue_json = json.dumps(issue)
+
+        def run(*args: str, input_text: str | None = None):
+            return subprocess.run(
+                [sys.executable, str(script), *args],
+                input=input_text,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            issue_path = Path(tmp) / "issue.json"
+            issue_path.write_text(issue_json, encoding="utf-8")
+
+            for args, input_text in (
+                (("inspect-issue", str(issue_path), "--json"), None),
+                (("inspect-issue", "--file", str(issue_path), "--json"), None),
+                (("inspect-issue", "-", "--json"), issue_json),
+                (("inspect-issue", "--json"), issue_json),
+            ):
+                proc = run(*args, input_text=input_text)
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                self.assertEqual(json.loads(proc.stdout)["identifier"], "TIA-144")
+                self.assertEqual(proc.stderr, "")
+
+            invocation_log = Path(tmp) / "multica-args.json"
+            mock_multica = Path(tmp) / "mock-multica"
+            mock_multica.write_text(
+                "#!/usr/bin/env python3\n"
+                "import json, pathlib, sys\n"
+                f"pathlib.Path({str(invocation_log)!r}).write_text(json.dumps(sys.argv[1:]), encoding='utf-8')\n"
+                f"print({issue_json!r})\n",
+                encoding="utf-8",
+            )
+            mock_multica.chmod(0o755)
+            live = run("inspect-issue", "TIA-144", "--multica-bin", str(mock_multica), "--summary")
+            self.assertEqual(live.returncode, 0, live.stderr)
+            self.assertEqual(json.loads(live.stdout)["identifier"], "TIA-144")
+            self.assertEqual(json.loads(invocation_log.read_text(encoding="utf-8")), ["issue", "get", "TIA-144", "--output", "json"])
+
+            invocation_log.unlink()
+            missing_path = Path(tmp) / "nonexistent" / "missing.json"
+            missing = run("inspect-issue", str(missing_path), "--multica-bin", str(mock_multica), "--json")
+            self.assertEqual(missing.returncode, 2)
+            self.assertFalse(json.loads(missing.stdout)["ok"])
+            self.assertFalse(invocation_log.exists())
+            self.assertLessEqual(len(missing.stderr.splitlines()), 3)
+            self.assertIn("skills/issue-brief/references/dual-zone-spec.md", missing.stderr)
+
+            invalid_path = Path(tmp) / "invalid.json"
+            invalid_path.write_text("not-json", encoding="utf-8")
+            invalid = run("inspect-issue", str(invalid_path), "--multica-bin", str(mock_multica), "--json")
+            self.assertEqual(invalid.returncode, 2)
+            self.assertFalse(json.loads(invalid.stdout)["ok"])
+            self.assertFalse(invocation_log.exists())
+            self.assertLessEqual(len(invalid.stderr.splitlines()), 3)
+            self.assertIn("skills/issue-brief/references/dual-zone-spec.md", invalid.stderr)
+
     def test_multica_skills_autopilot_renders_dual_zone_and_supports_update_issue_id(self) -> None:
         raw_skill_retro = {
             "ok": True,
