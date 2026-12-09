@@ -675,36 +675,46 @@ class VerifySkillsTests(unittest.TestCase):
             )
             self.assertTrue(isinstance(manifest.get("category"), str) and manifest["category"])
 
-    def test_grill_me_alias_loads_canonical_interview(self) -> None:
+    def test_grill_me_alias_loads_external_upstream_skills(self) -> None:
         node_probe = r"""
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import skillSlashExpander, { discoverSkills, extractSkillTokens } from "./skills/m2-dispatcher/scripts/skill-slash-expander.ts";
-const catalog = discoverSkills(process.cwd());
-const canonical = catalog.get("grill-me");
-assert.ok(canonical);
-assert.equal(catalog.get("grilling"), canonical);
-assert.equal(canonical.skillMdPath, fs.realpathSync("skills/grill-me/SKILL.md"));
+assert.equal(fs.existsSync("skills/grill-me/SKILL.md"), false);
 assert.equal(fs.existsSync("skills/grilling/SKILL.md"), false);
-assert.deepEqual(extractSkillTokens("/GRILLING /grill-me /skill:grilling", catalog), ["grill-me"]);
-const staleCatalog = new Map([["grill-me", canonical], ["grilling", { name: "grilling" }]]);
-assert.deepEqual(extractSkillTokens("/grilling", staleCatalog), ["grill-me"]);
-assert.deepEqual(extractSkillTokens("/grilling", new Map()), []);
+const home = fs.mkdtempSync(path.join(os.tmpdir(), "upstream-skills-"));
+const work = path.join(home, "work");
+const skills = path.join(home, ".agents", "skills");
+fs.mkdirSync(work, { recursive: true });
+fs.mkdirSync(path.join(skills, "grilling"), { recursive: true });
+fs.mkdirSync(path.join(skills, "grill-me"), { recursive: true });
+fs.writeFileSync(path.join(skills, "grilling", "SKILL.md"), "---\nname: grilling\ndescription: external interview\n---\n# Grilling protocol\n");
+fs.writeFileSync(path.join(skills, "grill-me", "SKILL.md"), "---\nname: grill-me\ndescription: external wrapper\ndisable-model-invocation: true\n---\n# Grill Me wrapper\n");
+process.env.HOME = home;
+const catalog = discoverSkills(work);
+assert.equal(catalog.get("grilling").skillMdPath, fs.realpathSync(path.join(skills, "grilling", "SKILL.md")));
+assert.equal(catalog.get("grill-me").skillMdPath, fs.realpathSync(path.join(skills, "grill-me", "SKILL.md")));
+assert.notEqual(catalog.get("grilling"), catalog.get("grill-me"));
+assert.deepEqual(extractSkillTokens("/GRILLING /grill-me /skill:grilling", catalog), ["grilling", "grill-me"]);
 assert.deepEqual(extractSkillTokens("https://example.com/grilling /grilling-extra", catalog), []);
 process.env.HERDR_ENV = "1";
 const handlers = new Map();
 skillSlashExpander({ on(event, fn) { handlers.set(event, fn); }, appendEntry() {} });
-const ctx = { cwd: process.cwd() };
+const ctx = { cwd: work };
 await handlers.get("session_start")?.({}, ctx);
 assert.equal(await handlers.get("before_agent_start")?.({ prompt: "plain plan discussion" }, ctx), undefined);
-const result = await handlers.get("before_agent_start")?.({ prompt: "/grilling /grill-me /skill:grilling" }, ctx);
+const result = await handlers.get("before_agent_start")?.({ prompt: "/grilling /grill-me" }, ctx);
 const text = result?.message?.content?.[0]?.text ?? "";
+assert.equal((text.match(/<skill-context name="grilling"/g) ?? []).length, 1);
 assert.equal((text.match(/<skill-context name="grill-me"/g) ?? []).length, 1);
-for (const token of ["disable-model-invocation: true", "design tree", "frontier", "❓ **Q1**", "➡️", "Do not act on it until the user confirms"]) assert.ok(text.includes(token), token);
-assert.equal(text.includes('<skill-context name="grilling"'), false);
-assert.equal(text.includes('Call the Skill tool with'), false);
-assert.equal(await handlers.get("before_agent_start")?.({ prompt: "/grilling" }, ctx), undefined);
+fs.rmSync(path.join(skills, "grilling"), { recursive: true });
+const fallback = discoverSkills(work);
+assert.equal(fallback.get("grilling"), fallback.get("grill-me"));
+assert.deepEqual(extractSkillTokens("/grilling", fallback), ["grill-me"]);
+assert.deepEqual(extractSkillTokens("/grilling", new Map()), []);
+fs.rmSync(home, { recursive: true });
 """
         proc = subprocess.run(
             ["node", "--experimental-strip-types", "--input-type=module", "-e", node_probe],

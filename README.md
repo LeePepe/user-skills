@@ -1,6 +1,6 @@
 # user-skills
 
-面向 Claude Code、Codex 等 CLI agent 的 31 个公开通用 skills，可独立使用，不依赖特定项目。
+面向 Claude Code、Codex 等 CLI agent 的 30 个公开通用 skills，可独立使用，不依赖特定项目。
 
 [`aidash-metrics`](./skills/aidash-metrics/SKILL.md) 是 AIDash AI 指标的独立证据门禁：先探查 aidata L1–L5，再进入 Owner 口径、设计和数据契约阶段。
 
@@ -61,7 +61,7 @@ Product Delivery/Release，以及 `retro-loop` + `story-craft` 等能力节点�
 
 `codebase-design` 的 [DATA-WAREHOUSE-MODELING.md](./skills/codebase-design/references/DATA-WAREHOUSE-MODELING.md) 基于真实数据模型与既有派生服务产出多 grain 星型、ODS/DWD/DIM/DWS/ADS（含 Medallion / dbt 类比）分层数仓蓝图、指标口径登记、SCD/幂等策略、SSOT 红线与分阶段演进计划。
 
-[`agent-bootstrap`](./skills/agent-bootstrap/SKILL.md) 提供 `~/.agents/`（`AGENT_PROFILE.md`、`skills/`、`shared/`、`vault/`）唯一跨 Agent 标准中枢自挂载指南与三层资产（L1 公共引擎、L2 随仓项目品味、L3 个人五分类私有 Vault）路由规则；[`skill-contract`](./skills/skill-contract/SKILL.md) 审计并演进渐进式披露技能包（`SKILL.md`、`eval-cases.json`、`plugin.json`、`references/*.md`、共享 `skill_runtime` 与四道防爆阀门）；[`save-tool`](./skills/save-tool/SKILL.md) 与 [`knowledge-digest`](./skills/knowledge-digest/SKILL.md) 分别管理 `~/.agents/vault/tools/` 与 `~/.agents/vault/knowledge/` 的沉淀与 Hybrid RAG 检索；[`grill-me`](./skills/grill-me/SKILL.md) 提供显式 `/grill-me` 的自包含决策树前沿（frontier）多轮方案深挖访谈（`disable-model-invocation: true`）；M2 slash expander 将旧 `/grilling` 别名解析为 `grill-me`，无需二跳技能加载。
+[`agent-bootstrap`](./skills/agent-bootstrap/SKILL.md) 提供 `~/.agents/`（`AGENT_PROFILE.md`、`skills/`、`shared/`、`vault/`）唯一跨 Agent 标准中枢自挂载指南与三层资产（L1 公共引擎、L2 随仓项目品味、L3 个人五分类私有 Vault）路由规则；[`skill-contract`](./skills/skill-contract/SKILL.md) 审计并演进渐进式披露技能包（`SKILL.md`、`eval-cases.json`、`plugin.json`、`references/*.md`、共享 `skill_runtime` 与四道防爆阀门）；[`save-tool`](./skills/save-tool/SKILL.md) 与 [`knowledge-digest`](./skills/knowledge-digest/SKILL.md) 分别管理 `~/.agents/vault/tools/` 与 `~/.agents/vault/knowledge/` 的沉淀与 Hybrid RAG 检索。
 
 [`my-designer`](./skills/my-designer/SKILL.md) 是双入口设计流的 **Entry B（Product Design, Modernization & Post-Impl Visual Traceback）**：采用渐进式披露（`L0 -> L1 -> L2`）、三端平台防火墙、Plan A 五大透镜、6 维存量界面现代化改版（`No Code Demo`）与 Plan C 缺陷演进机制，产出 `design.md`/`spec.md` 并在实现后结合真实截图执行 `[IMPL_BUG]` vs `[SPEC_GAP]` 视觉回溯；底层 `references/` 与 `scripts/` 与 `design-studio` 100% 软链互通。
 
@@ -99,7 +99,6 @@ Claude Code 使用 plugin marketplace：
 /plugin install asset-screener@user-skills
 /plugin install portfolio-advisor@user-skills
 /plugin install codebase-design@user-skills
-/plugin install grill-me@user-skills
 /plugin install nas-smart-home@user-skills
 /plugin install my-designer@user-skills
 /plugin install design-studio@user-skills

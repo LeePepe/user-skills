@@ -21,14 +21,14 @@ Use this skill when onboarding or verifying any Agent / ADE (`Cindy`, `Claude Co
 
 | Tier | Canonical Location | Scope & Ownership | Routing Rule |
 |---|---|---|---|
-| **L1 · Public / Shared Engine** | `~/.agents/skills/` -> `~/Development/user-skills/skills/*`<br>`~/.agents/shared/` -> `~/Development/shared-{ci,design-system,swift-kits,telemetry}` | Pure skill contracts, methodologies, schemas (`taxonomy-v2.json`, `catalog.json`), and shared kits/CI. (`shared-design-tokens` is retired.) | Load by skill trigger; never store personal taste history or private vault notes inside `user-skills`. |
+| **L1 · Public / Shared Engine** | `~/.agents/skills/` -> canonical `~/Development/user-skills/skills/*` plus valid external skills<br>`~/.agents/shared/` -> `~/Development/shared-{ci,design-system,swift-kits,telemetry}` | Pure skill contracts, methodologies, schemas (`taxonomy-v2.json`, `catalog.json`), shared kits/CI, and independently installed upstream skills. (`shared-design-tokens` is retired.) | Load by skill trigger; never store personal taste history or private vault notes inside `user-skills`. |
 | **L2 · Project-Scoped Layer** | `<repo>/docs/`, `<repo>/handoff/`, `<repo>/tech-context.md`, `<repo>/AGENTS.md` | Project-specific design taste, UI contracts, and selection receipts traveling with the business repo's Git history. | **Repo-Local Project Taste overrides general defaults** for that project's surfaces and components. |
 | **L3 · Personal Private Vault** | `~/.agents/vault/` -> `~/Development/Personal` (`LeePepe/personal-vault` private repo) | 5 categories: `taste/`, `materials/`, `knowledge/`, `tools/`, `archive/` (+ `scripts/`). | Read on demand by category; never preload all vault files into context. |
 
 ## 2. Canonical Topology (`~/.agents/`) & 5-Category Vault Map
 
 - `~/.agents/AGENT_PROFILE.md` (`<50` lines): Global entry point loaded or linked by agents (`~/.claude/CLAUDE.md -> ~/.agents/AGENT_PROFILE.md`).
-- `~/.agents/skills/<skill>`: 33 symlinks pointing **100% to `~/Development/user-skills/skills/<skill>`** (zero broken links, zero legacy `~/Development/Skills` or `collected-tools/repos` skill links).
+- `~/.agents/skills/<skill>`: 30 canonical symlinks pointing to `~/Development/user-skills/skills/<skill>`, plus valid independently installed external skill directories or symlinks (zero broken or stale local links).
 - `~/.agents/shared/{shared-ci,shared-design-system,shared-swift-kits,shared-telemetry}`: 4 symlinks to `~/Development/shared-*`.
 - `~/.agents/vault` -> `~/Development/Personal` (`LeePepe/personal-vault`):
   1. `taste/`: **Global** aesthetic principles (`global/taste-principles.md`, `global/typography-density.md`) and `inbox/` for unassigned selection receipts (`preview-selection*.json`).
@@ -46,6 +46,7 @@ Vendor repo roots resolve through `VENDOR_REPOS_DIR` / `EXT_REPOS_ROOT`, an exis
    - **Copilot CLI**: Link `~/.copilot/skills/<skill> -> ~/Development/user-skills/skills/<skill>`.
    - **Codex CLI**: Link `~/.codex/skills/<skill> -> ~/Development/user-skills/skills/<skill>` (preserving `.system`).
    - **Any New Agent / ADE**: Point its skill discovery directory to `~/.agents/skills/` and its global profile to `~/.agents/AGENT_PROFILE.md`.
+   - **External Skills**: Preserve valid external skill directories and symlinks with `SKILL.md`; mount heals broken links and stale targets inside `user-skills/skills/` without deleting unrelated upstream installations.
 2. **Taste & Knowledge Precedence**:
    - **Step 1 (Repo-Local L2)**: Check `<repo>/AGENTS.md`, `<repo>/tech-context.md`, and active `design.md`/`spec.md` first.
    - **Step 2 (Global Taste L3)**: Read `~/.agents/vault/taste/global/` when designing or reviewing UI/UX.

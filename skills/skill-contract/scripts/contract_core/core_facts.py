@@ -592,7 +592,7 @@ def audit_package(path: Path, design: bool = False, repo_bound: bool = False, si
         findings.append({"skill": skill, "code": "invalid-frontmatter", "file": str(md), "detail": err})
     is_canonical_root_skill = path.parent.resolve() == (ROOT / "skills").resolve()
     migration_complete = _wave29_canonical_migration_complete(path.parent) if is_canonical_root_skill else True
-    if not is_canonical_root_skill or migration_complete or skill not in {"ios-concurrency-swiftui", "grill-me"}:
+    if not is_canonical_root_skill or migration_complete or skill not in {"ios-concurrency-swiftui"}:
         findings.extend(detect_duplicate_frontmatter(md, skill=skill))
         findings.extend(detect_two_hop_skill_stub(path, md_path=md))
     desc = _frontmatter_description(md)

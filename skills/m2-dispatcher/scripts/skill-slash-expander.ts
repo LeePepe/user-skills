@@ -597,7 +597,7 @@ export function discoverSkills(cwd?: string): Map<string, SkillMetadata> {
 	scanSkillsInDirectory(path.join(home, "Development", "Skills", "skills", "repo"), map);
 	scanSkillsInDirectory(path.join(home, "Development", "Skills", "skills", "meta"), map);
 	const grillMe = map.get("grill-me");
-	if (grillMe) map.set("grilling", grillMe);
+	if (!map.has("grilling") && grillMe) map.set("grilling", grillMe);
 	return map;
 }
 
@@ -610,7 +610,7 @@ export function extractSkillTokens(text: string, knownSkills: ReadonlyMap<string
 	for (const match of scannable.matchAll(SLASH_TOKEN_REGEX)) {
 		const rawName = match[1]?.toLowerCase();
 		if (!rawName) continue;
-		const resolved = knownSkills.get(rawName === "grilling" ? "grill-me" : rawName);
+		const resolved = knownSkills.get(rawName) ?? (rawName === "grilling" ? knownSkills.get("grill-me") : undefined);
 		if (!resolved) continue;
 		const canonical = resolved.name.toLowerCase();
 		if (!seen.has(canonical)) {

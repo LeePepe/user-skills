@@ -1,6 +1,0 @@
-{
-  "name": "grill-me",
-  "description": "Grill the user relentlessly about a plan, decision, or idea through a frontier-first design tree interview (显式 /grill-me 前沿决策树深挖追问与方案拷问、压力测试想法). Not for autonomous background execution without user confirmation.",
-  "version": "1.0.0",
-  "category": "workflow"
-}

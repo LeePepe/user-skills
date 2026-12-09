@@ -6,6 +6,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+import shutil
 import sys
 from typing import Any
 
@@ -50,7 +51,7 @@ This file is the concise (`<50` lines) global routing & taste entry point for al
 
 ## 1. Canonical Hub Layout (`~/.agents/`)
 - `~/.agents/AGENT_PROFILE.md`: Global routing & taste profile (`~/.claude/CLAUDE.md` symlinks here).
-- `~/.agents/skills/`: All 33 canonical skills symlinked 100% to `~/Development/user-skills/skills/*`.
+- `~/.agents/skills/`: 30 canonical `user-skills` symlinks plus independently installed external skills, all preserving valid `SKILL.md` targets.
 - `~/.agents/shared/`: Symlinks to the 4 active shared repos (`shared-ci`, `shared-design-system`, `shared-swift-kits`, `shared-telemetry`). `shared-design-tokens` is deprecated and removed.
 - `~/.agents/vault`: Symlink to `~/Development/Personal` (`LeePepe/personal-vault` private Git repo).
 
@@ -142,17 +143,28 @@ def mount_hub(
             cdir.mkdir(parents=True, exist_ok=True)
             target_skill_dirs.append(cdir)
 
+    canonical_root = (user_skills_root / "skills").resolve(strict=False)
     for sdir in target_skill_dirs:
         for existing in list(sdir.iterdir()):
             if existing.name.startswith(".") or existing.name == "synced":
                 continue
-            if existing.is_symlink():
-                if existing.name not in canonical_names or existing.resolve(strict=False) != (user_skills_root / "skills" / existing.name).resolve(strict=False):
+            if not existing.is_symlink():
+                continue
+            resolved = existing.resolve(strict=False)
+            if not existing.exists():
+                existing.unlink()
+            elif existing.name in canonical_names:
+                expected = (canonical_root / existing.name).resolve(strict=False)
+                if resolved != expected:
                     existing.unlink()
+            elif resolved.is_relative_to(canonical_root):
+                existing.unlink()
         for skill_path in canonical_skills:
             link = sdir / skill_path.name
             if link.is_symlink() or link.is_file():
                 link.unlink()
+            elif link.is_dir():
+                shutil.rmtree(link)
             link.symlink_to(skill_path)
 
     if sync_clients:
@@ -194,20 +206,29 @@ def verify_hub(
     skill_links: list[str] = []
     broken_links: list[str] = []
     non_canonical_links: list[str] = []
+    external_skills: list[str] = []
+    canonical_root = (user_skills_root / "skills").resolve(strict=False)
     if agents_skills.is_dir():
         for entry in sorted(agents_skills.iterdir()):
-            if entry.name.startswith("."):
+            if entry.name.startswith(".") or entry.name == "synced":
                 continue
             if entry.is_symlink():
-                target = Path(os.readlink(entry))
                 if not entry.exists():
                     broken_links.append(entry.name)
-                else:
-                    expected = (user_skills_root / "skills" / entry.name).resolve()
-                    if entry.resolve() != expected:
-                        non_canonical_links.append(entry.name)
-                    else:
+                    continue
+                resolved = entry.resolve()
+                if resolved.is_relative_to(canonical_root):
+                    expected = (canonical_root / entry.name).resolve(strict=False)
+                    if entry.name in canonical_names and resolved == expected:
                         skill_links.append(entry.name)
+                    else:
+                        non_canonical_links.append(entry.name)
+                elif (resolved / "SKILL.md").is_file():
+                    external_skills.append(entry.name)
+                else:
+                    non_canonical_links.append(entry.name)
+            elif entry.is_dir() and (entry / "SKILL.md").is_file():
+                external_skills.append(entry.name)
 
     shared_links: list[str] = []
     if agents_shared.is_dir():
@@ -247,6 +268,8 @@ def verify_hub(
         "linked_skills_count": len(skill_links),
         "broken_skill_links": broken_links,
         "non_canonical_skill_links": non_canonical_links,
+        "external_skills": sorted(external_skills),
+        "external_skills_count": len(external_skills),
         "shared_links": shared_links,
         "vault_linked": vault_linked,
         "vendor_cache_ready": (dev_dir / "vendor-cache/collected-tools-repos").is_dir(),
