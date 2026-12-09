@@ -142,6 +142,93 @@ class SharedSkillRuntimeTests(unittest.TestCase):
             bootstrap.mount_hub(**kwargs, ssd_vendor_cache=ssd)
             self.assertEqual((dev / "vendor-cache").readlink(), missing)
 
+    def test_bootstrap_preserves_external_skill_directories_and_client_symlinks(self) -> None:
+        spec = importlib.util.spec_from_file_location("external_bootstrap", ROOT / "skills/agent-bootstrap/scripts/bootstrap_hub.py")
+        bootstrap = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(bootstrap)
+        with tempfile.TemporaryDirectory(dir=ROOT) as raw:
+            home = Path(raw)
+            dev = home / "dev"
+            skills_root = home / "user-skills"
+            canonical = skills_root / "skills/example"
+            canonical.mkdir(parents=True)
+            (canonical / "SKILL.md").write_text("# Example\n", encoding="utf-8")
+            vault = home / "vault"
+            vault.mkdir()
+            agents_skills = home / ".agents/skills"
+            for name in ("grilling", "grill-me"):
+                external = agents_skills / name
+                external.mkdir(parents=True)
+                (external / "SKILL.md").write_text(f"# {name}\n", encoding="utf-8")
+            claude_skills = home / ".claude/skills"
+            claude_skills.mkdir(parents=True)
+            for name in ("grilling", "grill-me"):
+                (claude_skills / name).symlink_to(agents_skills / name, target_is_directory=True)
+
+            result = bootstrap.mount_hub(
+                home_dir=home,
+                dev_dir=dev,
+                user_skills_root=skills_root,
+                personal_vault_root=vault,
+            )
+
+            verified = bootstrap.verify_hub(
+                home_dir=home,
+                dev_dir=dev,
+                user_skills_root=skills_root,
+                personal_vault_root=vault,
+                require_mounted=True,
+            )
+            self.assertTrue(result["ok"], result["issues"])
+            self.assertTrue(verified["ok"], verified["issues"])
+            self.assertEqual(verified["external_skills"], ["grill-me", "grilling"])
+            self.assertEqual(verified["external_skills_count"], 2)
+            self.assertEqual(verified["non_canonical_skill_links"], [])
+            for name in ("grilling", "grill-me"):
+                self.assertTrue((agents_skills / name / "SKILL.md").is_file())
+                self.assertTrue((claude_skills / name).is_symlink())
+                self.assertEqual((claude_skills / name).resolve(), (agents_skills / name).resolve())
+
+    def test_bootstrap_reports_then_cleans_broken_retired_skill_links(self) -> None:
+        spec = importlib.util.spec_from_file_location("broken_bootstrap", ROOT / "skills/agent-bootstrap/scripts/bootstrap_hub.py")
+        bootstrap = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(bootstrap)
+        with tempfile.TemporaryDirectory(dir=ROOT) as raw:
+            home = Path(raw)
+            dev = home / "dev"
+            skills_root = home / "user-skills"
+            canonical = skills_root / "skills/example"
+            canonical.mkdir(parents=True)
+            (canonical / "SKILL.md").write_text("# Example\n", encoding="utf-8")
+            vault = home / "vault"
+            vault.mkdir()
+            agents_skills = home / ".agents/skills"
+            agents_skills.mkdir(parents=True)
+            for name in ("grilling", "grill-me"):
+                (agents_skills / name).symlink_to(skills_root / "skills" / name, target_is_directory=True)
+
+            before = bootstrap.verify_hub(
+                home_dir=home,
+                dev_dir=dev,
+                user_skills_root=skills_root,
+                personal_vault_root=vault,
+                require_mounted=True,
+            )
+            self.assertFalse(before["ok"])
+            self.assertEqual(before["broken_skill_links"], ["grill-me", "grilling"])
+
+            after = bootstrap.mount_hub(
+                home_dir=home,
+                dev_dir=dev,
+                user_skills_root=skills_root,
+                personal_vault_root=vault,
+                sync_clients=False,
+            )
+            self.assertTrue(after["ok"], after["issues"])
+            self.assertEqual(after["broken_skill_links"], [])
+            self.assertFalse((agents_skills / "grilling").is_symlink())
+            self.assertFalse((agents_skills / "grill-me").is_symlink())
+
     def test_herdr_origin_contract_helpers_positive_and_counter_cases(self) -> None:
         self.assertEqual(HERDR_ORIGIN_SCHEMA, "herdr-origin:v1")
         self.assertEqual(HERDR_ORIGIN_KINDS, ("agent_dispatch", "human_routed"))

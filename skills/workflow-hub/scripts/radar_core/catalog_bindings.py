@@ -60,7 +60,7 @@ _TOPIC_EXPLICIT_BINDINGS: dict[str, dict[str, list[str]]] = {
     "skills-workflow": {"skills": ["workflow-hub", "m2-dispatcher", "team-lead", "linear-board", "personal-m2-assistant", "issue-brief"], "nodes": ["I7", "G1", "E4", "E10", "I5"]},
     "skills-howto": {"skills": ["howto", "workflow-hub", "skill-contract"], "nodes": ["P7", "I3", "E5", "E9"]},
     "skills-design": {"skills": ["my-designer", "design-studio"], "nodes": ["E7", "E9"]},
-    "skills-research-knowledge": {"skills": ["deep-research", "knowledge-digest", "save-tool", "grilling", "grill-me"], "nodes": ["P4", "P5", "E5"]},
+    "skills-research-knowledge": {"skills": ["deep-research", "knowledge-digest", "save-tool"], "nodes": ["P4", "P5", "E5"]},
     "skills-retro-story": {"skills": ["agent-retro", "retro-loop", "skill-retro", "story-craft"], "nodes": ["P3", "P6", "P7"]},
     "skills-repo-ci": {"skills": ["skill-contract", "repo-kit", "code-review", "codebase-design", "agent-bootstrap"], "nodes": ["P7", "P8", "E6", "E9", "E11"]},
     "skills-debug": {"skills": ["apple-qa-explorer", "ios-debugging-performance"], "nodes": ["E7", "E9", "E3"]},

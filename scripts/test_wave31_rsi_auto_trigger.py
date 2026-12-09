@@ -160,10 +160,38 @@ class Wave31RsiConsumerTests(unittest.TestCase):
         by_key = {it["dedup_key"]: it for it in lst["items"]}
         self.assertEqual(by_key["skill-evo:layered-data-warehouse:low_roi_proposal"]["status"], "archived_retired")
         self.assertEqual(by_key["skill-evo:grilling:low_roi_proposal"]["status"], "archived_retired")
-        self.assertEqual(by_key["skill-evo:grill-me:low_roi_proposal"]["status"], "exempted_manual_slash")
+        self.assertEqual(by_key["skill-evo:grill-me:low_roi_proposal"]["status"], "archived_retired")
         self.assertEqual(by_key["skill-evo:team-lead:low_roi_proposal"]["status"], "healthy_false_alarm")
         self.assertEqual(by_key["skill-evo:save-tool:stalled_fix"]["status"], "queued_local")
         self.assertEqual(stat.S_IMODE(self.queue_path.stat().st_mode), 0o600)
+
+    def test_precheck_manual_slash_skill_uses_synthetic_repo(self) -> None:
+        repo = self.root / "synthetic-repo"
+        skill_dir = repo / "skills/manual-interview"
+        skill_dir.mkdir(parents=True)
+        (skill_dir / "SKILL.md").write_text(
+            "---\nname: manual-interview\ndescription: test manual skill\ndisable-model-invocation: true\n---\n# Manual Interview\n",
+            encoding="utf-8",
+        )
+        self.write_queue_lines([
+            {
+                "dedup_key": "skill-evo:manual-interview:low_roi_proposal",
+                "skill": "manual-interview",
+                "metric_key": "low_roi_proposal",
+                "status": "queued_local",
+            }
+        ])
+
+        result = self.run_cli(
+            "precheck-evolution",
+            "--repo", str(repo),
+            "--queue-path", str(self.queue_path),
+            "--roi-snapshot", str(self.roi_path),
+            "--json",
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        items = json.loads(self.run_cli("list-evolution", "--queue-path", str(self.queue_path), "--json").stdout)["items"]
+        self.assertEqual(items[0]["status"], "exempted_manual_slash")
 
     def test_complete_and_verifying_5_runs_healed_vs_requeue_and_escalation(self) -> None:
         # Enqueue + claim + complete -> verifying_5_runs with real git subtree sha

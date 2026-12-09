@@ -160,12 +160,6 @@
       "description": "面向日常学习、知识获取与好内容拆解沉淀的通用技能。当用户想快速搞懂一个知识/概念/原理、拆解科普/技术视频脚本或痛点问答与制作技巧、或说「帮我讲懂 / 拆解这篇内容 / 沉淀这个知识点到 knowledge-vault / knowledge digest」时使用；输出极简 TL;DR + FAQ + 清单。Not for saving GitHub tool links."
     },
     {
-      "name": "grill-me",
-      "source": "./skills/grill-me",
-      "category": "workflow",
-      "description": "Grill the user relentlessly about a plan, decision, or idea through a frontier-first design tree interview (显式 /grill-me 前沿决策树深挖追问与方案拷问、压力测试想法). Not for autonomous background execution without user confirmation."
-    },
-    {
       "name": "howto",
       "source": "./skills/howto",
       "category": "workflow",
