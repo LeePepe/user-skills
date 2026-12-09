@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from datetime import datetime, timezone
+import hashlib
 import shlex
 from .common import *
 
@@ -300,6 +302,11 @@ def verify_blind_review_findings(
     cwd: Path | str | None=None,
     timeout_sec: float=VERIFY_FINDINGS_MAX_TIMEOUT_SEC,
     summary: bool=False,
+    record_outcome: bool=False,
+    ledger_path: Path | str | None=None,
+    goal_id: str | None=None,
+    intervention_kind: str="hard_gate",
+    target_path: str | None=None,
 ) -> dict[str, Any]:
     """Run the 3-Gate Zero-Owner-Referee Repro-Filter on blind-review findings.
 
@@ -385,6 +392,34 @@ def verify_blind_review_findings(
         target_bucket.append(record)
         all_results.append(record)
 
+    recorded_outcomes: list[str] = []
+    if record_outcome:
+        from retro_core import outcome_ledger
+        ledger = Path(ledger_path).expanduser() if ledger_path is not None else None
+        categories = {"contract_breach": "miss", "tradeoff": "rework"}
+        for finding in all_results:
+            if finding["category"] == "architecture_smell":
+                continue
+            if not finding["reproduced"]:
+                continue
+            outcome = outcome_ledger.append_outcome({
+                "unit": "ring5", "node_id": f"verify-findings-{finding['id']}", "grain": "task", "scope": "cross_stage",
+                "key": {"goal_id": goal_id, "spec_sha": None, "pr": None, "release": None, "cohort": None},
+                "finding": {"kind": categories[finding["category"]],
+                            "claim": "Record a reproduced verification finding for follow-up",
+                            "evidence_refs": [f"finding:{hashlib.sha256(finding['id'].encode()).hexdigest()}"]},
+                "attribution": {"trigger": "ring5", "contributing": [], "detect_gap": "ring5", "recover_gap": None,
+                                "best_intervention_point": "ring5"},
+                "verdict_source": "deterministic", "confidence": "corroborated",
+                "intervention": {"kind": intervention_kind, "target_path": target_path},
+                "exposure": {"min_samples": 5, "samples": 0, "as_of": None},
+                "coverage": {"status": "complete", "as_of": datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z"), "reason": None},
+                "state_reason": "Record reproduced verification finding before intervention",
+            }, ledger)
+            confirmed = outcome_ledger.advance_outcome(outcome["outcome_id"], "confirmed", path=ledger,
+                                                       state_reason="Deterministic repro confirmed the finding")
+            recorded_outcomes.append(confirmed["outcome_id"])
+
     payload: dict[str, Any] = {
         'ok': True,
         'schema': 'skill-retro-verify-findings/v1',
@@ -399,6 +434,7 @@ def verify_blind_review_findings(
         'confirmed_auto_fix': confirmed_auto_fix[:10] if summary else confirmed_auto_fix,
         'dropped_findings': dropped_findings[:10] if summary else dropped_findings,
         'owner_tradeoffs': owner_tradeoffs[:10] if summary else owner_tradeoffs,
+        'recorded_outcome_ids': recorded_outcomes,
     }
     if not summary:
         payload['results'] = all_results
