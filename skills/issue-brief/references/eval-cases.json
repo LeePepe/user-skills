@@ -95,6 +95,18 @@
       "cmd": "python3 -c \"import json,subprocess,sys; issue={'identifier':'TIA-137','title':'Facts-only probe','description':'plain body'}; r=subprocess.run([sys.executable,'skills/issue-brief/scripts/verify_issue_format.py','inspect-issue','--input','-','--summary'],input=json.dumps(issue),capture_output=True,text=True); facts=json.loads(r.stdout); assert r.returncode == 0 and facts['identifier'] == 'TIA-137' and facts['dual_zone_ok'] is False and facts['dual_zone_violations'] and len(r.stderr.splitlines()) <= 3 and 'skills/issue-brief/references/dual-zone-spec.md' in r.stderr, (r.returncode,r.stdout,r.stderr)\"",
       "expect_exit": 0,
       "registered_at": "2026-12-09"
+    },
+    {
+      "id": "EV-008",
+      "title": "inspect-issue accepts positional JSON file and positional stdin targets",
+      "tags": [
+        "cli",
+        "inspect-issue",
+        "compatibility"
+      ],
+      "cmd": "python3 -c \"import json,pathlib,subprocess,sys,tempfile; issue={'identifier':'TIA-144','title':'Positional compatibility','description':'plain body'}; d=tempfile.TemporaryDirectory(); p=pathlib.Path(d.name)/'issue.json'; raw=json.dumps(issue); p.write_text(raw,encoding='utf-8'); base=[sys.executable,'skills/issue-brief/scripts/verify_issue_format.py','inspect-issue']; a=subprocess.run(base+[str(p),'--summary'],capture_output=True,text=True); b=subprocess.run(base+['-','--json'],input=raw,capture_output=True,text=True); af=json.loads(a.stdout); bf=json.loads(b.stdout); assert a.returncode == 0 and b.returncode == 0 and af['identifier'] == bf['identifier'] == 'TIA-144', (a.returncode,a.stdout,a.stderr,b.returncode,b.stdout,b.stderr)\"",
+      "expect_exit": 0,
+      "registered_at": "2026-12-10"
     }
   ],
   "trigger_evals": [

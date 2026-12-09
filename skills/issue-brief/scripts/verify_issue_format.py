@@ -465,7 +465,7 @@ class _SelfDisclosingArgumentParser(argparse.ArgumentParser):
 def _read_input_text(path_arg: str | None) -> str:
     if not path_arg or path_arg == "-":
         return sys.stdin.read()
-    return Path(path_arg).read_text(encoding="utf-8")
+    return Path(path_arg).expanduser().read_text(encoding="utf-8")
 
 
 def _resolve_input_path(positional: str | None, option: str | None, *, default: str | None) -> str | None:
@@ -551,18 +551,38 @@ def inspect_issue_facts(
     }
 
 
+def _looks_like_local_issue_path(value: str) -> bool:
+    return (
+        value.lower().endswith(".json")
+        or "/" in value
+        or "\\" in value
+        or value.startswith((".", "~"))
+    )
+
+
 def _read_issue_json(ns: argparse.Namespace) -> Any:
-    if ns.input and ns.issue_id:
-        raise ValueError("provide either --input or an issue identifier, not both")
-    input_path = _resolve_input_path(None, ns.input, default=None)
-    if input_path:
+    target = ns.target
+    if ns.input and target:
+        raise ValueError("provide the issue target either positionally or with --input/--file, not both")
+
+    input_path = ns.input
+    if input_path is None and target:
+        expanded_target = str(Path(target).expanduser())
+        if target == "-":
+            input_path = target
+        elif Path(expanded_target).is_file() or _looks_like_local_issue_path(target):
+            input_path = target
+    if input_path is None and target is None:
+        if not sys.stdin.isatty():
+            input_path = "-"
+        else:
+            raise ValueError("no issue target provided and stdin is not piped")
+    if input_path is not None:
         return json.loads(_read_input_text(input_path))
-    if not ns.issue_id:
-        raise ValueError("provide --input <json_file_or_dash> or an issue identifier")
 
     multica_bin = ns.multica_bin or os.environ.get("MULTICA_CLI_PATH") or "multica"
     completed = subprocess.run(
-        [multica_bin, "issue", "get", ns.issue_id, "--output", "json"],
+        [multica_bin, "issue", "get", target, "--output", "json"],
         capture_output=True,
         text=True,
         timeout=15,
@@ -623,9 +643,9 @@ def _build_parser() -> argparse.ArgumentParser:
     p_verify.add_argument("--no-require-cursor", dest="require_cursor", action="store_false", default=True)
     p_verify.add_argument("--json", action="store_true", default=True, help="Emit structured JSON report (default).")
 
-    p_inspect = sub.add_parser("inspect-issue", aliases=["inspect"], help="Inspect objective facts from read-only issue JSON.")
-    p_inspect.add_argument("issue_id", nargs="?", help="Issue identifier resolved through the Multica CLI.")
-    p_inspect.add_argument("--input", "-i", help="Issue JSON file or '-' for stdin.")
+    p_inspect = sub.add_parser("inspect-issue", aliases=["inspect"], help="Inspect objective facts from issue JSON or a read-only Multica lookup.")
+    p_inspect.add_argument("target", nargs="?", help="Issue JSON path, '-', or issue identifier resolved through the Multica CLI.")
+    p_inspect.add_argument("--file", "--input", "-f", "-i", dest="input", help="Issue JSON file or '-' for stdin.")
     p_inspect.add_argument("--multica-bin", help="Multica executable path (read-only issue get only).")
     p_inspect.add_argument("--max-human-lines", type=int, default=45)
     p_inspect.add_argument("--no-require-cursor", dest="require_cursor", action="store_false", default=True)

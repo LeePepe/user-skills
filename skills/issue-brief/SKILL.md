@@ -14,7 +14,7 @@ Deterministic Dual-Zone formatting and verification contract for all Multica and
 | Dual-Zone schema, concrete table & anti-boilerplate rules | [`references/dual-zone-spec.md`](references/dual-zone-spec.md) |
 | Render structured JSON to compliant Markdown | `python3 skills/issue-brief/scripts/verify_issue_format.py render -i <payload.json> -o <issue.md>` |
 | Verify a path or stdin; alias `-f` / `--file` / `-i` / `--input` -> position-free path input | `python3 skills/issue-brief/scripts/verify_issue_format.py verify --file <issue.md> --json` |
-| Inspect issue JSON or run read-only `multica issue get` facts | `python3 skills/issue-brief/scripts/verify_issue_format.py inspect-issue --input <issue.json> --summary` |
+| Inspect issue JSON (`<issue.json|issue_id|->`, with `--input`/`--file`/`-i`/`-f` aliases) or run read-only `multica issue get` facts | `python3 skills/issue-brief/scripts/verify_issue_format.py inspect-issue <target> --summary` |
 | Regression & routing cases | [`references/eval-cases.json`](references/eval-cases.json) |
 | Upstream producers | `multica_loop_runner.py`, `multica_skills_autopilot.py`, `digest_vault.py`, `daily-brief.py` |
 
