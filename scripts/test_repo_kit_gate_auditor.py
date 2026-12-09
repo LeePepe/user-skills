@@ -76,6 +76,25 @@ def _commit_as(repo_dir: Path, *, name: str, email: str) -> None:
 
 
 class RepoKitGateAuditorTests(unittest.TestCase):
+    def _assert_cli_path_failure(self, command: list[str | Path]) -> None:
+        proc = subprocess.run(
+            [sys.executable, *(str(part) for part in command)],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 2, (command, proc.stdout, proc.stderr))
+        self.assertLessEqual(len(proc.stderr.splitlines()), 3, (command, proc.stderr))
+        self.assertIn("skills/repo-kit/references/repo-bound-skills-and-gates.md", proc.stderr)
+        payload = json.loads(proc.stdout)
+        self.assertFalse(payload["ok"])
+        self.assertTrue(payload["error"])
+        self.assertEqual(
+            payload["reference"],
+            "skills/repo-kit/references/repo-bound-skills-and-gates.md",
+        )
+
     def test_detects_all_six_rg_rules_and_computes_speedup_angles(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             dev_root = Path(tmp) / "Development"
@@ -249,6 +268,83 @@ class RepoKitGateAuditorTests(unittest.TestCase):
             )
             self.assertEqual(proc_bad.returncode, 2)
             self.assertIn("skills/repo-kit/references/repo-bound-skills-and-gates.md", proc_bad.stderr)
+
+    def test_nonexistent_and_file_targets_fail_closed_across_repo_kit_clis(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            regular_file = root / "README.md"
+            regular_file.write_text("not a directory\n", encoding="utf-8")
+            missing = root / "missing-target"
+
+            empty_root = root / "empty-root"
+            empty_root.mkdir()
+            positive = subprocess.run(
+                [
+                    sys.executable, str(AUDITOR_PATH), "scan",
+                    "--dev-root", str(empty_root), "--json",
+                ],
+                cwd=ROOT, capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(positive.returncode, 0, positive.stderr)
+            self.assertTrue(json.loads(positive.stdout)["ok"])
+            self.assertEqual(json.loads(positive.stdout)["repos_scanned"], 0)
+            provider = _init_real_git_repo(
+                root / "shared-ci", "https://github.com/testowner/shared-ci.git"
+            )
+            for relative, content in {
+                "templates/scripts/verify": "#!/usr/bin/env bash\n",
+                "templates/githooks/pre-push": "#!/usr/bin/env bash\n",
+                "templates/repo-contract.json": '{"schema": 1, "shared_ci": "PLACEHOLDER"}\n',
+            }.items():
+                path = provider / relative
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(content, encoding="utf-8")
+            subprocess.run(["git", "-C", str(provider), "add", "."], check=True)
+            subprocess.run(["git", "-C", str(provider), "commit", "-qm", "templates"], check=True)
+            sync_positive = REPO_SYNC.sync_repositories(
+                dev_root=empty_root, shared_ci_dir=provider
+            )
+            self.assertTrue(sync_positive["ok"])
+            self.assertEqual(sync_positive["repos_scanned"], 0)
+            dedup_positive = SHARED_DEDUP.build_shared_dedup_report(dev_root=empty_root)
+            self.assertTrue(dedup_positive["ok"])
+            self.assertEqual(dedup_positive["repos_scanned"], 0)
+
+            for subcmd in ("scan", "check", "audit", "bottlenecks", "loop-check"):
+                for option in ("--repo", "--dev-root"):
+                    for target in (missing, regular_file):
+                        self._assert_cli_path_failure([
+                            AUDITOR_PATH, subcmd, option, target, "--strict", "--json",
+                        ])
+            for subcmd, alias in (("scan", "--cwd"), ("check", "--target-dir")):
+                for target in (missing, regular_file):
+                    self._assert_cli_path_failure([
+                        AUDITOR_PATH, subcmd, alias, target, "--json",
+                    ])
+
+            sync_scripts: list[list[str | Path]] = [
+                [AUDITOR_PATH, "sync-all"],
+                [ROOT / "skills/repo-kit/scripts/repo_sync.py"],
+            ]
+            for prefix in sync_scripts:
+                for target in (missing, regular_file):
+                    self._assert_cli_path_failure([
+                        *prefix, "--dev-root", target, "--json",
+                    ])
+                for explicit in (missing.name, regular_file):
+                    self._assert_cli_path_failure([
+                        *prefix, "--dev-root", empty_root, "--repos", explicit, "--json",
+                    ])
+
+            dedup_scripts: list[list[str | Path]] = [
+                [AUDITOR_PATH, "shared-dedup"],
+                [ROOT / "skills/repo-kit/scripts/shared_dedup.py"],
+            ]
+            for prefix in dedup_scripts:
+                for target in (missing, regular_file):
+                    self._assert_cli_path_failure([
+                        *prefix, "--dev-root", target, "--json",
+                    ])
 
     def test_cwd_single_repo_scope_and_standalone_no_cache_replays(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

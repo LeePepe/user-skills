@@ -40,7 +40,7 @@ from gate_scope import local_git_config as _local_git_config
 from gate_scope import repo_scope as _repo_scope
 from worktree_facts import collect_worktree_facts
 from repo_sync import discover_target_repos as _discover_target_repos, run_sync_cli
-from shared_dedup import CANONICAL_SHARED_KITS, build_shared_dedup_report, render_shared_dedup_cli
+from shared_dedup import CANONICAL_SHARED_KITS, build_shared_dedup_report, run_shared_dedup_cli
 DEFAULT_DEV_ROOT = Path.home() / "Development"
 REFERENCE_DOC = "skills/repo-kit/references/repo-bound-skills-and-gates.md"
 CACHE_DIR = Path(tempfile.gettempdir()) / "repo-kit-gate-audit-cache"
@@ -1002,6 +1002,25 @@ def build_loop_check_report(**kwargs: Any) -> dict[str, Any]:
     return _maybe_compact_report(report, force=force, full=full)
 
 
+def _render_path_error(*, subcommand: str, exc: BaseException) -> int:
+    message = _redact_path(str(exc))
+    report = {
+        "ok": False,
+        "schema": "repo-kit-cli-error/v1",
+        "skill": "repo-kit",
+        "subcommand": subcommand,
+        "error": message,
+        "reference": REFERENCE_DOC,
+    }
+    sys.stderr.write(
+        f"[repo-kit] {subcommand} error: {message}\n"
+        f"  Fix: pass an existing directory via --repo/--dev-root or --repos.\n"
+        f"  Reference: {REFERENCE_DOC}\n"
+    )
+    print(json.dumps(report, ensure_ascii=False, indent=2))
+    return 2
+
+
 def _add_common_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--repo", "--repo-dir", "--worktree", "--target-dir",
@@ -1101,8 +1120,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         return exit_code
 
     if subcmd == "shared-dedup":
-        print(render_shared_dedup_cli(rest))
-        return 0
+        return run_shared_dedup_cli(rest, redact=_redact_path)
 
     sub_parser = _SelfDisclosingRepoKitParser(prog=f"repo_gate_auditor.py {subcmd}")
     _add_common_args(sub_parser)
@@ -1127,12 +1145,15 @@ def main(argv: Sequence[str] | None = None) -> int:
             sys.stderr.write(f"[repo-kit] {report['prunable_count']} prunable worktree(s) detected.\n  Reference: {REFERENCE_DOC}\n")
             return 1
         return 0
-    if subcmd == "bottlenecks":
-        report = build_bottlenecks_report(**common_kw, flow_map=ns.flow_map)
-    elif subcmd == "loop-check":
-        report = build_loop_check_report(**common_kw, flow_map=True if not ns.flow_map else ns.flow_map)
-    else:
-        report = scan_repositories(**common_kw, flow_map=ns.flow_map)
+    try:
+        if subcmd == "bottlenecks":
+            report = build_bottlenecks_report(**common_kw, flow_map=ns.flow_map)
+        elif subcmd == "loop-check":
+            report = build_loop_check_report(**common_kw, flow_map=True if not ns.flow_map else ns.flow_map)
+        else:
+            report = scan_repositories(**common_kw, flow_map=ns.flow_map)
+    except (OSError, ValueError) as exc:
+        return _render_path_error(subcommand=subcmd, exc=exc)
 
     if report["total_findings"] > 0 and ns.strict:
         sys.stderr.write(

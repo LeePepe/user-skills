@@ -366,7 +366,7 @@
         "shared-dedup",
         "canonical-sources"
       ],
-      "cmd": "python3 skills/repo-kit/scripts/repo_gate_auditor.py shared-dedup --dev-root ~/Development --json",
+      "cmd": "python3 skills/repo-kit/scripts/repo_gate_auditor.py shared-dedup --dev-root . --json",
       "expect_exit": 0,
       "expect_json_subset": {
         "ok": true,
@@ -430,26 +430,34 @@
     },
     {
       "id": "EV-RK-015",
-      "title": "sync-all scope exemptions and bounded replay",
+      "title": "Counter-case: nonexistent scan repository fails closed with structured error",
       "tags": [
-        "positive",
+        "cli",
+        "negative",
         "counter-case",
-        "sync-all"
+        "path-validation"
       ],
-      "cmd": "python3 -m unittest scripts.test_repo_kit_gate_auditor.RepoKitGateAuditorTests.test_sync_all_scope_exemptions_and_explicit_repo_counter_case scripts.test_repo_kit_gate_auditor.RepoKitGateAuditorTests.test_sync_all_compaction_preserves_metadata_and_full_counter_case",
-      "expect_exit": 0,
+      "negative_cmd": "python3 skills/repo-kit/scripts/repo_gate_auditor.py scan --repo /nonexistent-rk-path-xyz --json",
+      "expect_fail_exit": 2,
+      "negative_stdout_contains": [
+        "\"ok\": false",
+        "\"reference\": \"skills/repo-kit/references/repo-bound-skills-and-gates.md\""
+      ],
+      "negative_stderr_contains": [
+        "skills/repo-kit/references/repo-bound-skills-and-gates.md"
+      ],
       "verify_lines": [
-        "Automatic sync skips exempt repositories, explicit onboarding remains available, and compact/full replay is bounded."
+        "A nonexistent scan repository exits 2, emits structured ok=false JSON, and prints the bounded reference pointer."
       ],
       "assertions": [
         {
           "severity": "hard",
           "fatal": true,
           "passed": true,
-          "check": "sync-all scope and compaction replay tests pass"
+          "check": "invalid repository path fails closed with structured JSON and guidance"
         }
       ],
-      "registered_at": "2026-12-03"
+      "registered_at": "2026-12-10"
     }
   ],
   "trigger_evals": [

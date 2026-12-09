@@ -199,7 +199,12 @@ def _shared_dedup_repositories(dev_root: Path) -> list[Path]:
 
 def build_shared_dedup_report(*, dev_root: Path | None = None, no_cache: bool = False) -> dict[str, Any]:
     """Audit canonical Swift kits, package forks, and local PreviewHost bridges."""
-    root = (dev_root or Path.home() / "Development").expanduser().resolve()
+    root_candidate = (dev_root or Path.home() / "Development").expanduser()
+    if not root_candidate.exists():
+        raise ValueError(f"development root does not exist: {root_candidate}")
+    if not root_candidate.is_dir():
+        raise ValueError(f"development root is not a directory: {root_candidate}")
+    root = root_candidate.resolve()
     repos = _shared_dedup_repositories(root)
     cache = _load_cache(no_cache=no_cache)
     repo_by_name = {repo.name: repo for repo in repos}
@@ -380,9 +385,33 @@ def render_shared_dedup_cli(argv: list[str]) -> str:
     )
 
 
+def run_shared_dedup_cli(argv: list[str], *, redact: Any) -> int:
+    try:
+        print(render_shared_dedup_cli(argv))
+        return 0
+    except (OSError, ValueError) as exc:
+        message = redact(str(exc))
+        report = {
+            "ok": False,
+            "schema": "repo-kit-cli-error/v1",
+            "skill": "repo-kit",
+            "subcommand": "shared-dedup",
+            "error": message,
+            "reference": REFERENCE_DOC,
+        }
+        sys.stderr.write(
+            f"[repo-kit] shared-dedup error: {message}\n"
+            "  Fix: run shared-dedup with an existing --dev-root <dir> --json.\n"
+            f"  Reference: {REFERENCE_DOC}\n"
+        )
+        print(json.dumps(report, ensure_ascii=False, indent=2))
+        return 2
+
+
 def main(argv: Sequence[str] | None = None) -> int:
-    print(render_shared_dedup_cli(list(sys.argv[1:] if argv is None else argv)))
-    return 0
+    return run_shared_dedup_cli(
+        list(sys.argv[1:] if argv is None else argv), redact=lambda value: value
+    )
 
 
 if __name__ == "__main__":
