@@ -54,23 +54,37 @@ def _has_origin(path: Path) -> bool:
     return proc.returncode == 0 and bool(proc.stdout.strip())
 
 
+def _require_directory(path: Path, *, label: str) -> Path:
+    expanded = path.expanduser()
+    if not expanded.exists():
+        raise ValueError(f"{label} does not exist: {expanded}")
+    if not expanded.is_dir():
+        raise ValueError(f"{label} is not a directory: {expanded}")
+    return expanded.resolve()
+
+
 def discover_target_repos(
     *, repo: Path | None = None, dev_root: Path | None = None,
     repos_csv: str | Sequence[str] | None = None, include_local_only: bool = False,
 ) -> tuple[list[Path], Path]:
     if repo is not None:
-        resolved = repo.expanduser().resolve()
-        return [resolved], (dev_root.expanduser().resolve() if dev_root else resolved.parent)
-    root = (dev_root or DEFAULT_DEV_ROOT).expanduser().resolve()
+        resolved_repo = _require_directory(repo, label="repository path")
+        root = (
+            _require_directory(dev_root, label="development root")
+            if dev_root is not None else resolved_repo.parent
+        )
+        return [resolved_repo], root
+    root = _require_directory(dev_root or DEFAULT_DEV_ROOT, label="development root")
     names = re.split(r"[,;\s]+", repos_csv) if isinstance(repos_csv, str) else list(repos_csv or [])
     names = [name for item in names for name in re.split(r"[,;\s]+", str(item)) if name]
     if names:
         # Explicit selectors retain the single-repository audit escape hatch.
         paths = [Path(name).expanduser() for name in names]
-        return list(dict.fromkeys((path if path.is_absolute() else root / path).resolve()
-                                  for path in paths if (path if path.is_absolute() else root / path).is_dir())), root
-    if not root.is_dir():
-        return [], root
+        resolved_paths = [(path if path.is_absolute() else root / path) for path in paths]
+        return list(dict.fromkeys(
+            _require_directory(path, label=f"explicit repository {name!r}")
+            for name, path in zip(names, resolved_paths)
+        )), root
     selected = []
     try:
         entries = sorted(root.iterdir(), key=lambda entry: entry.name.lower())
@@ -299,6 +313,7 @@ def sync_repositories(
     repos: str | Sequence[str] | None = None, include_local_only: bool = False,
     apply: bool = False,
 ) -> dict[str, Any]:
+    targets, root = discover_target_repos(dev_root=dev_root, repos_csv=repos, include_local_only=include_local_only)
     provider = (shared_ci_dir or DEFAULT_SHARED_CI_DIR).expanduser().resolve()
     sha = _git(provider, "rev-parse", "HEAD")
     if not re.fullmatch(r"[0-9a-f]{40}", sha):
@@ -310,7 +325,6 @@ def sync_repositories(
     contract_template = json.loads(templates[".github/repo-contract.json"], object_pairs_hook=_unique_object)
     if not isinstance(contract_template, dict) or "shared_ci" not in contract_template:
         raise ValueError("shared-ci contract template must be an object with shared_ci")
-    targets, root = discover_target_repos(dev_root=dev_root, repos_csv=repos, include_local_only=include_local_only)
     targets = [path for path in targets if path.resolve() != provider]
     # `--include-local-only` is an explicit local experimentation escape hatch;
     # preserve its legacy onboarding behavior while filtering normal root discovery.
@@ -542,7 +556,15 @@ def run_sync_cli(args: argparse.Namespace, *, redact: Any) -> int:
         report = sync_repositories(dev_root=args.dev_root, shared_ci_dir=args.shared_ci_dir,
                                    repos=args.repos, include_local_only=args.include_local_only, apply=args.apply)
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
-        report = {"ok": False, "subcommand": "sync-all", "applied": False, "error": redact(str(exc))}
+        report = {
+            "ok": False,
+            "schema": "repo-kit-cli-error/v1",
+            "skill": "repo-kit",
+            "subcommand": "sync-all",
+            "applied": False,
+            "error": redact(str(exc)),
+            "reference": REFERENCE_DOC,
+        }
         sys.stderr.write(
             f"[repo-kit] sync-all error: {redact(str(exc))}\n"
             "  Fix: run repo_sync.py with --dev-root <dir> and optionally --repos <csv> --json.\n"

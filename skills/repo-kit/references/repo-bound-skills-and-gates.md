@@ -15,6 +15,8 @@ python3 skills/repo-kit/scripts/repo_gate_auditor.py loop-check --dev-root ~/Dev
 # `audit` aliases `scan`; `--target-dir` aliases `--repo`; `--full` disables compaction.
 ```
 
+`repo-kit` 对不存在或非目录的 `--repo` / `--dev-root` / `--repos` 目标以 `exit=2` 失败，并在 `--json` 输出中返回 `ok: false`、错误与本参考指针。
+
 | 规则 ID | 类别 (`category`) | 触发条件 | 标准修复动作与四维提速映射 |
 |---|---|---|---|
 | `RG-001` | `missing_verify_entrypoint` | 含 `.github/workflows/ci.yml`、`.githooks` 或 `scripts/hooks`，但缺少可执行 `scripts/verify` | 接入同入口 `scripts/verify`（`chmod +x`），统一本地 `pre-push` 与 CI 调用（`angle_d_tiered_fast_fail`） |
