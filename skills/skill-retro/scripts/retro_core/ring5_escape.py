@@ -93,30 +93,33 @@ def classify_ring5_escape(evidence: Mapping[str, Any], *, ledger_path: Path | st
     timestamp = datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
     ref_data = {"stages": events, "escaped": escaped, "detect_gap": detect_gap}
     evidence_hash = hashlib.sha256(json.dumps(ref_data, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    private_ref = outcome_ledger.private_reference(evidence_hash, path=Path(ledger_path).expanduser() if ledger_path else None)
     record = {
         "unit": "ring5", "node_id": "E9", "grain": "task", "scope": "cross_stage",
         "key": {"goal_id": goal_id, "spec_sha": None, "pr": None, "release": None, "cohort": None},
+        "source_event_id": f"local:ring5-escape-v1:{private_ref.removeprefix('hmac:')}:1",
         "finding": {"kind": "escape", "claim": "Trace the escaped defect to the earliest missed verification stage",
-                    "evidence_refs": [f"sha256:{evidence_hash}"]},
-        "attribution": {"trigger": "ring5", "contributing": [], "detect_gap": f"ring5/{detect_gap}" if detect_gap else "ring5",
+                    "evidence_refs": [private_ref]},
+        "attribution": {"trigger": "ring5", "contributing": [], "detect_stage": detect_gap,
                         "recover_gap": None, "best_intervention_point": f"ring5/{detect_gap}" if detect_gap else "ring5"},
+        "exposure_policy": {"min_samples": 5},
+        "deployment_state": "unchanged", "evaluation_state": "observed",
+        "evaluation_state_reason": reason, "deployment_state_reason": "No deployment change recorded",
         "verdict_source": "deterministic", "confidence": "corroborated" if detect_gap else "correlated",
         "intervention": {"kind": "hard_gate", "target_path": None},
         "exposure": {"min_samples": 5, "samples": 0, "as_of": None},
-        "coverage": {"status": "complete" if events else "partial", "as_of": timestamp,
-                     "reason": None if events else "no_stage_evidence"},
+        "coverage": {"status": "partial" if events else "unavailable", "as_of": timestamp,
+                     "reason": "ring5_join_keys_not_applicable" if events else "no_stage_evidence"},
         "state_reason": reason,
     }
     outcome_id = None
     if not dry_run:
         stored = outcome_ledger.append_outcome(record, Path(ledger_path).expanduser() if ledger_path else None)
-        if state == "observed":
-            outcome_id = stored["outcome_id"]
-        else:
-            state_record = outcome_ledger.advance_outcome(stored["outcome_id"], state, path=Path(ledger_path).expanduser() if ledger_path else None,
-                                                           state_reason=reason)
-            outcome_id = state_record["outcome_id"]
+        outcome_id = stored["outcome_id"]
+        readback = next((row for row in outcome_ledger.list_outcomes(ledger_path) if row["outcome_id"] == outcome_id), None)
+        if readback is None or readback.get("attribution", {}).get("detect_stage") != detect_gap:
+            raise ValueError("Ring5 outcome readback did not match detect_stage")
     return {"schema": "ring5-escape/v1", "as_of": timestamp, "unit": "ring5", "finding_kind": "escape",
             "state": state, "state_reason": reason, "attribution": {"detect_gap": detect_gap},
-            "coverage": record["coverage"], "evidence_ref": f"sha256:{evidence_hash}",
+            "coverage": {"status": record["coverage"]["status"], "as_of": timestamp, "reason": record["coverage"]["reason"]},
             "outcome_id": outcome_id, "dry_run": bool(dry_run)}

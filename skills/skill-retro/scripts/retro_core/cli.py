@@ -15,9 +15,13 @@ from .outcome_ledger import (
     DEFAULT_OUTCOME_PATH,
     STATES as OUTCOME_STATES,
     advance_outcome,
+    advance_deployment,
     append_outcome,
+    attach_evidence,
     list_outcomes,
     precheck_exposure,
+    record_exposure,
+    rebuild_index,
 )
 from .instinct_pool import (
     VALID_STATUSES,
@@ -39,7 +43,8 @@ from .ring5_escape import classify_ring5_escape
 COMMANDS = (
     "handoff-distill", "effectiveness-audit", "harvest-positive", "instincts", "weekly-declutter",
     "append", "advance", "list", "precheck-exposure", "precheck-freshness", "outcome-ledger",
-    "info-flow-retro", "ring5-escape", "record-outcome", "verify-findings-record-outcome",
+    "info-flow-retro", "ring5-escape", "record-outcome", "record-exposure", "attach-evidence",
+    "advance-deployment", "rebuild-outcome-index", "verify-findings-record-outcome",
 )
 _SUMMARY_MAX_BYTES = 8_000
 _DEFAULT_MAX_BYTES = 8_000
@@ -130,10 +135,37 @@ def _dispatch_instincts(sub_args: list[str]) -> tuple[dict, bool, bool]:
     return (payload, bool(ns.summary), bool(ns.full_output))
 
 
+def _outcome_public_receipt(payload: object) -> object:
+    if not isinstance(payload, dict):
+        return payload
+    if "outcomes" in payload and isinstance(payload["outcomes"], list):
+        return {
+            "schema": "outcome-ledger/v2", "as_of": payload.get("as_of"),
+            "coverage": payload.get("coverage", {"status": "complete", "as_of": payload.get("as_of"), "reason": None}),
+            "outcome_count": len(payload["outcomes"]),
+            "outcomes": [_outcome_public_receipt(item) for item in payload["outcomes"]],
+        }
+    if "outcome_id" in payload:
+        allowed = ("schema_version", "outcome_id", "created_at", "updated_at", "unit",
+                   "evaluation_state", "evaluation_state_reason", "deployment_state",
+                   "deployment_state_reason", "disposition", "control_flags", "scheduling_state",
+                   "next_due_at", "coverage", "action", "reason", "dry_run", "exposure")
+        result = {key: payload[key] for key in allowed if key in payload}
+        if isinstance(result.get("exposure"), dict):
+            exposure = result["exposure"]
+            result["exposure"] = {key: exposure[key] for key in ("samples", "as_of") if key in exposure}
+        if isinstance(result.get("coverage"), dict):
+            coverage = result["coverage"]
+            result["coverage"] = {key: coverage[key] for key in ("status", "as_of", "reason") if key in coverage}
+        return result
+    allowed = ("schema", "as_of", "action", "reason", "coverage", "outcome_count", "dry_run", "status")
+    return {key: payload[key] for key in allowed if key in payload}
+
+
 def dispatch(argv: list[str] | None = None) -> int | None:
     args = list(sys.argv[1:] if argv is None else argv)
     if args and args[0] in {"-h", "--help"}:
-        print("skill_retro.py commands: probe | triage | diagnose | verify-findings | uptake-check | emit-briefs | emit-relay | record-m1-receipt | rollup | roi | handoff-distill | effectiveness-audit | harvest-positive | instincts | weekly-declutter | outcome-ledger | precheck-freshness | info-flow-retro | ring5-escape | record-outcome\n")
+        print("skill_retro.py commands: probe | triage | diagnose | verify-findings | uptake-check | emit-briefs | emit-relay | record-m1-receipt | rollup | roi | handoff-distill | effectiveness-audit | harvest-positive | instincts | weekly-declutter | outcome-ledger | precheck-freshness | info-flow-retro | ring5-escape | record-outcome | record-exposure | attach-evidence | advance-deployment | rebuild-outcome-index\n")
         return 0
     if not args:
         return None
@@ -180,6 +212,7 @@ def dispatch(argv: list[str] | None = None) -> int | None:
             parser.add_argument("--teams-dir", type=Path, default=None)
             parser.add_argument("--ledger-path", type=Path, default=DEFAULT_OUTCOME_PATH)
             parser.add_argument("--reply-hours", type=float, default=24)
+            parser.add_argument("--lookback-days", type=int, default=14, help="Limit missed-reply checks to this many days.")
             parser.add_argument("--duplicate-hours", type=float, default=24)
             parser.add_argument("--now", default=None, help="Optional ISO-8601 clock override.")
             parser.add_argument("--dry-run", action="store_true", default=False)
@@ -187,7 +220,8 @@ def dispatch(argv: list[str] | None = None) -> int | None:
             parser.add_argument("--goal-id", default=None)
             ns = parser.parse_args(args[1:])
             payload = scan_info_flow(email_dir=ns.email_dir, teams_dir=ns.teams_dir, ledger_path=ns.ledger_path,
-                                     reply_hours=ns.reply_hours, duplicate_hours=ns.duplicate_hours, now=ns.now,
+                                     reply_hours=ns.reply_hours, lookback_days=ns.lookback_days,
+                                     duplicate_hours=ns.duplicate_hours, now=ns.now,
                                      dry_run=ns.dry_run, report_path=ns.report_path, goal_id=ns.goal_id)
             is_summary, is_full = bool(ns.summary), bool(ns.full_output)
             exit_code = 0 if payload.get("recorded_outcome_ids") or payload.get("new_anomalies", 0) else 2
@@ -205,6 +239,46 @@ def dispatch(argv: list[str] | None = None) -> int | None:
             elif not raw.lstrip().startswith("{") and Path(raw).expanduser().is_file():
                 raw = Path(raw).expanduser().read_text(encoding="utf-8")
             payload = classify_ring5_escape(json.loads(raw), ledger_path=ns.ledger_path, dry_run=ns.dry_run, goal_id=ns.goal_id)
+            is_summary, is_full = bool(ns.summary), bool(ns.full_output)
+        elif args[0] in {"record-exposure", "attach-evidence", "advance-deployment", "rebuild-outcome-index"}:
+            parser = _RetroParser(prog=f"skill_retro.py {args[0]}")
+            _add_common_output_flags(parser)
+            parser.add_argument("--ledger-path", type=Path, default=DEFAULT_OUTCOME_PATH)
+            if args[0] == "record-exposure":
+                parser.add_argument("--outcome-id", required=True)
+                parser.add_argument("--exposure-json", required=True)
+                ns = parser.parse_args(args[1:])
+                raw = ns.exposure_json
+                if raw.startswith("@"):
+                    raw = Path(raw[1:]).expanduser().read_text(encoding="utf-8")
+                payload = record_exposure(ns.outcome_id, json.loads(raw), path=ns.ledger_path)
+            elif args[0] == "attach-evidence":
+                parser.add_argument("--outcome-id", required=True)
+                parser.add_argument("--evidence-json", required=True)
+                ns = parser.parse_args(args[1:])
+                raw = ns.evidence_json
+                if raw.startswith("@"):
+                    raw = Path(raw[1:]).expanduser().read_text(encoding="utf-8")
+                payload = attach_evidence(ns.outcome_id, json.loads(raw), path=ns.ledger_path)
+            elif args[0] == "advance-deployment":
+                parser.add_argument("--outcome-id", required=True)
+                parser.add_argument("--state", required=True, choices=("unchanged", "change_requested", "deployed", "deploy_blocked", "rollback_requested", "rollback_blocked", "reverted"))
+                parser.add_argument("--state-reason", required=True)
+                parser.add_argument("--deployment-id", default=None)
+                parser.add_argument("--intervention-id", default=None)
+                parser.add_argument("--activated-at", default=None)
+                parser.add_argument("--deactivated-at", default=None)
+                parser.add_argument("--version", default=None)
+                parser.add_argument("--consumer-readback-json", default=None)
+                ns = parser.parse_args(args[1:])
+                readbacks = json.loads(ns.consumer_readback_json) if ns.consumer_readback_json else None
+                payload = advance_deployment(ns.outcome_id, ns.state, state_reason=ns.state_reason, path=ns.ledger_path,
+                                             deployment_id=ns.deployment_id, intervention_id=ns.intervention_id,
+                                             activated_at=ns.activated_at, deactivated_at=ns.deactivated_at,
+                                             version=ns.version, consumer_readback=readbacks)
+            else:
+                ns = parser.parse_args(args[1:])
+                payload = rebuild_index(ns.ledger_path)
             is_summary, is_full = bool(ns.summary), bool(ns.full_output)
         elif args[0] == "record-outcome":
             parser = _RetroParser(prog="skill_retro.py record-outcome")
@@ -377,13 +451,19 @@ def dispatch(argv: list[str] | None = None) -> int | None:
                 )
             else:
                 payload = effectiveness_audit(ns.watermark_json)
-    except (OSError, ValueError) as exc:
+    except (OSError, ValueError, json.JSONDecodeError) as exc:
+        message = str(exc)
+        if isinstance(exc, OSError):
+            message = "I/O operation failed; check the selected local source and permissions"
         sys.stderr.write(
-            f"[skill-retro] {redact_text(str(exc))}\n"
+            f"[skill-retro] {redact_text(message)}\n"
             "Fix: pass valid input; see subcommand --help.\n"
             f"Reference: {_PLAYBOOK_REF}\n"
         )
         return 2
+    if args[0] in {"append", "advance", "list", "precheck-exposure", "outcome-ledger", "record-outcome",
+                   "record-exposure", "attach-evidence", "advance-deployment", "rebuild-outcome-index"}:
+        payload = _outcome_public_receipt(payload)
     max_bytes = _SUMMARY_MAX_BYTES if is_summary else _DEFAULT_MAX_BYTES
     print(_render_json_payload(redact_payload(payload), summary=is_summary, force_full=is_full, max_bytes=max_bytes))
     if args[0] in {"precheck-exposure", "outcome-ledger"} and isinstance(payload, dict) and payload.get("action") == "skip":

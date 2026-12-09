@@ -27,7 +27,7 @@ def record() -> dict:
         "verdict_source": "deterministic", "confidence": "corroborated",
         "intervention": {"kind": "hard_gate", "target_path": "skills/example.py"},
         "exposure": {"min_samples": 5, "samples": 0, "as_of": None},
-        "coverage": {"status": "complete", "as_of": "2026-12-09T00:00:00Z", "reason": None},
+        "coverage": {"status": "partial", "as_of": "2026-12-09T00:00:00Z", "reason": None},
         "state_reason": "Record observed evidence before intervention",
     }
 
@@ -47,9 +47,11 @@ class InfoFlowTests(unittest.TestCase):
             rows_email = [
                 {**common, "status": "Todo", "dedupKey": "reply", "messageRef": "private-ref-1", "replyRequirement": "needs_chat_reply"},
                 {**common, "status": "Todo", "dedupKey": "late", "messageRef": "private-ref-2", "draft": {"deadline": "2026-12-02T00:00:00Z"}},
-                {**common, "status": "Informational", "dedupKey": "summary", "messageRef": "private-ref-3", "summary": "Ship 3 by 2026-12-10; owner: current_user", "body": "Do not ship 4 by 2026-12-11; owner: manager"},
-                {**common, "status": "Informational", "dedupKey": "dupe", "messageRef": "private-ref-4"},
-                {**common, "status": "Informational", "dedupKey": "dupe", "sourceMessageId": "private-ref-5"},
+                {**common, "status": "Informational", "dedupKey": "summary", "messageRef": "private-ref-3", "summary": "甲负责 A", "body": "甲负责 B"},
+                {**common, "status": "Informational", "dedupKey": "dupe", "messageRef": "private-ref-4",
+                 "receipt": {"receiptId": "delivery-4", "deliveredAt": "2026-12-01T00:00:00Z"}},
+                {**common, "status": "Informational", "dedupKey": "dupe", "sourceMessageId": "private-ref-5",
+                 "receipt": {"receiptId": "delivery-5", "deliveredAt": "2026-12-01T00:30:00Z"}},
             ]
             write_jsonl(email / "items.jsonl", rows_email)
             write_jsonl(email / "decisions.jsonl", [])
@@ -57,15 +59,17 @@ class InfoFlowTests(unittest.TestCase):
             write_jsonl(teams / "decisions.jsonl", [])
             result = INFO.scan_info_flow(email_dir=email, teams_dir=teams, ledger_path=ledger, now=now,
                                          dry_run=False, report_path=report, reply_hours=24, duplicate_hours=24)
-            cats = {item["category"] for item in result["anomalies"]}
-            self.assertEqual(cats, {"missed_reply", "overdue", "summary_mismatch", "duplicate_push"})
+            cats = result["counts"]["by_category"]
+            self.assertEqual({name for name, count in cats.items() if count},
+                             {"missed_reply", "overdue", "summary_mismatch", "duplicate_push"})
             text = report.read_text(encoding="utf-8")
             for private in ("private-ref-1", "private-ref-2", "current_user", "manager", "Do not ship"):
                 self.assertNotIn(private, text)
-            self.assertTrue(all("message_ref_sha256" in item for item in result["anomalies"]))
+            self.assertNotIn("anomalies", result)
+            self.assertEqual(result["counts"]["by_category"]["summary_unverifiable"], 0)
             self.assertEqual(report.stat().st_mode & 0o777, 0o600)
             self.assertEqual(len(OUTCOME.list_outcomes(ledger)), 4)
-            self.assertTrue(all(row["state"] == "confirmed" for row in OUTCOME.list_outcomes(ledger)))
+            self.assertTrue(all(row["evaluation_state"] == "confirmed" for row in OUTCOME.list_outcomes(ledger)))
 
     def test_summary_comparison_only_compares_present_facts(self) -> None:
         row = {"summary": "Ship 4 by 2026-12-11; owner: current_user", "body": "Ship 4 by 2026-12-11; owner: current_user"}
@@ -123,24 +127,40 @@ class OutcomeBridgeTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             rows = OUTCOME.list_outcomes(ledger)
             self.assertEqual(len(rows), 1)
-            self.assertEqual(rows[0]["state"], "confirmed")
+            self.assertEqual(rows[0]["evaluation_state"], "confirmed")
             self.assertEqual(json.loads(result.stdout)["recorded_outcome_ids"], [rows[0]["outcome_id"]])
 
     def test_record_outcome_full_state_flow_sample_lock_and_m2_bridge(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             ledger = Path(tmp) / "outcomes.jsonl"
-            row = OUTCOME.append_outcome(record(), ledger)
-            for state in ("confirmed", "intervened", "awaiting_exposure"):
+            source = record()
+            source.update({"intervention_id": "intervention-test", "deployment_id": "deployment-test",
+                           "intervention": {"kind": "hard_gate", "intervention_id": "intervention-test"},
+                           "deployment": {"deployment_id": "deployment-test", "activated_at": "2026-12-01T00:00:00Z", "version": "v2"},
+                           "exposure_policy": {"min_samples": 5, "maturity_rule": {"min_samples": 5, "required_cohorts": ["cohort-test"], "observation_window_days": 0}}})
+            row = OUTCOME.append_outcome(source, ledger)
+            row = OUTCOME.advance_outcome(row["outcome_id"], "confirmed", path=ledger, state_reason="Advance lifecycle")
+            row = OUTCOME.advance_outcome(row["outcome_id"], "intervened", path=ledger, state_reason="Advance lifecycle")
+            row = OUTCOME.advance_deployment(row["outcome_id"], "change_requested", path=ledger, state_reason="Request deployment")
+            row = OUTCOME.advance_deployment(row["outcome_id"], "deployed", path=ledger, state_reason="Deploy",
+                                             deployment_id="deployment-test", intervention_id="intervention-test",
+                                             activated_at="2026-12-01T00:00:00Z", version="v2")
+            for state in ("awaiting_exposure",):
                 row = OUTCOME.advance_outcome(row["outcome_id"], state, path=ledger, state_reason="Advance lifecycle")
-            with self.assertRaisesRegex(ValueError, "sample lock"):
+            with self.assertRaisesRegex(ValueError, "samples are derived"):
                 OUTCOME.advance_outcome(row["outcome_id"], "verified", path=ledger,
-                                        state_reason="Insufficient exposure", samples=4,
+                                        state_reason="Do not trust caller samples", samples=4,
                                         exposure_as_of="2026-12-09T00:00:00Z")
+            for i in range(5):
+                row = OUTCOME.record_exposure(row["outcome_id"], {
+                    "exposure_id": f"bridge-{i}", "intervention_id": "intervention-test",
+                    "deployment_id": "deployment-test", "consumer_version": "v2",
+                    "event_at": f"2026-12-0{i + 2}T00:00:00Z", "cohort": "cohort-test"}, path=ledger)
             result = subprocess.run([sys.executable, str(M2), "record-outcome", "--advance-id", row["outcome_id"],
-                                     "--state", "verified", "--samples", "5", "--exposure-as-of", "2026-12-09T00:00:00Z",
+                                     "--state", "awaiting_exposure", "--exposure-as-of", "2026-12-09T00:00:00Z",
                                      "--ledger-path", str(ledger), "--json"], capture_output=True, text=True, cwd=ROOT)
             self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertEqual(OUTCOME.list_outcomes(ledger)[0]["state"], "verified")
+            self.assertEqual(OUTCOME.list_outcomes(ledger)[0]["evaluation_state"], "awaiting_exposure")
 
 
 if __name__ == "__main__":

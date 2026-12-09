@@ -39,66 +39,44 @@ def record() -> dict:
         "verdict_source": "deterministic", "confidence": "corroborated",
         "intervention": {"kind": "hard_gate", "target_path": "skills/example.py"},
         "exposure": {"min_samples": 5, "samples": 0, "as_of": None},
-        "coverage": {"status": "complete", "as_of": "2026-12-08T00:00:00Z", "reason": None},
+        "coverage": {"status": "partial", "as_of": "2026-12-08T00:00:00Z", "reason": None},
         "state_reason": "Record observed evidence before intervention",
     }
 
 
 class OutcomeLedgerTests(unittest.TestCase):
-    def test_all_legal_transitions_and_sample_lock_are_append_only(self) -> None:
-        legal = {
-            "observed": ("confirmed", "inconclusive", "no_action"),
-            "confirmed": ("intervened", "retired"),
-            "intervened": ("awaiting_exposure",),
-            "awaiting_exposure": ("verified", "reverted", "inconclusive"),
-            "no_action": ("retired",), "verified": ("retired",),
-            "reverted": ("retired",), "inconclusive": ("retired",), "retired": (),
-        }
-        for start_state, targets in legal.items():
-            for target_state in targets:
-                if start_state == "confirmed" and target_state == "retired":
-                    continue
-                with self.subTest(start=start_state, target=target_state), tempfile.TemporaryDirectory() as tmp:
-                    path = Path(tmp) / "outcomes.jsonl"
-                    row = OUTCOME.append_outcome(record(), path)
-                    if start_state != "observed":
-                        seeded = json.loads(json.dumps(row))
-                        seeded["state"] = start_state
-                        seeded["exposure"].update(samples=5, as_of="2026-12-08T00:00:00Z")
-                        seeded["coverage"]["status"] = "complete"
-                        with path.open("a", encoding="utf-8") as handle:
-                            handle.write(json.dumps(seeded) + "\n")
-                    final = OUTCOME.advance_outcome(
-                        row["outcome_id"], target_state, path=path,
-                        state_reason="Tested allowed transition", owner=(target_state == "retired"),
-                        samples=5 if target_state == "verified" else None,
-                        exposure_as_of="2026-12-08T00:00:00Z" if target_state == "verified" else None,
-                    )
-                    self.assertEqual(final["state"], target_state)
-                    rows = [json.loads(line) for line in path.read_text().splitlines()]
-                    self.assertEqual(len(rows), 3 if start_state != "observed" else 2)
-                    self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+    def test_dual_axis_transitions_and_append_only_records(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "outcomes.jsonl"
+            source = record()
+            source.update({"intervention_id": "int-test", "deployment_id": "dep-test",
+                           "intervention": {"kind": "hard_gate", "intervention_id": "int-test"},
+                           "deployment": {"deployment_id": "dep-test", "activated_at": None, "version": None}})
+            row = OUTCOME.append_outcome(source, path)
+            for state in ("confirmed", "intervened"):
+                row = OUTCOME.advance_outcome(row["outcome_id"], state, path=path, state_reason="Transition test")
+                self.assertEqual(row["evaluation_state"], state)
+            row = OUTCOME.advance_deployment(row["outcome_id"], "change_requested", state_reason="Request", path=path)
+            row = OUTCOME.advance_deployment(row["outcome_id"], "deployed", state_reason="Deploy", path=path,
+                                             deployment_id="dep-test", intervention_id="int-test",
+                                             activated_at="2026-12-01T00:00:00Z", version="v2")
+            row = OUTCOME.advance_outcome(row["outcome_id"], "awaiting_exposure", path=path, state_reason="Observe")
+            self.assertEqual(row["evaluation_state"], "awaiting_exposure")
+            rows = [json.loads(line) for line in path.read_text().splitlines()]
+            self.assertEqual(len(rows), 6)
+            self.assertNotIn("state", rows[-1])
+            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
 
-    def test_every_illegal_transition_is_rejected(self) -> None:
-        for start_state in OUTCOME.STATES:
-            allowed = OUTCOME.TRANSITIONS[start_state]
-            for target_state in set(OUTCOME.STATES) - allowed:
-                with self.subTest(start=start_state, target=target_state), tempfile.TemporaryDirectory() as tmp:
-                    path = Path(tmp) / "outcomes.jsonl"
-                    row = OUTCOME.append_outcome(record(), path)
-                    seeded = json.loads(json.dumps(row))
-                    seeded["state"] = start_state
-                    seeded["exposure"].update(samples=6, as_of="2026-12-08T00:00:00Z")
-                    seeded["coverage"]["status"] = "complete"
-                    with path.open("a", encoding="utf-8") as handle:
-                        handle.write(json.dumps(seeded) + "\n")
-                    before = path.read_text(encoding="utf-8")
-                    with self.assertRaises(ValueError):
-                        OUTCOME.advance_outcome(
-                            row["outcome_id"], target_state, path=path, state_reason="Reject illegal transition", owner=True,
-                            samples=6, exposure_as_of="2026-12-08T00:00:00Z",
-                        )
-                    self.assertEqual(path.read_text(encoding="utf-8"), before)
+    def test_illegal_evaluation_transition_is_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "outcomes.jsonl"
+            row = OUTCOME.append_outcome(record(), path)
+            with self.assertRaisesRegex(ValueError, "illegal transition"):
+                OUTCOME.advance_outcome(row["outcome_id"], "intervened", path=path, state_reason="Skip state")
+            with self.assertRaisesRegex(ValueError, "cross-axis guard"):
+                row = OUTCOME.advance_outcome(row["outcome_id"], "confirmed", path=path, state_reason="Confirm")
+                row = OUTCOME.advance_outcome(row["outcome_id"], "intervened", path=path, state_reason="Intervene")
+                OUTCOME.advance_outcome(row["outcome_id"], "awaiting_exposure", path=path, state_reason="Wait")
 
     def test_zero_pii_rejects_nested_persisted_fields(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -124,12 +102,17 @@ class OutcomeLedgerTests(unittest.TestCase):
             row = OUTCOME.append_outcome(record(), path)
             with self.assertRaisesRegex(ValueError, "illegal transition"):
                 OUTCOME.advance_outcome(row["outcome_id"], "intervened", path=path, state_reason="Skip state")
-            for state in ("confirmed", "intervened", "awaiting_exposure"):
+            for state in ("confirmed", "intervened"):
                 row = OUTCOME.advance_outcome(row["outcome_id"], state, path=path, state_reason="Advance")
+            row = OUTCOME.advance_deployment(row["outcome_id"], "change_requested", state_reason="Request deployment", path=path)
+            row = OUTCOME.advance_deployment(row["outcome_id"], "deployed", state_reason="Deploy", path=path,
+                                             deployment_id="deployment-test", intervention_id="intervention-test",
+                                             activated_at="2026-12-01T00:00:00Z", version="v2")
+            row = OUTCOME.advance_outcome(row["outcome_id"], "awaiting_exposure", path=path, state_reason="Await samples")
             with self.assertRaisesRegex(ValueError, "sample lock"):
-                OUTCOME.advance_outcome(row["outcome_id"], "verified", path=path, state_reason="Too few samples", exposure_as_of="2026-12-08T00:00:00Z", samples=4)
+                OUTCOME.advance_outcome(row["outcome_id"], "preliminary", path=path, state_reason="Too few samples")
             with self.assertRaisesRegex(ValueError, "may only be raised"):
-                OUTCOME.advance_outcome(row["outcome_id"], "reverted", path=path, state_reason="Lower lock", min_samples=4)
+                OUTCOME.advance_outcome(row["outcome_id"], "inconclusive", path=path, state_reason="Lower lock", min_samples=4)
 
     def test_exposure_empty_has_skip_exit_2(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -186,7 +169,7 @@ class FreshnessTests(unittest.TestCase):
             for name in FRESHNESS.DEFAULT_PATHS:
                 source = root / name
                 source.parent.mkdir(parents=True, exist_ok=True)
-                source.write_text("fresh\n", encoding="utf-8")
+                source.write_text(json.dumps({"watermark_at": datetime.now(timezone.utc).isoformat()}) + "\n", encoding="utf-8")
                 paths[name] = source
             now = datetime.now(timezone.utc)
             stale = root / "capability-radar"
@@ -202,16 +185,19 @@ class FreshnessTests(unittest.TestCase):
             for source in paths:
                 file = good / source
                 file.parent.mkdir(parents=True, exist_ok=True)
-                file.write_text("fresh\n", encoding="utf-8")
+                file.write_text(json.dumps({"watermark_at": datetime.now(timezone.utc).isoformat()}) + "\n", encoding="utf-8")
             cmd = [sys.executable, str(RETRO_CLI), "precheck-freshness", "--outcome-path", str(root / "none.jsonl")]
             for name in FRESHNESS.DEFAULT_PATHS:
                 cmd.extend([f"--{name.replace('_', '-')}", str(good / name)])
             result = subprocess.run(cmd, capture_output=True, text=True, cwd=ROOT)
-            self.assertEqual(result.returncode, 2, result.stderr)
+            self.assertEqual(result.returncode, 0, result.stderr)
             payload = json.loads(result.stdout)
-            self.assertEqual(payload["action"], "skip")
+            self.assertEqual(payload["action"], "run")
             self.assertIn("as_of", payload)
             self.assertEqual(payload["coverage"]["status"], "complete")
+            second = subprocess.run(cmd, capture_output=True, text=True, cwd=ROOT)
+            self.assertEqual(second.returncode, 2, second.stderr)
+            self.assertEqual(json.loads(second.stdout)["action"], "skip")
 
 
 if __name__ == "__main__":
