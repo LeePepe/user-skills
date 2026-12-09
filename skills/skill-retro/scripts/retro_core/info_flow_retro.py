@@ -16,6 +16,7 @@ INFO_FLOW_DEFAULT_EMAIL_DIR = Path.home() / ".local/state/wat-email"
 INFO_FLOW_DEFAULT_TEAMS_DIR = Path.home() / ".local/state/wat-teams"
 INFO_FLOW_REPLY_HOURS = 24
 INFO_FLOW_DUPLICATE_HOURS = 24
+INFO_FLOW_LOOKBACK_DAYS = 14
 _INFO_FLOW_CLOSED = {"done", "closed", "complete", "completed", "cancelled", "canceled", "dismissed", "sent", "replied"}
 _INFO_FLOW_REPLY_STATES = {"needs reply", "needs_reply", "reply_required", "awaiting_reply", "awaiting response"}
 _INFO_FLOW_REPLY_DECISIONS = {"web_done_by_owner", "edited_and_sent", "sent", "replied", "done", "completed"}
@@ -26,6 +27,12 @@ _INFO_FLOW_DATE_RE = re.compile(r"(?<!\d)(?:20\d{2}[-/]\d{1,2}[-/]\d{1,2}|\d{1,2
 _INFO_FLOW_NUMBER_RE = re.compile(r"(?<![\w/.-])-?\d+(?:[,.]\d+)?%?(?![\w/.-])")
 _INFO_FLOW_OWNER_RE = re.compile(r"(?i)(?:owner|assignee|responsible(?: person)?|assigned to|负责人|负责(?:人)?|责任人)\s*[:：=]\s*([^,;；。\n]+)")
 _INFO_FLOW_TOKEN_RE = re.compile(r"[A-Za-z][A-Za-z'-]*|[\u4e00-\u9fff]+")
+_INFO_FLOW_RESPONSIBILITY_RE = re.compile(
+    r"(?i)\b([A-Z][\w.-]*)\s+(?:is\s+)?(?:responsible\s+for|owns|will\s+handle)\s+([^,.;，；。\n]+)"
+    r"|([^，,;；。、\s]{1,16})负责([^，,;；。、\n]+)"
+)
+_INFO_FLOW_RELATIVE_DAY_RE = re.compile(r"(?i)\b(today|tomorrow|yesterday)\b|今天|明天|昨天")
+_INFO_FLOW_KNOWN_FACT_RE = re.compile(r"(?<![\w/.-])-?\d+(?:[,.]\d+)?%?|20\d{2}[-/]\d{1,2}[-/]\d{1,2}")
 
 
 def _info_flow_parse_time(value: Any) -> datetime | None:
@@ -68,27 +75,88 @@ def _info_flow_hash_ref(row: Mapping[str, Any]) -> str | None:
     return None
 
 
-def _info_flow_summary_dimensions(value: str) -> dict[str, set[str]]:
-    dates = {match.group(0).replace("/", "-") for match in _INFO_FLOW_DATE_RE.finditer(value)}
-    number_source = _INFO_FLOW_DATE_RE.sub(" ", value)
-    numbers = {match.group(0).replace(",", "") for match in _INFO_FLOW_NUMBER_RE.finditer(number_source)}
-    words = {match.group(0).casefold() for match in _INFO_FLOW_TOKEN_RE.finditer(value)}
-    negations = words & _INFO_FLOW_NEGATIONS
-    owners = {match.group(1).strip().casefold() for match in _INFO_FLOW_OWNER_RE.finditer(value) if match.group(1).strip()}
-    return {"numbers": numbers, "dates": dates, "negations": negations, "owners": owners}
+def _info_flow_fact_tuples(value: str, *, now: datetime) -> tuple[list[dict[str, Any]], str]:
+    """Extract facts with offsets and normalized temporal values, failing closed on ambiguity."""
+    if len(value) > 1600:
+        return [], "unverifiable"
+    facts: list[dict[str, Any]] = []
+    for match in _INFO_FLOW_RESPONSIBILITY_RE.finditer(value):
+        subject = (match.group(1) or match.group(3) or "").casefold()
+        object_value = re.sub(r"\s+", " ", (match.group(2) or match.group(4) or "").strip()).casefold()
+        if not subject or not object_value:
+            continue
+        negated = bool(re.search(r"(?i)\b(not|never|no|cannot|won't)\b|不|未|无|没有|并非|禁止",
+                                 value[max(0, match.start()-24):match.start()]))
+        facts.append({"subject": subject, "predicate": "responsible_for", "value": object_value,
+                      "unit": None, "time_norm": None, "negation_scope": negated,
+                      "source_offset": match.start()})
+    date_spans: list[tuple[int, int]] = []
+    for match in _INFO_FLOW_DATE_RE.finditer(value):
+        token = match.group(0)
+        try:
+            parsed_date = datetime.strptime(token.replace("/", "-"), "%Y-%m-%d").date()
+        except ValueError:
+            continue
+        date_spans.append(match.span())
+        facts.append({"subject": "document", "predicate": "date", "value": parsed_date.isoformat(),
+                      "unit": None, "time_norm": parsed_date.isoformat(), "negation_scope": False,
+                      "source_offset": match.start()})
+    number_source = list(value)
+    for begin, finish in date_spans:
+        number_source[begin:finish] = " " * (finish - begin)
+    for match in _INFO_FLOW_NUMBER_RE.finditer("".join(number_source)):
+        token = match.group(0)
+        normalized = token.replace(",", "")
+        facts.append({"subject": "document", "predicate": "contains_value", "value": normalized,
+                      "unit": "%" if token.endswith("%") else None, "time_norm": None,
+                      "negation_scope": bool(re.search(r"(?i)\b(not|never|no|cannot|won't)\b|不|未|无|没有|并非|禁止",
+                                                        value[max(0, match.start()-24):match.start()])),
+                      "source_offset": match.start()})
+    for match in _INFO_FLOW_RELATIVE_DAY_RE.finditer(value):
+        token = next((part for part in match.groups() if part), match.group(0)).casefold()
+        offsets = {"today": 0, "今天": 0, "tomorrow": 1, "明天": 1, "yesterday": -1, "昨天": -1}
+        norm = (now.date() + timedelta(days=offsets.get(token, 0))).isoformat()
+        facts.append({"subject": "document", "predicate": "date", "value": norm, "unit": None,
+                      "time_norm": norm, "negation_scope": False, "source_offset": match.start()})
+    return facts, "verified" if facts else "unverifiable"
 
 
-def _info_flow_summary_mismatch(row: Mapping[str, Any]) -> bool:
+def _info_flow_summary_compare(summary: str, source: str, *, now: datetime) -> str:
+    summary_facts, summary_status = _info_flow_fact_tuples(summary, now=now)
+    source_facts, source_status = _info_flow_fact_tuples(source, now=now)
+    if summary_status != "verified" or source_status != "verified":
+        return "unverifiable"
+    def key(fact: Mapping[str, Any]) -> tuple[Any, ...]:
+        return (fact["subject"], fact["predicate"], fact["unit"], fact["time_norm"])
+    source_by_key: dict[tuple[Any, ...], list[Mapping[str, Any]]] = defaultdict(list)
+    for fact in source_facts:
+        source_by_key[key(fact)].append(fact)
+    for fact in summary_facts:
+        candidates = source_by_key.get(key(fact), [])
+        if not candidates:
+            return "unverifiable"
+        if not any((item["value"], item["negation_scope"]) == (fact["value"], fact["negation_scope"]) for item in candidates):
+            return "mismatch"
+    return "match"
+
+
+def _info_flow_summary_mismatch(row: Mapping[str, Any], *, now: datetime | None = None) -> bool:
     summary = row.get("summary")
     source = next((row.get(field) for field in _INFO_FLOW_SOURCE_FIELDS if isinstance(row.get(field), str) and row.get(field).strip()), None)
     if not isinstance(summary, str) or not summary.strip() or not isinstance(source, str):
         return False
-    if len(summary) > 1600 or len(source) > 1600:
-        return False
-    left, right = _info_flow_summary_dimensions(summary), _info_flow_summary_dimensions(source)
-    if not any(left[dimension] or right[dimension] for dimension in ("numbers", "dates", "negations", "owners")):
-        return False
-    return any(left[dimension] != right[dimension] for dimension in ("numbers", "dates", "negations", "owners"))
+    current = now or datetime.now(timezone.utc)
+    if current.tzinfo is None:
+        current = current.replace(tzinfo=timezone.utc)
+    return _info_flow_summary_compare(summary, source, now=current) == "mismatch"
+
+
+def _info_flow_summary_verdict(row: Mapping[str, Any], *, now: datetime) -> str:
+    summary = row.get("summary")
+    source = next((row.get(field) for field in _INFO_FLOW_SOURCE_FIELDS if isinstance(row.get(field), str) and row.get(field).strip()), None)
+    if not isinstance(summary, str) or not isinstance(source, str):
+        return "unverifiable"
+    return _info_flow_summary_compare(summary, source, now=now)
 
 
 def _info_flow_deadline_values(value: Any, parent: str = "") -> list[datetime]:
@@ -122,17 +190,53 @@ def _info_flow_is_closed(row: Mapping[str, Any], decisions: Mapping[str, set[str
     return status in _INFO_FLOW_CLOSED or decision_closed or receipt_closed
 
 
+def _info_flow_priority_bucket(row: Mapping[str, Any]) -> str:
+    priority = str(row.get("priority") or row.get("importance") or row.get("priorityLevel") or "").casefold()
+    recipient_role = str(row.get("recipientRole") or row.get("audience") or "").casefold()
+    explicit_mention = any(row.get(field) is True for field in
+                           ("explicit_mention", "explicitMention", "isExplicitMention", "mentioned"))
+    if (priority in {"high", "urgent", "critical", "1", "p1"}
+            or recipient_role in {"manager", "1:1_direct"} or explicit_mention):
+        return "high_priority"
+    return "standard"
+
+
+def _info_flow_delivery_receipts(row: Mapping[str, Any]) -> list[Mapping[str, Any]]:
+    """Return only explicit delivery receipts; item snapshots alone are not sends."""
+    values: list[Any] = []
+    for field in ("receipt", "deliveryReceipt", "pushReceipt", "sendReceipt"):
+        value = row.get(field)
+        if isinstance(value, Mapping):
+            values.append(value)
+        elif isinstance(value, list):
+            values.extend(value)
+    if not values and row.get("dedupKey") and (row.get("alreadySent") or row.get("sentAt") or row.get("sentMessageId")):
+        values.append({"receiptId": row.get("sentMessageId") or row.get("dedupKey"),
+                       "deliveredAt": row.get("sentAt") or row.get("createdAt")})
+    receipts: list[Mapping[str, Any]] = []
+    for value in values:
+        if not isinstance(value, Mapping):
+            continue
+        receipt_id = value.get("receiptId") or value.get("deliveryId") or value.get("sentMessageId") or value.get("pushId")
+        timestamp = value.get("deliveredAt") or value.get("sentAt") or value.get("createdAt")
+        if isinstance(receipt_id, str) and receipt_id.strip() and _info_flow_parse_time(timestamp):
+            receipts.append(value)
+    return receipts
+
+
 def _info_flow_record(base: Mapping[str, Any], *, category: str, ref_hash: str | None, goal_id: str | None) -> dict[str, Any]:
-    fingerprint = ref_hash or hashlib.sha256(f"{category}:{base.get('service')}".encode()).hexdigest()
-    evidence = [f"sha256:{ref_hash}"] if ref_hash else []
+    fingerprint = ref_hash or outcome_ledger.private_reference(f"{category}:{base.get('service')}", path=Path(base.get("ledger_path")) if base.get("ledger_path") else None)
+    evidence = [ref_hash] if ref_hash else []
     return {
         "unit": "info", "node_id": f"{category}-{fingerprint[:16]}", "grain": "task", "scope": "cross_stage",
         "key": {"goal_id": goal_id, "spec_sha": None, "pr": None, "release": None, "cohort": None},
+        "source_event_id": f"wat:{base['service']}:{category}-{fingerprint.removeprefix('hmac:')}:1",
         "finding": {"kind": base["finding_kind"], "claim": base["claim"], "evidence_refs": evidence},
-        "attribution": {"trigger": "info", "contributing": [], "detect_gap": "info", "recover_gap": None, "best_intervention_point": "info"},
+        "attribution": {"trigger": "info", "contributing": [], "detect_stage": None, "recover_gap": None, "best_intervention_point": "info"},
         "verdict_source": "deterministic", "confidence": "corroborated",
         "intervention": {"kind": "automation", "target_path": None},
-        "exposure": {"min_samples": 5, "samples": 0, "as_of": None},
+        "exposure_policy": {"min_samples": 5},
+        "exposure": {"unique_exposure_ids": [], "samples": 0, "as_of": None},
         "coverage": {"status": "complete", "as_of": None, "reason": None},
         "state_reason": "Record a deterministic information-flow anomaly",
     }
@@ -156,11 +260,12 @@ def scan_info_flow(
     *, email_dir: Path | str | None = None, teams_dir: Path | str | None = None,
     ledger_path: Path | str | None = None, now: datetime | str | None = None,
     reply_hours: float = INFO_FLOW_REPLY_HOURS, duplicate_hours: float = INFO_FLOW_DUPLICATE_HOURS,
-    dry_run: bool = False, report_path: Path | str | None = None, goal_id: str | None = None,
+    lookback_days: int = INFO_FLOW_LOOKBACK_DAYS, dry_run: bool = False,
+    report_path: Path | str | None = None, goal_id: str | None = None,
 ) -> dict[str, Any]:
-    """Scan local source records; return only counts and SHA-256 message references."""
-    if reply_hours < 0 or duplicate_hours < 0:
-        raise ValueError("time windows must be non-negative")
+    """Scan local source records; public output contains only allowlisted aggregate fields."""
+    if reply_hours < 0 or duplicate_hours < 0 or lookback_days < 0:
+        raise ValueError("time windows and lookback-days must be non-negative")
     current = _info_flow_parse_time(now) if isinstance(now, str) else now
     if current is None:
         current = datetime.now(timezone.utc)
@@ -187,6 +292,8 @@ def scan_info_flow(
     anomalies: list[dict[str, str]] = []
     emitted_keys: set[tuple[str, str, str]] = set()
     counts: Counter[str] = Counter()
+    priority_counts: Counter[str] = Counter()
+    lookback_start = current - timedelta(days=lookback_days)
     for service, rows in all_rows.items():
         decisions = decision_maps[service]
         for row in rows:
@@ -196,34 +303,57 @@ def scan_info_flow(
             reply_requirement = str(row.get("replyRequirement") or "").strip().casefold()
             requires_reply = (status in _INFO_FLOW_REPLY_STATES or reply_requirement in _INFO_FLOW_REPLY_REQUIREMENTS
                               or row.get("needsReplyDraft") is True)
+            priority_bucket = _info_flow_priority_bucket(row)
             if (requires_reply and not _info_flow_is_closed(row, decisions) and created is not None
+                    and lookback_start <= created <= current
                     and (current - created).total_seconds() >= reply_hours * 3600):
-                anomalies.append({"service": service, "category": "missed_reply", **({"message_ref_sha256": reference_hash} if reference_hash else {})})
+                anomalies.append({"service": service, "category": "missed_reply", "priority_bucket": priority_bucket,
+                                  **({"message_ref_sha256": reference_hash} if reference_hash else {})})
                 counts["missed_reply"] += 1
+                priority_counts[priority_bucket] += 1
             deadlines = _info_flow_deadline_values(row)
             if not _info_flow_is_closed(row, decisions) and any(deadline < current for deadline in deadlines):
                 anomalies.append({"service": service, "category": "overdue", **({"message_ref_sha256": reference_hash} if reference_hash else {})})
                 counts["overdue"] += 1
-            if _info_flow_summary_mismatch(row):
-                anomalies.append({"service": service, "category": "summary_mismatch", **({"message_ref_sha256": reference_hash} if reference_hash else {})})
+            has_summary = isinstance(row.get("summary"), str) and bool(row.get("summary", "").strip())
+            summary_verdict = _info_flow_summary_verdict(row, now=current) if has_summary else None
+            if summary_verdict == "mismatch":
+                anomalies.append({"service": service, "category": "summary_mismatch", "fact_status": "mismatch",
+                                  **({"message_ref_sha256": reference_hash} if reference_hash else {})})
                 counts["summary_mismatch"] += 1
+            elif summary_verdict == "unverifiable":
+                # Preserve the signal for local diagnostics, but do not display or auto-record it.
+                anomalies.append({"service": service, "category": "summary_unverifiable", "fact_status": "unverifiable",
+                                  **({"message_ref_sha256": reference_hash} if reference_hash else {})})
+                counts["summary_unverifiable"] += 1
 
-        by_key: dict[str, list[tuple[datetime, dict[str, Any]]]] = defaultdict(list)
+        by_key: dict[str, list[tuple[datetime, dict[str, Any], str]]] = defaultdict(list)
+        seen_receipt_ids: set[str] = set()
         for row in rows:
             key = row.get("dedupKey")
-            created = _info_flow_parse_time(row.get("createdAt") or row.get("created_at"))
-            if isinstance(key, str) and key and created is not None:
-                by_key[key].append((created, row))
+            receipts = _info_flow_delivery_receipts(row)
+            if not isinstance(key, str) or not key:
+                continue
+            for receipt in receipts:
+                receipt_id = receipt.get("receiptId") or receipt.get("deliveryId") or receipt.get("sentMessageId") or receipt.get("pushId")
+                receipt_at = _info_flow_parse_time(receipt.get("deliveredAt") or receipt.get("sentAt") or receipt.get("createdAt"))
+                if receipt_at is None or not isinstance(receipt_id, str) or not receipt_id.strip():
+                    continue
+                if receipt_id in seen_receipt_ids:
+                    continue
+                seen_receipt_ids.add(receipt_id)
+                by_key[key].append((receipt_at, row, receipt_id))
         window = timedelta(hours=duplicate_hours)
         for keyed_rows in by_key.values():
             keyed_rows.sort(key=lambda pair: pair[0])
             window_start = 0
-            for index, (created, row) in enumerate(keyed_rows):
+            for index, (created, row, receipt_id) in enumerate(keyed_rows):
                 while window_start < index and created - keyed_rows[window_start][0] > window:
                     window_start += 1
                 if index > window_start:
                     reference_hash = _info_flow_hash_ref(row)
-                    anomalies.append({"service": service, "category": "duplicate_push", **({"message_ref_sha256": reference_hash} if reference_hash else {})})
+                    anomalies.append({"service": service, "category": "duplicate_push",
+                                      "message_ref_sha256": reference_hash or hashlib.sha256(receipt_id.encode()).hexdigest()})
                     counts["duplicate_push"] += 1
 
     unique_anomalies: list[dict[str, str]] = []
@@ -240,28 +370,37 @@ def scan_info_flow(
     recorded: list[str] = []
     if not dry_run:
         for anomaly in unique_anomalies:
+            if anomaly["category"] == "summary_unverifiable":
+                continue
             ref_hash = anomaly.get("message_ref_sha256")
-            evidence_ref = f"sha256:{ref_hash}" if ref_hash else None
+            evidence_ref = outcome_ledger.private_reference(ref_hash, path=Path(ledger_path) if ledger_path else None) if ref_hash else None
             if evidence_ref and evidence_ref in existing_refs:
                 continue
             kinds = {"missed_reply": ("miss", "Record an overdue response gap"), "overdue": ("miss", "Record an overdue information-flow item"),
                      "summary_mismatch": ("stale_data", "Record a summary fidelity mismatch"), "duplicate_push": ("no_op", "Record a duplicate notification")}
             finding_kind, claim = kinds[anomaly["category"]]
             base = {"service": anomaly["service"], "finding_kind": finding_kind, "claim": claim}
-            row = _info_flow_record(base, category=anomaly["category"], ref_hash=ref_hash, goal_id=goal_id)
+            base["ledger_path"] = str(ledger_path) if ledger_path else None
+            row = _info_flow_record(base, category=anomaly["category"], ref_hash=evidence_ref, goal_id=goal_id)
             stored = outcome_ledger.append_outcome(row, Path(ledger_path).expanduser() if ledger_path else None)
             confirmed = outcome_ledger.advance_outcome(stored["outcome_id"], "confirmed", path=Path(ledger_path).expanduser() if ledger_path else None,
                                                        state_reason="Deterministic signal confirmed from local records")
             recorded.append(confirmed["outcome_id"])
             if evidence_ref:
                 existing_refs.add(evidence_ref)
+    actionable_count = sum(1 for item in unique_anomalies if item["category"] != "summary_unverifiable")
     output = {
-        "schema": "info-flow-retro/v1", "as_of": current.isoformat(timespec="seconds").replace("+00:00", "Z"),
+        "schema": "info-flow-retro/v2", "as_of": current.isoformat(timespec="seconds").replace("+00:00", "Z"),
         "coverage": {"status": "complete" if all(source_available.values()) else "partial", "sources_available": source_available},
-        "counts": {"items_scanned": sum(len(rows) for rows in all_rows.values()), "anomalies": len(unique_anomalies),
-                   "by_category": {key: counts.get(key, 0) for key in ("missed_reply", "overdue", "summary_mismatch", "duplicate_push")}},
-        "anomalies": unique_anomalies, "recorded_outcome_ids": recorded,
-        "new_anomalies": len(unique_anomalies) if dry_run else len(recorded), "dry_run": bool(dry_run),
+        "counts": {"items_scanned": sum(len(rows) for rows in all_rows.values()),
+                   "actionable_anomalies": actionable_count,
+                   "unverifiable_facts": counts.get("summary_unverifiable", 0),
+                   "by_category": {key: counts.get(key, 0) for key in
+                                   ("missed_reply", "overdue", "summary_mismatch", "summary_unverifiable", "duplicate_push")},
+                   "missed_reply_priority": {key: priority_counts.get(key, 0) for key in ("high_priority", "standard")}},
+        "lookback_days": lookback_days,
+        "recorded_outcome_ids": recorded,
+        "new_anomalies": actionable_count if dry_run else len(recorded), "dry_run": bool(dry_run),
     }
     if report_path is not None:
         _info_flow_write_private_report(Path(report_path), output)
