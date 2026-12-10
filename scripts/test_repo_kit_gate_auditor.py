@@ -346,6 +346,87 @@ class RepoKitGateAuditorTests(unittest.TestCase):
                         *prefix, "--dev-root", target, "--json",
                     ])
 
+    def test_repos_selectors_are_bounded_and_empty_values_fail_closed(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "dev"
+            root.mkdir()
+            selected = _init_git_repo(root / "selected")
+            other = _init_git_repo(root / "other")
+            outside = _init_git_repo(Path(tmp) / "outside")
+            (root / "linked-outside").symlink_to(outside, target_is_directory=True)
+
+            valid_prefixes = [
+                [AUDITOR_PATH, "scan"],
+                [AUDITOR_PATH, "check"],
+                [AUDITOR_PATH, "audit"],
+                [AUDITOR_PATH, "bottlenecks"],
+                [AUDITOR_PATH, "loop-check"],
+            ]
+            for prefix in valid_prefixes:
+                proc = subprocess.run(
+                    [sys.executable, *(str(part) for part in prefix),
+                     "--dev-root", str(root), "--repos", selected.name, "--json"],
+                    cwd=ROOT, capture_output=True, text=True, check=False,
+                )
+                self.assertEqual(proc.returncode, 0, (prefix, proc.stderr))
+                payload = json.loads(proc.stdout)
+                self.assertEqual(payload["repos_scanned"], 1)
+                self.assertEqual(payload["repos"][0]["repo"], selected.name)
+
+            invalid_selectors = (
+                "../outside", "nested/repo", r"nested\repo", str(outside),
+                ".", "..", "linked-outside",
+            )
+            scan_prefixes = [
+                *valid_prefixes,
+                [AUDITOR_PATH, "sync-all"],
+                [ROOT / "skills/repo-kit/scripts/repo_sync.py"],
+            ]
+            for prefix in scan_prefixes:
+                for selector in invalid_selectors:
+                    self._assert_cli_path_failure([
+                        *prefix, "--dev-root", root, "--repos", selector, "--json",
+                    ])
+
+            for empty in ("", " , ", ",", "; ;"):
+                for prefix in scan_prefixes:
+                    self._assert_cli_path_failure([
+                        *prefix, "--dev-root", root, "--repos", empty, "--json",
+                    ])
+
+            self.assertTrue((other / ".git").exists())
+
+    def test_worktree_facts_errors_are_json_and_home_redacted(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_home = Path(tmp) / "home"
+            fake_home.mkdir()
+            missing = fake_home / "Development" / "missing-repo"
+            prefixes = [
+                [AUDITOR_PATH, "worktree-facts"],
+                [AUDITOR_PATH, "worktrees"],
+                [ROOT / "skills/repo-kit/scripts/worktree_facts.py"],
+            ]
+            for prefix in prefixes:
+                proc = subprocess.run(
+                    [sys.executable, *(str(part) for part in prefix),
+                     "--repo", str(missing), "--json"],
+                    cwd=ROOT,
+                    env=os.environ | {"HOME": str(fake_home)},
+                    capture_output=True, text=True, check=False,
+                )
+                self.assertEqual(proc.returncode, 2, (prefix, proc.stdout, proc.stderr))
+                self.assertLessEqual(len(proc.stderr.splitlines()), 3, proc.stderr)
+                self.assertNotIn(str(fake_home), proc.stderr)
+                payload = json.loads(proc.stdout)
+                self.assertEqual(payload["schema"], "repo-kit-worktree-facts/v1")
+                self.assertEqual(payload["skill"], "repo-kit")
+                self.assertFalse(payload["ok"])
+                self.assertTrue(payload["error"])
+                self.assertIn("~/Development/missing-repo", payload["error"])
+                self.assertNotIn(str(fake_home), payload["error"])
+                self.assertEqual(payload["reference"],
+                                 "skills/repo-kit/references/repo-bound-skills-and-gates.md")
+
     def test_cwd_single_repo_scope_and_standalone_no_cache_replays(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             dev_root = Path(tmp) / "Development"

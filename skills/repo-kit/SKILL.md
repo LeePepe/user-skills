@@ -23,9 +23,9 @@ description: "用 shared-ci 模板与检查器治理 repo 合同 (init repositor
 
 `pr-facts`（别名 `pr-status`）只读输出 PR 与检查事实摘要；失败检查默认是 `soft_advisory_exit_0`，`--strict` 才返回非零。子命令与独立脚本均接受 `--json`、`--summary`/`--compact`、`--full`、`--no-cache` 及 `--repo-dir`/`--worktree`/`--target-dir`/`--cwd` 兼容别名。
 
-`sync-all` 自动发现只计划 `active_engineering` 仓库；`exempt_third_party_upstream`、`exempt_non_contract` 与健康的自提供仓库会以 `exempt_skipped_count`/`exempt_skipped_repos` 说明并跳过；尚未具备 `docs/repository-guide.md` 的存量老仓归入 `needs_adopt`（防盲写）；已接入 v1 合同仓原子联动更新 `repo-contract.json`、`.github/workflows/*.yml`、`AGENTS.md`、受管 `scripts/verify` 与干净本地 `.shared-ci`。显式 `--repos` 仍可定向接入；支持 `--dev-root`/`--root`/`--dir`、`--summary`/`--compact`、`--full`、`--no-cache`，超过 15,000 字节自动压缩。
+`sync-all` 自动发现只计划 `active_engineering` 仓库；`exempt_third_party_upstream`、`exempt_non_contract` 与健康的自提供仓库会以 `exempt_skipped_count`/`exempt_skipped_repos` 说明并跳过；尚未具备 `docs/repository-guide.md` 的存量老仓归入 `needs_adopt`（防盲写）；已接入 v1 合同仓原子联动更新 `repo-contract.json`、`.github/workflows/*.yml`、`AGENTS.md`、受管 `scripts/verify` 与干净本地 `.shared-ci`。显式 `--repos` 仅接受 `--dev-root` 下的直接子仓库名；空项、路径分隔符或越界软链必须退出 2；支持 `--dev-root`/`--root`/`--dir`、`--summary`/`--compact`、`--full`、`--no-cache`，超过 15,000 字节自动压缩。
 
-`worktree-facts`（别名 `worktrees`）只读输出 Git worktree 事实；默认软提示并返回 0，`--strict` 仅在存在可清理 worktree 时返回 1。无效仓库返回 2，并指向 `references/repo-bound-skills-and-gates.md`。
+`worktree-facts`（别名 `worktrees`）只读输出 Git worktree 事实；默认软提示并返回 0，`--strict` 仅在存在可清理 worktree 时返回 1。无效仓库返回 2，`--json` 输出结构化错误并将 `$HOME` 脱敏为 `~`，同时指向 `references/repo-bound-skills-and-gates.md`。
 
 ## When-to-Read L1 抽屉 + 必跑 L2 CLI 路由表
 

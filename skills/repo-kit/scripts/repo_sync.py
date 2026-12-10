@@ -35,6 +35,12 @@ _SERIAL_VERIFY_LOOP_RE = re.compile(r"for\s+layer\s+in\s+\$layers\b")
 _SHARED_CI_FALLBACK_URL = "https://github.com/LeePepe/shared-ci.git"
 
 
+def _redact_home(raw: Any) -> str:
+    text = str(raw)
+    home = str(Path.home())
+    return text.replace(home, "~") if home and home != "/" else text
+
+
 def _git_repo(path: Path) -> bool:
     return path.is_dir() and (path / ".git").exists()
 
@@ -63,6 +69,41 @@ def _require_directory(path: Path, *, label: str) -> Path:
     return expanded.resolve()
 
 
+def _parse_repo_names(repos_csv: str | Sequence[str]) -> list[str]:
+    raw_values = [repos_csv] if isinstance(repos_csv, str) else list(repos_csv)
+    names: list[str] = []
+    for raw in raw_values:
+        text = str(raw).strip()
+        if not text:
+            raise ValueError("explicit repository list contains an empty repository name")
+        if "," in text or ";" in text:
+            segments = re.split(r"[,;]", text)
+            if any(not segment.strip() for segment in segments):
+                raise ValueError("explicit repository list contains an empty repository name")
+            for segment in segments:
+                names.extend(segment.split())
+        else:
+            names.extend(text.split())
+    if not names:
+        raise ValueError("explicit repository list contains no repository names")
+    return names
+
+
+def _resolve_explicit_repos(root: Path, repos_csv: str | Sequence[str]) -> list[Path]:
+    resolved: list[Path] = []
+    for name in _parse_repo_names(repos_csv):
+        if name in {".", ".."} or "/" in name or "\\" in name or Path(name).is_absolute():
+            raise ValueError(f"explicit repository {name!r} must be a direct child name under development root")
+        path = _require_directory(root / name, label=f"explicit repository {name!r}")
+        try:
+            path.relative_to(root)
+        except ValueError as exc:
+            raise ValueError(f"explicit repository {name!r} resolves outside development root") from exc
+        if path not in resolved:
+            resolved.append(path)
+    return resolved
+
+
 def discover_target_repos(
     *, repo: Path | None = None, dev_root: Path | None = None,
     repos_csv: str | Sequence[str] | None = None, include_local_only: bool = False,
@@ -73,18 +114,12 @@ def discover_target_repos(
             _require_directory(dev_root, label="development root")
             if dev_root is not None else resolved_repo.parent
         )
+        if repos_csv is not None:
+            _resolve_explicit_repos(root, repos_csv)
         return [resolved_repo], root
     root = _require_directory(dev_root or DEFAULT_DEV_ROOT, label="development root")
-    names = re.split(r"[,;\s]+", repos_csv) if isinstance(repos_csv, str) else list(repos_csv or [])
-    names = [name for item in names for name in re.split(r"[,;\s]+", str(item)) if name]
-    if names:
-        # Explicit selectors retain the single-repository audit escape hatch.
-        paths = [Path(name).expanduser() for name in names]
-        resolved_paths = [(path if path.is_absolute() else root / path) for path in paths]
-        return list(dict.fromkeys(
-            _require_directory(path, label=f"explicit repository {name!r}")
-            for name, path in zip(names, resolved_paths)
-        )), root
+    if repos_csv is not None:
+        return _resolve_explicit_repos(root, repos_csv), root
     selected = []
     try:
         entries = sorted(root.iterdir(), key=lambda entry: entry.name.lower())
@@ -620,7 +655,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--summary", "--compact", dest="compact", action="store_true")
     parser.add_argument("--full", action="store_true")
     parser.add_argument("--no-cache", action="store_true")
-    return run_sync_cli(parser.parse_args(list(sys.argv[1:] if argv is None else argv)), redact=lambda value: value)
+    return run_sync_cli(parser.parse_args(list(sys.argv[1:] if argv is None else argv)), redact=_redact_home)
 
 
 if __name__ == "__main__":

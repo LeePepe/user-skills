@@ -38,7 +38,7 @@ from pr_facts import REFERENCE_DOC as PR_FACTS_REFERENCE, build_pr_facts_report
 from gate_scope import is_self_provider_verify as _is_self_provider_verify
 from gate_scope import local_git_config as _local_git_config
 from gate_scope import repo_scope as _repo_scope
-from worktree_facts import collect_worktree_facts
+from worktree_facts import build_worktree_error_report, collect_worktree_facts
 from repo_sync import discover_target_repos as _discover_target_repos, run_sync_cli
 from shared_dedup import CANONICAL_SHARED_KITS, build_shared_dedup_report, run_shared_dedup_cli
 DEFAULT_DEV_ROOT = Path.home() / "Development"
@@ -1138,7 +1138,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         try:
             report = collect_worktree_facts(ns.repo or ns.cwd or Path.cwd(), summary=ns.compact and not ns.full)
         except ValueError as exc:
-            sys.stderr.write(f"[repo-kit] worktree-facts error: {exc}\n  Reference: {REFERENCE_DOC}\n")
+            report = build_worktree_error_report(exc)
+            sys.stderr.write(
+                f"[repo-kit] worktree-facts error: {report['error']}\n"
+                f"  Reference: {REFERENCE_DOC}\n"
+            )
+            print(json.dumps(report, ensure_ascii=False, indent=2))
             return 2
         print(json.dumps(report, ensure_ascii=False, indent=2))
         if ns.strict and report["prunable_count"]:
