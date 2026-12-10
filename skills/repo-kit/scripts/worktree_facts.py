@@ -14,12 +14,24 @@ REFERENCE_DOC = "skills/repo-kit/references/repo-bound-skills-and-gates.md"
 SCHEMA = "repo-kit-worktree-facts/v1"
 
 
-def _redact_path(path: Path) -> str:
-    text = str(path)
+def _redact_text(raw: Any) -> str:
+    text = str(raw)
     home = str(Path.home())
-    if home and home != "/":
-        text = text.replace(home, "~", 1)
-    return text
+    return text.replace(home, "~") if home and home != "/" else text
+
+
+def _redact_path(path: Path) -> str:
+    return _redact_text(path)
+
+
+def build_worktree_error_report(exc: BaseException) -> dict[str, Any]:
+    return {
+        "ok": False,
+        "schema": SCHEMA,
+        "skill": "repo-kit",
+        "error": _redact_text(str(exc)),
+        "reference": REFERENCE_DOC,
+    }
 
 
 def _is_git_repo(repo: Path) -> bool:
@@ -76,7 +88,7 @@ def _compact(report: dict[str, Any], *, summary: bool) -> dict[str, Any]:
 def collect_worktree_facts(repo_dir: Path, *, summary: bool = False) -> dict[str, Any]:
     repo = repo_dir.expanduser().resolve()
     if not _is_git_repo(repo):
-        raise ValueError(f"not a git repository: {repo}")
+        raise ValueError(f"not a git repository: {_redact_path(repo)}")
     try:
         proc = subprocess.run(
             ["git", "-C", str(repo), "worktree", "list", "--porcelain"],
@@ -143,10 +155,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         report = collect_worktree_facts(repo, summary=ns.summary and not ns.full)
     except ValueError as exc:
+        report = build_worktree_error_report(exc)
         sys.stderr.write(
-            f"[repo-kit] worktree-facts error: {exc}\n"
+            f"[repo-kit] worktree-facts error: {report['error']}\n"
             f"  Reference: {REFERENCE_DOC}\n"
         )
+        if ns.json:
+            print(json.dumps(report, ensure_ascii=False, indent=2))
         return 2
     print(json.dumps(report, ensure_ascii=False, indent=2))
     if ns.strict and report["prunable_count"]:
