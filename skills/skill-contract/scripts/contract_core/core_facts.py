@@ -539,6 +539,11 @@ def _package_advisories(path: Path) -> list[dict[str, Any]]:
             md_text = ""
         if md_text:
             advisories.extend(detect_malformed_code_fences(md_text, md_rel, skill=skill))
+            for block in re.findall(r"```[^\n]*\n(.*?)```", md_text, re.DOTALL):
+                line_count = len(block.splitlines())
+                if line_count > 25:
+                    advisories.append(_advisory(skill, "fenced-code-lines", md_rel, lines=line_count))
+                    break
     refs = path / "references"
     if refs.is_dir():
         for ref in sorted(refs.iterdir()):
@@ -556,6 +561,11 @@ def _package_advisories(path: Path) -> list[dict[str, Any]]:
                 if ref_md_text:
                     advisories.extend(detect_malformed_code_fences(ref_md_text, ref_rel, skill=skill))
                     advisories.extend(scan_boilerplate_table_decay(ref_md_text, ref_rel, skill=skill))
+                    for block in re.findall(r"```[^\n]*\n(.*?)```", ref_md_text, re.DOTALL):
+                        line_count = len(block.splitlines())
+                        if line_count > 25:
+                            advisories.append(_advisory(skill, "fenced-code-lines", ref_rel, lines=line_count))
+                            break
             elif ref.suffix in {".json", ".yaml", ".yml"} and size > 16 * 1024:
                 advisories.append(_advisory(skill, "data-drawer-bytes-soft", ref_rel, bytes=size, threshold=16 * 1024, hint="Script-Only Data Drawer: query via L2 CLI, never full-file view."))
     for _script, relative, lines in _script_records(path):
@@ -669,11 +679,6 @@ def audit_package(path: Path, design: bool = False, repo_bound: bool = False, si
             findings.append({"skill": skill, "code": "l1-lines", "file": str(ref)})
         if ref.suffix == ".md" and ref_rel not in BUDGET_EXEMPTIONS and ref.stat().st_size > 16 * 1024:
             findings.append({"skill": skill, "code": "l1-bytes", "file": str(ref)})
-        if ref.suffix == ".md" and (repo_bound or skill in {"skill-contract", "my-designer", "design-studio", "repo-kit", "nas-smart-home", "knowledge-digest", "codebase-design"}):
-            for block in re.findall(r"```[^\n]*\n(.*?)```", ref_text, re.DOTALL):
-                if len(block.splitlines()) > 25:
-                    findings.append({"skill": skill, "code": "fenced-code-lines", "file": str(ref)})
-                    break
         if ref.suffix == ".json":
             _audit_drawer(
                 skill,
