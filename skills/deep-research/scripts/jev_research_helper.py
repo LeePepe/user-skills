@@ -244,12 +244,13 @@ def build_flow_map(tiers_file: Path = DEFAULT_TIERS_FILE) -> dict[str, Any]:
                 "tier_rule_ids": [t.get("id") for t in doc.get("high_signal_tiers", []) if isinstance(t, dict)],
             },
             "tier_2_l1_docs_line_counts": ref_line_counts,
-            "tier_3_executable_gates": "skills/deep-research/scripts/jev_research_helper.py (R09 rerank + R06 check-citations)",
+            "tier_3_executable_gates": "skills/deep-research/scripts/jev_research_helper.py (R09 rerank + R06 check-citations) + skills/deep-research/scripts/validate_research_report.py (deterministic report validation)",
         },
         "entry_b_consume": {
             "B1_route_channels": "python3 skills/deep-research/scripts/jev_research_helper.py route --topic-type <tooling|scientific|market|general>",
             "B2_rerank_r09": "python3 skills/deep-research/scripts/jev_research_helper.py rerank --input <candidates.json>",
             "B3_verify_citations_r06": "python3 skills/deep-research/scripts/jev_research_helper.py check-citations --input <claim.json>",
+            "B4_validate_report": "python3 skills/deep-research/scripts/validate_research_report.py --input <report.md>",
         },
         "anti_explosion_valves": {
             "valve_1_zero_token_quote_and_score_gates": True,

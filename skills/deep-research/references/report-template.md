@@ -36,11 +36,11 @@ Phase 4 最终报告模板。按需裁剪(landscape 类换成分类矩阵),但**
 ### Web
 1. [标题](URL) — 日期
 ### GitHub
-1. [名称](URL) — ⭐ {stars} — 活跃/归档
+2. [名称](URL) — ⭐ {stars} — 活跃/归档
 ### News
-1. [标题](URL) — 媒体 — 日期
+3. [标题](URL) — 媒体 — 日期
 ### Academic
-1. [标题](URL) — 作者 — 年份
+4. [标题](URL) — 作者 — 年份
 
 ## ⚠️ 局限性 & 信息缺口
 - {未能覆盖的方面}
@@ -73,3 +73,5 @@ Phase 4 最终报告模板。按需裁剪(landscape 类换成分类矩阵),但**
 - HIGH 必须 ≥2 独立来源；证据不足时标为 MEDIUM。
 - CONTESTED 如实呈现争议双方,不替读者选边。
 - 完整列出未核查项、降级与搜索限制。
+- 完稿前运行 `python3 skills/deep-research/scripts/validate_research_report.py --input <report.md>`。
+- 将它作为单次完成门禁:核查结构、引用、独立来源与未核查降级。

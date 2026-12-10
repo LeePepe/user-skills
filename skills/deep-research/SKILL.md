@@ -14,15 +14,15 @@ A provider-agnostic pipeline for precise, cited, adversarially checked research.
 |---|---|---|
 | source selection | `references/source-tiers.json` | `jev_research_helper.py route --topic-type <type> --depth <depth>` |
 | citation verification | `references/verification-protocol.md` | `jev_research_helper.py flow-map` |
-| report synthesis | `references/report-template.md` | `jev_research_helper.py check-citations --input <file>` |
+| report synthesis | `references/report-template.md` | `jev_research_helper.py check-citations --input <file>` then `validate_research_report.py --input <report.md>` |
 
 ## Role-Based Routing
 
 | Role | Single mandatory L1 drawer | Single mandatory L2 CLI |
 |---|---|---|
 | Designer | `references/channel-playbooks.md` | `jev_research_helper.py route --topic-type general --depth quick` |
-| Writer | `references/verification-protocol.md` | `jev_research_helper.py check-citations --input <file>` |
-| Reviewer | `references/cross-model-verification.md` | `jev_research_helper.py flow-map` |
+| Writer | `references/verification-protocol.md` | `jev_research_helper.py check-citations --input <file>`; `validate_research_report.py --input <report.md>` |
+| Reviewer | `references/cross-model-verification.md` | `jev_research_helper.py flow-map`; `validate_research_report.py --input <report.md>` |
 | M1-TL | `references/report-template.md` | `skill_contract.py eval --skill deep-research --strict` |
 
 ## Pipeline
@@ -33,6 +33,7 @@ A provider-agnostic pipeline for precise, cited, adversarially checked research.
 4. Independently try to falsify each finding. Use `CONFIRMED`, `REFUTED`, or `UNCERTAIN` verdicts.
 5. Cross-check channel agreement, label `HIGH`, `MEDIUM`, `LOW`, or `CONTESTED`, and synthesize disagreements without inventing them.
 6. Report executive summary, confidence table, evidence gaps, limitations, and complete citations.
+7. Run `validate_research_report.py --input <report.md>` once before delivery to catch missing sections, dangling or uncited claims, duplicate-URL `HIGH` inflation, and unverified `HIGH` violations.
 
 R09 uses `0.65 * p_direct + 0.35 * (s_tier / 3.0)`; R06 quote failures are hard stops. Without independent verification, confidence is capped at MEDIUM. If no child CLI is available, run serially and state the downgrade.
 

@@ -131,6 +131,88 @@
         "invalid choice"
       ],
       "registered_at": "2026-12-04"
+    },
+    {
+      "id": "EV-007",
+      "title": "report validator accepts a cited independently verified standard report",
+      "tags": [
+        "cli",
+        "report-validator",
+        "positive"
+      ],
+      "cmd": [
+        "python3",
+        "-c",
+        "import subprocess,sys; p=subprocess.run([sys.executable,'skills/deep-research/scripts/validate_research_report.py','--input','-'],input='# Report\\n> verification method: independent cross-model\\n## Executive Summary\\nSupported.\\n## Detailed Findings\\n- HIGH: Result [1][2]\\n## Confidence\\n| Finding | Grade | Verdict | Sources |\\n|---|---|---|---|\\n| Result | HIGH | CONFIRMED | [1][2] |\\n## References\\n1. [A](https://a.example.org/source)\\n2. [B](https://b.example.net/source)\\n## Limitations\\n- Bounded search.\\n',text=True,capture_output=True); sys.stdout.write(p.stdout); sys.stderr.write(p.stderr); raise SystemExit(p.returncode)"
+      ],
+      "expect_exit": 0,
+      "expect_json_subset": {
+        "schema": "deep-research-report-validation/v1",
+        "ok": true,
+        "mode": "standard"
+      },
+      "registered_at": "2026-12-11"
+    },
+    {
+      "id": "EV-008",
+      "title": "report validator rejects dangling, duplicate-URL, and unverified HIGH evidence",
+      "tags": [
+        "counter-case",
+        "report-validator",
+        "citation-gate"
+      ],
+      "negative_cmd": [
+        "python3",
+        "-c",
+        "import subprocess,sys; p=subprocess.run([sys.executable,'skills/deep-research/scripts/validate_research_report.py','--input','-'],input='# Report\\n> unverified\\n## Executive Summary\\nDraft.\\n## Detailed Findings\\n- HIGH: Result [1][2][9]\\n## Confidence\\n| Finding | Grade | Verdict | Sources |\\n|---|---|---|---|\\n| Result | HIGH | CONFIRMED | [1][2] |\\n## References\\n1. [A](https://same.example.org/source)\\n2. [Copy](https://same.example.org/source#copy)\\n## Limitations\\n- Bounded.\\n',text=True,capture_output=True); sys.stdout.write(p.stdout); sys.stderr.write(p.stderr); raise SystemExit(p.returncode)"
+      ],
+      "expect_fail_exit": 1,
+      "negative_stdout_contains": [
+        "DANGLING_CITATION",
+        "DUPLICATE_HIGH_SOURCE",
+        "UNVERIFIED_HIGH"
+      ],
+      "registered_at": "2026-12-11"
+    },
+    {
+      "id": "EV-009",
+      "title": "report validator accepts a valid landscape matrix report",
+      "tags": [
+        "cli",
+        "report-validator",
+        "landscape"
+      ],
+      "cmd": [
+        "python3",
+        "-c",
+        "import subprocess,sys; p=subprocess.run([sys.executable,'skills/deep-research/scripts/validate_research_report.py','--mode','landscape','--input','-'],input='# Landscape\\n## Executive Summary\\nSupported.\\n## Ecosystem Matrix\\n| Category | Tool | Grade |\\n|---|---|---|\\n| CLI | Tool | HIGH [1][2] |\\n## Confidence\\n| Finding | Grade | Verdict | Sources |\\n|---|---|---|---|\\n| Tool | HIGH | CONFIRMED | [1][2] |\\n## References\\n1. [A](https://l1.example.org/source)\\n2. [B](https://l2.example.net/source)\\n## Limitations\\n- Bounded.\\n',text=True,capture_output=True); sys.stdout.write(p.stdout); sys.stderr.write(p.stderr); raise SystemExit(p.returncode)"
+      ],
+      "expect_exit": 0,
+      "expect_json_subset": {
+        "ok": true,
+        "mode": "landscape"
+      },
+      "registered_at": "2026-12-11"
+    },
+    {
+      "id": "EV-010",
+      "title": "report validator fails closed on a missing report file",
+      "tags": [
+        "counter-case",
+        "report-validator",
+        "fail-closed"
+      ],
+      "negative_cmd": [
+        "python3",
+        "skills/deep-research/scripts/validate_research_report.py",
+        "--input",
+        ".missing-report-for-validator.md"
+      ],
+      "expect_fail_exit": 2,
+      "negative_stdout_contains": [
+        "Unable to read input"
+      ],
+      "registered_at": "2026-12-11"
     }
   ]
 }
