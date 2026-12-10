@@ -51,7 +51,7 @@ This file is the concise (`<50` lines) global routing & taste entry point for al
 
 ## 1. Canonical Hub Layout (`~/.agents/`)
 - `~/.agents/AGENT_PROFILE.md`: Global routing & taste profile (`~/.claude/CLAUDE.md` symlinks here).
-- `~/.agents/skills/`: 30 canonical `user-skills` symlinks plus independently installed external skills, all preserving valid `SKILL.md` targets.
+- `~/.agents/skills/`: 31 canonical `user-skills` symlinks plus independently installed external skills, all preserving valid `SKILL.md` targets.
 - `~/.agents/shared/`: Symlinks to the 4 active shared repos (`shared-ci`, `shared-design-system`, `shared-swift-kits`, `shared-telemetry`). `shared-design-tokens` is deprecated and removed.
 - `~/.agents/vault`: Symlink to `~/Development/Personal` (`LeePepe/personal-vault` private Git repo).
 

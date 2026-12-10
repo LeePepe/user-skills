@@ -522,6 +522,7 @@ def apply_plan(plan: dict[str, Any], *, approve: bool = False, register_new_doma
         "supervision_state_path": str(resolved_state_path) if resolved_state_path is not None else None,
         "cindy_callback": plan_cindy_cb,
         "cindy_callback_status": _text(plan_cindy_cb.get("status"), "unconfigured"),
+        **({"cindy_runtime_advisor": plan["cindy_runtime_advisor"]} if isinstance(plan.get("cindy_runtime_advisor"), dict) else {}),
         "registered_new_domains": registered,
         "cleanup_receipts": cleanup_receipts,
         "pruned_cleanup_slots": pruned_cleanup_slots,

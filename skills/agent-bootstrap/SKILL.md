@@ -28,7 +28,7 @@ Use this skill when onboarding or verifying any Agent / ADE (`Cindy`, `Claude Co
 ## 2. Canonical Topology (`~/.agents/`) & 5-Category Vault Map
 
 - `~/.agents/AGENT_PROFILE.md` (`<50` lines): Global entry point loaded or linked by agents (`~/.claude/CLAUDE.md -> ~/.agents/AGENT_PROFILE.md`).
-- `~/.agents/skills/<skill>`: 30 canonical symlinks pointing to `~/Development/user-skills/skills/<skill>`, plus valid independently installed external skill directories or symlinks (zero broken or stale local links).
+- `~/.agents/skills/<skill>`: 31 canonical symlinks pointing to `~/Development/user-skills/skills/<skill>`, plus valid independently installed external skill directories or symlinks (zero broken or stale local links).
 - `~/.agents/shared/{shared-ci,shared-design-system,shared-swift-kits,shared-telemetry}`: 4 symlinks to `~/Development/shared-*`.
 - `~/.agents/vault` -> `~/Development/Personal` (`LeePepe/personal-vault`):
   1. `taste/`: **Global** aesthetic principles (`global/taste-principles.md`, `global/typography-density.md`) and `inbox/` for unassigned selection receipts (`preview-selection*.json`).

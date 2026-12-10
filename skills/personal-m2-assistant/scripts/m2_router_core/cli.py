@@ -9,6 +9,56 @@ from skill_runtime.fs_guard import safe_read_text
 from .constants_and_paths import _run_command
 from .output_budget import COMPACT_JSON_MAX_BYTES, DEFAULT_JSON_MAX_BYTES, bounded_json_payload
 
+_M3_BOUNDARY_GUARD_PATH = Path(__file__).resolve().parent / "m3_boundary_guard.py"
+_CINDY_ADVISOR_PATH = Path(__file__).resolve().parents[4] / "skills" / "cindy-runtime" / "scripts" / "cindy_runtime_advisor.py"
+
+
+def _load_m3_boundary_guard() -> Any:
+    spec = importlib.util.spec_from_file_location("personal_m2_m3_boundary_guard", _M3_BOUNDARY_GUARD_PATH)
+    if spec is None or spec.loader is None:
+        raise RouterError(f"M3 boundary guard unavailable: {_M3_BOUNDARY_GUARD_PATH}")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _run_m3_boundary_check(events_jsonl: str | Path, sub_prompt: str = "") -> dict[str, Any]:
+    guard = _load_m3_boundary_guard()
+    events, error = guard._load_events(events_jsonl)
+    if error:
+        raise RouterError(error)
+    return guard.check_boundary(events, sub_prompt)
+
+
+def _audit_cindy_adapter(payload: dict[str, Any], *, phase: str = "") -> dict[str, Any]:
+    if not _CINDY_ADVISOR_PATH.is_file():
+        raise RouterError(f"Cindy runtime advisor not found: {_CINDY_ADVISOR_PATH}")
+    adapter_payload = _cindy_adapter_audit_payload(payload, phase=phase) if "targets" in payload else payload
+    result = subprocess.run(
+        [sys.executable, str(_CINDY_ADVISOR_PATH), "audit-plan", "--input", "-", "--json"],
+        input=json.dumps(adapter_payload, ensure_ascii=False), text=True, capture_output=True, check=False,
+    )
+    try:
+        response = json.loads(result.stdout)
+    except (TypeError, ValueError) as exc:
+        raise RouterError(f"Cindy runtime advisor returned invalid JSON: {exc}") from exc
+    if result.returncode != 0 or not isinstance(response, dict) or response.get("ok") is not True:
+        findings = response.get("findings") if isinstance(response, dict) else None
+        raise RouterError(f"Cindy runtime advisor rejected adapter plan: {findings or response}")
+    response["phase"] = phase
+    response["adapter"] = "cindy_helper.send_to_session"
+    return response
+
+
+def _cindy_adapter_audit_payload(plan: dict[str, Any], *, phase: str) -> dict[str, Any]:
+    """Project the actual Cindy target/adapter evidence without inventing safe fields."""
+    targets = [item for item in (plan.get("targets") or []) if isinstance(item, dict)]
+    projected = dict(plan)
+    projected["phase"] = phase
+    projected["targets"] = targets
+    projected["cindy_callback"] = plan.get("cindy_callback")
+    return projected
+
 
 def _write_json_file(path_value: str | Path, payload: dict[str, Any]) -> Path:
     target = Path(path_value).expanduser()
@@ -268,6 +318,9 @@ def _parser() -> argparse.ArgumentParser:
     mode.add_argument("--gc", action="store_true", help="preview or owner-approved safe global cleanup")
     mode.add_argument("--board-fingerprint", action="store_true", help="print SHA-256 fingerprint of local supervision state")
     mode.add_argument("--install-hook", action="store_true", help="idempotently install m2-board.json and m2-board-hook.sh into ~/.copilot/hooks")
+    mode.add_argument("--check-m3-boundary", action="store_true", help="check the explicit-M3 orchestration boundary against an events JSONL trace")
+    parser.add_argument("--events-jsonl", help="session events JSONL for --check-m3-boundary")
+    parser.add_argument("--sub-prompt", default="", help="exact target sub_prompt for --check-m3-boundary")
     parser.add_argument("--deliver-cindy-report", action="store_true", help="deliver completion or alert report back to verified source Cindy session via cindy_helper")
     parser.add_argument("--source-cindy-session-id", default=os.environ.get("M2_SOURCE_CINDY_SESSION_ID", ""), help="verified originating Cindy Buddy session ID")
     parser.add_argument("--source-cindy-device-id", default=os.environ.get("M2_SOURCE_CINDY_DEVICE_ID", "local"), help="originating Cindy host device ID (default: local)")
@@ -383,16 +436,24 @@ def main(argv: list[str] | None = None) -> int:
                 or args.gc
                 or args.board_fingerprint
                 or args.install_hook
+                or args.check_m3_boundary
             ):
                 args.status = True
         else:
             parser.error(f"unrecognized arguments: {args.subcommand}")
-    if not (args.plan or args.rag_query is not None or args.apply or args.watch or args.deliver_cindy_report or args.status or args.sync_herdr_to_issue or args.gc or args.board_fingerprint or args.install_hook):
+    if not (args.plan or args.rag_query is not None or args.apply or args.watch or args.deliver_cindy_report or args.status or args.sync_herdr_to_issue or args.gc or args.board_fingerprint or args.install_hook or args.check_m3_boundary):
         if args.sync_linear:
             args.status = True
         else:
-            parser.error("one of the arguments --plan --rag-query --apply --watch --deliver-cindy-report --status --sync-herdr-to-issue --gc --sync-linear --board-fingerprint --install-hook is required")
+            parser.error("one of the arguments --plan --rag-query --apply --watch --deliver-cindy-report --status --sync-herdr-to-issue --gc --sync-linear --board-fingerprint --install-hook --check-m3-boundary is required")
     try:
+        if args.check_m3_boundary:
+            boundary = _run_m3_boundary_check(args.events_jsonl, args.sub_prompt)
+            if args.json:
+                print(json.dumps(boundary, ensure_ascii=False, sort_keys=True))
+            else:
+                print(boundary["code"] if boundary.get("ok") else f"{boundary['code']}: {boundary['first_violation']['message']}")
+            return 0 if boundary.get("ok") else 1
         hub_issue_payload = _json_value(args.hub_issue_json) if getattr(args, "hub_issue_json", None) else None
         mock_cindy_mcp = _json_value(args.mock_cindy_mcp_json) if getattr(args, "mock_cindy_mcp_json", None) else None
         if args.rag_query is not None:
@@ -540,6 +601,8 @@ def main(argv: list[str] | None = None) -> int:
                 )
                 if raw_gc_records:
                     plan["gc_candidates"] = discover_gc_candidates(raw_gc_records, handoff_root=args.handoff_root)
+                if args.transport == "cindy" or any(_text(item.get("transport")) == "cindy" for item in plan.get("targets", []) if isinstance(item, dict)):
+                    plan["cindy_runtime_advisor"] = _audit_cindy_adapter(plan, phase="plan")
                 if args.dsh_state_url:
                     plan["discovery"]["dsh_state_url"] = args.dsh_state_url
                 plan_out_path = _text(args.plan_out or args.plan_file)
@@ -589,6 +652,8 @@ def main(argv: list[str] | None = None) -> int:
             plan = _json_value(args.plan_file)
             if not isinstance(plan, dict):
                 raise RouterError("plan file must contain a JSON object")
+            if args.transport == "cindy" or any(_text(item.get("transport")) == "cindy" for item in plan.get("targets", []) if isinstance(item, dict)):
+                plan["cindy_runtime_advisor"] = _audit_cindy_adapter(plan, phase="apply")
             output = apply_plan(
                 plan,
                 approve=args.approve,
