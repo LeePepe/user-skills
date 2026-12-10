@@ -73,3 +73,5 @@ Phase 4 最终报告模板。按需裁剪(landscape 类换成分类矩阵),但**
 - HIGH 必须 ≥2 独立来源；证据不足时标为 MEDIUM。
 - CONTESTED 如实呈现争议双方,不替读者选边。
 - 完整列出未核查项、降级与搜索限制。
+- 完稿前运行 `python3 skills/deep-research/scripts/validate_research_report.py --input <report.md>`。
+- 将它作为单次完成门禁:核查结构、引用、独立来源与未核查降级。
