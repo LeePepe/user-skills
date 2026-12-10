@@ -14,9 +14,15 @@ from urllib.parse import urlsplit, urlunsplit
 SCHEMA = "deep-research-report-validation/v1"
 CITATION_RE = re.compile(r"\[(\d+)\]")
 URL_RE = re.compile(r"https?://[^\s)>\]]+")
-LABEL_RE = re.compile(r"\b(HIGH|MEDIUM|LOW|CONTESTED)\b", re.IGNORECASE)
 HEADING_RE = re.compile(r"^\s{0,3}#{1,6}\s+(.+?)\s*$")
 REF_RE = re.compile(r"^\s*(?:[-*+]\s*)?\[?(\d+)\]?(?:[.):]\s*|\s+)(.*)$")
+BULLET_LABEL_RE = re.compile(r"^\s*[-*+]\s+(?:[^\w\s]+\s*)?\*{0,2}\[?(HIGH|MEDIUM|LOW|CONTESTED)\]?\*{0,2}\s*[:：\-—]")
+TABLE_LABEL_CELL_RE = re.compile(r"^\s*(?:[^\w\s]+\s*)?\*{0,2}(HIGH|MEDIUM|LOW|CONTESTED)\*{0,2}\s*$")
+TABLE_LABEL_PREFIX_RE = re.compile(r"^\s*(?:[^\w\s]+\s*)?\*{0,2}(HIGH|MEDIUM|LOW|CONTESTED)\*{0,2}\s*(?=[:：\-—]|\[\d+\])")
+INDEPENDENT_COUNT_RE = re.compile(r"独立来源(?:数|数量)|independent\s+sources?\b|source\s+count\b", re.IGNORECASE)
+NEGATED_UNVERIFIED_RE = re.compile(
+    r"(?:\b(?:no|none|zero|0)\s+unverified\b|\bunverified(?:\s+claims)?\s*[:：]\s*(?:none|0)\b|无未核查|未核查(?:项|内容)?[:：]?\s*(?:无|0))", re.IGNORECASE
+)
 PLACEHOLDER_RES = (
     re.compile(r"\b(?:TODO|TBD)\b", re.IGNORECASE),
     re.compile(r"\{(?:topic|结论)\}", re.IGNORECASE),
@@ -49,8 +55,10 @@ def _find_sections(lines: list[str]) -> list[tuple[str, int, int, int]]:
     headings: list[tuple[str, int, int]] = []
     for index, line in enumerate(lines):
         match = HEADING_RE.match(line)
-        if match:
-            level = len(line.lstrip().split(maxsplit=1)[0])
+        if not match:
+            continue
+        level = len(line.lstrip().split(maxsplit=1)[0])
+        if level >= 2:
             headings.append((_heading_title(match.group(1)), index, level))
     sections = []
     for pos, (title, start, level) in enumerate(headings):
@@ -92,15 +100,23 @@ def _line_sources(line: str) -> list[str]:
     return [_normalize_url(match.group(0)) for match in URL_RE.finditer(line)]
 
 
-def _reference_entries(lines: list[str], ranges: list[tuple[int, int, int]]) -> dict[int, dict[str, Any]]:
+def _reference_entries(
+    lines: list[str], ranges: list[tuple[int, int, int]]
+) -> tuple[dict[int, dict[str, Any]], list[tuple[int, int]]]:
     entries: dict[int, dict[str, Any]] = {}
+    duplicates: list[tuple[int, int]] = []
     current: int | None = None
     for index, line in enumerate(lines):
         if not _in_ranges(index, ranges):
             continue
         match = REF_RE.match(line)
         if match:
-            current = int(match.group(1))
+            reference_id = int(match.group(1))
+            if reference_id in entries:
+                duplicates.append((reference_id, index + 1))
+                current = None
+                continue
+            current = reference_id
             entries[current] = {
                 "line": index + 1,
                 "text": match.group(2),
@@ -111,7 +127,7 @@ def _reference_entries(lines: list[str], ranges: list[tuple[int, int, int]]) -> 
             entries[current]["text"] += " " + line.strip()
             entries[current]["urls"].extend(_line_sources(line))
             entries[current]["paths"].extend(_local_paths(line))
-    return entries
+    return entries, duplicates
 
 
 def _citation_ids(text: str) -> list[int]:
@@ -137,17 +153,98 @@ def _has_local_path(text: str) -> bool:
     return bool(_local_paths(text))
 
 
-def validate(text: str, mode: str = "standard", unverified: bool = False, strict: bool = False) -> dict[str, Any]:
+def _contains_unverified_declaration(line: str) -> bool:
+    if NEGATED_UNVERIFIED_RE.search(line):
+        return False
+    return any(pattern.search(line) for pattern in UNVERIFIED_RES)
+
+
+def _is_unverified_report(
+    lines: list[str], limitation_ranges: list[tuple[int, int, int]]
+) -> bool:
+    section_starts = [start for _, start, _, _ in _find_sections(lines)]
+    metadata_end = min(section_starts, default=len(lines))
+    if any(_contains_unverified_declaration(line) for line in lines[:metadata_end]):
+        return True
+    return any(
+        _contains_unverified_declaration(lines[index])
+        for _, start, end in limitation_ranges
+        for index in range(start, end)
+    )
+
+
+def _table_cells(line: str) -> list[str]:
+    if "|" not in line:
+        return []
+    return [cell.strip() for cell in line.strip().strip("|").split("|")]
+
+
+def _confidence_labels(line: str) -> list[str]:
+    bullet = BULLET_LABEL_RE.match(line)
+    if bullet:
+        return [bullet.group(1)]
+    labels: list[str] = []
+    for cell in _table_cells(line):
+        match = TABLE_LABEL_CELL_RE.match(cell) or TABLE_LABEL_PREFIX_RE.match(cell)
+        if match:
+            labels.append(match.group(1))
+    return list(dict.fromkeys(labels))
+
+
+def _confidence_source_counts(
+    lines: list[str], ranges: list[tuple[int, int, int]]
+) -> dict[int, int]:
+    counts: dict[int, int] = {}
+    for _, start, end in ranges:
+        count_column: int | None = None
+        for index in range(start, end):
+            cells = _table_cells(lines[index])
+            if not cells:
+                count_column = None
+                continue
+            header_column = next(
+                (
+                    column
+                    for column, cell in enumerate(cells)
+                    if INDEPENDENT_COUNT_RE.search(cell)
+                ),
+                None,
+            )
+            if header_column is not None:
+                count_column = header_column
+                continue
+            if count_column is None or count_column >= len(cells):
+                continue
+            match = re.fullmatch(r"\s*(\d+)\s*", cells[count_column])
+            if match:
+                counts[index] = int(match.group(1))
+    return counts
+
+
+def validate(
+    text: str,
+    mode: str = "standard",
+    unverified: bool = False,
+    verified: bool = False,
+    strict: bool = False,
+) -> dict[str, Any]:
     lines = text.splitlines()
-    is_unverified = unverified or any(pattern.search(text) for pattern in UNVERIFIED_RES)
-    _ = strict  # Reserved for future strict-only checks without weakening standard validation.
+    _ = strict
     sections: dict[str, list[tuple[int, int, int]]] = {
         "executive_summary": _section_ranges(lines, ("执行摘要", "executive summary")),
-        "findings": _section_ranges(lines, ("生态矩阵", "ecosystem matrix") if mode == "landscape" else ("详细发现", "detailed findings")),
+        "findings": _section_ranges(
+            lines,
+            ("生态矩阵", "ecosystem matrix")
+            if mode == "landscape"
+            else ("详细发现", "detailed findings"),
+        ),
         "confidence": _section_ranges(lines, ("置信度总结", "置信度", "confidence")),
         "references": _section_ranges(lines, ("参考来源", "references", "sources")),
         "limitations": _section_ranges(lines, ("局限性", "信息缺口", "limitations")),
     }
+    is_unverified = False if verified else (
+        unverified or _is_unverified_report(lines, sections["limitations"])
+    )
     violations: list[dict[str, Any]] = []
     warnings: list[dict[str, Any]] = []
 
@@ -158,16 +255,19 @@ def validate(text: str, mode: str = "standard", unverified: bool = False, strict
         if not ranges:
             add("MISSING_REQUIRED_SECTION", 1, f"Missing required section: {name}", f"Add the required {name} heading and content.")
 
-    references = _reference_entries(lines, sections["references"])
+    references, duplicate_references = _reference_entries(lines, sections["references"])
     for citation_id, entry in references.items():
         if not entry["urls"] and not _has_local_path(entry["text"]):
             add("REFERENCE_MISSING_LOCATION", entry["line"], f"Reference [{citation_id}] lacks a URL or local path.", "Add an explicit URL or verifiable local path.")
+    for citation_id, line in duplicate_references:
+        add("DUPLICATE_REFERENCE_ID", line, f"Reference id [{citation_id}] is defined more than once.", "Use continuous, globally unique reference numbers.")
 
     for pattern in PLACEHOLDER_RES:
         for match in pattern.finditer(text):
             add("UNFILLED_PLACEHOLDER", _line_number(text, match.start()), f"Unfilled placeholder marker: {match.group(0)}", "Replace the placeholder with completed report content.")
     for index, line in enumerate(lines):
-        if (_in_ranges(index, sections["confidence"]) or _in_ranges(index, sections["references"])) and re.fullmatch(r"\s*(?:[-*+]\s*)?(?:\|\s*)?\.\.\.(?:\s*\|)?\s*", line):
+        stub = re.fullmatch(r"\s*(?:[-*+]\s*)?(?:\|\s*)?\.\.\.(?:\s*\|)?\s*", line)
+        if stub and (_in_ranges(index, sections["confidence"]) or _in_ranges(index, sections["references"])):
             add("UNFILLED_PLACEHOLDER", index + 1, "Stub ellipsis row is unfilled.", "Replace the stub row with completed content.")
 
     citations: list[int] = []
@@ -180,52 +280,113 @@ def validate(text: str, mode: str = "standard", unverified: bool = False, strict
                 add("DANGLING_CITATION", index + 1, f"Citation [{citation_id}] has no matching reference entry.", f"Add reference [{citation_id}] or remove the citation.")
                 break
 
+    confidence_source_counts = _confidence_source_counts(
+        lines, sections["confidence"]
+    )
+    reference_source_keys = {
+        source
+        for entry in references.values()
+        for source in entry.get("urls", []) + entry.get("paths", [])
+    }
     high_lines = 0
     claim_lines = 0
-    for index in sorted(set(i for ranges in sections.values() for _, start, end in ranges for i in range(start, end))):
+    section_indexes = sorted(
+        {
+            index
+            for ranges in sections.values()
+            for _, start, end in ranges
+            for index in range(start, end)
+        }
+    )
+    for index in section_indexes:
         line = lines[index]
-        labels = [value.upper() for value in LABEL_RE.findall(line)]
-        is_bullet = bool(re.match(r"^\s*(?:[-*+]\s+|\|)", line))
+        labels = _confidence_labels(line)
         if not labels:
             continue
-        if is_bullet and _in_ranges(index, sections["findings"]):
+        in_findings = _in_ranges(index, sections["findings"])
+        in_confidence = _in_ranges(index, sections["confidence"])
+        is_claim = bool(re.match(r"^\s*(?:[-*+]\s+|\|)", line))
+        if is_claim and in_findings:
             claim_lines += 1
-            ids = _citation_ids(line)
-            if not ids and not _line_sources(line):
+            if not _citation_ids(line) and not _line_sources(line):
                 add("UNCITED_CONFIDENCE_CLAIM", index + 1, "Confidence-labelled finding has no citation or inline URL.", "Cite at least one numbered reference or inline URL.")
-        if "CONTESTED" in labels and (is_bullet or _in_ranges(index, sections["confidence"])):
-            ids = _citation_ids(line)
+        if "CONTESTED" in labels and (is_claim or in_confidence):
             source_keys = {
                 source
-                for citation in ids if citation in references
-                for source in references[citation].get("urls", []) + references[citation].get("paths", [])
+                for citation in _citation_ids(line)
+                if citation in references
+                for source in references[citation].get("urls", [])
+                + references[citation].get("paths", [])
             }
             source_keys.update(_line_sources(line))
-            rationale = bool(re.search(r"A\s*方.*B\s*方|\bboth sides?\b|\bdisagree\w*\b|争议|分歧.*(?:原因|理由)", line, re.IGNORECASE))
+            rationale = bool(
+                re.search(
+                    r"A\s*方.*B\s*方|\bboth sides?\b|\bdisagree\w*\b|"
+                    r"争议|分歧.*(?:原因|理由)",
+                    line,
+                    re.IGNORECASE,
+                )
+            )
             if len(source_keys) < 2 and not rationale:
-                add("CONTESTED_WITHOUT_RATIONALE", index + 1, "CONTESTED finding lacks two sides or two sources.", "Add citations for both sides or state their disagreement rationale.")
-        if "HIGH" not in labels:
+                add(
+                    "CONTESTED_WITHOUT_RATIONALE",
+                    index + 1,
+                    "CONTESTED finding lacks two sides or two sources.",
+                    "Add citations for both sides or state their disagreement rationale.",
+                )
+        if "HIGH" not in labels or not (in_findings or in_confidence):
             continue
-        if _in_ranges(index, sections["findings"]) or _in_ranges(index, sections["confidence"]):
-            high_lines += 1
-            ids = _citation_ids(line)
-            locations = [
-                source
-                for citation in ids if citation in references
-                for source in references[citation].get("urls", []) + references[citation].get("paths", [])
-            ]
-            source_keys = set(locations)
-            source_keys.update(_line_sources(line))
-            if len(locations) != len(set(locations)):
-                add("DUPLICATE_HIGH_SOURCE", index + 1, "HIGH confidence inflates independent sources with duplicate URLs.", "Replace duplicate references with distinct independent URLs.")
-            if len(source_keys) < 2:
-                add("HIGH_INSUFFICIENT_SOURCES", index + 1, "HIGH confidence has fewer than two independent cited sources.", "Cite at least two distinct independent sources or lower the grade.")
-            if is_unverified:
-                add("UNVERIFIED_HIGH", index + 1, "HIGH confidence is not allowed for an unverified report.", "Complete independent verification or downgrade the finding to MEDIUM or below.")
+        high_lines += 1
+        locations = [
+            source
+            for citation in _citation_ids(line)
+            if citation in references
+            for source in references[citation].get("urls", [])
+            + references[citation].get("paths", [])
+        ]
+        source_keys = set(locations)
+        source_keys.update(_line_sources(line))
+        if len(locations) != len(set(locations)):
+            add(
+                "DUPLICATE_HIGH_SOURCE",
+                index + 1,
+                "HIGH confidence inflates independent sources with duplicate URLs.",
+                "Replace duplicate references with distinct independent URLs.",
+            )
+        declared_count = confidence_source_counts.get(index, 0)
+        has_direct_sources = len(source_keys) >= 2
+        has_count_backing = (
+            in_confidence
+            and declared_count >= 2
+            and len(reference_source_keys) >= 2
+        )
+        if not (has_direct_sources or has_count_backing):
+            add(
+                "HIGH_INSUFFICIENT_SOURCES",
+                index + 1,
+                "HIGH confidence has fewer than two independent cited sources.",
+                "Cite at least two distinct independent sources or lower the grade.",
+            )
+        if is_unverified:
+            add(
+                "UNVERIFIED_HIGH",
+                index + 1,
+                "HIGH confidence is not allowed for an unverified report.",
+                "Complete independent verification or downgrade the finding to MEDIUM or below.",
+            )
 
     for index, line in enumerate(lines):
-        if _in_ranges(index, sections["confidence"]) and re.search(r"\bREFUTED\b", line, re.IGNORECASE) and re.search(r"\b(?:HIGH|MEDIUM)\b", line, re.IGNORECASE):
-            add("REFUTED_CONFIDENCE_TOO_HIGH", index + 1, "REFUTED verdict cannot be graded HIGH or MEDIUM.", "Use LOW or remove the incompatible verdict/grade pairing.")
+        if (
+            _in_ranges(index, sections["confidence"])
+            and re.search(r"\bREFUTED\b", line, re.IGNORECASE)
+            and {"HIGH", "MEDIUM"}.intersection(_confidence_labels(line))
+        ):
+            add(
+                "REFUTED_CONFIDENCE_TOO_HIGH",
+                index + 1,
+                "REFUTED verdict cannot be graded HIGH or MEDIUM.",
+                "Use LOW or remove the incompatible verdict/grade pairing.",
+            )
 
     violations.sort(key=lambda item: (item["line"], item["code"]))
     return {
@@ -273,8 +434,13 @@ def main(argv: list[str] | None = None) -> int:
     if not text.strip():
         print(json.dumps({"schema": SCHEMA, "ok": False, "error": "Input is empty"}, ensure_ascii=False))
         return 2
-    unverified = args.unverified and not args.verified
-    result = validate(text, mode=args.mode, unverified=unverified, strict=args.strict)
+    result = validate(
+        text,
+        mode=args.mode,
+        unverified=args.unverified,
+        verified=args.verified,
+        strict=args.strict,
+    )
     print(json.dumps(result, indent=2, ensure_ascii=False))
     return 0 if result["ok"] else 1
 
