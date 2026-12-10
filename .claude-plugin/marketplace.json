@@ -188,6 +188,12 @@
       "source": "./skills/nas-smart-home",
       "category": "workflow",
       "description": "Sanitized operational reference plugin for NAS architecture/storage config, Quark-to-library Alist sync, and smart-home/HomeConnect topology (NAS 配置检查与扩容优化、夸克/Alist 增量媒体同步、智能家居拓扑与 HomeConnect 自动化参考). Private SSH credentials stay outside repo. Not for unapproved device control or media deletion."
+    },
+    {
+      "name": "cindy-runtime",
+      "source": "./skills/cindy-runtime",
+      "category": "meta",
+      "description": "Select and compose native Cindy runtime primitives for async subagents, persistent worker teams, cross-session handoff, scheduling, remote compute, and rich delivery. Use for Cindy-native orchestration or capability routing. Not for business logic, M2/M3 policy, or product implementation."
     }
   ]
 }

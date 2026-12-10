@@ -1,0 +1,7 @@
+{
+  "name": "cindy-runtime",
+  "description": "Select and compose native Cindy runtime primitives for async subagents, persistent worker teams, cross-session handoff, scheduling, remote compute, and rich delivery. Use for Cindy-native orchestration or capability routing. Not for business logic, M2/M3 policy, or product implementation.",
+  "version": "1.0.0",
+  "skills": ["SKILL.md"],
+  "category": "meta"
+}

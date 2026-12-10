@@ -17,6 +17,8 @@ description: "个人跨 M2 唯一入口 (/m2)：拆解派发任务到 M2 窗口�
 - **M3 补全 Context 与改写 `sub_prompt`**：
   - `sub_prompt`（`[Dispatched instruction]`）：改写为目标 M2 清晰自包含中文指令（执行与 Phase 0 均保留专属 `sub_prompt`，不混发总 `message`）。
   - `rag_context_hint`（`[RAG/context hint]`）：仅补已核实短指针（2~5 行：单据/PR/Build、真实路径、前置结论），禁猜测路径或英文说教。
+  - **M3 硬规则**：非阻塞（派发后结束本轮，不 `sleep`/同步等待/同步重任务）；零直接调查（不读/grep 业务源码、日志或数据库，只传轻量路由元数据，调查交 Domain M2/M1）。L1 契约与只读门禁见 [`references/m3-orchestration-contract.md`](references/m3-orchestration-contract.md)；CLI 以 `--check-m3-boundary --events-jsonl <events.jsonl> [--sub-prompt ...] --json` 检查当前 M3 轨迹。
+  - **Cindy 条件读取**：仅当 `transport=cindy` 或使用 Cindy 原生并发/调度/远程 primitive 时，才读取 [`../cindy-runtime/SKILL.md`](../cindy-runtime/SKILL.md)；非 Cindy 宿主不增加读取成本。
 - 含“新的任务：”“新的讨论：”“单开一个 M2/Agent”（含“开两个新的 agent”）且未指定 `session_id` 时，强制走 `NEW_M2`，不误绑旧长会话。
 - Jev 输出四档 `m2_disposition`：`NEW_M2_EXPLICIT`、`NEW_M2_TOPIC_SHIFT`、`REUSE_EXISTING_M2`、`REPLACE_STALE_M2`；新域不因同仓盲绑旧窗，跨话题保留旧窗并建独立 Space。
 - 业务话题与仓库映射唯一事实源是 [`m2-domain-map.json`](references/m2-domain-map.json)；`space`/`space_aliases` 为 Space 路由源，issue-cache 缺字段时按 Space、slug 与关键词回填。
@@ -37,12 +39,12 @@ description: "个人跨 M2 唯一入口 (/m2)：拆解派发任务到 M2 窗口�
 ## 派发、监督与安全
 
 - 目标默认 `Gemini 4 Argon · 983K context`（`gemini-4-argon` / `long_context`）；NEW_M2 经安全 wrapper 用 `--new-workspace --workspace-label <space> -- --model gemini-4-argon --context long_context`，不建 Copilot Tab。人类路由提示以尾部 `<!-- herdr-origin:v1 kind=human_routed ... -->` 标记，在标题、摘要和 Phase-0 检测前剥离。
-- `wave_order` 为软顺序；非 Phase 0 请求时，`--plan` 经 `skill_runtime.hybrid_rag`（`M2_HANDOFF_ROOT` / `--handoff-root`）检索 Top-3 历史 handoff（`rag_hits`）注入 `rag_context_hint` / `context_pass`，呈现历史 `spec.md`、`Owned Paths` 与回执（空目录降级）。`stdout` 只输出 receipt。
-- 真静默要求末 8 行无 `background /tasks`、`Working`、`Thinking`、`Running`、`Waiting for`；Goal TL 仍 `in_progress` 时续盯。监控的 Herdr Copilot M2（具合法 `apply_receipt` 且 `auto_unblock_enabled=True`）进 `idle` 收口前，检查 `~/.copilot/session-state/<sid>/events.jsonl` 尾部：若 `user.message` / `tool.execution_complete` 后末条 `assistant.message` 满足 `content.strip() == ""` 且 `toolRequests == []`，有界重试内调 `herdr agent prompt <target> "刚才模型流在工具执行后返回了空响应中断，请基于已读取的上下文直接继续完成本轮回复。"` 唤醒续跑并记 `auto_resumed`。`--status`、`--watch`、`--plan` 输出 `table_plus_bullets` 风格 `unified_rollup_markdown`（隐藏 pane ID，JSON `in_flight_details` 与 `remote_devices` 保留机器字段）。
+- 非 Phase 0 `--plan` 经 `skill_runtime.hybrid_rag`（`M2_HANDOFF_ROOT` / `--handoff-root`）检索 Top-3 handoff，注入 `rag_context_hint` / `context_pass`；`stdout` 只输出 receipt。
+- 真静默：末 8 行不出现后台工作态词；Goal TL `in_progress` 时继续监督。Herdr 空响应按事件尾部有界重试并记录 `auto_resumed`；`--status`、`--watch`、`--plan` 输出 `unified_rollup_markdown`（JSON 保留 `in_flight_details` 与 `remote_devices`）。
 - `--cleanup-duplicates` 仅清安全重复 idle M2；保护 `HERDR_PANE_ID`、`w1:p1`、`w2J:p1`、Cindy/大总管及 working/blocked 窗格。Context Eviction 仅在旧 Goal 完成、无 review/Owner decision，且非同 Skill/模块未膨胀（`< 50%`）连续演进，并经 Jev 确认旧上下文为噪声（或已膨胀 `>= 50%` / 跨无关问题）时成立。
 - `m2-board-hook.sh` 的 `agentStop` / `sessionEnd` hook 以锁、指纹和 60s 节流防空转；Linear 同步按设备分片保留 Work / Non-Work、Backlog 与最近完成。
-- **Cindy 传输适配器与回传桥接（`Runtime Dispatch Adapter: transport=cindy` / `auto_cindy_when_from_cindy` / `cindy_bridge.py`）**：
-  - **`--transport` 与自动选路（`auto_cindy_when_from_cindy`）**：`--transport` 支持 `("auto", "herdr", "cindy", "dsh", "stdout")`。当 `transport="auto"` 且调用方来自 Cindy（传 `--source-cindy-session-id`、`--auto-detect-cindy-source` 或处 Cindy MCP 环境）时，将目标 M2 `transport` 解析为 `"cindy"`；非 Cindy 默认 `"herdr"`。
+- **Cindy 传输适配器**（`transport=cindy` / `auto_cindy_when_from_cindy` / `cindy_bridge.py`）：
+  - `--transport` 支持 `("auto", "herdr", "cindy", "dsh", "stdout")`；来自 Cindy 且为 `auto` 时解析为 `cindy`，否则默认 `herdr`。
   - **`M1-in-Herdr` 与 Cindy M2 多角色编排**：走 `transport="cindy"` 时，仅 M3 -> M2 开启/复用本机 Cindy 会话承载 Domain M2（M2 可用 `cindy_subagent` `scout`/`planner`/`reviewer`/`worker`、`async: true, notify: false`，`cindy_orca`，或 `get_chat_history`/`send_to_session(target_session_id=...)` 调查起草审方案；当前禁用 `freehand` `acp`）；定标明确 Goal + Plan 进入代码实现后，M1 必须始终在 Herdr 中运行（经无头 `herdr-dispatch.sh --role team_lead`），严禁把 M1 开在 Cindy 会话里（禁 `send_to_session` create 模式建 M1）。
   - **Cindy M2 发现、替换与派发**：经 `cindy_helper.call_tool(name="list_sessions", args={"limit": 50})` 发现已有会话（`[M2] <space>` / `topic_id` / `working_dir`），**无条件排除发起方 M3 自身的 `source_cindy_session_id` 及 `M3`/`大总管`/`总管` 会话**；`REPLACE_STALE_M2` 新建干净会话并可经 `archive_sessions` 归档旧窗（禁对 Cindy 调 `herdr pane close`）。`NEW_M2` 走 `create`（禁传 `target_session_id`，传 `title="[M2] <space>"`, `working_dir`, `device="local"`, `message="/m2-dispatcher\n\n..."` → `cindy.send_to_session.create`）；`EXISTING_M2` 走 `jump`（传 `target_session_id` → `cindy.send_to_session.jump`）。
   - **严禁读写 `cindy-*.db` SQLite**；未提供来源会话置 `cindy_callback_status="unconfigured"`，不把 Herdr ID（`m2-*-r1`、`wK7:p1`）当 Cindy Session ID，本机锁定 `local`。区分 `accepted`/`resumed`/`already-active`、`queued`（`delivery_state="pending"`）、`unknown`（`DELIVERY_UNKNOWN` 经 `delivery_id` / `list_session_queue` / `get_chat_history` 对账）与 `failed`，按 `event_key = "{plan_id}:{slot_id}:r{run_seq}:{terminal_status}"` 去重。

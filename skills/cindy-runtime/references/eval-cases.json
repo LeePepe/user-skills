@@ -1,0 +1,71 @@
+{
+  "schema": "skill-eval-cases/v1",
+  "version": 1,
+  "active_cases": [
+    {
+      "id": "CR-001",
+      "title": "Recommend ephemeral Cindy subagent",
+      "tags": ["cli", "concurrency"],
+      "cmd": "python3 skills/cindy-runtime/scripts/cindy_runtime_advisor.py recommend --scenario ephemeral_check --json",
+      "expect_exit": 0,
+      "expect_stdout_contains": ["cindy_subagent", "async", "max_fan_out"]
+    },
+    {
+      "id": "CR-002",
+      "title": "Recommend persistent worker team",
+      "tags": ["cli", "workers"],
+      "cmd": "python3 skills/cindy-runtime/scripts/cindy_runtime_advisor.py recommend --scenario multi_worker_team --json",
+      "expect_exit": 0,
+      "expect_stdout_contains": ["cindy_orca", "create_workers", "set_worker_runtime"]
+    },
+    {
+      "id": "CR-003",
+      "title": "Recommend cross-session handoff",
+      "tags": ["cli", "handoff"],
+      "cmd": "python3 skills/cindy-runtime/scripts/cindy_runtime_advisor.py recommend --scenario cross_session_handoff --json",
+      "expect_exit": 0,
+      "expect_stdout_contains": ["send_to_session", "jump", "delivery_id"]
+    },
+    {
+      "id": "CR-004",
+      "title": "Recommend delayed scheduler check",
+      "tags": ["cli", "scheduling"],
+      "cmd": "python3 skills/cindy-runtime/scripts/cindy_runtime_advisor.py recommend --scenario delayed_check --json",
+      "expect_exit": 0,
+      "expect_stdout_contains": ["cindy_scheduler", "pre_run_hook", "schedule_delete"]
+    },
+    {
+      "id": "CR-005",
+      "title": "Recommend remote compute",
+      "tags": ["cli", "remote"],
+      "cmd": "python3 skills/cindy-runtime/scripts/cindy_runtime_advisor.py recommend --scenario remote_compute --json",
+      "expect_exit": 0,
+      "expect_stdout_contains": ["cindy_ssh", "list_machines", "provider_device_id"]
+    },
+    {
+      "id": "CR-006",
+      "title": "Recommend rich delivery",
+      "tags": ["cli", "delivery"],
+      "cmd": "python3 skills/cindy-runtime/scripts/cindy_runtime_advisor.py recommend --scenario rich_delivery --json",
+      "expect_exit": 0,
+      "expect_stdout_contains": ["rich-answers", "ask_user_question_async"]
+    },
+    {
+      "id": "CR-007",
+      "title": "Reject blind unknown delivery resend",
+      "tags": ["negative", "delivery"],
+      "negative_cmd": "python3 skills/cindy-runtime/scripts/cindy_runtime_advisor.py audit-plan --input '{\"delivery\":\"DELIVERY_UNKNOWN blind resend\"}' --json",
+      "expect_fail_exit": 1,
+      "negative_stdout_contains": ["DELIVERY_UNKNOWN_BLIND_RESEND"]
+    }
+  ],
+  "trigger_evals": [
+    {"query": "Choose Cindy async subagents for a bounded check", "should_trigger": true},
+    {"query": "为 Cindy 选择异步子代理完成一次轻量检查", "should_trigger": true},
+    {"query": "Create a persistent Cindy worker team with quota recovery", "should_trigger": true},
+    {"query": "为 Cindy 规划持久 Worker 团队和运行时降级", "should_trigger": true},
+    {"query": "Schedule a zero-token Cindy precheck on another device", "should_trigger": true},
+    {"query": "为 Cindy 远程机器和 cindy_ssh 选择安全路由", "should_trigger": true},
+    {"query": "Build a generic product feature without Cindy runtime orchestration", "should_trigger": false, "near_miss_skill": "team-lead"}
+  ]
+}

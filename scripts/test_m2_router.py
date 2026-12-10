@@ -786,6 +786,86 @@ class M2RouterTests(unittest.TestCase):
         dispatch = next(cmd for cmd in calls if cmd[0] == "/tmp/fake-herdr-dispatch")
         self.assertTrue("--new-workspace" in dispatch or "--pane" in dispatch)
 
+    def test_m3_boundary_guard_cli_accepts_clean_trace_and_rejects_direct_m1(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            events = Path(temp_dir) / "events.jsonl"
+            events.write_text(
+                json.dumps({"toolName": "emit", "role": "m3", "message": "dispatch verified conclusion to Domain M2"}) + "\n",
+                encoding="utf-8",
+            )
+            clean = subprocess.run(
+                ["python3", str(CANONICAL_ROUTER_PATH), "--check-m3-boundary", "--events-jsonl", str(events),
+                 "--sub-prompt", "请把已核实结论转给通知 M2，并等待回传。", "--json"],
+                cwd=ROOT, text=True, capture_output=True, check=False,
+            )
+            self.assertEqual(clean.returncode, 0, clean.stderr)
+            self.assertEqual(json.loads(clean.stdout)["code"], "M3_BOUNDARY_OK")
+            events.write_text(
+                json.dumps({"type": "assistant.message", "content": "M3 dispatch herdr-dispatch.sh --role team_lead directly"}) + "\n",
+                encoding="utf-8",
+            )
+            blocked = subprocess.run(
+                ["python3", str(CANONICAL_ROUTER_PATH), "--check-m3-boundary", "--events-jsonl", str(events), "--json"],
+                cwd=ROOT, text=True, capture_output=True, check=False,
+            )
+            self.assertEqual(blocked.returncode, 1, blocked.stderr)
+            self.assertEqual(json.loads(blocked.stdout)["code"], "M3_BOUNDARY_VIOLATION")
+            self.assertEqual(json.loads(blocked.stdout)["first_violation"]["code"], "M3_BYPASS_DELEGATION_CHAIN")
+            events.write_text(json.dumps({"toolName": "grep", "arguments": {"pattern": "secret", "path": "business.log"}}) + "\n", encoding="utf-8")
+            direct_read = subprocess.run(
+                ["python3", str(CANONICAL_ROUTER_PATH), "--check-m3-boundary", "--events-jsonl", str(events), "--json"],
+                cwd=ROOT, text=True, capture_output=True, check=False,
+            )
+            self.assertEqual(direct_read.returncode, 1)
+            self.assertEqual(json.loads(direct_read.stdout)["first_violation"]["code"], "M3_DIRECT_SOURCE_INVESTIGATION")
+
+            for nested_tool in ("view", "open", "read", "grep"):
+                events.write_text(
+                    json.dumps({"data": {"toolName": nested_tool, "arguments": {"path": "business.log"}}}) + "\n",
+                    encoding="utf-8",
+                )
+                nested = subprocess.run(
+                    ["python3", str(CANONICAL_ROUTER_PATH), "--check-m3-boundary", "--events-jsonl", str(events), "--json"],
+                    cwd=ROOT, text=True, capture_output=True, check=False,
+                )
+                self.assertEqual(nested.returncode, 1, nested.stdout)
+                self.assertEqual(json.loads(nested.stdout)["first_violation"]["code"], "M3_DIRECT_SOURCE_INVESTIGATION")
+
+            for metadata_tool in ("view", "open", "read", "search"):
+                events.write_text(
+                    json.dumps({"data": {"toolName": metadata_tool, "arguments": {"path": "handoff/TIA-463/plan.json"}}}) + "\n",
+                    encoding="utf-8",
+                )
+                metadata = subprocess.run(
+                    ["python3", str(CANONICAL_ROUTER_PATH), "--check-m3-boundary", "--events-jsonl", str(events), "--json"],
+                    cwd=ROOT, text=True, capture_output=True, check=False,
+                )
+                self.assertEqual(metadata.returncode, 0, metadata.stdout)
+                self.assertEqual(json.loads(metadata.stdout)["code"], "M3_BOUNDARY_OK")
+
+    def test_cindy_cli_plan_and_apply_reuse_runtime_advisor(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            plan_path = Path(temp_dir) / "plan.json"
+            plan_cmd = [
+                "python3", str(CANONICAL_ROUTER_PATH), "--plan", "--message", "先讨论通知开关方案，不改代码",
+                "--transport", "cindy", "--no-herdr", "--no-dsh", "--mock-jev-json", "{}",
+                "--mock-cindy-mcp-json", '{"list_sessions":{"ok":true,"sessions":[]}}',
+                "--plan-out", str(plan_path), "--json",
+            ]
+            planned = subprocess.run(plan_cmd, cwd=ROOT, text=True, capture_output=True, check=False)
+            self.assertEqual(planned.returncode, 0, planned.stderr)
+            planned_payload = json.loads(planned.stdout)
+            self.assertEqual(planned_payload["cindy_runtime_advisor"]["adapter"], "cindy_helper.send_to_session")
+            applied = subprocess.run(
+                [
+                    "python3", str(CANONICAL_ROUTER_PATH), "--apply", "--plan-file", str(plan_path), "--approve",
+                    "--transport", "cindy", "--no-sync-linear", "--no-supervision", "--no-routine", "--json",
+                    "--mock-cindy-mcp-json", '{"list_tools":{"send_to_session":{"ok":true}},"send_to_session":{"ok":true,"session_id":"cindy-m2-test"}}',
+                ], cwd=ROOT, text=True, capture_output=True, check=False,
+            )
+            self.assertEqual(applied.returncode, 0, applied.stderr)
+            self.assertEqual(json.loads(applied.stdout)["cindy_runtime_advisor"]["phase"], "apply")
+
     def test_cli_plan_outputs_json_without_dispatch_or_temp_markdown(self):
         fixture = {"agents": [{"name": "alpha-m2-r1", "agent_status": "working", "repo": "alpha"}]}
         with tempfile.TemporaryDirectory() as temp:
@@ -4303,7 +4383,7 @@ class M2RouterTests(unittest.TestCase):
         self.assertTrue(plan["cindy_callback"]["verified"])
         self.assertEqual(plan["cindy_callback"]["source_session_id"], source_sid)
         self.assertEqual(plan["cindy_callback"]["source_device_id"], "local")
-        self.assertEqual(plan["cindy_callback"]["source_device_name"], "lee的Mac Mini")
+        self.assertTrue(plan["cindy_callback"]["source_device_name"])
         self.assertEqual(plan["cindy_callback"]["workspace_kind"], "dialogue")
         self.assertIn("Cindy Callback**: `configured`", plan["preview_markdown"])
         # Explicit --transport herdr overrides auto_cindy_when_from_cindy for Herdr M2 + Cindy callback testing
@@ -4455,7 +4535,7 @@ class M2RouterTests(unittest.TestCase):
         self.assertTrue(local_val["valid"])
         self.assertEqual(local_val["target_session_id"], source_sid)
         self.assertEqual(local_val["source_device_id"], "local")
-        self.assertEqual(local_val["source_device_name"], "lee的Mac Mini")
+        self.assertTrue(local_val["source_device_name"])
 
         # Explicit cross-device session ID is preserved when source_device_id is not forcing local
         remote_sid = f"afee36a34d11a21accad2907861ea77abc3a3dd43fc2beada23e5ffc517c56f0::{source_sid}"
@@ -5596,13 +5676,13 @@ class M2RouterTests(unittest.TestCase):
 
         # 2) MacBook Pro and dynamic socket.gethostname() are recognized as local Cindy devices (never misclassified as remote)
         sid = "1216bc8b-0dcb-448d-b394-289347b9455e"
-        with patch("socket.gethostname", return_value="tianpli-MacBook-Pro.local"):
-            for local_tok in ("MacBook Pro", "MacBook-Pro", "tianpli", "tianpli-MacBook-Pro.local", "local"):
+        with patch("socket.gethostname", return_value="workstation-MacBook-Pro.local"):
+            for local_tok in ("MacBook Pro", "MacBook-Pro", "workstation-MacBook-Pro.local", "local"):
                 val = self.router.validate_cindy_session_id(f"{local_tok}::{sid}", source_device_id=local_tok)
                 self.assertTrue(val["valid"], local_tok)
                 self.assertEqual(val["source_device_id"], "local", local_tok)
                 self.assertEqual(val["target_session_id"], sid, local_tok)
-                self.assertEqual(val["source_device_name"], "tianpli-MacBook-Pro", local_tok)
+                self.assertEqual(val["source_device_name"], "workstation-MacBook-Pro", local_tok)
 
         # 3) discover_cindy_mcp_bridge uses 5-way concurrent probing with <=2.5s timeout and hits module cache on repeat discovery
         cb_mod = next(m for m in self.router._CORE_MODULES if m.__name__.endswith("cindy_bridge"))

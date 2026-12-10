@@ -8,14 +8,14 @@ from .rollup_state import _cst_now_iso
 
 CINDY_REPORT_MARKER_PREFIX = "<!-- M2-CINDY-REPORT:"
 DEFAULT_CINDY_DEVICE_ID = "local"
-DEFAULT_CINDY_DEVICE_NAME = "lee的Mac Mini"
+DEFAULT_CINDY_DEVICE_NAME = "local-device"
 DEFAULT_CINDY_WORKSPACE_KIND = "dialogue"
 CINDY_DELIVERY_TOOL_SPEC = 'cindy_helper.call_tool(name="send_to_session")'
 
 _HERDR_AGENT_ID_RE = re.compile(r"^(?:m2-[a-z0-9_-]*-r\d+|.*-(?:goal-tl|writer|reviewer|explorer|pr-monitor)-r\d+|m2-[a-z0-9_-]+)$", re.I)
 _HERDR_PANE_ID_RE = re.compile(r"^w[A-Za-z0-9]+(?::[pt]\d+)?$")
 _INVALID_CINDY_PLACEHOLDERS = {"unknown", "none", "null", "todo", "n/a", "unspecified", "false", "true"}
-_LOCAL_DEVICE_TOKENS = {"", "local", "localhost", "lee的mac mini", "leedemac-mini", "mac-mini", "macmini", "macbook pro", "macbook-pro", "macbookpro", "lee的macbook pro", "tianpli"}
+_LOCAL_DEVICE_TOKENS = {"", "local", "localhost", "local-device", "mac mini", "mac-mini", "macmini", "macbook pro", "macbook-pro", "macbookpro"}
 _NON_RETRYABLE_CINDY_ERRORS = {"NOT_FOUND", "DELETED", "UNSUPPORTED_CAPABILITY", "INVALID_ARGS"}
 _CINDY_M3_TITLE_RE = re.compile(r"(?:\[\s*M3\s*\]|(?:^|\b)M3(?:\b|[\s_:-])|M3\s*总管|大总管|(?:^|[\s\b])总管(?:$|[\s\b]))", re.I)
 _CINDY_M2_SPACE_RE = re.compile(r"\[\s*M2\s*\]\s*([^\n\r]+)", re.I)
@@ -39,7 +39,7 @@ def _resolve_local_cindy_device_name(local_device_name: Any = "") -> str:
         host = _text(socket.gethostname()).split(".", 1)[0].strip()
     except Exception:
         host = ""
-    return host if (host and any(tok in host.casefold() for tok in ("macbook", "tianpli"))) else (explicit or DEFAULT_CINDY_DEVICE_NAME)
+    return host or explicit or DEFAULT_CINDY_DEVICE_NAME
 
 
 def strip_cindy_device_prefix(session_id: Any) -> str:
