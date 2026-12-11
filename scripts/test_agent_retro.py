@@ -769,6 +769,26 @@ class AgentRetroTests(unittest.TestCase):
         self.assertTrue(linear_mutations[0]["description"].strip())
         self.assertIn("<!-- multica-cursor:agent-retro-autopilot-2026-11-26 -->", synced["description"])
 
+    def test_handoffs_degrades_gracefully_on_eintr_or_unreadable_external_volume(self):
+        import importlib
+
+        handoff_dir = FIXTURE / "handoff"
+        base_mod = importlib.import_module("agent_retro_core.base")
+        cmd_mod = importlib.import_module("agent_retro_core.commands")
+        with patch.object(Path, "iterdir", side_effect=InterruptedError(4, "Interrupted system call")):
+            records, meta = AR._handoffs(handoff_dir)
+        self.assertEqual(records, [])
+        self.assertFalse(meta["available"])
+        self.assertTrue(meta.get("unreadable_external_volume"))
+
+        with patch.object(base_mod, "_external_dir_readable", return_value=False), \
+                patch.object(cmd_mod, "_external_dir_readable", return_value=False):
+            records2, meta2 = AR._handoffs(handoff_dir)
+            receipts2 = AR._receipts(handoff_dir)
+        self.assertEqual(records2, [])
+        self.assertFalse(meta2["available"])
+        self.assertEqual(receipts2, [])
+
 
 if __name__ == "__main__":
     unittest.main()

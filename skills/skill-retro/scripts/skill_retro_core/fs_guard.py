@@ -7,7 +7,13 @@ def _is_cloud_or_external_path(path: Path | None) -> bool:
     if path is None:
         return False
     raw = str(path)
-    return 'Mobile Documents' in raw or 'com~apple~CloudDocs' in raw or raw.startswith('/Volumes/') or ('/Volumes/' in raw)
+    if 'Mobile Documents' in raw or 'com~apple~CloudDocs' in raw or raw.startswith('/Volumes/') or ('/Volumes/' in raw):
+        return True
+    try:
+        resolved = os.path.realpath(raw)
+        return resolved.startswith('/Volumes/') or '/Volumes/' in resolved or 'Mobile Documents' in resolved or 'com~apple~CloudDocs' in resolved
+    except OSError:
+        return False
 
 def _is_trusted_fast_local_path(path: Path | None) -> bool:
     if path is None:
@@ -193,9 +199,60 @@ def _safe_is_file(path: Path | None) -> bool:
     except OSError:
         return False
 
+_EXTERNAL_VOLUME_PROBE_CACHE: dict[str, bool] = {}
+_EXTERNAL_VOLUME_PROBE_SCRIPT = (
+    'import os, sys\n'
+    'with os.scandir(sys.argv[1]) as it:\n'
+    '    next(it, None)\n'
+)
+
+
+def _external_volume_root(path: Path) -> str | None:
+    try:
+        resolved = os.path.realpath(str(path))
+    except OSError:
+        resolved = str(path)
+    if not resolved.startswith('/Volumes/'):
+        return None
+    parts = Path(resolved).parts
+    # Group per volume root (e.g. /Volumes/SSD) or immediate subdir so one blocked probe
+    # short-circuits every goal/briefs lookup on the same TCC-denied external disk.
+    if len(parts) >= 3:
+        return str(Path(parts[0]) / parts[1] / parts[2])
+    return resolved
+
+
+def _probe_external_volume_dir(path: Path, *, timeout_sec: float = 1.5) -> bool:
+    vol_root = _external_volume_root(path)
+    if vol_root is None:
+        return True
+    cached = _EXTERNAL_VOLUME_PROBE_CACHE.get(vol_root)
+    if cached is not None:
+        return cached
+    try:
+        target = os.path.realpath(str(path))
+    except OSError:
+        target = str(path)
+    try:
+        res = subprocess.run(
+            [sys.executable, '-c', _EXTERNAL_VOLUME_PROBE_SCRIPT, target],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=max(0.2, float(timeout_sec)),
+        )
+        ok = res.returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        ok = False
+    _EXTERNAL_VOLUME_PROBE_CACHE[vol_root] = ok
+    return ok
+
+
 def _probe_readable_dir(path: Path | None) -> bool:
     """Fast non-blocking directory probe; returns False immediately on macOS TCC / external volume EINTR/OSError."""
     if not _safe_is_dir(path) or path is None:
+        return False
+    if _external_volume_root(path) is not None and not _probe_external_volume_dir(path):
         return False
     try:
         with os.scandir(path) as it:
@@ -206,7 +263,7 @@ def _probe_readable_dir(path: Path | None) -> bool:
 
 def _safe_iterdir(path: Path | None, *, sort_entries: bool=True) -> list[Path]:
     """Iterate directory entries with immediate OSError/InterruptedError/PermissionError degradation."""
-    if not _safe_is_dir(path) or path is None:
+    if not _probe_readable_dir(path) or path is None:
         return []
     entries: list[Path] = []
     try:
