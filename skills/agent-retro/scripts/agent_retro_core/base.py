@@ -489,15 +489,60 @@ def _safe_text(path: Path, limit: int = 200_000) -> str:
         return ""
 
 
+_EXTERNAL_DIR_PROBE_CACHE: dict[str, bool] = {}
+_EXTERNAL_DIR_PROBE_SCRIPT = (
+    "import os, sys\n"
+    "with os.scandir(sys.argv[1]) as it:\n"
+    "    next(it, None)\n"
+)
+
+
+def _external_dir_readable(path: Path, *, timeout_sec: float = 1.5) -> bool:
+    """Bound directory enumeration on /Volumes/* so LaunchAgent TCC stalls fail fast."""
+    try:
+        resolved = os.path.realpath(str(path))
+    except OSError:
+        resolved = str(path)
+    if not resolved.startswith("/Volumes/"):
+        try:
+            return path.is_dir()
+        except OSError:
+            return False
+    parts = Path(resolved).parts
+    vol_key = str(Path(parts[0]) / parts[1] / parts[2]) if len(parts) >= 3 else resolved
+    cached = _EXTERNAL_DIR_PROBE_CACHE.get(vol_key)
+    if cached is not None:
+        return cached
+    try:
+        proc = subprocess.run(
+            [sys.executable, "-c", _EXTERNAL_DIR_PROBE_SCRIPT, resolved],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=max(0.2, float(timeout_sec)),
+        )
+        ok = proc.returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        ok = False
+    _EXTERNAL_DIR_PROBE_CACHE[vol_key] = ok
+    return ok
+
+
 def _handoffs(root: Path) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     records: list[dict[str, Any]] = []
     if not _external_path_safe(root):
         return records, {"directories": 0, "available": False, "blocked_dataless": True}
     if not root.is_dir():
         return records, {"directories": 0, "available": False}
+    if not _external_dir_readable(root):
+        return records, {"directories": 0, "available": False, "unreadable_external_volume": True}
     worktrees = Path(os.environ.get("AGENT_RETRO_WORKTREES", "~/Development/worktrees")).expanduser()
     ranked: list[tuple[float, Path]] = []
-    for directory in root.iterdir():
+    try:
+        entries = list(root.iterdir())
+    except OSError:
+        return records, {"directories": 0, "available": False, "unreadable_external_volume": True}
+    for directory in entries:
         if not directory.is_dir() or directory.is_symlink() or directory.name.startswith((".", "_")) or directory.name == "briefs" or not _external_path_safe(directory):
             continue
         ledger_path = directory / "ledger.md"
@@ -512,8 +557,14 @@ def _handoffs(root: Path) -> tuple[list[dict[str, Any]], dict[str, Any]]:
         ledger_path = directory / "ledger.md"
         ledger = _safe_text(ledger_path)
         spec = _safe_text(directory / "spec.md")
-        briefs = [p for p in (directory / "briefs").glob("*.md")][:32] if (directory / "briefs").is_dir() else []
-        receipts = [p for p in (directory / "receipts").glob("*.md")][:64] if (directory / "receipts").is_dir() else []
+        try:
+            briefs = [p for p in (directory / "briefs").glob("*.md")][:32] if (directory / "briefs").is_dir() else []
+        except OSError:
+            briefs = []
+        try:
+            receipts = [p for p in (directory / "receipts").glob("*.md")][:64] if (directory / "receipts").is_dir() else []
+        except OSError:
+            receipts = []
         try:
             ledger_mtime = ledger_path.stat().st_mtime if ledger_path.exists() else directory.stat().st_mtime
         except OSError:

@@ -563,13 +563,21 @@ def command_emit(args: argparse.Namespace) -> dict[str, Any]:
 
 def _receipts(root: Path) -> list[dict[str, Any]]:
     rows = []
-    if not _external_path_safe(root) or not root.is_dir():
+    if not _external_path_safe(root) or not root.is_dir() or not _external_dir_readable(root):
         return rows
-    for directory in sorted(root.iterdir())[:128]:
+    try:
+        directories = sorted(root.iterdir())[:128]
+    except OSError:
+        return rows
+    for directory in directories:
         receipt_dir = directory / "receipts"
         if not receipt_dir.is_dir():
             continue
-        for path in sorted(receipt_dir.glob("*.md"))[:16]:
+        try:
+            paths = sorted(receipt_dir.glob("*.md"))[:16]
+        except OSError:
+            continue
+        for path in paths:
             text = _safe_text(path, 20_000)
             rows.append({"path": _redact(str(path)), "status": next((s for s in ("FIXED_AND_MERGED", "HEALTHY_NO_ISSUES", "CROSS_SKILL_RELAY") if s in text), "UNKNOWN"), "text": _redact(text[:1000])})
     return rows[:100]

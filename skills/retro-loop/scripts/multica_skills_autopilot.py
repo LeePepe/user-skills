@@ -83,13 +83,41 @@ def _is_safe_local_file(path: Path | None, *, timeout_sec: float = 0.5) -> bool:
     return path.is_file()
 
 
+_EXTERNAL_DIR_PROBE_CACHE: dict[str, bool] = {}
+_EXTERNAL_DIR_PROBE_SCRIPT = (
+    "import os, sys\n"
+    "with os.scandir(sys.argv[1]) as it:\n"
+    "    next(it, None)\n"
+)
+
+
 def _probe_readable_dir(path: Path | None) -> bool:
-    """Fast non-blocking directory probe; returns False immediately on macOS TCC / external volume EINTR/OSError."""
+    """Fast non-blocking directory probe; bounds macOS TCC / external volume stalls."""
     if path is None:
         return False
     try:
         if not path.is_dir():
             return False
+        resolved = os.path.realpath(str(path))
+        if resolved.startswith("/Volumes/"):
+            parts = Path(resolved).parts
+            vol_key = str(Path(parts[0]) / parts[1] / parts[2]) if len(parts) >= 3 else resolved
+            cached = _EXTERNAL_DIR_PROBE_CACHE.get(vol_key)
+            if cached is not None:
+                return cached
+            try:
+                proc = subprocess.run(
+                    [sys.executable, "-c", _EXTERNAL_DIR_PROBE_SCRIPT, resolved],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                    timeout=1.5,
+                )
+                ok = proc.returncode == 0
+            except (OSError, subprocess.SubprocessError):
+                ok = False
+            _EXTERNAL_DIR_PROBE_CACHE[vol_key] = ok
+            return ok
         with os.scandir(path) as it:
             next(it, None)
         return True

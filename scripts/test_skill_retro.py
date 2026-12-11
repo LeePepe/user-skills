@@ -1629,6 +1629,23 @@ class SkillRetroDiagnosticTests(unittest.TestCase):
             self.assertEqual(triage_reg["status"], "ACTIONABLE")
             self.assertEqual(triage_reg["m1_tls_to_spawn"], 1)
 
+    def test_probe_readable_dir_bounds_and_caches_external_volume_timeout(self):
+        import importlib
+
+        fs_guard = importlib.import_module("skill_retro_core.fs_guard")
+        fake_vol = Path("/Volumes/MockSSD/Development/handoff/goal-1")
+        with unittest.mock.patch.dict(fs_guard._EXTERNAL_VOLUME_PROBE_CACHE, {}, clear=True), \
+                unittest.mock.patch.object(fs_guard, "_safe_is_dir", return_value=True), \
+                unittest.mock.patch.object(fs_guard.os.path, "realpath", return_value=str(fake_vol)), \
+                unittest.mock.patch.object(
+                    fs_guard.subprocess,
+                    "run",
+                    side_effect=subprocess.TimeoutExpired(cmd="probe", timeout=1.5),
+                ) as run_mock:
+            self.assertFalse(fs_guard._probe_readable_dir(fake_vol))
+            self.assertFalse(fs_guard._probe_readable_dir(Path("/Volumes/MockSSD/Development/handoff/goal-2")))
+            self.assertEqual(run_mock.call_count, 1)
+
 
 if __name__ == "__main__":
     unittest.main()
