@@ -461,6 +461,162 @@ class AppleQAExplorerTests(unittest.TestCase):
         self.assertEqual(result["measured_action_latencies"], [])
         self.assertEqual(result["findings"], [])
 
+    def test_simulator_software_keyboard_domain_and_video_helper(self):
+        calls = []
+        class FakeProc:
+            returncode = 0
+            stderr = ""
+        def fake_run(cmd, **_kwargs):
+            calls.append(cmd)
+            return FakeProc()
+        with patch.object(driver.subprocess, "run", side_effect=fake_run):
+            res = driver.enable_simulator_software_keyboard("SIM-UDID-123")
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["domain"], "com.apple.keyboard.preferences")
+        self.assertTrue(any("com.apple.keyboard.preferences" in cmd and "AutomaticMinimizationEnabled" in cmd for cmd in calls))
+        self.assertFalse(any("com.apple.Preferences" in cmd for cmd in calls))
+        vid_cmd = driver.simulator_record_video_command("SIM-UDID-123", Path("/tmp/repro.mp4"))
+        self.assertEqual(vid_cmd[:4], ["xcrun", "simctl", "io", "SIM-UDID-123"])
+        self.assertIn("recordVideo", vid_cmd)
+        self.assertIn("--codec=h264", vid_cmd)
+
+    def test_qa005_composited_blank_surface_and_keyboard_corner_bleed(self):
+        # Clean rendered WKWebView stays 0 findings (prevents drawHierarchy FP on AI Mode entry)
+        clean_web = {
+            "blankSurfaceProbe": {
+                "screenshotSource": "simctl_composited",
+                "visibleWebViewCount": 1,
+                "visibleWebViewLoading": False,
+                "visibleWebViewTextLength": 124,
+                "meaningfulNativeText": False,
+                "compositedBodyUniformRatio": 0.998,
+            },
+            "keyboardCornerProbe": {
+                "screenshotSource": "simctl_composited",
+                "keyboardFrameHeight": 302,
+                "L_bg": 0.106,
+                "L_topLeft": 0.0,
+                "L_topRight": 0.0,
+            },
+        }
+        self.assertEqual(audit_runtime_state(clean_web), [])
+
+        # True Flight blank page (composited 1.0 uniform + 0 DOM text) triggers QA-005
+        blank_flight = {
+            "blankSurfaceProbe": {
+                "screenshotSource": "simctl_composited",
+                "visibleWebViewCount": 1,
+                "visibleWebViewLoading": False,
+                "visibleWebViewTextLength": 0,
+                "meaningfulNativeText": False,
+                "compositedBodyUniformRatio": 1.0,
+            }
+        }
+        self.assert_rule(audit_runtime_state, blank_flight, "QA-005")
+
+        # drawHierarchy on WKWebView or UIKeyboard is explicitly flagged
+        bad_draw = {
+            "blankSurfaceProbe": {"screenshotSource": "drawHierarchy", "visibleWebViewCount": 1},
+            "keyboardCornerProbe": {"screenshotSource": "drawHierarchy", "keyboardFrameHeight": 302},
+        }
+        draw_findings = audit_runtime_state(bad_draw)
+        self.assertEqual(len([f for f in draw_findings if f["rule_id"] == "QA-005"]), 2)
+
+        # Private+Light QF keyboard corner white bleed (L_bg=0.106, L_topLeft=1.000, L_topRight=1.000)
+        kb_bleed = {
+            "keyboardCornerProbe": {
+                "screenshotSource": "simctl_composited",
+                "keyboardFrameHeight": 302,
+                "L_bg": 0.106,
+                "L_topLeft": 1.0,
+                "L_topRight": 1.0,
+            }
+        }
+        bleed_findings = audit_runtime_state(kb_bleed)
+        self.assertTrue(any(f["rule_id"] == "QA-005" and "keyboard_corner_light_bleed" in f["title"] for f in bleed_findings))
+
+        # Minimized 55pt hardware-keyboard bar must NEVER be graded Auto_PASS / Auto_BUG
+        minimized_claim = {
+            "keyboardCornerProbe": {
+                "screenshotSource": "simctl_composited",
+                "keyboardFrameHeight": 55,
+                "claimedVerdict": "Auto_PASS",
+            }
+        }
+        self.assert_rule(audit_runtime_state, minimized_claim, "QA-008")
+
+    def test_qa_matrix_honesty_and_receipt_drift_guards(self):
+        honest = {
+            "qaMatrixAudit": {
+                "receiptAutoBugCount": 1,
+                "sourceFindingsAutoBugCount": 1,
+                "scenarios": [
+                    {"scenarioId": "TC-1", "verdict": "Auto_PASS", "actionSucceeded": True, "sceneActivationState": "foregroundActive", "requiresMSA": False},
+                    {"scenarioId": "SC-MSA", "verdict": "INCONCLUSIVE", "actionSucceeded": True, "sceneActivationState": "foregroundActive", "requiresMSA": True, "isSignedInMSA": False},
+                ],
+            }
+        }
+        self.assertEqual(audit_runtime_state(honest), [])
+
+        dishonest = {
+            "qaMatrixAudit": {
+                "receiptAutoBugCount": 2,
+                "sourceFindingsAutoBugCount": 0,
+                "scenarios": [
+                    {"scenarioId": "SC-FAIL-ACT", "verdict": "Auto_PASS", "actionSucceeded": False, "sceneActivationState": "foregroundActive"},
+                    {"scenarioId": "SC-NUM-SCENE", "verdict": "Auto_PASS", "actionSucceeded": True, "sceneActivationState": "1"},
+                    {"scenarioId": "SC-NO-MSA", "verdict": "Auto_PASS", "actionSucceeded": True, "sceneActivationState": "foregroundActive", "requiresMSA": True, "isSignedInMSA": False},
+                ],
+            }
+        }
+        findings = audit_runtime_state(dishonest)
+        self.assertEqual(len([f for f in findings if f["rule_id"] == "QA-008"]), 3)
+        self.assertEqual(len([f for f in findings if f["rule_id"] == "QA-001"]), 1)
+
+    def test_flight_ab_attribution_locale_args_and_statusbar_contrast(self):
+        # Locale / RTL + Flight launch argument builder
+        args = driver.simulator_locale_launch_args(
+            language="ar", locale="ar_SA", market="ar-SA", flights=["flightA", "flightB"]
+        )
+        self.assertEqual(
+            args,
+            ["-AppleLanguages", "(ar)", "-AppleLocale", "ar_SA", "--qa-market", "ar-SA", "--qa-flights", "-,flightA,flightB"],
+        )
+        ctrl_args = driver.simulator_locale_launch_args(flights=[])
+        self.assertEqual(ctrl_args, ["--qa-flights", "-"])
+
+        # Flight A/B differential attribution matrix
+        self.assertEqual(driver.compute_flight_ab_attribution("CLEAR", "DETECTED", flight_name="f1")["attribution"], "FLIGHT_REGRESSION")
+        self.assertEqual(driver.compute_flight_ab_attribution("DETECTED", "DETECTED", flight_name="f1")["attribution"], "BASELINE_ISSUE")
+        self.assertEqual(driver.compute_flight_ab_attribution("DETECTED", "CLEAR", flight_name="f1")["attribution"], "FLIGHT_FIXED")
+        self.assertEqual(driver.compute_flight_ab_attribution("CLEAR", "CLEAR", flight_name="f1")["attribution"], "CLEAN")
+        self.assertEqual(driver.compute_flight_ab_attribution("UNREACHABLE", "DETECTED", flight_name="f1")["attribution"], "INCONCLUSIVE")
+
+        # Weather Light-mode invisible black status bar on dark navy sky -> QA-005
+        dark_on_dark = {
+            "statusBarContrastProbe": {
+                "clockBg": 0.132, "clockP98": 0.136, "clockP02": 0.0,
+                "rightBg": 0.132, "rightP98": 0.136, "rightP02": 0.0,
+            }
+        }
+        sb_findings = audit_runtime_state(dark_on_dark)
+        self.assertTrue(any(f["rule_id"] == "QA-005" and "dark_on_dark_status_bar" in f["title"] for f in sb_findings))
+
+        # Dark-mode control with crisp white status bar -> 0 findings
+        clean_dark = {
+            "statusBarContrastProbe": {
+                "clockBg": 0.098, "clockP98": 1.0, "clockP02": 0.093,
+                "rightBg": 0.099, "rightP98": 1.0, "rightP02": 0.093,
+            }
+        }
+        self.assertEqual(audit_runtime_state(clean_dark), [])
+
+        # Flight A/B audit catches genuine regression and vetoes bogus attribution on unreachable Control
+        reg = {"flightABProbe": {"flight": "exp_card_v2", "controlStatus": "CLEAR", "treatmentStatus": "DETECTED"}}
+        self.assert_rule(audit_runtime_state, reg, "QA-005")
+        bogus = {"flightABProbe": {"flight": "exp_card_v2", "controlStatus": "UNREACHABLE", "treatmentStatus": "DETECTED", "claimedAttribution": "FLIGHT_REGRESSION"}}
+        self.assert_rule(audit_runtime_state, bogus, "QA-001")
+
 
 if __name__ == "__main__":
     unittest.main()

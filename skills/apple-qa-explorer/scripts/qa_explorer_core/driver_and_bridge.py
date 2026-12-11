@@ -244,6 +244,92 @@ def capture_simulator_screenshot(sim_udid: str, out_png: Path, *, timeout_sec: f
     except (OSError, subprocess.SubprocessError) as exc:
         return {"ok": False, "path": str(out_png), "error": str(exc)}
 
+
+def enable_simulator_software_keyboard(sim_udid: str, *, timeout_sec: float = 8.0) -> dict[str, Any]:
+    """Ensure the full iOS 26/27 Simulator software keyboard renders without DeviceHub/Simulator UI.
+
+    iOS 26/27 reads AutomaticMinimizationEnabled from `com.apple.keyboard.preferences`
+    (not `com.apple.Preferences`); writing false prevents the 55pt hardware-keyboard bar.
+    """
+    domain = "com.apple.keyboard.preferences"
+    commands = (
+        ["xcrun", "simctl", "spawn", sim_udid, "defaults", "write", domain, "AutomaticMinimizationEnabled", "-bool", "false"],
+        ["xcrun", "simctl", "spawn", sim_udid, "defaults", "write", domain, "HardwareKeyboardLastSeen", "-bool", "false"],
+    )
+    results: list[dict[str, Any]] = []
+    for cmd in commands:
+        try:
+            proc = subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=timeout_sec)
+            results.append({"cmd": cmd, "ok": proc.returncode == 0, "returncode": proc.returncode, "stderr": proc.stderr.strip()[:240]})
+        except (OSError, subprocess.SubprocessError) as exc:
+            results.append({"cmd": cmd, "ok": False, "error": str(exc)})
+    return {"ok": all(item.get("ok") for item in results), "sim_udid": sim_udid, "domain": domain, "commands": results}
+
+
+def simulator_record_video_command(sim_udid: str, out_mp4: Path, *, codec: str = "h264") -> list[str]:
+    """Build the canonical `simctl io recordVideo` command (stop with SIGINT to finalize MP4 moov atom)."""
+    return ["xcrun", "simctl", "io", sim_udid, "recordVideo", f"--codec={codec}", "--force", str(out_mp4)]
+
+
+def simulator_locale_launch_args(
+    *,
+    language: str | None = None,
+    locale: str | None = None,
+    market: str | None = None,
+    flights: Iterable[str] | str | None = None,
+) -> list[str]:
+    """Build canonical `xcrun simctl launch` arguments for Locale/RTL and ExP Flight overrides."""
+    args: list[str] = []
+    if language:
+        clean_lang = language.strip()
+        if clean_lang:
+            args.extend(["-AppleLanguages", f"({clean_lang})"])
+    if locale:
+        clean_locale = locale.strip()
+        if clean_locale:
+            args.extend(["-AppleLocale", clean_locale])
+    if market:
+        clean_market = market.strip()
+        if clean_market:
+            args.extend(["--qa-market", clean_market])
+    if flights is not None:
+        if isinstance(flights, str):
+            raw = flights.strip()
+        else:
+            tokens = [str(item).strip() for item in flights if str(item).strip()]
+            raw = "-" if not tokens else "-," + ",".join(tokens)
+        if raw:
+            args.extend(["--qa-flights", raw])
+    return args
+
+
+def compute_flight_ab_attribution(
+    control_status: str,
+    treatment_status: str,
+    *,
+    flight_name: str,
+) -> dict[str, Any]:
+    """Classify Flight Control (OFF) vs Treatment (ON) differential verdict without blaming unreachable baselines."""
+    ctrl = (control_status or "").strip().upper()
+    treat = (treatment_status or "").strip().upper()
+    valid = {"CLEAR", "DETECTED"}
+    if ctrl not in valid or treat not in valid:
+        verdict = "INCONCLUSIVE"
+    elif ctrl == "CLEAR" and treat == "DETECTED":
+        verdict = "FLIGHT_REGRESSION"
+    elif ctrl == "DETECTED" and treat == "DETECTED":
+        verdict = "BASELINE_ISSUE"
+    elif ctrl == "DETECTED" and treat == "CLEAR":
+        verdict = "FLIGHT_FIXED"
+    else:
+        verdict = "CLEAN"
+    return {
+        "flight": flight_name,
+        "controlStatus": ctrl,
+        "treatmentStatus": treat,
+        "attribution": verdict,
+    }
+
 def _discover_pngs(screenshots_dir: Path | None, explicit_pngs: Iterable[str] = ()) -> list[Path]:
     found, seen = [], set()
     candidates: list[Path] = []

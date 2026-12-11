@@ -202,9 +202,10 @@
     },
     {
       "id": "EV-009",
-      "title": "Isolated legacy QA-001..QA-005 positive and clean PNG counter-cases",
+      "title": "Isolated legacy QA-001..QA-005, iOS 26/27 Simulator pitfalls, and matrix honesty",
       "tags": [
         "regression",
+        "simulator",
         "positive",
         "counter-case"
       ],
@@ -213,7 +214,11 @@
         "-m",
         "unittest",
         "scripts.test_apple_qa_explorer.AppleQAExplorerTests.test_legacy_rules_isolated_positive_and_counter_cases",
-        "scripts.test_apple_qa_explorer.AppleQAExplorerTests.test_qa005_synthetic_and_clean_png_bridge"
+        "scripts.test_apple_qa_explorer.AppleQAExplorerTests.test_qa005_synthetic_and_clean_png_bridge",
+        "scripts.test_apple_qa_explorer.AppleQAExplorerTests.test_simulator_software_keyboard_domain_and_video_helper",
+        "scripts.test_apple_qa_explorer.AppleQAExplorerTests.test_qa005_composited_blank_surface_and_keyboard_corner_bleed",
+        "scripts.test_apple_qa_explorer.AppleQAExplorerTests.test_qa_matrix_honesty_and_receipt_drift_guards",
+        "scripts.test_apple_qa_explorer.AppleQAExplorerTests.test_flight_ab_attribution_locale_args_and_statusbar_contrast"
       ],
       "expect_exit": 0
     },

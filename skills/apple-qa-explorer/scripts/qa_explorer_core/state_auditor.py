@@ -199,6 +199,154 @@ def normalize_runtime_state(state: Mapping[str, Any]) -> dict[str, Any]:
     return normalized
 
 
+def audit_simulator_composited_evidence(state: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """Audit iOS Simulator composited blank-surface, keyboard-corner bleed, and matrix-honesty invariants."""
+    findings: list[dict[str, Any]] = []
+
+    blank_probe = state.get("blankSurfaceProbe")
+    if isinstance(blank_probe, Mapping):
+        src = str(blank_probe.get("screenshotSource") or "").strip().lower()
+        web_count = as_int(blank_probe.get("visibleWebViewCount")) or 0
+        web_loading = bool(blank_probe.get("visibleWebViewLoading", False))
+        dom_len = as_int(blank_probe.get("visibleWebViewTextLength")) or 0
+        native_text = bool(blank_probe.get("meaningfulNativeText", False))
+        uniform = as_float(blank_probe.get("compositedBodyUniformRatio"))
+        if src == "drawhierarchy" and web_count > 0:
+            findings.append(finding(
+                "QA-005", "UI_DESIGNER_BRIDGE_DEFECT", "[UI_DEFECT]", "blankSurfaceProbe",
+                "UIKit drawHierarchy cannot grade WKWebView blankness reliably",
+                "blankSurfaceProbe used drawHierarchy on a visible WKWebView surface; GPU-composited WebKit layers can render blank in drawHierarchy and cause false positives.",
+                "Capture post-settle `xcrun simctl io <udid> screenshot` (screenshotSource='simctl_composited') and corroborate with WKWebView DOM innerText length.",
+                evidence=dict(blank_probe),
+            ))
+        elif src == "simctl_composited" and not web_loading and uniform is not None and uniform >= 0.96:
+            if not native_text and (web_count == 0 or dom_len == 0):
+                findings.append(finding(
+                    "QA-005", "UI_DESIGNER_BRIDGE_DEFECT", "[UI_DEFECT]", "blankSurfaceProbe",
+                    "Composited blank viewport detected after page settle",
+                    f"compositedBodyUniformRatio={uniform:.3f} with meaningfulNativeText=false and visibleWebViewTextLength={dom_len} (loading=false).",
+                    "Inspect destination URL/WebView load error and attach step screenshots plus MP4 repro video to an ADO/issue bug before modifying product code.",
+                    evidence=dict(blank_probe),
+                ))
+
+    kb_probe = state.get("keyboardCornerProbe")
+    if isinstance(kb_probe, Mapping):
+        src = str(kb_probe.get("screenshotSource") or "").strip().lower()
+        kb_h = as_float(kb_probe.get("keyboardFrameHeight")) or 0.0
+        l_bg = as_float(kb_probe.get("L_bg"))
+        l_tl = as_float(kb_probe.get("L_topLeft"))
+        l_tr = as_float(kb_probe.get("L_topRight"))
+        if src == "drawhierarchy":
+            findings.append(finding(
+                "QA-005", "UI_DESIGNER_BRIDGE_DEFECT", "[UI_DEFECT]", "keyboardCornerProbe",
+                "drawHierarchy omits out-of-process iOS UIKeyboard window",
+                "keyboardCornerProbe used drawHierarchy, which cannot observe system keyboard corners.",
+                "Use composited `xcrun simctl io <udid> screenshot` after disabling hardware-keyboard minimization in `com.apple.keyboard.preferences`.",
+                evidence=dict(kb_probe),
+            ))
+        elif kb_h <= 200 and str(kb_probe.get("claimedVerdict") or "").strip() in {"Auto_PASS", "Auto_BUG"}:
+            findings.append(finding(
+                "QA-008", "INTERACTION_CLOSED_LOOP_FAILURE", "[INTERACTION_BUG]", "keyboardCornerProbe",
+                "Keyboard probe claimed pass/bug verdict while software keyboard was minimized",
+                f"keyboardFrameHeight={kb_h:g}<=200 cannot prove software keyboard corner appearance; verdict must remain INCONCLUSIVE.",
+                "Set `com.apple.keyboard.preferences` `AutomaticMinimizationEnabled=false` via `xcrun simctl spawn` and require keyboardFrameHeight > 200.",
+                evidence=dict(kb_probe),
+            ))
+        elif src == "simctl_composited" and kb_h > 200 and l_bg is not None and l_tl is not None and l_tr is not None:
+            if l_bg < 0.25 and (l_tl > 0.75 or l_tr > 0.75):
+                findings.append(finding(
+                    "QA-005", "UI_DESIGNER_BRIDGE_DEFECT", "[UI_DEFECT]", "keyboardCornerProbe",
+                    "keyboard_corner_light_bleed behind dark rounded software keyboard",
+                    f"Dark canvas (L_bg={l_bg:.3f}) shows bright light bleed at keyboard top corners (L_topLeft={l_tl:.3f}, L_topRight={l_tr:.3f}).",
+                    "Align hosting controller overrideUserInterfaceStyle and root UIView background with the forced dark SwiftUI colorScheme.",
+                    evidence={**dict(kb_probe), "defect": "keyboard_corner_light_bleed"},
+                ))
+
+    matrix_audit = state.get("qaMatrixAudit")
+    if isinstance(matrix_audit, Mapping):
+        scenarios = matrix_audit.get("scenarios") if isinstance(matrix_audit.get("scenarios"), Sequence) else []
+        for idx, row in enumerate(scenarios):
+            if not isinstance(row, Mapping):
+                continue
+            verdict = str(row.get("verdict") or "")
+            if verdict != "Auto_PASS":
+                continue
+            sid = str(row.get("scenarioId") or f"scenarios[{idx}]")
+            scene = str(row.get("sceneActivationState") or "foregroundActive")
+            bad_action = row.get("actionSucceeded") is False
+            bad_scene = scene != "foregroundActive"
+            missing_msa = bool(row.get("requiresMSA")) and row.get("isSignedInMSA") is False
+            if bad_action or bad_scene or missing_msa:
+                findings.append(finding(
+                    "QA-008", "INTERACTION_CLOSED_LOOP_FAILURE", "[INTERACTION_BUG]", sid,
+                    "Honest 2x2 matrix violation: unverified scenario counted as Auto_PASS",
+                    f"{sid} recorded Auto_PASS despite actionSucceeded={row.get('actionSucceeded')!r}, sceneActivationState={scene!r}, requiresMSA={row.get('requiresMSA')!r}, isSignedInMSA={row.get('isSignedInMSA')!r}.",
+                    "Keep failed actions (UNREACHABLE), non-foregroundActive scenes, and unauthenticated MSA flows (ENV_BLOCKED) out of the 2x2 matrix.",
+                    evidence=dict(row),
+                ))
+        receipt_bugs = as_int(matrix_audit.get("receiptAutoBugCount"))
+        source_bugs = as_int(matrix_audit.get("sourceFindingsAutoBugCount"))
+        if receipt_bugs is not None and source_bugs is not None and receipt_bugs != source_bugs:
+            findings.append(finding(
+                "QA-001", "CROSS_SURFACE_DATA_DRIFT", "[FUNC_BUG]", "qaMatrixAudit",
+                "Receipt verdict count contradicts wave-findings source of truth",
+                f"receiptAutoBugCount={receipt_bugs} disagrees with sourceFindingsAutoBugCount={source_bugs}.",
+                "Generate receipt.md programmatically from wave-findings.json so counts and per-scenario verdicts never drift.",
+                evidence=dict(matrix_audit),
+            ))
+
+    sb_probe = state.get("statusBarContrastProbe")
+    if isinstance(sb_probe, Mapping):
+        c_bg = as_float(sb_probe.get("clockBg"))
+        c_hi = as_float(sb_probe.get("clockP98"))
+        c_lo = as_float(sb_probe.get("clockP02"))
+        r_bg = as_float(sb_probe.get("rightBg"))
+        r_hi = as_float(sb_probe.get("rightP98"))
+        r_lo = as_float(sb_probe.get("rightP02"))
+        if None not in (c_bg, c_hi, c_lo, r_bg, r_hi, r_lo):
+            if c_bg < 0.22 and c_hi < 0.28 and c_lo < 0.05 and r_bg < 0.22 and r_hi < 0.28 and r_lo < 0.05:
+                findings.append(finding(
+                    "QA-005", "UI_DESIGNER_BRIDGE_DEFECT", "[UI_DEFECT]", "statusBarContrastProbe",
+                    "dark_on_dark_status_bar: iOS status bar renders dark on dark top background",
+                    f"Clock (bg={c_bg:.3f}, p98={c_hi:.3f}, p02={c_lo:.3f}) and right icons (bg={r_bg:.3f}, p98={r_hi:.3f}, p02={r_lo:.3f}) lack readable contrast.",
+                    "Set preferredStatusBarStyle = .lightContent (or SwiftUI .toolbarColorScheme(.dark)) on dark-header controllers.",
+                    evidence={**dict(sb_probe), "defect": "dark_on_dark_status_bar"},
+                ))
+            elif c_bg > 0.82 and c_lo > 0.75 and r_bg > 0.82 and r_lo > 0.75:
+                findings.append(finding(
+                    "QA-005", "UI_DESIGNER_BRIDGE_DEFECT", "[UI_DEFECT]", "statusBarContrastProbe",
+                    "light_on_light_status_bar: iOS status bar renders light on light top background",
+                    f"Clock (bg={c_bg:.3f}, p02={c_lo:.3f}) and right icons (bg={r_bg:.3f}, p02={r_lo:.3f}) blend into light header.",
+                    "Set preferredStatusBarStyle = .darkContent on light-header controllers.",
+                    evidence={**dict(sb_probe), "defect": "light_on_light_status_bar"},
+                ))
+
+    ab_probe = state.get("flightABProbe")
+    if isinstance(ab_probe, Mapping):
+        flight = str(ab_probe.get("flight") or "unknown")
+        ctrl = str(ab_probe.get("controlStatus") or "").upper()
+        treat = str(ab_probe.get("treatmentStatus") or "").upper()
+        claimed = str(ab_probe.get("claimedAttribution") or "").upper()
+        if ctrl == "CLEAR" and treat == "DETECTED":
+            findings.append(finding(
+                "QA-005", "UI_DESIGNER_BRIDGE_DEFECT", "[UI_DEFECT]", f"flight:{flight}",
+                f"FLIGHT_REGRESSION attributed to ExP flight {flight!r}",
+                f"Control (flight OFF) was CLEAR while Treatment (flight={flight!r} ON) was DETECTED on the same matrix cell.",
+                "Attach side-by-side Control vs Treatment screenshots and MP4 repro video to an ADO Bug before ramping the flight.",
+                evidence={**dict(ab_probe), "attribution": "FLIGHT_REGRESSION"},
+            ))
+        elif claimed == "FLIGHT_REGRESSION" and (ctrl != "CLEAR" or treat != "DETECTED"):
+            findings.append(finding(
+                "QA-001", "CROSS_SURFACE_DATA_DRIFT", "[FUNC_BUG]", f"flight:{flight}",
+                "Invalid FLIGHT_REGRESSION attribution without clean Control vs failing Treatment",
+                f"claimedAttribution='FLIGHT_REGRESSION' requires controlStatus='CLEAR' and treatmentStatus='DETECTED', got control={ctrl!r}, treatment={treat!r}.",
+                "Use compute_flight_ab_attribution(); mark BASELINE_ISSUE when both fail and INCONCLUSIVE if Control was unreachable.",
+                evidence=dict(ab_probe),
+            ))
+
+    return findings
+
+
 def audit_runtime_state(state: Mapping[str, Any]) -> list[dict[str, Any]]:
     """Run deterministic QA-001..QA-004 checks against a runtime state object."""
     state = normalize_runtime_state(state)
@@ -492,5 +640,6 @@ def audit_runtime_state(state: Mapping[str, Any]) -> list[dict[str, Any]]:
 
     agentic_findings, _ = audit_agentic_step_protocol(state)
     findings.extend(agentic_findings)
+    findings.extend(audit_simulator_composited_evidence(state))
 
     return findings

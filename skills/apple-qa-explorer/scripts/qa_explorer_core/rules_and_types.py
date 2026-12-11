@@ -29,6 +29,8 @@ IGNORED_TEXT_KEYS = frozenset({
     "iosAgenticSteps", "platformScores", "platform_scores", "compressedTree", "accessibilityTree",
     "discoverabilityAudit", "firstTimeObservation", "controls",
     "affordanceStyle", "affordanceSignifier", "signifierKind",
+    "blankSurfaceProbe", "keyboardCornerProbe", "qaMatrixAudit",
+    "statusBarContrastProbe", "flightABProbe",
 })
 
 
