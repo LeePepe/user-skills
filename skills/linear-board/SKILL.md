@@ -17,6 +17,9 @@ description: "管理 Linear TIA Idea Inbox 与 Global Goal Status Board；把 Id
 - **Assignee 指派规则：仅在需要 Owner 决策或外部操作时将 `Assignee` 设为 Owner**：
   - ✅ **仅 3 类允许设 `Assignee = Owner`（`@ltp19941128`）**：① 待 Owner 拍板/选型（`In Review` / `NEED_OWNER_DECISION` / `NEED_GO`，拍板转 `In Progress` 立即清空）；② 当天最新一期 `[Daily Brief]` 与 `[Daily Learn]`（新一期生成时自动将前一期标 `Done` 并清空 `Assignee`）；③ 需 Owner 真人外部回复/操作的任务。
   - ❌ **一律 `Assignee = null`**：① 所有 `[Epic]`、`[Root]`、`[M2-Sync]` 容器/中枢单；② AI 后台执行的 `In Progress` / `Todo` Goal；③ 所有 `Done` / `Canceled` 单据。
+- **看板四视图、工作流模板与写回护栏**（详见 [kanban-layout-and-guards.md](references/kanban-layout-and-guards.md)）：
+  - 四顶层视图：`⚡ Needs Me`（跨全领域 `In Review` + `Assignee = Owner`，仅按 `Priority` 排序）、`⚙️ 工作流`、`📦 项目 / Feature`、`🗂️ 其他`；工作流类项目在 Overview 放人话 Mermaid 闭环图（暖色六边形 `{{👤 ...}}` + `classDef human` 突出人工判断关口）与阶段总表，Milestone 用加粗 + `- [ ]` 过关清单（不另建 Phase Document），Project Update 保持 1 句话真实健康度。
+  - 写卡片红线：活跃卡用纯中文三层结构，**禁 `<details>` HTML、禁裸 `cindy://` 串（改用本机 `127.0.0.1:18789/cindy/...` 可点链接 + 原生 Resources/Links 栏）、禁链接 `gim-home/flights`**；`Idea` 开放投递须带 `<!-- topic-node:... -->` 且超 30 天冷沉淀回底账；`In Review` 已指派卡片严禁后台自动降级回 `In Progress`/`Todo`（须 `--owner-approved`）。
 - Work Business/Bing/Workplace 与完整祖先链按路由规则处理；不要把 API key 写入仓库。
 - OAuth native Delegate/mention 需要管理员明确授予 `app:assignable` 与 `app:mentionable`；文本 `@bot` 不等于 native live handoff。
 - Daily Learn、Daily Brief、跨设备 M2 同步中枢 `TIA-463`（`[M2-Sync]` / `<!-- GTT-M2-SYNC-HUB:v1 -->`），以及已有 Bot 参与的个人 TIA issue：Owner 评论可直接触发，`@bot` 可省略；普通 issue 仍需显式 `@bot`/Bot thread。
@@ -35,6 +38,7 @@ description: "管理 Linear TIA Idea Inbox 与 Global Goal Status Board；把 Id
 | `@bot` 选择、重试、Owner 回收 | [daily-brief-and-bot.md](references/daily-brief-and-bot.md) | `linear-bot-bridge.py --once --json` |
 | 零 Token 回归抽屉 | [eval-cases.json](references/eval-cases.json) | `skill_contract.py eval --skill linear-board --strict` |
 | Project Root Tracker | `scripts/root_tracker.py` | `root_tracker.py refresh` |
+| 看板结构、卡片/项目护栏、30 天 Idea 巡检与 4 视图 | [kanban-layout-and-guards.md](references/kanban-layout-and-guards.md) | `kanban_guard.py check-card\|check-project\|check-stale-ideas\|setup-views` |
 | Teams China release timeline | `state/teams-china-release-timeline.json` | `sync-teams-timeline --preview` |
 
 ## Promote Idea -> Goal
