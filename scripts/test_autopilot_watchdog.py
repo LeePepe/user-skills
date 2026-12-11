@@ -767,8 +767,8 @@ class AutopilotWatchdogTests(unittest.TestCase):
             self.assertEqual(res["metrics"]["sources_healthy"]["degraded_sources"], [])
 
     def test_aidata_scoped_source_timeouts_and_degraded_markers_still_fail_sources_healthy(self):
-        """Preserves 100% detection of real collector/source timeouts, permission errors, and coverage_status=missing."""
-        degraded_cases = (
+        """Preserves 100% detection of real collector/source timeouts, permission errors, and explicit machine status fields."""
+        run_degraded_cases = (
             ("backtick_sources_timeout", "`bot_tl`/`release_tf` 超时"),
             ("timeout_fallback", "超时并回退旧数据"),
             ("collector_timeout", "采集超时"),
@@ -782,10 +782,16 @@ class AutopilotWatchdogTests(unittest.TestCase):
             ("collector_failed", "采集失败"),
             ("coverage_missing", "coverage_status=missing"),
         )
+        issue_machine_cases = (
+            ("collect_timed_out_failed", "bot_tl collect timed out/failed"),
+            ("collect_failed", "multica_issue collect failed"),
+            ("coverage_missing", "coverage_status=missing"),
+            ("coverage_error", "coverage_status=error"),
+        )
         with tempfile.TemporaryDirectory() as tmp:
             aidata_paths = self._create_aidata_fixtures(tmp)
             eval_kwargs = {k: v for k, v in aidata_paths.items() if k != "aidata_digest_run_script_path"}
-            for label, marker_text in degraded_cases:
+            for label, marker_text in issue_machine_cases:
                 with self.subTest(case=label, surface="issue_desc"):
                     issue = _healthy_aidata_issue("2026-11-22", degraded=False)
                     issue["description"] = issue["description"] + f"\n- 异常记录：{marker_text}\n"
@@ -803,6 +809,7 @@ class AutopilotWatchdogTests(unittest.TestCase):
                         any(item.startswith("issue_desc:") for item in res["metrics"]["sources_healthy"]["degraded_sources"]),
                         msg=f"Expected issue_desc match for {label}: {res['metrics']['sources_healthy']['degraded_sources']}",
                     )
+            for label, marker_text in run_degraded_cases:
                 with self.subTest(case=label, surface="run_output"):
                     res_run = watchdog.evaluate_aidata_vitals(
                         target_date_str="2026-11-22",
@@ -818,6 +825,60 @@ class AutopilotWatchdogTests(unittest.TestCase):
                         any(item.startswith("run_output:") for item in res_run["metrics"]["sources_healthy"]["degraded_sources"]),
                         msg=f"Expected run_output match for {label}: {res_run['metrics']['sources_healthy']['degraded_sources']}",
                     )
+
+    def test_skill_retro_matcher_rejects_cross_domain_aidash_issue_sharing_legacy_comment(self):
+        """Regression: AIDash issue containing legacy skill-retro-autopilot-YYYY-MM-DD comment must NOT shadow the real [Skill Retro] issue."""
+        date_str = "2026-12-12"
+        aidash_issue = {
+            "id": "issue-aidash-163",
+            "identifier": "TIA-163",
+            "title": f"[P3 / Priority 3][AIDash 日报 & Retro] {date_str} 日报中需要改善的问题清单",
+            "status": "todo",
+            "updated_at": "2026-12-11T22:29:30Z",
+            "description": (
+                f"<!-- multica-skills-autopilot:skill-retro-autopilot-{date_str} -->\n"
+                f"<!-- multica-cursor:skills-roi-autopilot-{date_str}-v2 -->\n\n"
+                "**一句话结论**：今日本次主链已成功收尾。\n"
+            ),
+        }
+        skill_retro_issue = _healthy_skill_retro_issue(date_str, sessions=60, coverage="healthy")
+        skill_retro_issue["identifier"] = "TIA-167"
+        skill_retro_issue["updated_at"] = "2026-12-11T20:58:00Z"
+
+        # Even when AIDash issue is newer, _match_skill_retro_issue must pick TIA-167 and never TIA-163.
+        matched = watchdog._match_skill_retro_issue([aidash_issue, skill_retro_issue], target_date_str=date_str)
+        self.assertIsNotNone(matched)
+        self.assertEqual(matched["identifier"], "TIA-167")
+
+        # When only the cross-domain AIDash issue exists, it must return None.
+        self.assertIsNone(watchdog._match_skill_retro_issue([aidash_issue], target_date_str=date_str))
+
+    def test_aidata_action_item_prose_mentioning_collection_failure_or_timeout_passes_sources_healthy(self):
+        """Regression: human-zone remediation/summary prose containing '采集失败' or '采集超时' in a healthy AIDash issue must NOT cause self-escalation."""
+        with tempfile.TemporaryDirectory() as tmp:
+            aidata_paths = self._create_aidata_fixtures(tmp)
+            eval_kwargs = {k: v for k, v in aidata_paths.items() if k != "aidata_digest_run_script_path"}
+            prose_issue = _healthy_aidata_issue("2026-11-22", degraded=False)
+            prose_issue["identifier"] = "TIA-163"
+            prose_issue["description"] = (
+                "<!-- multica-cursor:skills-roi-autopilot-2026-11-22-v2 -->\n\n"
+                "**一句话结论**：今日本次主链已成功收尾，但关键风险从“采集失败”转为“新鲜度与实践证据不足”。\n\n"
+                "- [ ] 1. 给 AIDash freshness 加硬门禁 — 防止采集超时或历史数据缺失掩盖问题。\n\n"
+                "<details><summary>🤖 AI 执行上下文与确定性证据（人无需展开）</summary>\n"
+                "- `coverage_status=healthy`\n"
+                "</details>"
+            )
+            res = watchdog.evaluate_aidata_vitals(
+                target_date_str="2026-11-22",
+                autopilot=AIDATA_AP,
+                runs=[_healthy_run(AIDATA_AP["id"], run_id="run-163-ok", session_id="sess-163-ok", output="Completed ok")],
+                issues=[prose_issue],
+                **eval_kwargs,
+            )
+            self.assertTrue(res["ok"], res)
+            self.assertEqual(res["failed_metrics"], [])
+            self.assertTrue(res["metrics"]["sources_healthy"]["ok"])
+            self.assertEqual(res["metrics"]["sources_healthy"]["degraded_sources"], [])
 
     def test_multica_loop_runner_wires_autopilot_health_watchdog_spec_and_sync(self):
         spec = loop_runner.resolve_loop_spec("autopilot-health-watchdog")

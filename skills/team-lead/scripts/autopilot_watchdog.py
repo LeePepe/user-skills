@@ -131,6 +131,19 @@ AIDATA_SOURCE_DEGRADED_RE = re.compile(
     r"(?:权限不足|无权限|超时并回退|采集(?:链路|源)?超时|`[a-z][a-z0-9_]*`(?:\s*[/、,]\s*`[a-z][a-z0-9_]*`)*\s*超时|数据缺失|采集链路有降级|采集失败|coverage_status\s*=\s*`?missing`?|collect\s+(?:timed\s+out(?:/failed)?|failed))",
     re.IGNORECASE,
 )
+AIDATA_ISSUE_MACHINE_DEGRADED_RE = re.compile(
+    r"(?:coverage_status\s*=\s*`?(?:missing|error)`?|collect\s+(?:timed\s+out(?:/failed)?|failed))",
+    re.IGNORECASE,
+)
+CROSS_DOMAIN_SKILL_RETRO_TITLE_MARKERS = (
+    "[AIDash",
+    "[Daily Learn",
+    "[Agent Retro",
+    "[Daily Brief",
+    "[Taste Evolution",
+    "[Local Hygiene",
+    "[Spec-Code Drift",
+)
 
 
 @dataclass(frozen=True)
@@ -460,8 +473,8 @@ def _match_skill_retro_issue(
     *,
     target_date_str: str,
 ) -> dict[str, Any] | None:
-    expected_marker = f"skill-retro-autopilot-{target_date_str}"
-    expected_cursor = f"skill-retro-{target_date_str}"
+    expected_cursor_comment = f"<!-- multica-cursor:skill-retro-autopilot-{target_date_str} -->"
+    expected_legacy_cursor_comment = f"<!-- multica-cursor:skill-retro-{target_date_str} -->"
     expected_title_frag = f"[Skill Retro] {target_date_str}"
     alt_title_frag = f"[Skill Retro {target_date_str}]"
 
@@ -473,13 +486,15 @@ def _match_skill_retro_issue(
         if status in {"cancelled", "canceled"}:
             continue
         title = str(issue.get("title") or "")
+        if any(marker in title for marker in CROSS_DOMAIN_SKILL_RETRO_TITLE_MARKERS):
+            continue
         desc = str(issue.get("description") or "")
         if (
-            expected_marker in desc
-            or expected_cursor in desc
-            or expected_title_frag in title
+            expected_title_frag in title
             or alt_title_frag in title
             or ("[Skill Retro]" in title and target_date_str in title)
+            or expected_cursor_comment in desc
+            or expected_legacy_cursor_comment in desc
         ):
             candidates.append(dict(issue))
     if not candidates:
@@ -989,13 +1004,20 @@ def evaluate_aidata_vitals(
     res_obj = (latest_run or {}).get("result") if isinstance((latest_run or {}).get("result"), Mapping) else {}
     run_output = str(res_obj.get("output") or (latest_run or {}).get("failure_reason") or "")
     run_and_issue_degraded: list[str] = []
-    for source_label, text_blob in (("run_output", run_output), ("issue_desc", issue_desc)):
-        for m in AIDATA_SOURCE_DEGRADED_RE.finditer(text_blob):
-            token = f"{source_label}:{m.group(0)}"
-            if token not in run_and_issue_degraded:
-                run_and_issue_degraded.append(token)
-            if token not in degraded_sources:
-                degraded_sources.append(token)
+    for m in AIDATA_SOURCE_DEGRADED_RE.finditer(run_output):
+        token = f"run_output:{m.group(0)}"
+        if token not in run_and_issue_degraded:
+            run_and_issue_degraded.append(token)
+        if token not in degraded_sources:
+            degraded_sources.append(token)
+    # Only inspect explicit machine status tokens in the issue body (not human-zone
+    # remediation/summary prose such as "从'采集失败'转为..." or action items).
+    for m in AIDATA_ISSUE_MACHINE_DEGRADED_RE.finditer(issue_desc):
+        token = f"issue_desc:{m.group(0)}"
+        if token not in run_and_issue_degraded:
+            run_and_issue_degraded.append(token)
+        if token not in degraded_sources:
+            degraded_sources.append(token)
 
     if ran_today_ok and not run_and_issue_degraded:
         completed_utc = _parse_iso_to_utc((latest_run or {}).get("completed_at"))
