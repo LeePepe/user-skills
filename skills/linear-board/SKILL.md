@@ -19,6 +19,7 @@ description: "管理 Linear TIA Idea Inbox 与 Global Goal Status Board；把 Id
   - ❌ **一律 `Assignee = null`**：① 所有 `[Epic]`、`[Root]`、`[M2-Sync]` 容器/中枢单；② AI 后台执行的 `In Progress` / `Todo` Goal；③ 所有 `Done` / `Canceled` 单据。
 - **看板四视图、工作流模板与写回护栏**（详见 [kanban-layout-and-guards.md](references/kanban-layout-and-guards.md)）：
   - 四顶层视图：`⚡ Needs Me`（跨全领域 `In Review` + `Assignee = Owner`，仅按 `Priority` 排序）、`⚙️ 工作流`、`📦 项目 / Feature`、`🗂️ 其他`；工作流类项目在 Overview 放人话 Mermaid 闭环图（暖色六边形 `{{👤 ...}}` + `classDef human` 突出人工判断关口）与阶段总表，Milestone 用加粗 + `- [ ]` 过关清单（不另建 Phase Document），Project Update 保持 1 句话真实健康度。
+  - **Personal / Work 物理隔离**：Linear 聚焦纯个人领域（`Personal Products & Home` / `user-skills` / `Personal Core & Gateways`）；企业侧 Work 任务与隐私待办存放在独立的企业私有看板中，不再混入个人 Linear，亦禁止反向泄露。
   - 写卡片红线：活跃卡用纯中文三层结构，**禁 `<details>` HTML、禁裸 `cindy://` 串（改用本机 `127.0.0.1:18789/cindy/...` 可点链接 + 原生 Resources/Links 栏）、禁链接 `gim-home/flights`**；`Idea` 开放投递须带 `<!-- topic-node:... -->` 且超 30 天冷沉淀回底账；`In Review` 已指派卡片严禁后台自动降级回 `In Progress`/`Todo`（须 `--owner-approved`）。
 - Work Business/Bing/Workplace 与完整祖先链按路由规则处理；不要把 API key 写入仓库。
 - OAuth native Delegate/mention 需要管理员明确授予 `app:assignable` 与 `app:mentionable`；文本 `@bot` 不等于 native live handoff。

@@ -4,8 +4,10 @@
 
 ## 1. Dual-Layer Boundary & Four Top-Level Views
 
-- **Full Ledger Layer (Local DB / Handoff)**: stores unbounded run artifacts, screenshots, logs, and archived items.
-- **Kanban Layer (Linear / Self-Hosted DB)**: shows only overall architecture, phase progress, checklists, `Needs Me` decisions, and clickable pointers.
+- **Dual-Layer Boundary & Personal/Work Split**:
+  - **Personal Kanban (Linear)**: dedicated strictly to personal products, personal workflows, and home projects; corporate Work tracking lives in a separate enterprise-private tracker and MUST NOT be mixed into Personal Linear or cross-linked across boundaries.
+  - **Full Ledger Layer (Local DB / Handoff)**: stores unbounded run artifacts, screenshots, logs, and archived items.
+  - **Kanban Layer**: shows only overall architecture, phase progress, checklists, `Needs Me` decisions, and clickable pointers.
 - **Four Top-Level Custom Views** (`kanban_guard.py setup-views --config-json <cfg.json>`):
   1. `⚡ Needs Me`: cross-project `State = In Review` and `Assignee = @current_user`, ordered strictly by `Priority` (`P1..P4`).
   2. `⚙️ 工作流`: workflow / system-evolution projects (Workflow template required).
