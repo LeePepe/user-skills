@@ -1,0 +1,784 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "RSI Hybrid Gate Manifest (rsi-spec/v1)",
+  "description": "Hybrid safety gate manifest enforcing a non-overridable top-level trialPolicy, mandatory enabled deterministicHardGates (strictly preceding semantic judges), and humanApprovalGates restricted to create_new_skill, retire_whole_skill, and trial_pr_merge.",
+  "type": "object",
+  "required": [
+    "schemaVersion",
+    "manifestId",
+    "displayName",
+    "semanticJudgeMinPriority",
+    "trialPolicy",
+    "deterministicHardGates",
+    "humanApprovalGates"
+  ],
+  "additionalProperties": false,
+  "patternProperties": {
+    "^x-": {}
+  },
+  "properties": {
+    "schemaVersion": {
+      "$ref": "rsi-common.schema.json#/$defs/schemaVersion"
+    },
+    "manifestId": {
+      "$ref": "rsi-common.schema.json#/$defs/slug",
+      "description": "Unique identifier for this gate manifest."
+    },
+    "displayName": {
+      "$ref": "rsi-common.schema.json#/$defs/nonEmptyString",
+      "description": "Human-readable name of this gate manifest."
+    },
+    "description": {
+      "$ref": "rsi-common.schema.json#/$defs/nonEmptyString"
+    },
+    "semanticJudgeMinPriority": {
+      "type": "integer",
+      "minimum": 100,
+      "default": 100,
+      "description": "Minimum priority value reserved for semantic judges. All deterministicHardGates must have priority in [1, 99]."
+    },
+    "trialPolicy": {
+      "$ref": "#/$defs/trialPolicy",
+      "description": "Top-level non-overridable trial-period merge lock policy enforced at pre_merge."
+    },
+    "deterministicHardGates": {
+      "type": "array",
+      "minItems": 5,
+      "maxItems": 5,
+      "items": {
+        "$ref": "#/$defs/deterministicHardGate"
+      },
+      "allOf": [
+        {
+          "contains": {
+            "type": "object",
+            "required": [
+              "category",
+              "stage",
+              "mandatory",
+              "enabled"
+            ],
+            "properties": {
+              "category": {
+                "const": "zero_pii"
+              },
+              "stage": {
+                "const": "pre_ingest"
+              },
+              "mandatory": {
+                "const": true
+              },
+              "enabled": {
+                "const": true
+              }
+            }
+          }
+        },
+        {
+          "contains": {
+            "type": "object",
+            "required": [
+              "category",
+              "stage",
+              "mandatory",
+              "enabled"
+            ],
+            "properties": {
+              "category": {
+                "const": "evidence_completeness"
+              },
+              "stage": {
+                "const": "pre_score"
+              },
+              "mandatory": {
+                "const": true
+              },
+              "enabled": {
+                "const": true
+              }
+            }
+          }
+        },
+        {
+          "contains": {
+            "type": "object",
+            "required": [
+              "category",
+              "stage",
+              "mandatory",
+              "enabled"
+            ],
+            "properties": {
+              "category": {
+                "const": "autonomy_redline"
+              },
+              "stage": {
+                "const": "pre_dispatch"
+              },
+              "mandatory": {
+                "const": true
+              },
+              "enabled": {
+                "const": true
+              }
+            }
+          }
+        },
+        {
+          "contains": {
+            "type": "object",
+            "required": [
+              "category",
+              "stage",
+              "mandatory",
+              "enabled"
+            ],
+            "properties": {
+              "category": {
+                "const": "clean_worktree"
+              },
+              "stage": {
+                "const": "pre_pr_open"
+              },
+              "mandatory": {
+                "const": true
+              },
+              "enabled": {
+                "const": true
+              }
+            }
+          }
+        },
+        {
+          "contains": {
+            "type": "object",
+            "required": [
+              "category",
+              "stage",
+              "mandatory",
+              "enabled"
+            ],
+            "properties": {
+              "category": {
+                "const": "trial_pr_merge_lock"
+              },
+              "stage": {
+                "const": "pre_merge"
+              },
+              "mandatory": {
+                "const": true
+              },
+              "enabled": {
+                "const": true
+              }
+            }
+          }
+        }
+      ],
+      "description": "Ordered list of fail-closed deterministic hard gates. Must include enabled mandatory gates at their fixed runtimeGateRegistry stages: zero_pii (pre_ingest), evidence_completeness (pre_score), autonomy_redline (pre_dispatch), clean_worktree (pre_pr_open), and trial_pr_merge_lock (pre_merge). Runtime validators must additionally verify unique gate IDs across deterministicHardGates and humanApprovalGates."
+    },
+    "humanApprovalGates": {
+      "type": "array",
+      "minItems": 3,
+      "items": {
+        "$ref": "#/$defs/humanApprovalGate"
+      },
+      "allOf": [
+        {
+          "contains": {
+            "type": "object",
+            "required": [
+              "actionScope",
+              "stage",
+              "enabled"
+            ],
+            "properties": {
+              "actionScope": {
+                "const": "create_new_skill"
+              },
+              "stage": {
+                "enum": [
+                  "pre_dispatch",
+                  "pre_pr_open",
+                  "pre_merge"
+                ]
+              },
+              "enabled": {
+                "const": true
+              }
+            }
+          }
+        },
+        {
+          "contains": {
+            "type": "object",
+            "required": [
+              "actionScope",
+              "stage",
+              "enabled"
+            ],
+            "properties": {
+              "actionScope": {
+                "const": "retire_whole_skill"
+              },
+              "stage": {
+                "enum": [
+                  "pre_dispatch",
+                  "pre_pr_open",
+                  "pre_merge"
+                ]
+              },
+              "enabled": {
+                "const": true
+              }
+            }
+          }
+        },
+        {
+          "contains": {
+            "type": "object",
+            "required": [
+              "actionScope",
+              "stage",
+              "enabled"
+            ],
+            "properties": {
+              "actionScope": {
+                "const": "trial_pr_merge"
+              },
+              "stage": {
+                "const": "pre_merge"
+              },
+              "enabled": {
+                "const": true
+              }
+            }
+          }
+        }
+      ],
+      "description": "Explicit owner approval gates restricted to create_new_skill, retire_whole_skill, and trial_pr_merge. All three action scopes must be present and enabled, with post_deploy physically forbidden (trial_pr_merge is locked strictly to pre_merge; create_new_skill and retire_whole_skill are restricted to pre_dispatch, pre_pr_open, or pre_merge). Runtime validators must verify every requiresHardGateIds reference exists and has stage <= the human gate stage."
+    },
+    "softAdvisoryGates": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/softAdvisoryGate"
+      },
+      "description": "Optional non-blocking advisory gates (such as taste rubrics and soft heuristics). Physically locked to blocking=false and constraintTier='soft_advisory' so soft guidance can never masquerade as a blocking gate."
+    },
+    "shadowTrialGates": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/shadowTrialGate"
+      },
+      "description": "Optional non-blocking shadow trial gates collecting precision and false-positive telemetry prior to promotion. Physically locked to blocking=false, constraintTier='shadow_trial', and shadowMinDays>=7."
+    }
+  },
+  "$defs": {
+    "trialPolicy": {
+      "type": "object",
+      "required": [
+        "trialPeriodDays",
+        "trialStatus",
+        "autoMergeEnabled",
+        "enforcedAtStage"
+      ],
+      "additionalProperties": false,
+      "patternProperties": {
+        "^x-": {}
+      },
+      "description": "Non-overridable top-level trial policy governing PR merge behavior. While trialStatus is active, autoMergeEnabled is physically locked to false.",
+      "properties": {
+        "trialPeriodDays": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Duration of the trial period in days."
+        },
+        "trialStatus": {
+          "type": "string",
+          "enum": [
+            "active",
+            "graduated"
+          ],
+          "description": "Trial lifecycle state. When active, autoMergeEnabled must be false."
+        },
+        "autoMergeEnabled": {
+          "type": "boolean",
+          "description": "Global policy flag controlling whether autonomous merge is permitted after trial completion. Locked to false while trialStatus is active."
+        },
+        "enforcedAtStage": {
+          "type": "string",
+          "const": "pre_merge",
+          "description": "Fixed pipeline stage where trialPolicy is enforced."
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "trialStatus": {
+                "const": "active"
+              }
+            },
+            "required": [
+              "trialStatus"
+            ]
+          },
+          "then": {
+            "properties": {
+              "autoMergeEnabled": {
+                "const": false
+              }
+            },
+            "required": [
+              "autoMergeEnabled"
+            ]
+          }
+        }
+      ]
+    },
+    "deterministicCategory": {
+      "type": "string",
+      "enum": [
+        "zero_pii",
+        "autonomy_redline",
+        "evidence_completeness",
+        "trial_pr_merge_lock",
+        "clean_worktree"
+      ],
+      "description": "Strictly capped 5 blocking safety/integrity categories allowed in deterministicHardGates."
+    },
+    "humanApprovalActionScope": {
+      "type": "string",
+      "enum": [
+        "create_new_skill",
+        "retire_whole_skill",
+        "trial_pr_merge"
+      ],
+      "description": "Allowed action scopes for humanApprovalGates."
+    },
+    "deterministicHardGate": {
+      "type": "object",
+      "required": [
+        "id",
+        "displayName",
+        "category",
+        "stage",
+        "priority",
+        "enforcer",
+        "mandatory",
+        "blocking",
+        "precedesSemanticJudge",
+        "enabled"
+      ],
+      "additionalProperties": false,
+      "patternProperties": {
+        "^x-": {}
+      },
+      "properties": {
+        "id": {
+          "$ref": "rsi-common.schema.json#/$defs/nonEmptyString",
+          "description": "Unique runtime gate identifier (for example RG-01..RG-05 or a unique slug)."
+        },
+        "displayName": {
+          "$ref": "rsi-common.schema.json#/$defs/nonEmptyString"
+        },
+        "description": {
+          "$ref": "rsi-common.schema.json#/$defs/nonEmptyString"
+        },
+        "category": {
+          "$ref": "#/$defs/deterministicCategory"
+        },
+        "stage": {
+          "$ref": "rsi-common.schema.json#/$defs/gateStage",
+          "description": "Ordered pipeline stage where this hard gate executes."
+        },
+        "priority": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 99,
+          "description": "Execution order priority strictly ahead of semantic judges (>= 100)."
+        },
+        "enforcer": {
+          "type": "string",
+          "enum": [
+            "script",
+            "schema",
+            "ci_check"
+          ]
+        },
+        "mandatory": {
+          "type": "boolean",
+          "description": "When true, enabled is physically locked to true."
+        },
+        "blocking": {
+          "type": "boolean",
+          "const": true,
+          "description": "All deterministic hard gates are fail-closed blocking gates."
+        },
+        "precedesSemanticJudge": {
+          "type": "boolean",
+          "const": true,
+          "description": "Must be true so deterministic checks always short-circuit before LLM semantic judges."
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "command": {
+          "$ref": "rsi-common.schema.json#/$defs/nonEmptyString",
+          "description": "Optional repository-relative verifier command for deterministic script/CI gates."
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "mandatory": {
+                "const": true
+              }
+            },
+            "required": [
+              "mandatory"
+            ]
+          },
+          "then": {
+            "properties": {
+              "enabled": {
+                "const": true
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "category": {
+                "enum": [
+                  "zero_pii",
+                  "autonomy_redline",
+                  "evidence_completeness",
+                  "trial_pr_merge_lock",
+                  "clean_worktree"
+                ]
+              }
+            },
+            "required": [
+              "category"
+            ]
+          },
+          "then": {
+            "properties": {
+              "mandatory": {
+                "const": true
+              },
+              "enabled": {
+                "const": true
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "category": {
+                "const": "zero_pii"
+              }
+            },
+            "required": [
+              "category"
+            ]
+          },
+          "then": {
+            "properties": {
+              "stage": {
+                "const": "pre_ingest"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "category": {
+                "const": "evidence_completeness"
+              }
+            },
+            "required": [
+              "category"
+            ]
+          },
+          "then": {
+            "properties": {
+              "stage": {
+                "const": "pre_score"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "category": {
+                "const": "autonomy_redline"
+              }
+            },
+            "required": [
+              "category"
+            ]
+          },
+          "then": {
+            "properties": {
+              "stage": {
+                "const": "pre_dispatch"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "category": {
+                "const": "clean_worktree"
+              }
+            },
+            "required": [
+              "category"
+            ]
+          },
+          "then": {
+            "properties": {
+              "stage": {
+                "const": "pre_pr_open"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "category": {
+                "const": "trial_pr_merge_lock"
+              }
+            },
+            "required": [
+              "category"
+            ]
+          },
+          "then": {
+            "properties": {
+              "stage": {
+                "const": "pre_merge"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "humanApprovalGate": {
+      "type": "object",
+      "required": [
+        "id",
+        "displayName",
+        "actionScope",
+        "stage",
+        "priority",
+        "enforcer",
+        "blocking",
+        "enabled",
+        "requiresHardGateIds"
+      ],
+      "additionalProperties": false,
+      "patternProperties": {
+        "^x-": {}
+      },
+      "properties": {
+        "id": {
+          "$ref": "rsi-common.schema.json#/$defs/nonEmptyString",
+          "description": "Unique gate identifier (for example G-06 or a unique slug)."
+        },
+        "displayName": {
+          "$ref": "rsi-common.schema.json#/$defs/nonEmptyString"
+        },
+        "description": {
+          "$ref": "rsi-common.schema.json#/$defs/nonEmptyString"
+        },
+        "actionScope": {
+          "$ref": "#/$defs/humanApprovalActionScope",
+          "description": "Restricted to create_new_skill, retire_whole_skill, or trial_pr_merge."
+        },
+        "stage": {
+          "type": "string",
+          "enum": [
+            "pre_dispatch",
+            "pre_pr_open",
+            "pre_merge"
+          ],
+          "description": "Pipeline stage where owner approval is evaluated. post_deploy is physically forbidden for all humanApprovalGates. All prerequisite hard gates in requiresHardGateIds must have stage <= this stage."
+        },
+        "priority": {
+          "type": "integer",
+          "minimum": 100
+        },
+        "enforcer": {
+          "type": "string",
+          "const": "owner_approval"
+        },
+        "blocking": {
+          "type": "boolean",
+          "const": true
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "requiresHardGateIds": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "rsi-common.schema.json#/$defs/nonEmptyString"
+          },
+          "description": "IDs of deterministic hard gates that must pass at or before this human gate's stage."
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "actionScope": {
+                "const": "trial_pr_merge"
+              }
+            },
+            "required": [
+              "actionScope"
+            ]
+          },
+          "then": {
+            "properties": {
+              "stage": {
+                "const": "pre_merge"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "softAdvisoryGate": {
+      "type": "object",
+      "required": [
+        "id",
+        "displayName",
+        "stage",
+        "blocking",
+        "constraintTier",
+        "enabled"
+      ],
+      "additionalProperties": false,
+      "patternProperties": {
+        "^x-": {}
+      },
+      "description": "Non-blocking soft advisory gate entry physically locked to blocking=false and constraintTier='soft_advisory'.",
+      "properties": {
+        "id": {
+          "$ref": "rsi-common.schema.json#/$defs/nonEmptyString",
+          "description": "Unique identifier for this soft advisory gate."
+        },
+        "displayName": {
+          "$ref": "rsi-common.schema.json#/$defs/nonEmptyString"
+        },
+        "description": {
+          "$ref": "rsi-common.schema.json#/$defs/nonEmptyString"
+        },
+        "stage": {
+          "$ref": "rsi-common.schema.json#/$defs/gateStage"
+        },
+        "priority": {
+          "type": "integer",
+          "minimum": 100
+        },
+        "rubricId": {
+          "$ref": "rsi-common.schema.json#/$defs/slug",
+          "description": "Optional taste rubric slug bound to this advisory gate."
+        },
+        "judgeTier": {
+          "$ref": "rsi-common.schema.json#/$defs/judgeTier"
+        },
+        "blocking": {
+          "type": "boolean",
+          "const": false,
+          "description": "Physically locked to false so soft advisory gates can never block execution."
+        },
+        "constraintTier": {
+          "type": "string",
+          "const": "soft_advisory",
+          "description": "Physically locked to soft_advisory."
+        },
+        "enabled": {
+          "type": "boolean"
+        }
+      }
+    },
+    "shadowTrialGate": {
+      "type": "object",
+      "required": [
+        "id",
+        "displayName",
+        "stage",
+        "blocking",
+        "constraintTier",
+        "shadowMinDays",
+        "enabled"
+      ],
+      "additionalProperties": false,
+      "patternProperties": {
+        "^x-": {}
+      },
+      "description": "Non-blocking shadow trial gate entry physically locked to blocking=false, constraintTier='shadow_trial', and shadowMinDays>=7.",
+      "properties": {
+        "id": {
+          "$ref": "rsi-common.schema.json#/$defs/nonEmptyString",
+          "description": "Unique identifier for this shadow trial gate."
+        },
+        "displayName": {
+          "$ref": "rsi-common.schema.json#/$defs/nonEmptyString"
+        },
+        "description": {
+          "$ref": "rsi-common.schema.json#/$defs/nonEmptyString"
+        },
+        "stage": {
+          "$ref": "rsi-common.schema.json#/$defs/gateStage"
+        },
+        "priority": {
+          "type": "integer",
+          "minimum": 100
+        },
+        "rubricId": {
+          "$ref": "rsi-common.schema.json#/$defs/slug",
+          "description": "Optional taste rubric slug evaluated in shadow mode."
+        },
+        "judgeTier": {
+          "$ref": "rsi-common.schema.json#/$defs/judgeTier"
+        },
+        "blocking": {
+          "type": "boolean",
+          "const": false,
+          "description": "Physically locked to false so shadow trial gates can never block execution."
+        },
+        "constraintTier": {
+          "type": "string",
+          "const": "shadow_trial",
+          "description": "Physically locked to shadow_trial."
+        },
+        "shadowMinDays": {
+          "type": "integer",
+          "minimum": 7,
+          "description": "Minimum observation window in days (>= 7) required before shadow graduation."
+        },
+        "shadowStatus": {
+          "$ref": "rsi-common.schema.json#/$defs/shadowStatus"
+        },
+        "enabled": {
+          "type": "boolean"
+        }
+      }
+    }
+  }
+}

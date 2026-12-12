@@ -1,0 +1,486 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "RSI Unified Dual-Axis OutcomeLedger (rsi-spec/v1)",
+  "description": "Dual-axis outcome tracking ledger 100% synchronized with rsi-contract-matrix.json and schema.sql. Separates evaluationState (8 states) from deploymentState (7 states), enforces read-only trialPolicySnapshot, append-only transition events, evidenceBundleId presence, and deployed verification sample floors.",
+  "type": "object",
+  "required": [
+    "schemaVersion",
+    "outcomeId",
+    "candidateId",
+    "originSource",
+    "privacyTier",
+    "scopeId",
+    "targetKind",
+    "actionScope",
+    "requiresOwner",
+    "evidenceBundleId",
+    "evaluationState",
+    "deploymentState",
+    "fixedCommitSha",
+    "minVerificationSamples",
+    "observedSamples",
+    "uniqueExposureIds",
+    "trialDeadline",
+    "trialPolicySnapshot",
+    "events"
+  ],
+  "additionalProperties": false,
+  "patternProperties": {
+    "^x-": {}
+  },
+  "properties": {
+    "schemaVersion": {
+      "$ref": "rsi-common.schema.json#/$defs/schemaVersion"
+    },
+    "outcomeId": {
+      "$ref": "rsi-common.schema.json#/$defs/nonEmptyString",
+      "description": "Unique identifier for this outcome ledger record."
+    },
+    "candidateId": {
+      "$ref": "rsi-common.schema.json#/$defs/nonEmptyString",
+      "description": "Identifier of the Candidate whose post-intervention outcome is tracked."
+    },
+    "originSource": {
+      "$ref": "rsi-common.schema.json#/$defs/originSource"
+    },
+    "privacyTier": {
+      "$ref": "rsi-common.schema.json#/$defs/privacyTier"
+    },
+    "scopeId": {
+      "$ref": "rsi-common.schema.json#/$defs/nonEmptyString",
+      "description": "Logical repository, workspace, or skill scope identifier."
+    },
+    "targetKind": {
+      "$ref": "rsi-common.schema.json#/$defs/targetKind"
+    },
+    "actionScope": {
+      "$ref": "rsi-common.schema.json#/$defs/actionScope"
+    },
+    "requiresOwner": {
+      "type": "boolean"
+    },
+    "evidenceBundleId": {
+      "oneOf": [
+        {
+          "$ref": "rsi-common.schema.json#/$defs/nonEmptyString"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Identifier of the backing EvidenceBundle. Must be non-null for confirmed, intervened, awaiting_exposure, preliminary, and verified states."
+    },
+    "evaluationState": {
+      "$ref": "rsi-common.schema.json#/$defs/evaluationState",
+      "description": "Evaluation axis state (8 states synchronized with rsi-contract-matrix.json)."
+    },
+    "deploymentState": {
+      "$ref": "rsi-common.schema.json#/$defs/deploymentState",
+      "description": "Deployment axis state (7 states synchronized with rsi-contract-matrix.json)."
+    },
+    "fixedCommitSha": {
+      "oneOf": [
+        {
+          "$ref": "rsi-common.schema.json#/$defs/commitSha40"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Normalized lowercase 40-character Git commit SHA containing the intervention, or null prior to commit."
+    },
+    "minVerificationSamples": {
+      "type": "integer",
+      "minimum": 5,
+      "default": 5,
+      "description": "Minimum distinct post-intervention exposure samples required before declaring preliminary/verified (floor >= 5)."
+    },
+    "observedSamples": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Number of valid post-intervention exposure samples observed so far (must equal uniqueExposureIds.length at runtime)."
+    },
+    "uniqueExposureIds": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "$ref": "rsi-common.schema.json#/$defs/nonEmptyString"
+      },
+      "description": "Deduplicated list of exposure IDs contributing to observedSamples."
+    },
+    "trialDeadline": {
+      "$ref": "rsi-common.schema.json#/$defs/rfc3339Timestamp",
+      "description": "RFC 3339 deadline for completing the verification trial window, mapped 1:1 with fact_evolution_outcome.trial_deadline_utc_ms."
+    },
+    "trialPolicySnapshot": {
+      "$ref": "#/$defs/trialPolicySnapshot",
+      "description": "Read-only snapshot of top-level trialPolicy at record evaluation time. Individual records cannot grant auto-merge permission."
+    },
+    "events": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/ledgerEvent"
+      },
+      "description": "Append-only immutable audit log of state transitions for this outcome record."
+    },
+    "createdAt": {
+      "$ref": "rsi-common.schema.json#/$defs/rfc3339Timestamp"
+    },
+    "createdAtUtcMs": {
+      "$ref": "rsi-common.schema.json#/$defs/utcEpochMs"
+    },
+    "updatedAt": {
+      "$ref": "rsi-common.schema.json#/$defs/rfc3339Timestamp"
+    },
+    "updatedAtUtcMs": {
+      "$ref": "rsi-common.schema.json#/$defs/utcEpochMs"
+    },
+    "evidenceRefs": {
+      "type": "array",
+      "items": {
+        "$ref": "rsi-common.schema.json#/$defs/evidenceRef"
+      }
+    },
+    "notes": {
+      "$ref": "rsi-common.schema.json#/$defs/nonEmptyString"
+    }
+  },
+  "allOf": [
+    {
+      "$ref": "rsi-common.schema.json#/$defs/scopePrivacyRule"
+    },
+    {
+      "if": {
+        "properties": {
+          "evaluationState": {
+            "enum": [
+              "confirmed",
+              "intervened",
+              "awaiting_exposure",
+              "preliminary",
+              "verified"
+            ]
+          }
+        },
+        "required": [
+          "evaluationState"
+        ]
+      },
+      "then": {
+        "properties": {
+          "evidenceBundleId": {
+            "$ref": "rsi-common.schema.json#/$defs/nonEmptyString"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "evaluationState": {
+            "enum": [
+              "preliminary",
+              "verified"
+            ]
+          }
+        },
+        "required": [
+          "evaluationState"
+        ]
+      },
+      "then": {
+        "properties": {
+          "deploymentState": {
+            "const": "deployed"
+          },
+          "fixedCommitSha": {
+            "$ref": "rsi-common.schema.json#/$defs/commitSha40"
+          },
+          "uniqueExposureIds": {
+            "minItems": 5
+          },
+          "observedSamples": {
+            "minimum": 5
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "targetKind": {
+            "const": "public_skill"
+          }
+        },
+        "required": [
+          "targetKind"
+        ]
+      },
+      "then": {
+        "properties": {
+          "privacyTier": {
+            "const": "public"
+          },
+          "actionScope": {
+            "const": "in_skill_autonomous"
+          },
+          "requiresOwner": {
+            "const": false
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "targetKind": {
+            "const": "private_work_skill"
+          }
+        },
+        "required": [
+          "targetKind"
+        ]
+      },
+      "then": {
+        "properties": {
+          "privacyTier": {
+            "const": "work"
+          },
+          "actionScope": {
+            "const": "in_skill_autonomous"
+          },
+          "requiresOwner": {
+            "const": false
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "targetKind": {
+            "const": "repo_agents_md"
+          }
+        },
+        "required": [
+          "targetKind"
+        ]
+      },
+      "then": {
+        "properties": {
+          "privacyTier": {
+            "enum": [
+              "single_repo",
+              "work",
+              "public"
+            ]
+          },
+          "actionScope": {
+            "const": "in_skill_autonomous"
+          },
+          "requiresOwner": {
+            "const": false
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "targetKind": {
+            "const": "whole_skill_create"
+          }
+        },
+        "required": [
+          "targetKind"
+        ]
+      },
+      "then": {
+        "properties": {
+          "actionScope": {
+            "const": "create_new_skill"
+          },
+          "requiresOwner": {
+            "const": true
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "targetKind": {
+            "const": "whole_skill_retire"
+          }
+        },
+        "required": [
+          "targetKind"
+        ]
+      },
+      "then": {
+        "properties": {
+          "actionScope": {
+            "const": "retire_whole_skill"
+          },
+          "requiresOwner": {
+            "const": true
+          }
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "trialPolicySnapshot": {
+      "type": "object",
+      "required": [
+        "autoMergeBlockedByTrial"
+      ],
+      "additionalProperties": false,
+      "patternProperties": {
+        "^x-": {}
+      },
+      "description": "Read-only audit snapshot of the active top-level trialPolicy aligned 1:1 with fact_evolution_outcome / ods_trial_policy for lossless JSON <-> SQL round-trips.",
+      "properties": {
+        "autoMergeBlockedByTrial": {
+          "type": "boolean",
+          "description": "True when top-level trialPolicy blocks auto-merge at pre_merge (maps 1:1 to fact_evolution_outcome.auto_merge_blocked_by_trial)."
+        },
+        "trialPeriodDays": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Snapshot of trial window duration in days (maps 1:1 to fact_evolution_outcome.trial_period_days / ods_trial_policy.trial_period_days)."
+        },
+        "enforcedAtStage": {
+          "type": "string",
+          "const": "pre_merge",
+          "description": "Fixed pipeline stage where trialPolicy is enforced (maps 1:1 to fact_evolution_outcome.trial_enforced_at_stage)."
+        }
+      }
+    },
+    "ledgerEvent": {
+      "type": "object",
+      "required": [
+        "eventId",
+        "eventSeq",
+        "actor",
+        "fromEvaluationState",
+        "toEvaluationState",
+        "fromDeploymentState",
+        "toDeploymentState",
+        "evidenceBundleId",
+        "occurredAtUtcMs"
+      ],
+      "additionalProperties": false,
+      "patternProperties": {
+        "^x-": {}
+      },
+      "description": "Immutable append-only state transition record aligned 1:1 with SQL fact_outcome_event for lossless JSON <-> SQL round-trips.",
+      "properties": {
+        "eventId": {
+          "$ref": "rsi-common.schema.json#/$defs/nonEmptyString"
+        },
+        "eventSeq": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Monotonically increasing 1-based sequence number per outcomeId matching fact_outcome_event.event_seq."
+        },
+        "actor": {
+          "$ref": "rsi-common.schema.json#/$defs/nonEmptyString"
+        },
+        "fromEvaluationState": {
+          "oneOf": [
+            {
+              "$ref": "rsi-common.schema.json#/$defs/evaluationState"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "toEvaluationState": {
+          "$ref": "rsi-common.schema.json#/$defs/evaluationState"
+        },
+        "fromDeploymentState": {
+          "oneOf": [
+            {
+              "$ref": "rsi-common.schema.json#/$defs/deploymentState"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "toDeploymentState": {
+          "$ref": "rsi-common.schema.json#/$defs/deploymentState"
+        },
+        "evidenceBundleId": {
+          "oneOf": [
+            {
+              "$ref": "rsi-common.schema.json#/$defs/nonEmptyString"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Identifier of the backing EvidenceBundle. Must be non-null when toEvaluationState is confirmed, intervened, awaiting_exposure, preliminary, or verified."
+        },
+        "occurredAtUtcMs": {
+          "$ref": "rsi-common.schema.json#/$defs/utcEpochMs",
+          "description": "UTC epoch milliseconds when this transition occurred, matching fact_outcome_event.occurred_at_utc_ms."
+        },
+        "reason": {
+          "oneOf": [
+            {
+              "$ref": "rsi-common.schema.json#/$defs/nonEmptyString"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Optional human-readable transition reason (or null), matching fact_outcome_event.reason."
+        },
+        "evidenceRef": {
+          "oneOf": [
+            {
+              "$ref": "rsi-common.schema.json#/$defs/evidenceRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Optional structured evidence reference (or null), matching fact_outcome_event.evidence_ref_json for lossless JSON <-> SQL round-trips."
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "toEvaluationState": {
+                "enum": [
+                  "confirmed",
+                  "intervened",
+                  "awaiting_exposure",
+                  "preliminary",
+                  "verified"
+                ]
+              }
+            },
+            "required": [
+              "toEvaluationState"
+            ]
+          },
+          "then": {
+            "properties": {
+              "evidenceBundleId": {
+                "$ref": "rsi-common.schema.json#/$defs/nonEmptyString"
+              }
+            },
+            "required": [
+              "evidenceBundleId"
+            ]
+          }
+        }
+      ]
+    }
+  }
+}
