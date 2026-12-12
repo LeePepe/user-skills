@@ -131,7 +131,7 @@ class _SelfDisclosingRepoKitParser(argparse.ArgumentParser):
 
     def error(self, message: str) -> None:
         sys.stderr.write(
-            f"[repo-kit] CLI error: {message}\n"
+            f"[repo-kit] CLI error: {_redact_path(message)}\n"
             "  Fix: run `python3 skills/repo-kit/scripts/repo_gate_auditor.py {scan,check,audit,bottlenecks,loop-check,shared-dedup,sync-all,worktree-facts,pr-facts} [--repo <dir> | --dev-root <dir>] --json`\n"
             f"  Reference: {REFERENCE_DOC} | skills/repo-kit/references/eval-cases.json\n"
         )
@@ -1105,11 +1105,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         pr_parser.add_argument("--full", action="store_true")
         pr_parser.add_argument("--no-cache", action="store_true")
         ns = pr_parser.parse_args(rest)
-        if ns.pr is not None and ns.pr_number is not None:
-            pr_parser.error("provide PR number once, via --pr or positional argument")
-        selector = ns.pr if ns.pr is not None else ns.pr_number
         report, exit_code, stderr_message = build_pr_facts_report(
-            pr=selector,
+            pr=ns.pr,
+            pr_number=ns.pr_number,
             url=ns.url,
             repo=ns.repo,
             strict=ns.strict,

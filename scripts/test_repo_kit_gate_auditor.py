@@ -910,6 +910,118 @@ class RepoKitGateAuditorTests(unittest.TestCase):
                 self.assertLessEqual(len(proc.stderr.splitlines()), 3, (script, proc.stderr))
                 self.assertIn("skills/repo-kit/references/repo-bound-skills-and-gates.md", proc.stderr)
 
+    def test_shared_dedup_standalone_redacts_home_and_preserves_cli_parity(self) -> None:
+        with tempfile.TemporaryDirectory(dir=Path.home(), prefix=".repo-kit-dedup-") as tmp:
+            root = Path(tmp)
+            missing = root / "missing-development-root"
+            regular_file = root / "README.md"
+            regular_file.write_text("not a directory\n", encoding="utf-8")
+            standalone = [sys.executable, str(ROOT / "skills/repo-kit/scripts/shared_dedup.py")]
+            wrapper = [sys.executable, str(AUDITOR_PATH), "shared-dedup"]
+
+            for target in (missing, regular_file):
+                proc = subprocess.run(
+                    [*standalone, "--dev-root", str(target), "--json"],
+                    cwd=ROOT, capture_output=True, text=True, check=False,
+                )
+                self.assertEqual(proc.returncode, 2, proc.stderr)
+                self.assertLessEqual(len(proc.stderr.splitlines()), 3, proc.stderr)
+                self.assertNotIn(str(Path.home()), proc.stdout)
+                self.assertNotIn(str(Path.home()), proc.stderr)
+                self.assertIn("~", proc.stdout)
+                payload = json.loads(proc.stdout)
+                self.assertFalse(payload["ok"])
+                self.assertEqual(payload["schema"], "repo-kit-cli-error/v1")
+                self.assertIn("skills/repo-kit/references/repo-bound-skills-and-gates.md", proc.stderr)
+
+            standalone_ok = subprocess.run(
+                [*standalone, "--dev-root", str(root), "--json"],
+                cwd=ROOT, capture_output=True, text=True, check=False,
+            )
+            wrapper_ok = subprocess.run(
+                [*wrapper, "--dev-root", str(root), "--json"],
+                cwd=ROOT, capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(standalone_ok.returncode, 0, standalone_ok.stderr)
+            self.assertEqual(wrapper_ok.returncode, 0, wrapper_ok.stderr)
+            self.assertEqual(json.loads(standalone_ok.stdout), json.loads(wrapper_ok.stdout))
+
+    def test_pr_facts_conflicting_and_valid_selectors_have_subprocess_parity(self) -> None:
+        gh_payload = {
+            "number": 42,
+            "title": "Facts only",
+            "state": "OPEN",
+            "isDraft": False,
+            "mergeStateStatus": "CLEAN",
+            "mergedAt": None,
+            "mergeCommit": None,
+            "headRefName": "feature/facts",
+            "headRefOid": "a" * 40,
+            "url": "https://github.com/org/repo/pull/42",
+            "statusCheckRollup": [],
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            bin_dir = Path(tmp)
+            gh = bin_dir / "gh"
+            gh.write_text(
+                "#!/usr/bin/env python3\n"
+                "import json\n"
+                f"print(json.dumps({gh_payload!r}))\n",
+                encoding="utf-8",
+            )
+            gh.chmod(0o755)
+            env = os.environ | {"PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"}
+            commands = [
+                [sys.executable, str(ROOT / "skills/repo-kit/scripts/pr_facts.py")],
+                [sys.executable, str(AUDITOR_PATH), "pr-facts"],
+            ]
+
+            for prefix in commands:
+                conflict = subprocess.run(
+                    [*prefix, "1", "--pr", "392", "--repo", "org/repo", "--json"],
+                    cwd=ROOT, env=env, capture_output=True, text=True, check=False,
+                )
+                self.assertEqual(conflict.returncode, 2, conflict.stderr)
+                self.assertLessEqual(len(conflict.stderr.splitlines()), 3, conflict.stderr)
+                self.assertIn("skills/repo-kit/references/repo-bound-skills-and-gates.md", conflict.stderr)
+                payload = json.loads(conflict.stdout)
+                self.assertFalse(payload["ok"])
+                self.assertEqual(payload["schema"], "repo-kit/pr-facts/v1")
+                self.assertEqual(payload["gate_tier"], "soft_advisory_exit_0")
+                self.assertEqual(payload["error"]["code"], "ambiguous_selector")
+
+            successful = [
+                subprocess.run(
+                    [*prefix, "--pr", "42", "--repo", "org/repo", "--json"],
+                    cwd=ROOT, env=env, capture_output=True, text=True, check=False,
+                )
+                for prefix in commands
+            ]
+            self.assertTrue(all(proc.returncode == 0 for proc in successful), successful)
+            self.assertEqual(
+                json.loads(successful[0].stdout),
+                json.loads(successful[1].stdout),
+            )
+
+            gh.write_text(
+                "#!/usr/bin/env python3\n"
+                "import os\n"
+                "import sys\n"
+                "print('failed under ' + os.environ['HOME'], file=sys.stderr)\n"
+                "raise SystemExit(1)\n",
+                encoding="utf-8",
+            )
+            gh.chmod(0o755)
+            for prefix in commands:
+                failed = subprocess.run(
+                    [*prefix, "--pr", "42", "--repo", "org/repo", "--json"],
+                    cwd=ROOT, env=env, capture_output=True, text=True, check=False,
+                )
+                self.assertEqual(failed.returncode, 1, failed.stderr)
+                self.assertNotIn(str(Path.home()), failed.stdout)
+                self.assertNotIn(str(Path.home()), failed.stderr)
+                self.assertEqual(json.loads(failed.stdout)["error"]["code"], "gh_query_failed")
+
     def test_sync_all_scope_exemptions_and_explicit_repo_counter_case(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / "dev"
