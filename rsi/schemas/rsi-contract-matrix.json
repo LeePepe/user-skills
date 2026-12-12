@@ -1,0 +1,357 @@
+{
+  "schemaVersion": "rsi-spec/v1",
+  "description": "Single authoritative contract matrix for RSI v2 enums, role mappings, target-action-privacy rules, Open-Factory execution profile, and gate registry. Shared by JSON Schemas, SQL warehouse DDL, docs, and validation tests.",
+  "hostRoles": [
+    "primary",
+    "auxiliary"
+  ],
+  "hostScopes": [
+    "primary_only",
+    "auxiliary_only",
+    "dual_host"
+  ],
+  "buddyRoles": [
+    "primary_rsi_buddy",
+    "auxiliary_rsi_buddy"
+  ],
+  "hostToBuddyMap": {
+    "primary": "primary_rsi_buddy",
+    "auxiliary": "auxiliary_rsi_buddy"
+  },
+  "privacyTiers": [
+    "work",
+    "single_repo",
+    "public"
+  ],
+  "agentHosts": [
+    "pi",
+    "cindy",
+    "copilot_cli",
+    "claude_code",
+    "codex"
+  ],
+  "sourceKinds": [
+    "pi_session",
+    "cindy_session",
+    "copilot_cli_session",
+    "claude_code_session",
+    "codex_session",
+    "git_snapshot",
+    "pr_event",
+    "info_flow_event",
+    "benchmark_run",
+    "manual_entry",
+    "falcon_jev"
+  ],
+  "originSources": [
+    "fast_sql",
+    "slow_semantic",
+    "skillopt_mine",
+    "info_flow",
+    "manual"
+  ],
+  "discoveryMethods": [
+    "deterministic_sql",
+    "semantic_dossier_miner",
+    "skillopt_readonly",
+    "info_flow_scanner",
+    "human_manual"
+  ],
+  "candidateStatuses": [
+    "discovered",
+    "draft_evidence",
+    "incomplete_evidence",
+    "scored_ready",
+    "needs_owner_decision",
+    "promoted_to_outcome",
+    "rejected",
+    "expired"
+  ],
+  "evaluationStates": [
+    "observed",
+    "confirmed",
+    "intervened",
+    "awaiting_exposure",
+    "preliminary",
+    "verified",
+    "inconclusive",
+    "no_action"
+  ],
+  "deploymentStates": [
+    "unchanged",
+    "pr_opened",
+    "deployed",
+    "rollback_requested",
+    "reverted",
+    "deploy_blocked",
+    "rollback_blocked"
+  ],
+  "scorerVerdicts": [
+    "scored",
+    "incomplete_evidence",
+    "error"
+  ],
+  "evalKinds": [
+    "candidate_admission",
+    "skill_edit_review",
+    "pr_quality_review",
+    "benchmark_trial",
+    "info_flow_audit"
+  ],
+  "gateStages": [
+    "pre_ingest",
+    "pre_score",
+    "pre_dispatch",
+    "pre_pr_open",
+    "pre_merge",
+    "post_deploy"
+  ],
+  "targetKinds": [
+    "public_skill",
+    "private_work_skill",
+    "repo_agents_md",
+    "whole_skill_create",
+    "whole_skill_retire"
+  ],
+  "actionScopes": [
+    "in_skill_autonomous",
+    "create_new_skill",
+    "retire_whole_skill"
+  ],
+  "tasteScopes": [
+    "universal_taste",
+    "product_taste",
+    "one_off_context"
+  ],
+  "constraintTiers": [
+    "hard_baseline",
+    "soft_advisory",
+    "shadow_trial"
+  ],
+  "disclosureLevels": [
+    "L0",
+    "L1",
+    "L2"
+  ],
+  "jevBands": [
+    "high_confidence",
+    "grey_zone",
+    "low_confidence"
+  ],
+  "judgeTiers": [
+    "L1_deterministic",
+    "L15_jev",
+    "L2_llm"
+  ],
+  "verifyLadderStages": [
+    "D1",
+    "L1",
+    "L2",
+    "G2",
+    "L3",
+    "R1"
+  ],
+  "shadowStatuses": [
+    "shadow_active",
+    "promote_ready",
+    "keep_shadow",
+    "demote_candidate",
+    "promoted",
+    "demoted"
+  ],
+  "targetActionPrivacyMatrix": [
+    {
+      "targetKind": "public_skill",
+      "actionScope": "in_skill_autonomous",
+      "allowedPrivacyTiers": [
+        "public"
+      ],
+      "requiresOwner": false,
+      "deliveryDestination": "public_skill_repo_pr"
+    },
+    {
+      "targetKind": "private_work_skill",
+      "actionScope": "in_skill_autonomous",
+      "allowedPrivacyTiers": [
+        "work"
+      ],
+      "requiresOwner": false,
+      "deliveryDestination": "private_work_skill_repo_pr"
+    },
+    {
+      "targetKind": "repo_agents_md",
+      "actionScope": "in_skill_autonomous",
+      "allowedPrivacyTiers": [
+        "single_repo",
+        "work",
+        "public"
+      ],
+      "requiresOwner": false,
+      "deliveryDestination": "target_repo_pr"
+    },
+    {
+      "targetKind": "whole_skill_create",
+      "actionScope": "create_new_skill",
+      "allowedPrivacyTiers": [
+        "work",
+        "single_repo",
+        "public"
+      ],
+      "requiresOwner": true,
+      "deliveryDestination": "owner_approval_queue"
+    },
+    {
+      "targetKind": "whole_skill_retire",
+      "actionScope": "retire_whole_skill",
+      "allowedPrivacyTiers": [
+        "work",
+        "single_repo",
+        "public"
+      ],
+      "requiresOwner": true,
+      "deliveryDestination": "owner_approval_queue"
+    }
+  ],
+  "openFactoryExecutionProfile": {
+    "upstreamRepo": "warpdotdev/open-factory-spec",
+    "upstreamCommitSha": "a2e08ab586c0c962b19a74cec89781c8bd6f88fa",
+    "upstreamCommitDate": "2026-12-10",
+    "vendoredSchemas": [
+      "common.schema.json",
+      "scorer.schema.json",
+      "benchmark-suite.schema.json",
+      "benchmark-task.schema.json"
+    ],
+    "scorer": {
+      "supportedScopeModes": [
+        "task"
+      ],
+      "allowRegisteredLogicalTargets": true,
+      "rejectUnsupportedCloudRunners": true,
+      "rejectUnknownBlueprintStages": true,
+      "requireUniqueLabelValues": true,
+      "requirePassAndFailLabels": true,
+      "derivedPassedInvariant": "passed === (score >= passingScore)"
+    },
+    "benchmark": {
+      "requireNonEmptyStartingRepoRefs": true,
+      "startingRepoRefNormalization": "lowercase_sha40",
+      "startingRepoRefPattern": "^[0-9a-f]{40}$",
+      "rejectUnsupportedCloudRunners": true,
+      "rejectUnknownBlueprintStages": true
+    }
+  },
+  "ciGateRegistry": [
+    {
+      "gateId": "G-01",
+      "activeWave": "Wave 1",
+      "description": "Static ban on legacy AIDash/aidata/raven/gecko/hermes/multica references and destructive DROP TABLE/VIEW rebuilds."
+    },
+    {
+      "gateId": "G-02",
+      "activeWave": "Wave 1 (ingestion/SCD) + Wave 3 (Candidate/OutcomeLedger)",
+      "description": "Double-replay idempotence gate: replaying the same fixture batch twice yields byte-identical row counts, SCD2 intervals, and aggregates."
+    },
+    {
+      "gateId": "G-03",
+      "activeWave": "Wave 1",
+      "description": "Cross-grain anti-fan-out gate on fact_session x fact_tool_event x fact_skill_exposure verified against independent hand-computed expected totals."
+    },
+    {
+      "gateId": "G-04",
+      "activeWave": "Wave 1",
+      "description": "Single WarehouseStore access seam (real SQLite WAL only, no fake DuckDB adapter) and single schema registry rooted at rsi/schemas/."
+    },
+    {
+      "gateId": "G-05",
+      "activeWave": "Wave 1",
+      "description": "Whole-release-set Zero-PII gate covering all published files (code, tests, configs, docs) including URL-decoded payloads."
+    },
+    {
+      "gateId": "G-06",
+      "activeWave": "Wave 2 (Open-Factory profile & EvidenceBundle) + Wave 3 (dual-host & privacy) + Wave 4 (legacy CLI matrix)",
+      "description": "Open-Factory execution profile enforcement, EvidenceDraft->EvidenceBundle promotion, dual-host compilation/privacy negatives, and full legacy CLI compatibility execution."
+    }
+  ],
+  "runtimeGateRegistry": [
+    {
+      "gateId": "RG-01",
+      "category": "zero_pii",
+      "gateType": "deterministic_hard_gate",
+      "stage": "pre_ingest",
+      "mandatory": true,
+      "activeWave": "Wave 1",
+      "description": "Fail-closed Zero-PII scrubber and PrivacyGuard promotion check before evidence persistence or scoring."
+    },
+    {
+      "gateId": "RG-02",
+      "category": "evidence_completeness",
+      "gateType": "deterministic_hard_gate",
+      "stage": "pre_score",
+      "mandatory": true,
+      "activeWave": "Wave 2",
+      "description": "Blocks incomplete or empty EvidenceBundles from entering semantic scoring."
+    },
+    {
+      "gateId": "RG-03",
+      "category": "autonomy_redline",
+      "gateType": "deterministic_hard_gate",
+      "stage": "pre_dispatch",
+      "mandatory": true,
+      "activeWave": "Wave 3",
+      "description": "Enforces targetKind x actionScope x privacyTier x requiresOwner autonomy boundaries."
+    },
+    {
+      "gateId": "RG-04",
+      "category": "clean_worktree",
+      "gateType": "deterministic_hard_gate",
+      "stage": "pre_pr_open",
+      "mandatory": true,
+      "activeWave": "Wave 1",
+      "description": "Verifies isolated clean git worktree (CleanWorktreeManager, W1-C) and repository verification checks prior to opening a PR or running benchmarks."
+    },
+    {
+      "gateId": "RG-05",
+      "category": "trial_pr_merge_lock",
+      "gateType": "deterministic_hard_gate",
+      "stage": "pre_merge",
+      "mandatory": true,
+      "activeWave": "Wave 3",
+      "description": "Enforces top-level trialPolicy pre_merge auto-merge lock during the trial period."
+    },
+    {
+      "gateId": "RG-06",
+      "category": "owner_approval",
+      "gateType": "human_approval_gate",
+      "stage": "pre_merge",
+      "allowedStages": [
+        "pre_dispatch",
+        "pre_pr_open",
+        "pre_merge"
+      ],
+      "actionScopeStages": {
+        "create_new_skill": [
+          "pre_dispatch",
+          "pre_pr_open",
+          "pre_merge"
+        ],
+        "retire_whole_skill": [
+          "pre_dispatch",
+          "pre_pr_open",
+          "pre_merge"
+        ],
+        "trial_pr_merge": [
+          "pre_merge"
+        ]
+      },
+      "mandatory": true,
+      "activeWave": "Wave 3",
+      "allowedActionScopes": [
+        "create_new_skill",
+        "retire_whole_skill",
+        "trial_pr_merge"
+      ],
+      "description": "Explicit owner approval gate for whole-skill lifecycle changes and trial-period PR merges (post_deploy physically forbidden)."
+    }
+  ]
+}
