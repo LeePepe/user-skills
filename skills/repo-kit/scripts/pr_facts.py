@@ -93,19 +93,40 @@ def _check_bucket(check: Mapping[str, Any]) -> str:
     return "pending"
 
 
+def _redact_home(raw: Any) -> str:
+    text = str(raw or "")
+    home = str(Path.home())
+    if home and home != "/":
+        text = text.replace(home, "~")
+    return text
+
+
 def _error(code: str, message: str) -> dict[str, Any]:
     return {
         "schema": "repo-kit/pr-facts/v1",
         "ok": False,
         "gate_tier": "soft_advisory_exit_0",
-        "error": {"code": code, "message": _json_str_cap(message, 320)},
+        "error": {"code": code, "message": _json_str_cap(_redact_home(message), 320)},
         "reference": REFERENCE_DOC,
     }
 
 
 def build_pr_facts_report(
-    *, pr: str | int | None = None, url: str | None = None, repo: str | None = None, strict: bool = False
+    *,
+    pr: str | int | None = None,
+    pr_number: str | int | None = None,
+    url: str | None = None,
+    repo: str | None = None,
+    strict: bool = False,
 ) -> tuple[dict[str, Any], int, str | None]:
+    if pr is not None and pr_number is not None:
+        return (
+            _error("ambiguous_selector", "provide PR number once, via --pr or positional argument"),
+            2,
+            "Choose one PR selector.",
+        )
+    if pr is None:
+        pr = pr_number
     url_parts = _pr_url_parts(url) if url else None
     if url and url_parts is None:
         return _error("invalid_url", "--url must be a GitHub pull request URL"), 2, "Invalid --url."
@@ -186,7 +207,7 @@ def build_pr_facts_report(
 class _SelfDisclosingParser(argparse.ArgumentParser):
     def error(self, message: str) -> None:
         sys.stderr.write(
-            f"[repo-kit] CLI error: {message}\n"
+            f"[repo-kit] CLI error: {_redact_home(message)}\n"
             "  Fix: run pr-facts with --pr <N>, --url <PR URL>, or a positional PR number.\n"
             f"  Reference: {REFERENCE_DOC}\n"
         )
@@ -205,11 +226,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--full", action="store_true", help="Preserve the full facts output.")
     parser.add_argument("--no-cache", action="store_true", help="Compatibility flag; PR facts are always read-only.")
     ns = parser.parse_args(list(sys.argv[1:] if argv is None else argv))
-    if ns.pr is not None and ns.pr_number is not None:
-        parser.error("provide PR number once, via --pr or positional argument")
-    selector = ns.pr if ns.pr is not None else ns.pr_number
     report, exit_code, stderr_message = build_pr_facts_report(
-        pr=selector, url=ns.url, repo=ns.repo, strict=ns.strict
+        pr=ns.pr,
+        pr_number=ns.pr_number,
+        url=ns.url,
+        repo=ns.repo,
+        strict=ns.strict,
     )
     print(json.dumps(report, ensure_ascii=False, indent=2))
     if stderr_message:

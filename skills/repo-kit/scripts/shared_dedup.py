@@ -46,15 +46,20 @@ _BRIDGE_PATTERNS: tuple[re.Pattern[str], ...] = (
 )
 
 
+def _redact_home(raw: Any) -> str:
+    text = str(raw or "")
+    home = str(Path.home())
+    if home and home != "/":
+        text = text.replace(home, "~")
+    return text
+
+
 def _redact_path(path: Path, dev_root: Path) -> str:
     text = str(path)
     root = str(dev_root)
     if root and root != "/":
         text = text.replace(root, "~/Development")
-    home = str(Path.home())
-    if home and home != "/":
-        text = text.replace(home, "~")
-    return text
+    return _redact_home(text)
 
 
 def _is_dataless_or_external(path: Path) -> bool:
@@ -362,7 +367,7 @@ def _compact_shared_dedup_report(
 class _SelfDisclosingParser(argparse.ArgumentParser):
     def error(self, message: str) -> None:
         sys.stderr.write(
-            f"[repo-kit] CLI error: {message}\n"
+            f"[repo-kit] CLI error: {_redact_home(message)}\n"
             "  Fix: run shared-dedup with --dev-root <dir> --json (or --summary/--full).\n"
             f"  Reference: {REFERENCE_DOC}\n"
         )
@@ -410,7 +415,7 @@ def run_shared_dedup_cli(argv: list[str], *, redact: Any) -> int:
 
 def main(argv: Sequence[str] | None = None) -> int:
     return run_shared_dedup_cli(
-        list(sys.argv[1:] if argv is None else argv), redact=lambda value: value
+        list(sys.argv[1:] if argv is None else argv), redact=_redact_home
     )
 
 
