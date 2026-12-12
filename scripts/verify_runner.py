@@ -339,6 +339,82 @@ def build_execution_plan(
                 weight=HEAVY_SHARD_WEIGHTS["skill-contract-eval-all"],
             )
         )
+        rsi_tests_dir = repo_root / "tests" / "rsi"
+        if rsi_tests_dir.is_dir():
+            wave.append(
+                TaskSpec(
+                    "rsi-wave1-unittest",
+                    1,
+                    "RSI v2 Wave 1 tests & CI gates (tests/rsi)",
+                    (
+                        sys.executable,
+                        "-B",
+                        "-m",
+                        "unittest",
+                        "discover",
+                        "-s",
+                        str(rsi_tests_dir),
+                        "-p",
+                        "test_*.py",
+                        "-v",
+                    ),
+                    expected_tests=0,
+                    weight=12.0,
+                )
+            )
+        rsi_phase1_test = repo_root / "tests" / "test_rsi_v2_phase1_contracts.py"
+        if rsi_phase1_test.is_file():
+            wave.append(
+                TaskSpec(
+                    "rsi-phase1-contracts",
+                    1,
+                    "RSI v2 Phase 1 contract tests",
+                    (sys.executable, "-B", "-m", "unittest", "-v", str(rsi_phase1_test)),
+                    expected_tests=0,
+                    weight=10.0,
+                )
+            )
+        if (repo_root / "packages" / "rsi" / "rsi_warehouse" / "cli.py").is_file():
+            wave.append(
+                TaskSpec(
+                    "rsi-cli-smoke-l0",
+                    1,
+                    "rsi_warehouse.cli --fixture-smoke L0",
+                    (
+                        sys.executable,
+                        "-B",
+                        "-m",
+                        "rsi_warehouse.cli",
+                        "query",
+                        "--fixture-smoke",
+                        "--level",
+                        "L0",
+                        "--json",
+                    ),
+                    expected_tests=0,
+                    weight=2.0,
+                )
+            )
+            wave.append(
+                TaskSpec(
+                    "rsi-cli-smoke-l1",
+                    1,
+                    "rsi_warehouse.cli --fixture-smoke L1",
+                    (
+                        sys.executable,
+                        "-B",
+                        "-m",
+                        "rsi_warehouse.cli",
+                        "query",
+                        "--fixture-smoke",
+                        "--level",
+                        "L1",
+                        "--json",
+                    ),
+                    expected_tests=0,
+                    weight=2.0,
+                )
+            )
         for tf in all_test_files:
             rel = str(tf.relative_to(repo_root))
             classes, _ = parse_test_file_structure(tf, valid_skills, repo_root=repo_root)
@@ -460,9 +536,13 @@ def build_execution_plan(
 def _run_one_task(spec: TaskSpec, repo_root: Path) -> TaskResult:
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
     env.setdefault("GTT_LINEAR_SYNC", "0")
+    if spec.task_id.startswith("rsi-"):
+        rsi_pkg = str(repo_root / "packages" / "rsi")
+        existing_py = env.get("PYTHONPATH", "")
+        env["PYTHONPATH"] = f"{rsi_pkg}{os.pathsep}{existing_py}" if existing_py else rsi_pkg
     # For class/method-level unittest commands that disable cwd import via -I, run inside the test file's parent dir
     cwd = repo_root
-    if "-m" in spec.cmd and "unittest" in spec.cmd and "discover" not in spec.cmd:
+    if "-m" in spec.cmd and "unittest" in spec.cmd and "discover" not in spec.cmd and not spec.task_id.startswith("rsi-"):
         if spec.task_id.startswith("skills/design-studio/scripts/"):
             cwd = repo_root / "skills" / "design-studio" / "scripts"
         elif spec.task_id.startswith("skills/code-review/scripts/"):

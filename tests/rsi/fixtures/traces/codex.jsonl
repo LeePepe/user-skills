@@ -1,0 +1,5 @@
+{"type":"session_meta","timestamp":"2026-04-10T06:00:00Z","payload":{"id":"sess-codex-001","model":"gpt-5-codex","reasoning_effort":"high","privacy_tier":"single_repo","scope_id":"repo_beta","repo_id":"repo-beta"}}
+{"type":"event_msg","timestamp":"2026-04-10T06:00:03Z","payload":{"type":"user_message","text":"Verify skills/codex-demo/SKILL.md for alice@example.com"}}
+{"type":"response_item","timestamp":"2026-04-10T06:00:05Z","payload":{"type":"function_call","call_id":"fc-1","name":"shell","arguments":"{\"command\":\"python3 skills/codex-demo/scripts/run.py\"}"}}
+{"type":"response_item","timestamp":"2026-04-10T06:00:08Z","payload":{"type":"function_call_output","call_id":"fc-1","exit_code":0,"output":"ok"}}
+{"type":"event_msg","timestamp":"2026-04-10T06:00:10Z","payload":{"type":"token_count","info":{"input_tokens":720,"output_tokens":260}}}

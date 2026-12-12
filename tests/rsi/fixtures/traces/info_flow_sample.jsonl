@@ -1,0 +1,5 @@
+{"event_id":"if-001","channel":"email-digest","anomaly_kind":"missed_reply","severity":"p1","privacy_tier":"work","scope_id":"work_patrol","rule_id":"rule-email-1","occurred_at":"2026-04-10T07:00:00Z","note":"sanitized alice@example.com"}
+{"event_id":"if-002","channel":"work-context","anomaly_kind":"summary_mismatch","severity":"p2","privacy_tier":"work","scope_id":"work_patrol","occurred_at":"2026-04-10T07:05:00Z"}
+{"event_id":"if-003","channel":"wat-email","anomaly_kind":"duplicate_push","severity":"p2","occurred_at":"2026-04-10T07:10:00Z"}
+{"event_id":"if-004","channel":"wat-teams","anomaly_kind":"ring5_escape","severity":"p0","occurred_at":"2026-04-10T07:15:00Z"}
+{"event_id":"if-005","channel":"wat-context","anomaly_kind":"summary_mismatch","severity":"info","occurred_at":"2026-04-10T07:20:00Z"}
