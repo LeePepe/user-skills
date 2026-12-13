@@ -12,7 +12,7 @@ Use this skill for any AIDash AI-metric or telemetry-card change. It is an evide
 | Need | Read / run |
 |---|---|
 | Physical lineage, grains, coverage | [`references/aidata-l1-l5-lineage.md`](references/aidata-l1-l5-lineage.md) |
-| Deterministic discovery | `python3 skills/aidash-metrics/scripts/inspect_aidata_pipeline.py --aidata-root <root> --metrics <csv> --json` |
+| Deterministic discovery | `python3 skills/aidash-metrics/scripts/inspect_aidata_pipeline.py --aidata-root <root> --metrics <csv> --json`; keys: `skills_roi` (alias `skill_roi`), `reference_hits`, `script_latency`, `eval_effect`; omitted metrics inspect all four |
 | Compact discovery aliases | `--root`, `--dir`, and `--aidata-dir` alias `--aidata-root`; default/`--summary` bounds oversized JSON, while `--full` restores raw lists |
 | Metric acceptance cases | [`references/eval-cases.json`](references/eval-cases.json) |
 | Layered model design | `/codebase-design` → [`skills/codebase-design/references/DATA-WAREHOUSE-MODELING.md`](../codebase-design/references/DATA-WAREHOUSE-MODELING.md) |
@@ -33,7 +33,7 @@ No UI gallery, AIDash pipeline, private Session-log, credential, or live-databas
 
 ## Inspector output contract
 
-The inspector is read-only and fail-closed. Invalid flags, missing roots, and unknown metrics exit 2 with no more than three stderr lines, including a pointer to `references/aidata-l1-l5-lineage.md`. JSON summaries stay below 15,000 bytes when oversized by truncating representative layer, sampling, and evidence lists while retaining `l1_total_count` and `l1_total_files`. Small fixture payloads are emitted unchanged; `--full` restores unlimited lists.
+The inspector is read-only and fail-closed. Supported keys are `skills_roi` (alias `skill_roi`), `reference_hits`, `script_latency`, and `eval_effect`. Invalid flags, missing roots, and unknown metrics exit 2 with no more than three stderr lines, including supported keys for unknown metrics and a pointer to `references/aidata-l1-l5-lineage.md`. JSON summaries stay below 15,000 bytes when oversized by truncating representative layer, sampling, and evidence lists while retaining `l1_total_count` and `l1_total_files`. Small fixture payloads are emitted unchanged; `--full` restores unlimited lists.
 
 ## When-to-Read L1 抽屉 + 必跑 L2 CLI 路由表
 

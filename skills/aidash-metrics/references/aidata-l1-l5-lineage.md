@@ -13,6 +13,8 @@ This drawer records the observed AIDash source contract. Physical names are auth
 
 ## Metric extension rules
 
+The inspector supports exactly `skills_roi` (alias: `skill_roi`), `reference_hits`, `script_latency`, and `eval_effect`. Omitting `--metrics` inspects all four; metric names are case-insensitive and trimmed.
+
 When running multi-device telemetry aggregation queries or generating snapshots -> deduplicate and merge records by `device_id`.
 
 - Preserve SSOT, null, coverage, window, sample and freshness semantics. Separate observed values from estimates.

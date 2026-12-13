@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from contextlib import closing
 from pathlib import Path
 
 
@@ -72,7 +73,7 @@ class AidataCompactTests(unittest.TestCase):
         (root / "schema/warehouse.sql").write_text(warehouse_ddl, encoding="utf-8")
         if multi_metric:
             (root / "L2_normalize/clean").mkdir(parents=True)
-            with sqlite3.connect(root / "L2_normalize/clean/claude_jsonl.db") as db:
+            with closing(sqlite3.connect(root / "L2_normalize/clean/claude_jsonl.db")) as db:
                 db.executescript(
                     "CREATE TABLE turn(skill_names TEXT, input_tokens INTEGER, output_tokens INTEGER);\n"
                     "CREATE TABLE reference_hit(reference_path TEXT);\n"
@@ -80,7 +81,7 @@ class AidataCompactTests(unittest.TestCase):
                     "CREATE TABLE eval_event(eval_case TEXT, interception INTEGER, \"escape\" INTEGER);\n"
                 )
             (root / "L3_merge").mkdir()
-            with sqlite3.connect(root / "L3_merge/warehouse.db") as db:
+            with closing(sqlite3.connect(root / "L3_merge/warehouse.db")) as db:
                 db.executescript(warehouse_ddl)
         (root / "L4_serve/queries/retro").mkdir(parents=True)
         (root / "L4_serve/queries/retro/skill_roi_diagnostics.sql").write_text(query, encoding="utf-8")
@@ -180,6 +181,34 @@ class AidataCompactTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, f"{alias}: {result.stderr}")
                 self.assertEqual(json.loads(result.stdout)["aidata_root"], str(root.resolve()))
 
+    def test_help_lists_supported_metrics_and_alias(self) -> None:
+        result = subprocess.run(
+            [sys.executable, "-I", "-B", str(INSPECTOR), "--help"],
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for metric in ("skills_roi", "reference_hits", "script_latency", "eval_effect", "skill_roi"):
+            self.assertIn(metric, result.stdout)
+
+    def test_skill_roi_alias_resolves_to_canonical_metric(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            self.make_fixture(root)
+            cases = (
+                ("--metrics", "skill_roi"),
+                ("--metric", "skill_roi"),
+                ("--metrics", "skill_roi,skills_roi"),
+                ("--metric", "skill_roi", "--metric", "skills_roi"),
+                ("--metric", " SKILL_ROI "),
+            )
+            for flags in cases:
+                result = self.run_inspector(root, "--aidata-root", str(root), *flags)
+                self.assertEqual(result.returncode, 0, f"{flags}: {result.stderr}")
+                metrics = json.loads(result.stdout)["metrics"]
+                self.assertEqual(list(metrics), ["skills_roi"], flags)
+
     def test_argument_failures_are_short_and_self_disclosing(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -187,6 +216,11 @@ class AidataCompactTests(unittest.TestCase):
                 ("--not-a-real-flag",),
                 ("--aidata-root", str(root / "missing")),
                 ("--aidata-root", str(root), "--metrics", "unknown_metric"),
+                ("--aidata-root", str(root), "--metrics", ""),
+                ("--aidata-root", str(root), "--metrics", "   "),
+                ("--aidata-root", str(root), "--metrics", " , "),
+                ("--aidata-root", str(root), "--metric", ""),
+                ("--aidata-root", str(root), "--metric", "   "),
             )
             for flags in cases:
                 result = self.run_inspector(root, *flags)
@@ -195,8 +229,18 @@ class AidataCompactTests(unittest.TestCase):
                 self.assertIn(LINEAGE_POINTER, result.stderr)
             missing = self.run_inspector(root, "--aidata-root", str(root / "missing"))
             self.assertIn("missing", missing.stderr)
-            unknown = self.run_inspector(root, "--aidata-root", str(root), "--metrics", "unknown_metric")
-            self.assertIn("unknown metric(s)", unknown.stderr)
+            for bad_flags in (
+                ("--metrics", "unknown_metric"),
+                ("--metrics", ""),
+                ("--metrics", " , "),
+                ("--metric", ""),
+            ):
+                unknown = self.run_inspector(root, "--aidata-root", str(root), *bad_flags)
+                self.assertIn("unknown metric(s)", unknown.stderr, bad_flags)
+                self.assertEqual(len(unknown.stderr.splitlines()), 3, unknown.stderr)
+                self.assertIn("Supported metrics:", unknown.stderr, bad_flags)
+                for metric in ("skills_roi", "reference_hits", "script_latency", "eval_effect", "skill_roi"):
+                    self.assertIn(metric, unknown.stderr, bad_flags)
 
 
 if __name__ == "__main__":
