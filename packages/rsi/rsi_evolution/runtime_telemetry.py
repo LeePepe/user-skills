@@ -7,10 +7,12 @@ from datetime import datetime, timezone
 import hashlib
 import json
 import re
-from typing import Any, Callable, Iterable, Mapping, Sequence
+from typing import Any, Callable, Iterable, Literal, Mapping, Sequence
 
 
 CHECKPOINTS: tuple[int, ...] = (50, 70, 85, 95)
+EvidenceMode = Literal["host_measured", "simulated", "unavailable"]
+EVIDENCE_MODES: tuple[EvidenceMode, ...] = ("host_measured", "simulated", "unavailable")
 _EMAIL_RE = re.compile(r"\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b", re.I)
 _HOME_RE = re.compile(r"(?:/Users|/home)/[^/\s]+")
 _SECRET_RE = re.compile(
@@ -46,13 +48,26 @@ def _record_key(record: Mapping[str, Any]) -> str:
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
-def deduplicate_records(records: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
+def normalize_run_metrics(
+    records: Mapping[str, Any] | Iterable[Mapping[str, Any]] | None,
+) -> list[Mapping[str, Any]]:
+    """Preserve legacy single-record metrics and modern record sequences."""
+    if records is None:
+        return []
+    if isinstance(records, Mapping):
+        return [records]
+    if isinstance(records, (str, bytes)):
+        raise ValueError("run metrics must be an object or record sequence")
+    return [record for record in records if isinstance(record, Mapping)]
+
+
+def deduplicate_records(
+    records: Mapping[str, Any] | Iterable[Mapping[str, Any]] | None,
+) -> list[dict[str, Any]]:
     """Redact and retain the first occurrence of each stable event key."""
     result: list[dict[str, Any]] = []
     seen: set[str] = set()
-    for raw in records:
-        if not isinstance(raw, Mapping):
-            continue
+    for raw in normalize_run_metrics(records):
         record = redact(raw)
         assert isinstance(record, dict)
         key = _record_key(record)
@@ -107,7 +122,9 @@ class BudgetCheckpointTracker:
         return emitted
 
 
-def summarize_run_metrics(records: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+def summarize_run_metrics(
+    records: Mapping[str, Any] | Sequence[Mapping[str, Any]],
+) -> dict[str, Any]:
     """Produce bounded, idempotent execution evidence for queue and RSI consumers."""
     normalized = deduplicate_records(records)
     summary: dict[str, Any] = {
@@ -173,19 +190,23 @@ def classify_batch(
 
 def runtime_evidence(
     task_id: str,
-    records: Sequence[Mapping[str, Any]],
+    records: Mapping[str, Any] | Sequence[Mapping[str, Any]],
     *,
     status: str | None = None,
     observed_at: str | None = None,
+    evidence_mode: EvidenceMode = "unavailable",
 ) -> dict[str, Any]:
     """Build a redacted RSI-compatible evidence bundle for one queue task."""
     if not str(task_id).strip():
         raise ValueError("task_id must be non-empty")
+    if evidence_mode not in EVIDENCE_MODES:
+        raise ValueError(f"invalid evidence_mode: {evidence_mode!r}; expected {EVIDENCE_MODES}")
     summary = summarize_run_metrics(records)
     return {
         "schema": "runtime-telemetry/v1",
         "task_id": str(task_id),
         "status": str(status or ""),
+        "evidence_mode": evidence_mode,
         "observed_at": observed_at or datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "summary": {key: value for key, value in summary.items() if key != "records"},
         "records": summary["records"],
@@ -194,9 +215,12 @@ def runtime_evidence(
 
 __all__ = [
     "CHECKPOINTS",
+    "EVIDENCE_MODES",
+    "EvidenceMode",
     "BudgetCheckpointTracker",
     "classify_batch",
     "deduplicate_records",
+    "normalize_run_metrics",
     "redact",
     "runtime_evidence",
     "summarize_run_metrics",

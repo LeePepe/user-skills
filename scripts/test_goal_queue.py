@@ -20,6 +20,19 @@ os.environ.setdefault("GTT_LINEAR_SYNC", "0")
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 QUEUE = REPO_ROOT / "skills" / "team-lead" / "scripts" / "goal-queue.py"
+sys.path.insert(0, str(REPO_ROOT / "packages" / "rsi"))
+from rsi_evolution.runtime_telemetry import classify_batch, runtime_evidence  # noqa: E402
+
+
+TK3_EVIDENCE_MODES = ("host_measured", "simulated", "unavailable")
+TK3_REPLAY_INTENTS = [
+    {"id": "I1", "title": "enumerate outcome", "paths": ["docs/o1.md"], "acceptance": ["outcome listed"]},
+    {"id": "I2", "title": "isolate unknowns", "slow": True, "paths": ["docs/o2.md"], "acceptance": ["unknowns labeled"]},
+    {"id": "I3", "title": "independent implementation", "paths": ["docs/o3.md"], "acceptance": ["result produced"]},
+    {"id": "I4", "title": "map evidence", "depends_on": ["I1"], "paths": ["docs/o4.md"], "acceptance": ["evidence mapped"]},
+    {"id": "I5", "title": "recover handback", "depends_on": ["I2"], "paths": ["docs/o5.md"], "acceptance": ["recovery is idempotent"]},
+    {"id": "I6", "title": "close out result", "depends_on": ["I4", "I5"], "paths": ["docs/o6.md"], "acceptance": ["closeout recorded"]},
+]
 
 
 def manifest(
@@ -125,6 +138,258 @@ def manifest_for_tasks(
 
 
 class GoalQueueFeedbackGuardTests(unittest.TestCase):
+    def test_tk3_o1_to_o7_replay_is_deterministic_and_labels_evidence(self) -> None:
+        payload = json.dumps({"intents": TK3_REPLAY_INTENTS}, sort_keys=True)
+        first = subprocess.run(
+            [sys.executable, str(QUEUE), "decompose", "--intents-json", payload],
+            cwd=REPO_ROOT,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        second = subprocess.run(
+            [sys.executable, str(QUEUE), "decompose", "--intents-json", payload],
+            cwd=REPO_ROOT,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(first.returncode, 0, first.stderr)
+        self.assertEqual(second.returncode, 0, second.stderr)
+        plan = json.loads(first.stdout)
+        self.assertEqual(plan, json.loads(second.stdout))
+        self.assertEqual(plan["decision_source"], "deterministic")
+        self.assertEqual(plan["task_count"], 6)
+        self.assertEqual(plan["waves"], [["T1", "T2", "T3"], ["T4", "T5"], ["T6"]])
+        self.assertEqual({item["intent_id"] for item in plan["tasks"]}, {"I1", "I2", "I3", "I4", "I5", "I6"})
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            handoff_dir = Path(tmp_dir) / "goal"
+            replay = subprocess.run(
+                [
+                    sys.executable,
+                    str(QUEUE),
+                    "decompose",
+                    "--intents-json",
+                    payload,
+                    "--enqueue",
+                    "--handoff-dir",
+                    str(handoff_dir),
+                ],
+                cwd=REPO_ROOT,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(replay.returncode, 0, replay.stderr)
+            for wave in plan["waves"]:
+                started = json.loads(self.run_queue(handoff_dir, "next-wave", "--mark-in-progress").stdout)
+                self.assertEqual([task["task_id"] for task in started["wave"]], wave)
+                for task_id in wave:
+                    self.run_queue(handoff_dir, "set-status", "--task-id", task_id, "--status", "done")
+            drained = json.loads(self.run_queue(handoff_dir, "next-wave").stdout)
+            self.assertTrue(drained["drained"])
+
+            self.run_queue(handoff_dir, "init-goal", "--intent", "evolve", "--budget-sec", "100")
+            for elapsed in (50, 70, 85, 95):
+                self.run_queue(handoff_dir, "budget", "--elapsed-sec", str(elapsed))
+            queue_data = json.loads((handoff_dir / "queue.json").read_text(encoding="utf-8"))
+            self.assertEqual(
+                [item["checkpoint_pct"] for item in queue_data["budget"]["checkpoints"]],
+                [50, 70, 85, 95],
+            )
+            ledger = (handoff_dir / "ledger.md").read_text(encoding="utf-8")
+            self.assertIn("EVT=DONE", ledger)
+
+        candidates = [{"intent_id": "I1"}, {"intent_id": "I2"}]
+        unavailable = classify_batch(candidates, enabled=True, jev_batch=None, fallback=lambda values: values)
+        uncertain = classify_batch(
+            candidates,
+            enabled=True,
+            jev_batch=lambda values: [{"label": "uncertain"} for _ in values],
+            fallback=lambda values: [{"label": "fallback"} for _ in values],
+        )
+        measured = classify_batch(
+            candidates,
+            enabled=True,
+            jev_batch=lambda values: [{"label": "independent"} for _ in values],
+            fallback=lambda values: values,
+        )
+        self.assertEqual(unavailable["reason"], "unavailable")
+        self.assertEqual(uncertain["reason"], "uncertain")
+        self.assertEqual(measured["source"], "jev")
+        self.assertEqual(set(TK3_EVIDENCE_MODES), {"host_measured", "simulated", "unavailable"})
+
+        evidence = runtime_evidence(
+            "TK3",
+            [
+                {"event": "timeout", "event_id": "E1", "path": "fixture-root/private", "email": "alice@example.com"},
+                {"event": "recovery", "event_id": "E2", "token": "synthetic-secret"},
+                {"event": "recovery", "event_id": "E2", "token": "synthetic-secret"},
+            ],
+            status="simulated",
+            observed_at="2026-12-13T00:00:00Z",
+            evidence_mode="simulated",
+        )
+        self.assertEqual(evidence["schema"], "runtime-telemetry/v1")
+        self.assertEqual(evidence["evidence_mode"], "simulated")
+        self.assertEqual(evidence["summary"]["timeouts"], 1)
+        self.assertEqual(evidence["summary"]["recoveries"], 1)
+        serialized = json.dumps(evidence)
+        self.assertNotIn("fixture-root/private", serialized)
+        self.assertNotIn("alice@example.com", serialized)
+        self.assertNotIn("synthetic-secret", serialized)
+        self.assertEqual(evidence["records"][0]["path"], "[REDACTED]")
+        self.assertEqual(evidence["records"][1]["token"], "[REDACTED]")
+
+    def test_extracted_helpers_load_standalone_and_keep_queue_imports(self) -> None:
+        result = subprocess.run(
+            [
+                sys.executable, "-I", "-c",
+                "import importlib.util, sys; "
+                "spec = importlib.util.spec_from_file_location('decomposition', sys.argv[1]); "
+                "helpers = importlib.util.module_from_spec(spec); spec.loader.exec_module(helpers); "
+                "spec = importlib.util.spec_from_file_location('queue', sys.argv[2]); "
+                "queue = importlib.util.module_from_spec(spec); spec.loader.exec_module(queue); "
+                "assert queue._intent_task_specs({'intents': ['one']}) == helpers._intent_task_specs({'intents': ['one']}); "
+                "assert queue.BudgetCheckpointTracker is helpers.BudgetCheckpointTracker; "
+                "assert queue._budget_exhausted({'intent': 'evolve', 'budget': {'max_sec': 1, 'elapsed_sec': 1}})",
+                str(QUEUE.with_name("queue_decomposition.py")), str(QUEUE),
+            ],
+            cwd=REPO_ROOT, capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_supervisor_telemetry_helper_preserves_redacted_aggregation(self) -> None:
+        result = subprocess.run(
+            [
+                sys.executable, "-I", "-c",
+                "import importlib.util, sys; "
+                "spec = importlib.util.spec_from_file_location('telemetry', sys.argv[1]); "
+                "helper = importlib.util.module_from_spec(spec); spec.loader.exec_module(helper); "
+                "tasks = [{'run_metrics': [{'event_id': 'r1', 'event': 'recovery', 'token': 'fixture-value'}, "
+                "{'event_id': 'r1', 'event': 'recovery'}, 'ignored']}]; "
+                "tasks.append({'run_metrics': {'event_id': 'legacy', 'event': 'timeout', 'elapsed_sec': 12}}); "
+                "result = helper.aggregate_runtime_evidence('goal', tasks, ['GOAL_DONE'], evidence_mode='simulated'); "
+                "assert result['status'] == 'done'; assert result['summary']['recoveries'] == 1; "
+                "assert result['evidence_mode'] == 'simulated'; assert result['summary']['timeouts'] == 1; "
+                "assert result['records'][1]['elapsed_sec'] == 12; "
+                "assert result['records'][0]['token'] == '[REDACTED]'; "
+                "assert helper.aggregate_runtime_evidence('goal', [], [])['status'] == 'active'; "
+                "spec = importlib.util.spec_from_file_location('supervisor', sys.argv[2]); "
+                "supervisor = importlib.util.module_from_spec(spec); spec.loader.exec_module(supervisor); "
+                "assert supervisor.runtime_evidence is helper.runtime_evidence",
+                str(QUEUE.with_name("supervisor_telemetry.py")),
+                str(QUEUE.with_name("goal-supervisor.py")),
+            ],
+            cwd=REPO_ROOT, capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_legacy_metrics_survive_append_and_supervisor_cli_evidence_modes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            handoff = Path(tmp) / "goal"
+            self.enqueue(handoff, ["T1"])
+            queue_path = handoff / "queue.json"
+            queue_data = json.loads(queue_path.read_text())
+            legacy = {"event_id": "legacy", "event": "timeout", "elapsed_sec": 12}
+            queue_data["tasks"][0]["run_metrics"] = legacy
+            queue_path.write_text(json.dumps(queue_data))
+            for _ in range(2):
+                self.run_queue(
+                    handoff, "set-status", "--task-id", "T1", "--status", "in_progress",
+                    "--run-metrics-json", '{"event_id":"new","event":"recovery"}',
+                )
+            records = json.loads(queue_path.read_text())["tasks"][0]["run_metrics"]
+            self.assertEqual(records, [legacy, {"event_id": "new", "event": "recovery"}])
+            supervisor = QUEUE.with_name("goal-supervisor.py")
+            for mode in ("host_measured", "simulated", "unavailable"):
+                with self.subTest(mode=mode):
+                    result = subprocess.run(
+                        [sys.executable, str(supervisor), "telemetry", "--handoff-dir", str(handoff), "--evidence-mode", mode, "--json"],
+                        cwd=REPO_ROOT, capture_output=True, text=True, check=False,
+                    )
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    evidence = json.loads(result.stdout)["runtime_telemetry"]
+                    self.assertEqual(mode, evidence["evidence_mode"])
+                    self.assertEqual(records, evidence["records"])
+            invalid = subprocess.run(
+                [sys.executable, str(supervisor), "telemetry", "--handoff-dir", str(handoff), "--evidence-mode", "unknown", "--json"],
+                cwd=REPO_ROOT, capture_output=True, text=True, check=False,
+            )
+            self.assertNotEqual(invalid.returncode, 0)
+            self.assertIn("invalid choice", invalid.stderr)
+
+    def test_decompose_keeps_simple_request_single_and_plans_independent_wave(self) -> None:
+        result = subprocess.run(
+            [
+                sys.executable,
+                str(QUEUE),
+                "decompose",
+                "--intents-json",
+                json.dumps(
+                    {
+                        "intents": [
+                            {"id": "I1", "title": "slow investigation", "slow": True},
+                            {"id": "I2", "title": "independent implementation"},
+                        ]
+                    }
+                ),
+            ],
+            cwd=REPO_ROOT,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        payload = json.loads(result.stdout)
+        self.assertEqual(payload["task_count"], 2)
+        self.assertEqual(payload["waves"], [["T1", "T2"]])
+        simple = subprocess.run(
+            [sys.executable, str(QUEUE), "decompose", "--intents-json", '{"simple_request":true,"intents":[{"title":"one"}] }'],
+            cwd=REPO_ROOT,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(simple.returncode, 0, simple.stderr)
+        self.assertEqual(json.loads(simple.stdout)["task_count"], 1)
+
+    def test_enqueue_rejects_unknown_dependency_and_cycle_without_writing(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            handoff = Path(tmp_dir) / "goal"
+            bad = self.enqueue(
+                handoff,
+                ["TK1"],
+                check=False,
+                depends_on="MISSING",
+            )
+            self.assertNotEqual(bad.returncode, 0)
+            self.assertIn("unknown dependencies", bad.stderr)
+            self.assertFalse((handoff / "queue.json").exists())
+            cycle = self.enqueue(
+                handoff,
+                ["TK1", "TK2"],
+                check=False,
+            )
+            self.assertEqual(cycle.returncode, 0, cycle.stderr)
+            data = json.loads((handoff / "queue.json").read_text())
+            data["tasks"][0]["depends_on"] = ["TK2"]
+            data["tasks"][1]["depends_on"] = ["TK1"]
+            (handoff / "queue.json").write_text(json.dumps(data))
+            result = self.run_queue(handoff, "next-wave", check=False)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("cycle", result.stderr.lower())
+
+    def test_repeated_status_recovery_is_idempotent(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            handoff = Path(tmp_dir) / "goal"
+            self.enqueue(handoff, ["TK1"])
+            self.run_queue(handoff, "next-wave", "--mark-in-progress")
+            first = json.loads(self.run_queue(handoff, "set-status", "--task-id", "TK1", "--status", "done").stdout)
+            second = json.loads(self.run_queue(handoff, "set-status", "--task-id", "TK1", "--status", "done").stdout)
+            self.assertTrue(first["drained"])
+            self.assertTrue(second["idempotent"])
+            self.assertEqual((handoff / "ledger.md").read_text().count("EVT=DONE"), 1)
+
     def test_isolated_cli_loads_sibling_helper(self) -> None:
         script = REPO_ROOT / "skills" / "team-lead" / "scripts" / "goal-queue.py"
         for command in ("enqueue", "set-status"):

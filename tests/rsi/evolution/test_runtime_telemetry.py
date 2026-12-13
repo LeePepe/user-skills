@@ -22,8 +22,8 @@ class RuntimeTelemetryTests(unittest.TestCase):
 
     def test_runtime_evidence_redacts_and_deduplicates_recovery_records(self):
         records = [
-            {"event_id": "r1", "event": "timeout", "path": "/Users/alice/private", "token": "sk-secret"},
-            {"event_id": "r1", "event": "timeout", "path": "/Users/alice/private", "token": "sk-secret"},
+            {"event_id": "r1", "event": "timeout", "path": "fixture-root/private", "token": "synthetic-secret"},
+            {"event_id": "r1", "event": "timeout", "path": "fixture-root/private", "token": "synthetic-secret"},
             {"event_id": "r2", "event": "requeue_recovery", "email": "alice@example.com"},
         ]
         evidence = runtime_evidence("TK2", records, status="active")
@@ -31,9 +31,11 @@ class RuntimeTelemetryTests(unittest.TestCase):
         self.assertEqual(1, evidence["summary"]["timeouts"])
         self.assertEqual(1, evidence["summary"]["recoveries"])
         rendered = str(evidence)
-        self.assertNotIn("sk-secret", rendered)
+        self.assertNotIn("synthetic-secret", rendered)
         self.assertNotIn("alice@example.com", rendered)
-        self.assertNotIn("/Users/alice", rendered)
+        self.assertNotIn("fixture-root/private", rendered)
+        self.assertEqual("[REDACTED]", evidence["records"][0]["path"])
+        self.assertEqual("[REDACTED]", evidence["records"][0]["token"])
 
     def test_retry_and_requeue_evidence_is_idempotent(self):
         records = [
@@ -48,8 +50,27 @@ class RuntimeTelemetryTests(unittest.TestCase):
             key: summary[key] for key in ("retries", "requeues", "recoveries")
         })
 
+    def test_evidence_mode_is_validated_independently_of_lifecycle_status(self):
+        for mode in ("host_measured", "simulated", "unavailable"):
+            with self.subTest(mode=mode):
+                evidence = runtime_evidence("task", [], status="active", evidence_mode=mode)
+                self.assertEqual(mode, evidence["evidence_mode"])
+                self.assertEqual("active", evidence["status"])
+        self.assertEqual("unavailable", runtime_evidence("task", [])["evidence_mode"])
+        for mode in ("", "measured", None):
+            with self.subTest(mode=mode), self.assertRaisesRegex(ValueError, "invalid evidence_mode"):
+                runtime_evidence("task", [], evidence_mode=mode)
+
+    def test_legacy_dict_metrics_preserve_record_and_do_not_mutate_input(self):
+        legacy = {"event_id": "legacy", "event": "timeout", "elapsed_sec": 12}
+        self.assertEqual([legacy], deduplicate_records(legacy))
+        evidence = runtime_evidence("task", legacy, evidence_mode="host_measured")
+        self.assertEqual([legacy], evidence["records"])
+        self.assertEqual(1, evidence["summary"]["timeouts"])
+        self.assertEqual(12, legacy["elapsed_sec"])
+
     def test_jev_unavailable_or_uncertain_uses_fallback(self):
-        candidates = [{"id": "a", "detail": "private /Users/alice"}]
+        candidates = [{"id": "a", "detail": "private alice@example.com"}]
         fallback = lambda items: [{"id": item["id"], "label": "model"} for item in items]
         unavailable = classify_batch(candidates, enabled=True, jev_batch=None, fallback=fallback)
         self.assertEqual("fallback", unavailable["source"])
@@ -62,7 +83,7 @@ class RuntimeTelemetryTests(unittest.TestCase):
         )
         self.assertEqual("fallback", uncertain["source"])
         self.assertEqual("uncertain", uncertain["reason"])
-        self.assertNotIn("/Users/alice", str(uncertain))
+        self.assertNotIn("alice@example.com", str(uncertain))
 
     def test_disabled_jev_and_checkpoint_contract_are_deterministic(self):
         result = classify_batch(

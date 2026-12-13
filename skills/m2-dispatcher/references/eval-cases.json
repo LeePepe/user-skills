@@ -432,5 +432,15 @@
       "registered_at": "2026-12-06"
     }
   ],
-  "updated": "2026-12-06"
+  "tk3_acceptance": {
+    "fixture": "docs/us-task-decomp-tk3-evaluation.md",
+    "outcomes": ["O1", "O2", "O3", "O4", "O5", "O6", "O7"],
+    "evidence_modes": ["host_measured", "simulated", "unavailable"],
+    "strict_commands": [
+      "python3 skills/skill-contract/scripts/skill_contract.py audit --all --strict",
+      "python3 skills/skill-contract/scripts/skill_contract.py eval --skill m2-dispatcher --strict",
+      "./scripts/verify"
+    ]
+  },
+  "updated": "2026-12-13"
 }

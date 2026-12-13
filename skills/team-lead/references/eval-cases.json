@@ -351,5 +351,15 @@
       "expect_exit": 0,
       "registered_at": "2026-12-02"
     }
-  ]
+  ],
+  "tk3_acceptance": {
+    "fixture": "docs/us-task-decomp-tk3-evaluation.md",
+    "outcomes": ["O1", "O2", "O3", "O4", "O5", "O6", "O7"],
+    "evidence_modes": ["host_measured", "simulated", "unavailable"],
+    "strict_commands": [
+      "python3 skills/skill-contract/scripts/skill_contract.py audit --all --strict",
+      "python3 skills/skill-contract/scripts/skill_contract.py eval --skill team-lead --strict",
+      "./scripts/verify"
+    ]
+  }
 }

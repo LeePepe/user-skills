@@ -32,6 +32,49 @@ skill_contract = _load_module("test_skill_contract_guidance_mod", SKILL_CONTRACT
 
 
 class VerifyRunnerAndGuidanceTests(unittest.TestCase):
+    def test_tk3_acceptance_manifest_covers_o1_to_o7_and_preserves_strict_gates(self) -> None:
+        manifests = [
+            REPO_ROOT / "skills" / "team-lead" / "references" / "eval-cases.json",
+            REPO_ROOT / "skills" / "m2-dispatcher" / "references" / "eval-cases.json",
+        ]
+        for manifest in manifests:
+            with self.subTest(manifest=manifest):
+                payload = json.loads(manifest.read_text(encoding="utf-8"))
+                acceptance = payload["tk3_acceptance"]
+                self.assertEqual(acceptance["fixture"], "docs/us-task-decomp-tk3-evaluation.md")
+                self.assertEqual(acceptance["outcomes"], [f"O{i}" for i in range(1, 8)])
+                self.assertEqual(
+                    acceptance["evidence_modes"],
+                    ["host_measured", "simulated", "unavailable"],
+                )
+                self.assertLessEqual(len(payload["active_cases"]), 15)
+                self.assertTrue(any(item["should_trigger"] for item in payload["trigger_evals"]))
+                self.assertTrue(any(not item["should_trigger"] for item in payload["trigger_evals"]))
+                self.assertEqual(
+                    acceptance["strict_commands"],
+                    [
+                        "python3 skills/skill-contract/scripts/skill_contract.py audit --all --strict",
+                        f"python3 skills/skill-contract/scripts/skill_contract.py eval --skill {payload['skill']} --strict",
+                        "./scripts/verify",
+                    ],
+                )
+
+        _, wave = verify_runner.build_execution_plan(
+            scope_mode="scoped",
+            target_skills=["team-lead", "m2-dispatcher"],
+            jobs=4,
+            repo_root=REPO_ROOT,
+        )
+        planned = " ".join(" ".join(task.cmd) for task in wave)
+        self.assertIn("skill_contract.py eval --skill team-lead --strict", planned)
+        self.assertIn("skill_contract.py eval --skill m2-dispatcher --strict", planned)
+        for guard in (
+            "test_json_files_valid_and_plugin_manifests_consistent",
+            "test_hooks_verify_and_ci_workflow_contract",
+            "test_universal_skill_anti_explosion_valves",
+        ):
+            self.assertIn(guard, planned)
+
     def test_all_mode_covers_100_percent_of_unittest_methods_with_zero_lost_tests(self) -> None:
         # Count every test method via unittest.TestLoader across the 3 canonical discovery roots
         loader = unittest.TestLoader()

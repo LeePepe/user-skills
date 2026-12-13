@@ -16,22 +16,13 @@ import tempfile
 import time
 from pathlib import Path
 from typing import Any
-
 SCRIPT_DIR = Path(__file__).resolve().parent
 import sys
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
-REPO_ROOT = SCRIPT_DIR.parents[2]
-if str(REPO_ROOT) not in sys.path:
-    sys.path.insert(0, str(REPO_ROOT))
-RSI_ROOT = REPO_ROOT / "packages" / "rsi"
-if str(RSI_ROOT) not in sys.path:
-    sys.path.insert(0, str(RSI_ROOT))
+from supervisor_telemetry import EVIDENCE_MODES, REPO_ROOT, RSI_ROOT, runtime_evidence, aggregate_runtime_evidence  # noqa: E402
 from feedback_guard import _receipt_summary  # noqa: E402
 from jev_client import jev_decide  # noqa: E402
-from rsi_evolution.runtime_telemetry import (  # noqa: E402
-    runtime_evidence,
-)
 from skill_runtime.cli_contract import SelfDisclosingArgumentParser  # noqa: E402
 from goal_supervisor_cache import (  # noqa: E402
     EVENT_RE,
@@ -1227,12 +1218,6 @@ def telemetry(args: argparse.Namespace) -> dict[str, Any]:
     names = [event for _, event in events]
     duration = int((events[-1][0] - events[0][0]).total_seconds()) if len(events) > 1 else 0
     skill_eval_summary = _run_telemetry_skill_eval(handoff, getattr(args, "worktree", None))
-    run_records = [
-        metric
-        for task in _queue_tasks(handoff)
-        for metric in (task.get("run_metrics") or [])
-        if isinstance(metric, dict)
-    ]
     result = {
         "goal_id": handoff.name,
         "goal_done": "GOAL_DONE" in names,
@@ -1243,11 +1228,7 @@ def telemetry(args: argparse.Namespace) -> dict[str, Any]:
         "pr_check_failed_count": names.count("PR_CHECK_FAILED"),
         "receipt_count": len(list((handoff / "receipts").glob("*.md"))),
         "skill_eval_summary": skill_eval_summary,
-        "runtime_telemetry": runtime_evidence(
-            handoff.name,
-            run_records,
-            status="done" if "GOAL_DONE" in names else "active",
-        ),
+        "runtime_telemetry": aggregate_runtime_evidence(handoff.name, _queue_tasks(handoff), names, evidence_mode=getattr(args, "evidence_mode", "unavailable")),
     }
     result["summary_line"] = (
         f"{result['goal_id']}: {result['event_count']} events, "
@@ -1558,7 +1539,7 @@ def main(argv: list[str] | None = None) -> None:
     policy_parser.add_argument("--policy-file", default=""); policy_parser.add_argument("--template-file", default=""); policy_parser.add_argument("--json", action="store_true")
     telemetry_parser = subparsers.add_parser("telemetry")
     add_scope_flags(telemetry_parser, with_herdr=False)
-    telemetry_parser.add_argument("--worktree", default=None); telemetry_parser.add_argument("--write", action="store_true"); telemetry_parser.add_argument("--json", action="store_true")
+    telemetry_parser.add_argument("--worktree", default=None); telemetry_parser.add_argument("--write", action="store_true"); telemetry_parser.add_argument("--json", action="store_true"); telemetry_parser.add_argument("--evidence-mode", choices=EVIDENCE_MODES, default="unavailable")
     watch_parser = subparsers.add_parser("watch")
     add_scope_flags(watch_parser, with_now=True)
     watch_parser.add_argument("--receipt-grace-sec", type=float, default=None, help="Receipt age before idle-TL fast return (default: 15s)"); watch_parser.add_argument("--auto-nudge-tl", action="store_true", default=False, help="Opt in to nudging an idle TL with pending receipts")
