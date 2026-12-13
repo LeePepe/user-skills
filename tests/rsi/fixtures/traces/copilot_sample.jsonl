@@ -1,0 +1,5 @@
+{"type":"session.start","sessionId":"sess-copilot-001","timestamp":"2026-04-10T04:00:00Z","data":{"model":"gpt-5","repoId":"repo-cli","privacyTier":"public","scopeId":"global_public","topicCluster":"cli-check"}}
+{"type":"user.message","sessionId":"sess-copilot-001","timestamp":"2026-04-10T04:00:05Z","data":{"content":"Inspect skills/copilot-demo/SKILL.md for alice@example.com"}}
+{"type":"tool.execution_complete","sessionId":"sess-copilot-001","timestamp":"2026-04-10T04:00:10Z","data":{"toolCallId":"cop-c1","toolName":"view","arguments":{"path":"skills/copilot-demo/SKILL.md"},"success":true,"exitCode":0,"durationMs":18}}
+{"type":"tool.execution_complete","sessionId":"sess-copilot-001","timestamp":"2026-04-10T04:00:15Z","data":{"toolCallId":"cop-c2","toolName":"bash","arguments":{"command":"python3 -m unittest"},"success":false,"exitCode":1,"durationMs":120}}
+{"type":"assistant.message","sessionId":"sess-copilot-001","timestamp":"2026-04-10T04:00:25Z","data":{"content":"Check finished.","usage":{"promptTokens":600,"completionTokens":150}}}

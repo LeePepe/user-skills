@@ -89,6 +89,7 @@ CREATE TABLE IF NOT EXISTS dim_skill_version (
                               (privacy_tier = 'public' AND scope_id = 'global_public')
                               OR (privacy_tier != 'public' AND scope_id != 'global_public')
                           )
+                          AND (scope_id != 'work_quarantine' OR privacy_tier = 'work')
                       ),
     content_sha256    TEXT NOT NULL
                       CHECK (length(content_sha256) = 64 AND content_sha256 NOT GLOB '*[^0-9a-f]*'),
@@ -163,6 +164,7 @@ CREATE TABLE IF NOT EXISTS dim_rule (
                                  (privacy_tier = 'public' AND scope_id = 'global_public')
                                  OR (privacy_tier != 'public' AND scope_id != 'global_public')
                              )
+                             AND (scope_id != 'work_quarantine' OR privacy_tier = 'work')
                          ),
     active_flag          INTEGER NOT NULL DEFAULT 1 CHECK (typeof(active_flag) = 'integer' AND active_flag IN (0, 1)),
     introduced_at_utc_ms INTEGER NOT NULL CHECK (typeof(introduced_at_utc_ms) = 'integer' AND introduced_at_utc_ms >= 0),
@@ -184,6 +186,7 @@ CREATE TABLE IF NOT EXISTS dim_coverage_expectation (
                               (privacy_tier = 'public' AND scope_id = 'global_public')
                               OR (privacy_tier != 'public' AND scope_id != 'global_public')
                           )
+                          AND (scope_id != 'work_quarantine' OR privacy_tier = 'work')
                       ),
     device_id         TEXT NOT NULL REFERENCES dim_device(device_id),
     source_kind       TEXT NOT NULL CHECK (source_kind IN (
@@ -295,6 +298,14 @@ BEGIN
     SELECT RAISE(ABORT, 'ods_ingest_batch.batch_id and started_at_utc_ms are immutable');
 END;
 
+CREATE TRIGGER IF NOT EXISTS trg_ods_ingest_batch_device_immutable
+BEFORE UPDATE OF device_id ON ods_ingest_batch
+FOR EACH ROW
+WHEN NEW.device_id IS NOT OLD.device_id
+BEGIN
+    SELECT RAISE(ABORT, 'ods_ingest_batch.device_id is immutable');
+END;
+
 CREATE TRIGGER IF NOT EXISTS trg_ods_ingest_batch_no_delete
 BEFORE DELETE ON ods_ingest_batch
 FOR EACH ROW
@@ -363,12 +374,43 @@ BEGIN
     SELECT RAISE(ABORT, 'ods_source_generation.last_known_size_bytes must be monotonic; truncation requires a new generation');
 END;
 
+-- Enforce monotonic retention_status transitions: available -> rotated -> purged (never reversed).
+CREATE TRIGGER IF NOT EXISTS trg_ods_source_generation_monotonic_retention
+BEFORE UPDATE OF retention_status ON ods_source_generation
+FOR EACH ROW
+WHEN (OLD.retention_status = 'rotated' AND NEW.retention_status = 'available')
+  OR (OLD.retention_status = 'purged' AND NEW.retention_status IN ('available', 'rotated'))
+BEGIN
+    SELECT RAISE(ABORT, 'ods_source_generation.retention_status is strictly monotonic (available -> rotated -> purged)');
+END;
+
 -- Block DELETE and same-generation_id INSERT OR REPLACE (enforced under PRAGMA recursive_triggers = ON).
 CREATE TRIGGER IF NOT EXISTS trg_ods_source_generation_no_delete
 BEFORE DELETE ON ods_source_generation
 FOR EACH ROW
 BEGIN
     SELECT RAISE(ABORT, 'ods_source_generation rows are immutable and cannot be deleted or replaced');
+END;
+
+-- Persistent append-only quarantine ledger for source generations ever associated with a quarantined session/child.
+CREATE TABLE IF NOT EXISTS ods_generation_quarantine (
+    generation_id            INTEGER PRIMARY KEY REFERENCES ods_source_generation(generation_id),
+    first_quarantined_utc_ms INTEGER NOT NULL CHECK (typeof(first_quarantined_utc_ms) = 'integer' AND first_quarantined_utc_ms >= 0),
+    reason                   TEXT NOT NULL CHECK (length(trim(reason)) > 0)
+);
+
+CREATE TRIGGER IF NOT EXISTS trg_ods_generation_quarantine_no_update
+BEFORE UPDATE ON ods_generation_quarantine
+FOR EACH ROW
+BEGIN
+    SELECT RAISE(ABORT, 'ods_generation_quarantine is append-only and cannot be updated');
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_ods_generation_quarantine_no_delete
+BEFORE DELETE ON ods_generation_quarantine
+FOR EACH ROW
+BEGIN
+    SELECT RAISE(ABORT, 'ods_generation_quarantine is append-only and cannot be deleted');
 END;
 
 -- Mutable per-source ingestion cursor pointing to the active immutable generation of the SAME source.
@@ -419,6 +461,7 @@ CREATE TABLE IF NOT EXISTS dwd_evidence_bundle (
                                 (privacy_tier = 'public' AND scope_id = 'global_public')
                                 OR (privacy_tier != 'public' AND scope_id != 'global_public')
                             )
+                            AND (scope_id != 'work_quarantine' OR privacy_tier = 'work')
                         ),
     zero_pii_verified   INTEGER NOT NULL CHECK (typeof(zero_pii_verified) = 'integer' AND zero_pii_verified = 1),
     evidence_complete   INTEGER NOT NULL CHECK (typeof(evidence_complete) = 'integer' AND evidence_complete IN (0, 1)),
@@ -430,20 +473,44 @@ CREATE TABLE IF NOT EXISTS dwd_evidence_bundle (
                         ),
     bundle_sha256       TEXT NOT NULL
                         CHECK (length(bundle_sha256) = 64 AND bundle_sha256 NOT GLOB '*[^0-9a-f]*'),
+    bundle_json         TEXT CHECK (bundle_json IS NULL OR (json_valid(bundle_json) AND json_type(bundle_json) = 'object')),
     assembled_at_utc_ms INTEGER NOT NULL CHECK (typeof(assembled_at_utc_ms) = 'integer' AND assembled_at_utc_ms >= 0),
     ingest_batch_id     TEXT NOT NULL REFERENCES ods_ingest_batch(batch_id),
+    source_session_sk   INTEGER REFERENCES fact_session(session_sk),
+    is_revoked          INTEGER NOT NULL DEFAULT 0 CHECK (typeof(is_revoked) = 'integer' AND is_revoked IN (0, 1)),
     UNIQUE (evidence_bundle_id, privacy_tier, scope_id)
 );
 
 CREATE INDEX IF NOT EXISTS idx_dwd_evidence_bundle_scope_kind
     ON dwd_evidence_bundle (privacy_tier, scope_id, eval_kind, evidence_complete, scorable);
 
--- Promoted EvidenceBundles are strictly immutable; revisions must publish a new evidence_bundle_id.
+CREATE INDEX IF NOT EXISTS idx_dwd_evidence_bundle_source_session
+    ON dwd_evidence_bundle (source_session_sk);
+
+-- Promoted EvidenceBundles are immutable except one-way quarantine revocation (is_revoked: 0 -> 1);
+-- revisions must publish a new evidence_bundle_id.
 CREATE TRIGGER IF NOT EXISTS trg_dwd_evidence_bundle_no_update
 BEFORE UPDATE ON dwd_evidence_bundle
 FOR EACH ROW
+WHEN NOT (
+    OLD.is_revoked = 0
+    AND NEW.is_revoked = 1
+    AND NEW.evidence_bundle_id IS OLD.evidence_bundle_id
+    AND NEW.eval_kind IS OLD.eval_kind
+    AND NEW.privacy_tier IS OLD.privacy_tier
+    AND NEW.scope_id IS OLD.scope_id
+    AND NEW.zero_pii_verified IS OLD.zero_pii_verified
+    AND NEW.evidence_complete IS OLD.evidence_complete
+    AND NEW.scorable IS OLD.scorable
+    AND NEW.raw_pointer_count IS OLD.raw_pointer_count
+    AND NEW.bundle_sha256 IS OLD.bundle_sha256
+    AND NEW.bundle_json IS OLD.bundle_json
+    AND NEW.assembled_at_utc_ms IS OLD.assembled_at_utc_ms
+    AND NEW.ingest_batch_id IS OLD.ingest_batch_id
+    AND NEW.source_session_sk IS OLD.source_session_sk
+)
 BEGIN
-    SELECT RAISE(ABORT, 'dwd_evidence_bundle is immutable; publish a new evidence_bundle_id for revisions');
+    SELECT RAISE(ABORT, 'dwd_evidence_bundle is immutable except one-way quarantine revocation; publish a new evidence_bundle_id for revisions');
 END;
 
 CREATE TRIGGER IF NOT EXISTS trg_dwd_evidence_bundle_no_delete
@@ -467,6 +534,7 @@ CREATE TABLE IF NOT EXISTS fact_session (
                                  (privacy_tier = 'public' AND scope_id = 'global_public')
                                  OR (privacy_tier != 'public' AND scope_id != 'global_public')
                              )
+                             AND (scope_id != 'work_quarantine' OR privacy_tier = 'work')
                          ),
     model_harness_sk     INTEGER NOT NULL REFERENCES dim_model_harness(model_harness_sk),
     started_at_utc_ms    INTEGER NOT NULL CHECK (typeof(started_at_utc_ms) = 'integer' AND started_at_utc_ms >= 0),
@@ -474,31 +542,52 @@ CREATE TABLE IF NOT EXISTS fact_session (
     ingested_at_utc_ms   INTEGER NOT NULL CHECK (typeof(ingested_at_utc_ms) = 'integer' AND ingested_at_utc_ms >= 0),
     event_date_cst       TEXT NOT NULL
                          CHECK (length(event_date_cst) = 10 AND event_date_cst GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]'),
-    is_bare_chat         INTEGER NOT NULL DEFAULT 0 CHECK (is_bare_chat IN (0, 1)),
+    is_bare_chat         INTEGER NOT NULL DEFAULT 0 CHECK (typeof(is_bare_chat) = 'integer' AND is_bare_chat IN (0, 1)),
     topic_cluster        TEXT,
-    turn_count           INTEGER NOT NULL DEFAULT 0 CHECK (turn_count >= 0),
-    total_input_tokens   INTEGER NOT NULL DEFAULT 0 CHECK (total_input_tokens >= 0),
-    total_output_tokens  INTEGER NOT NULL DEFAULT 0 CHECK (total_output_tokens >= 0),
+    turn_count           INTEGER NOT NULL DEFAULT 0 CHECK (typeof(turn_count) = 'integer' AND turn_count >= 0),
+    total_input_tokens   INTEGER NOT NULL DEFAULT 0 CHECK (typeof(total_input_tokens) = 'integer' AND total_input_tokens >= 0),
+    total_output_tokens  INTEGER NOT NULL DEFAULT 0 CHECK (typeof(total_output_tokens) = 'integer' AND total_output_tokens >= 0),
     source_generation_id INTEGER NOT NULL REFERENCES ods_source_generation(generation_id),
-    byte_offset_start    INTEGER NOT NULL DEFAULT 0 CHECK (byte_offset_start >= 0),
-    byte_offset_end      INTEGER NOT NULL DEFAULT 0 CHECK (byte_offset_end >= byte_offset_start),
+    byte_offset_start    INTEGER NOT NULL DEFAULT 0 CHECK (typeof(byte_offset_start) = 'integer' AND byte_offset_start >= 0),
+    byte_offset_end      INTEGER NOT NULL DEFAULT 0 CHECK (typeof(byte_offset_end) = 'integer' AND byte_offset_end >= byte_offset_start),
+    span_truncated       INTEGER NOT NULL DEFAULT 0 CHECK (typeof(span_truncated) = 'integer' AND span_truncated IN (0, 1)),
     excerpt_sha256       TEXT NOT NULL
                          CHECK (length(excerpt_sha256) = 64 AND excerpt_sha256 NOT GLOB '*[^0-9a-f]*'),
     ingest_batch_id      TEXT NOT NULL REFERENCES ods_ingest_batch(batch_id),
     updated_at_utc_ms    INTEGER NOT NULL CHECK (typeof(updated_at_utc_ms) = 'integer' AND updated_at_utc_ms >= 0),
     UNIQUE (device_id, agent_host, external_session_id),
-    UNIQUE (session_sk, privacy_tier, scope_id)
+    UNIQUE (session_sk, privacy_tier, scope_id),
+    UNIQUE (session_sk, device_id, agent_host),
+    UNIQUE (session_sk, device_id, agent_host, model_harness_sk)
 );
 
+-- Unconditional one-way guard: once a session is 'work' or 'work_quarantine', it can NEVER escalate
+-- back to non-'work' or out of 'work_quarantine', even when zero child rows exist.
+CREATE TRIGGER IF NOT EXISTS trg_fact_session_work_quarantine_one_way
+BEFORE UPDATE OF privacy_tier, scope_id ON fact_session
+FOR EACH ROW
+WHEN (OLD.privacy_tier = 'work' AND NEW.privacy_tier != 'work')
+  OR (OLD.scope_id = 'work_quarantine' AND NEW.scope_id != 'work_quarantine')
+BEGIN
+    SELECT RAISE(ABORT, 'fact_session cannot escalate out of work or work_quarantine');
+END;
+
 -- Immediate (non-deferrable) guard preventing reclassifying a session while exposures, scorer judgements, or shadow evaluations still bind its old scope
+-- Permits ONLY one-way sticky quarantine downgrade (any non-quarantined scope -> ('work', 'work_quarantine')),
+-- which WarehouseStore.upsert_session executes atomically alongside derived-reference detachment, child exposure downgrade, and DWS rebuild.
 CREATE TRIGGER IF NOT EXISTS trg_fact_session_scope_immutable_with_exposures
 BEFORE UPDATE OF privacy_tier, scope_id ON fact_session
 FOR EACH ROW
 WHEN (NEW.privacy_tier != OLD.privacy_tier OR NEW.scope_id != OLD.scope_id)
+ AND NOT (
+     OLD.scope_id != 'work_quarantine'
+     AND NEW.privacy_tier = 'work'
+     AND NEW.scope_id = 'work_quarantine'
+ )
  AND (
-     EXISTS (SELECT 1 FROM fact_skill_exposure WHERE session_sk = OLD.session_sk)
-     OR EXISTS (SELECT 1 FROM fact_scorer_judgement WHERE session_sk = OLD.session_sk)
+     EXISTS (SELECT 1 FROM fact_scorer_judgement WHERE session_sk = OLD.session_sk)
      OR EXISTS (SELECT 1 FROM fact_shadow_evaluation WHERE session_sk = OLD.session_sk)
+     OR EXISTS (SELECT 1 FROM fact_skill_exposure WHERE session_sk = OLD.session_sk)
  )
 BEGIN
     SELECT RAISE(ABORT, 'cannot reclassify fact_session (privacy_tier, scope_id) while child exposures, scorer judgements, or shadow evaluations reference it');
@@ -513,6 +602,27 @@ BEGIN
     SELECT RAISE(ABORT, 'fact_session.session_sk is immutable');
 END;
 
+-- Immediate (non-deferrable) guard blocking natural-key mutation on fact_session
+CREATE TRIGGER IF NOT EXISTS trg_fact_session_natural_key_immutable
+BEFORE UPDATE OF device_id, agent_host, external_session_id ON fact_session
+FOR EACH ROW
+WHEN NEW.device_id != OLD.device_id
+  OR NEW.agent_host != OLD.agent_host
+  OR NEW.external_session_id != OLD.external_session_id
+BEGIN
+    SELECT RAISE(ABORT, 'fact_session natural key (device_id, agent_host, external_session_id) is immutable');
+END;
+
+-- Unconditional guard blocking DELETE or INSERT OR REPLACE on any 'work' or 'work_quarantine' session,
+-- even when zero child rows exist, preventing INSERT OR REPLACE from replacing a childless work session with public.
+CREATE TRIGGER IF NOT EXISTS trg_fact_session_protect_work_delete
+BEFORE DELETE ON fact_session
+FOR EACH ROW
+WHEN OLD.privacy_tier = 'work' OR OLD.scope_id = 'work_quarantine'
+BEGIN
+    SELECT RAISE(ABORT, 'cannot delete or replace work or work_quarantine fact_session');
+END;
+
 -- Immediate (non-deferrable) guard blocking DELETE or INSERT OR REPLACE on any referenced session even under defer_foreign_keys
 CREATE TRIGGER IF NOT EXISTS trg_fact_session_no_delete_referenced
 BEFORE DELETE ON fact_session
@@ -521,12 +631,279 @@ WHEN EXISTS (SELECT 1 FROM fact_skill_exposure WHERE session_sk = OLD.session_sk
   OR EXISTS (SELECT 1 FROM fact_tool_event WHERE session_sk = OLD.session_sk)
   OR EXISTS (SELECT 1 FROM fact_scorer_judgement WHERE session_sk = OLD.session_sk)
   OR EXISTS (SELECT 1 FROM fact_shadow_evaluation WHERE session_sk = OLD.session_sk)
+  OR EXISTS (SELECT 1 FROM dwd_evidence_bundle WHERE source_session_sk = OLD.session_sk)
 BEGIN
     SELECT RAISE(ABORT, 'cannot delete or replace fact_session while child exposures, tool events, scorer judgements, or shadow evaluations reference it');
 END;
 
+-- Generation ownership & source_kind backstop on fact_session
+CREATE TRIGGER IF NOT EXISTS trg_fact_session_generation_insert
+BEFORE INSERT ON fact_session
+FOR EACH ROW
+WHEN NOT EXISTS (
+    SELECT 1
+    FROM ods_source_generation AS g
+    WHERE g.generation_id = NEW.source_generation_id
+      AND g.device_id = NEW.device_id
+      AND g.source_kind NOT IN ('falcon_jev', 'info_flow_event')
+      AND (g.agent_host IS NULL OR g.agent_host = NEW.agent_host)
+      AND (
+          (NEW.agent_host = 'pi' AND g.source_kind = 'pi_session')
+          OR (NEW.agent_host = 'cindy' AND g.source_kind = 'cindy_session')
+          OR (NEW.agent_host = 'copilot_cli' AND g.source_kind = 'copilot_cli_session')
+          OR (NEW.agent_host = 'claude_code' AND g.source_kind = 'claude_code_session')
+          OR (NEW.agent_host = 'codex' AND g.source_kind = 'codex_session')
+          OR (
+              NEW.agent_host NOT IN ('pi', 'cindy', 'copilot_cli', 'claude_code', 'codex')
+              AND g.source_kind NOT IN (
+                  'pi_session', 'cindy_session', 'copilot_cli_session',
+                  'claude_code_session', 'codex_session'
+              )
+          )
+      )
+)
+BEGIN
+    SELECT RAISE(ABORT, 'fact_session.source_generation_id must reference a compatible session/collector generation on the same device_id and agent_host');
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_fact_session_generation_update
+BEFORE UPDATE OF device_id, agent_host, source_generation_id ON fact_session
+FOR EACH ROW
+WHEN NOT EXISTS (
+    SELECT 1
+    FROM ods_source_generation AS g
+    WHERE g.generation_id = NEW.source_generation_id
+      AND g.device_id = NEW.device_id
+      AND g.source_kind NOT IN ('falcon_jev', 'info_flow_event')
+      AND (g.agent_host IS NULL OR g.agent_host = NEW.agent_host)
+      AND (
+          (NEW.agent_host = 'pi' AND g.source_kind = 'pi_session')
+          OR (NEW.agent_host = 'cindy' AND g.source_kind = 'cindy_session')
+          OR (NEW.agent_host = 'copilot_cli' AND g.source_kind = 'copilot_cli_session')
+          OR (NEW.agent_host = 'claude_code' AND g.source_kind = 'claude_code_session')
+          OR (NEW.agent_host = 'codex' AND g.source_kind = 'codex_session')
+          OR (
+              NEW.agent_host NOT IN ('pi', 'cindy', 'copilot_cli', 'claude_code', 'codex')
+              AND g.source_kind NOT IN (
+                  'pi_session', 'cindy_session', 'copilot_cli_session',
+                  'claude_code_session', 'codex_session'
+              )
+          )
+      )
+)
+BEGIN
+    SELECT RAISE(ABORT, 'fact_session.source_generation_id must reference a compatible session/collector generation on the same device_id and agent_host');
+END;
+
 CREATE INDEX IF NOT EXISTS idx_fact_session_date_slice
     ON fact_session (event_date_cst, device_id, privacy_tier, scope_id, is_bare_chat, model_harness_sk);
+
+-- Automatically persist source_generation_id in ods_generation_quarantine whenever a session
+-- is inserted or updated in work_quarantine (including direct SQL generation re-pointing G1 -> G2
+-- and child-first deferred-FK inserts).
+CREATE TRIGGER IF NOT EXISTS trg_fact_session_quarantine_gen_insert
+AFTER INSERT ON fact_session
+FOR EACH ROW
+WHEN NEW.scope_id = 'work_quarantine'
+BEGIN
+    INSERT OR IGNORE INTO ods_generation_quarantine (generation_id, first_quarantined_utc_ms, reason)
+    SELECT NEW.source_generation_id, NEW.updated_at_utc_ms, 'fact_session_quarantined'
+    WHERE NOT EXISTS (
+        SELECT 1 FROM ods_generation_quarantine WHERE generation_id = NEW.source_generation_id
+    );
+    INSERT OR IGNORE INTO ods_generation_quarantine (generation_id, first_quarantined_utc_ms, reason)
+    SELECT DISTINCT te.source_generation_id, NEW.updated_at_utc_ms, 'fact_tool_event_quarantined_session'
+    FROM fact_tool_event AS te
+    WHERE te.session_sk = NEW.session_sk
+      AND NOT EXISTS (
+          SELECT 1 FROM ods_generation_quarantine WHERE generation_id = te.source_generation_id
+      );
+    INSERT OR IGNORE INTO ods_generation_quarantine (generation_id, first_quarantined_utc_ms, reason)
+    SELECT DISTINCT se.source_generation_id, NEW.updated_at_utc_ms, 'fact_skill_exposure_quarantined_session'
+    FROM fact_skill_exposure AS se
+    WHERE se.session_sk = NEW.session_sk
+      AND NOT EXISTS (
+          SELECT 1 FROM ods_generation_quarantine WHERE generation_id = se.source_generation_id
+      );
+END;
+
+-- Atomically revoke any active EvidenceBundle referencing a newly quarantined generation
+-- (via source_session_sk or bundle_json rawPointers).
+CREATE TRIGGER IF NOT EXISTS trg_ods_generation_quarantine_revoke_bundles
+AFTER INSERT ON ods_generation_quarantine
+FOR EACH ROW
+BEGIN
+    UPDATE dwd_evidence_bundle
+    SET is_revoked = 1
+    WHERE is_revoked = 0
+      AND (
+          (
+              source_session_sk IS NOT NULL
+              AND EXISTS (
+                  SELECT 1 FROM fact_session AS s
+                  WHERE s.session_sk = dwd_evidence_bundle.source_session_sk
+                    AND s.source_generation_id = NEW.generation_id
+              )
+          )
+          OR (
+              source_session_sk IS NULL
+              AND bundle_json IS NOT NULL
+              AND json_type(bundle_json, '$.dossier.sessionKey') = 'object'
+              AND EXISTS (
+                  SELECT 1 FROM fact_session AS fs
+                  WHERE fs.source_generation_id = NEW.generation_id
+                    AND fs.device_id = json_extract(dwd_evidence_bundle.bundle_json, '$.dossier.sessionKey.deviceId')
+                    AND fs.agent_host = json_extract(dwd_evidence_bundle.bundle_json, '$.dossier.sessionKey.agentHost')
+                    AND fs.external_session_id = json_extract(dwd_evidence_bundle.bundle_json, '$.dossier.sessionKey.externalSessionId')
+              )
+          )
+          OR (
+              bundle_json IS NOT NULL
+              AND (
+                  (
+                      json_type(bundle_json, '$.dossier.rawPointers') = 'array'
+                      AND EXISTS (
+                          SELECT 1
+                          FROM json_each(
+                              CASE
+                                  WHEN json_type(dwd_evidence_bundle.bundle_json, '$.dossier.rawPointers') = 'array'
+                                  THEN json_extract(dwd_evidence_bundle.bundle_json, '$.dossier.rawPointers')
+                                  ELSE '[]'
+                              END
+                          ) AS je
+                          WHERE je.type = 'object'
+                            AND (
+                                CASE
+                                    WHEN je.type = 'object'
+                                    THEN CAST(json_extract(je.value, '$.sourceGenerationId') AS TEXT)
+                                END
+                            ) = CAST(NEW.generation_id AS TEXT)
+                      )
+                  )
+                  OR (
+                      json_type(bundle_json, '$.artifacts.rawPointers') = 'array'
+                      AND EXISTS (
+                          SELECT 1
+                          FROM json_each(
+                              CASE
+                                  WHEN json_type(dwd_evidence_bundle.bundle_json, '$.artifacts.rawPointers') = 'array'
+                                  THEN json_extract(dwd_evidence_bundle.bundle_json, '$.artifacts.rawPointers')
+                                  ELSE '[]'
+                              END
+                          ) AS je
+                          WHERE je.type = 'object'
+                            AND (
+                                CASE
+                                    WHEN je.type = 'object'
+                                    THEN CAST(json_extract(je.value, '$.sourceGenerationId') AS TEXT)
+                                END
+                            ) = CAST(NEW.generation_id AS TEXT)
+                      )
+                  )
+                  OR (
+                      json_type(bundle_json, '$.rawPointers') = 'array'
+                      AND EXISTS (
+                          SELECT 1
+                          FROM json_each(
+                              CASE
+                                  WHEN json_type(dwd_evidence_bundle.bundle_json, '$.rawPointers') = 'array'
+                                  THEN json_extract(dwd_evidence_bundle.bundle_json, '$.rawPointers')
+                                  ELSE '[]'
+                              END
+                          ) AS je
+                          WHERE je.type = 'object'
+                            AND (
+                                CASE
+                                    WHEN je.type = 'object'
+                                    THEN CAST(json_extract(je.value, '$.sourceGenerationId') AS TEXT)
+                                END
+                            ) = CAST(NEW.generation_id AS TEXT)
+                      )
+                  )
+              )
+          )
+      );
+END;
+
+-- Atomically revoke existing complete/scorable bundles when fact_session.span_truncated transitions 0 -> 1.
+CREATE TRIGGER IF NOT EXISTS trg_fact_session_truncated_revoke_bundles
+AFTER UPDATE OF span_truncated ON fact_session
+FOR EACH ROW
+WHEN OLD.span_truncated = 0 AND NEW.span_truncated = 1
+BEGIN
+    UPDATE dwd_evidence_bundle
+    SET is_revoked = 1
+    WHERE is_revoked = 0
+      AND (evidence_complete = 1 OR scorable = 1)
+      AND (
+          source_session_sk = NEW.session_sk
+          OR (
+              source_session_sk IS NULL
+              AND bundle_json IS NOT NULL
+              AND json_type(bundle_json, '$.dossier.sessionKey') = 'object'
+              AND json_extract(bundle_json, '$.dossier.sessionKey.deviceId') = NEW.device_id
+              AND json_extract(bundle_json, '$.dossier.sessionKey.agentHost') = NEW.agent_host
+              AND json_extract(bundle_json, '$.dossier.sessionKey.externalSessionId') = NEW.external_session_id
+          )
+      );
+END;
+
+-- Atomically revoke BOTH source_session_sk and NULL-FK dossier.sessionKey bundles when a
+-- session's source_generation_id moves to an ALREADY-quarantined generation.
+CREATE TRIGGER IF NOT EXISTS trg_fact_session_move_to_quarantined_gen_revoke_bundles
+AFTER UPDATE OF source_generation_id ON fact_session
+FOR EACH ROW
+WHEN EXISTS (
+    SELECT 1 FROM ods_generation_quarantine
+    WHERE generation_id = NEW.source_generation_id
+)
+BEGIN
+    UPDATE dwd_evidence_bundle
+    SET is_revoked = 1
+    WHERE is_revoked = 0
+      AND (
+          source_session_sk = NEW.session_sk
+          OR (
+              source_session_sk IS NULL
+              AND bundle_json IS NOT NULL
+              AND json_type(bundle_json, '$.dossier.sessionKey') = 'object'
+              AND json_extract(bundle_json, '$.dossier.sessionKey.deviceId') = NEW.device_id
+              AND json_extract(bundle_json, '$.dossier.sessionKey.agentHost') = NEW.agent_host
+              AND json_extract(bundle_json, '$.dossier.sessionKey.externalSessionId') = NEW.external_session_id
+          )
+      );
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_fact_session_quarantine_gen_update
+AFTER UPDATE ON fact_session
+FOR EACH ROW
+WHEN NEW.scope_id = 'work_quarantine' OR OLD.scope_id = 'work_quarantine'
+BEGIN
+    INSERT OR IGNORE INTO ods_generation_quarantine (generation_id, first_quarantined_utc_ms, reason)
+    SELECT OLD.source_generation_id, NEW.updated_at_utc_ms, 'fact_session_quarantined'
+    WHERE NOT EXISTS (
+        SELECT 1 FROM ods_generation_quarantine WHERE generation_id = OLD.source_generation_id
+    );
+    INSERT OR IGNORE INTO ods_generation_quarantine (generation_id, first_quarantined_utc_ms, reason)
+    SELECT NEW.source_generation_id, NEW.updated_at_utc_ms, 'fact_session_quarantined'
+    WHERE NOT EXISTS (
+        SELECT 1 FROM ods_generation_quarantine WHERE generation_id = NEW.source_generation_id
+    );
+    INSERT OR IGNORE INTO ods_generation_quarantine (generation_id, first_quarantined_utc_ms, reason)
+    SELECT DISTINCT te.source_generation_id, NEW.updated_at_utc_ms, 'fact_tool_event_quarantined_session'
+    FROM fact_tool_event AS te
+    WHERE te.session_sk = NEW.session_sk
+      AND NOT EXISTS (
+          SELECT 1 FROM ods_generation_quarantine WHERE generation_id = te.source_generation_id
+      );
+    INSERT OR IGNORE INTO ods_generation_quarantine (generation_id, first_quarantined_utc_ms, reason)
+    SELECT DISTINCT se.source_generation_id, NEW.updated_at_utc_ms, 'fact_skill_exposure_quarantined_session'
+    FROM fact_skill_exposure AS se
+    WHERE se.session_sk = NEW.session_sk
+      AND NOT EXISTS (
+          SELECT 1 FROM ods_generation_quarantine WHERE generation_id = se.source_generation_id
+      );
+END;
 
 CREATE INDEX IF NOT EXISTS idx_fact_session_source_ptr
     ON fact_session (source_generation_id, byte_offset_start, byte_offset_end);
@@ -534,7 +911,7 @@ CREATE INDEX IF NOT EXISTS idx_fact_session_source_ptr
 -- 2. fact_tool_event (Grain: 1 tool/command invocation scoped to session_sk)
 CREATE TABLE IF NOT EXISTS fact_tool_event (
     tool_event_sk        INTEGER PRIMARY KEY AUTOINCREMENT,
-    session_sk           INTEGER NOT NULL REFERENCES fact_session(session_sk),
+    session_sk           INTEGER NOT NULL,
     device_id            TEXT NOT NULL REFERENCES dim_device(device_id),
     agent_host           TEXT NOT NULL REFERENCES dim_agent_host(agent_host),
     tool_call_natural_id TEXT NOT NULL CHECK (length(trim(tool_call_natural_id)) > 0),
@@ -544,24 +921,122 @@ CREATE TABLE IF NOT EXISTS fact_tool_event (
                          CHECK (length(event_date_cst) = 10 AND event_date_cst GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]'),
     tool_name            TEXT NOT NULL,
     command_category     TEXT,
-    is_error             INTEGER NOT NULL DEFAULT 0 CHECK (is_error IN (0, 1)),
-    is_retry_loop        INTEGER NOT NULL DEFAULT 0 CHECK (is_retry_loop IN (0, 1)),
-    exit_code            INTEGER,
-    duration_ms          INTEGER CHECK (duration_ms IS NULL OR duration_ms >= 0),
+    is_error             INTEGER NOT NULL DEFAULT 0 CHECK (typeof(is_error) = 'integer' AND is_error IN (0, 1)),
+    is_retry_loop        INTEGER NOT NULL DEFAULT 0 CHECK (typeof(is_retry_loop) = 'integer' AND is_retry_loop IN (0, 1)),
+    exit_code            INTEGER CHECK (exit_code IS NULL OR typeof(exit_code) = 'integer'),
+    duration_ms          INTEGER CHECK (duration_ms IS NULL OR (typeof(duration_ms) = 'integer' AND duration_ms >= 0)),
     source_generation_id INTEGER NOT NULL REFERENCES ods_source_generation(generation_id),
-    byte_offset_start    INTEGER NOT NULL DEFAULT 0 CHECK (byte_offset_start >= 0),
-    byte_offset_end      INTEGER NOT NULL DEFAULT 0 CHECK (byte_offset_end >= byte_offset_start),
+    byte_offset_start    INTEGER NOT NULL DEFAULT 0 CHECK (typeof(byte_offset_start) = 'integer' AND byte_offset_start >= 0),
+    byte_offset_end      INTEGER NOT NULL DEFAULT 0 CHECK (typeof(byte_offset_end) = 'integer' AND byte_offset_end >= byte_offset_start),
     excerpt_sha256       TEXT NOT NULL
                          CHECK (length(excerpt_sha256) = 64 AND excerpt_sha256 NOT GLOB '*[^0-9a-f]*'),
     ingest_batch_id      TEXT NOT NULL REFERENCES ods_ingest_batch(batch_id),
+    FOREIGN KEY (session_sk, device_id, agent_host)
+        REFERENCES fact_session(session_sk, device_id, agent_host),
     UNIQUE (session_sk, tool_call_natural_id)
 );
 
 CREATE INDEX IF NOT EXISTS idx_fact_tool_event_session
     ON fact_tool_event (session_sk, is_error, is_retry_loop, tool_name);
 
+-- Generation ownership & source_kind backstop on fact_tool_event
+CREATE TRIGGER IF NOT EXISTS trg_fact_tool_event_generation_insert
+BEFORE INSERT ON fact_tool_event
+FOR EACH ROW
+WHEN NOT EXISTS (
+    SELECT 1
+    FROM ods_source_generation AS g
+    WHERE g.generation_id = NEW.source_generation_id
+      AND g.device_id = NEW.device_id
+      AND g.source_kind NOT IN ('falcon_jev', 'info_flow_event')
+      AND (g.agent_host IS NULL OR g.agent_host = NEW.agent_host)
+      AND (
+          (NEW.agent_host = 'pi' AND g.source_kind = 'pi_session')
+          OR (NEW.agent_host = 'cindy' AND g.source_kind = 'cindy_session')
+          OR (NEW.agent_host = 'copilot_cli' AND g.source_kind = 'copilot_cli_session')
+          OR (NEW.agent_host = 'claude_code' AND g.source_kind = 'claude_code_session')
+          OR (NEW.agent_host = 'codex' AND g.source_kind = 'codex_session')
+          OR (
+              NEW.agent_host NOT IN ('pi', 'cindy', 'copilot_cli', 'claude_code', 'codex')
+              AND g.source_kind NOT IN (
+                  'pi_session', 'cindy_session', 'copilot_cli_session',
+                  'claude_code_session', 'codex_session'
+              )
+          )
+      )
+)
+BEGIN
+    SELECT RAISE(ABORT, 'fact_tool_event.source_generation_id must reference a compatible session/collector generation on the same device_id and agent_host');
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_fact_tool_event_generation_update
+BEFORE UPDATE OF device_id, agent_host, source_generation_id ON fact_tool_event
+FOR EACH ROW
+WHEN NOT EXISTS (
+    SELECT 1
+    FROM ods_source_generation AS g
+    WHERE g.generation_id = NEW.source_generation_id
+      AND g.device_id = NEW.device_id
+      AND g.source_kind NOT IN ('falcon_jev', 'info_flow_event')
+      AND (g.agent_host IS NULL OR g.agent_host = NEW.agent_host)
+      AND (
+          (NEW.agent_host = 'pi' AND g.source_kind = 'pi_session')
+          OR (NEW.agent_host = 'cindy' AND g.source_kind = 'cindy_session')
+          OR (NEW.agent_host = 'copilot_cli' AND g.source_kind = 'copilot_cli_session')
+          OR (NEW.agent_host = 'claude_code' AND g.source_kind = 'claude_code_session')
+          OR (NEW.agent_host = 'codex' AND g.source_kind = 'codex_session')
+          OR (
+              NEW.agent_host NOT IN ('pi', 'cindy', 'copilot_cli', 'claude_code', 'codex')
+              AND g.source_kind NOT IN (
+                  'pi_session', 'cindy_session', 'copilot_cli_session',
+                  'claude_code_session', 'codex_session'
+              )
+          )
+      )
+)
+BEGIN
+    SELECT RAISE(ABORT, 'fact_tool_event.source_generation_id must reference a compatible session/collector generation on the same device_id and agent_host');
+END;
+
 CREATE INDEX IF NOT EXISTS idx_fact_tool_event_date_tool
     ON fact_tool_event (event_date_cst, device_id, tool_name, is_error, is_retry_loop);
+
+-- Automatically persist source_generation_id in ods_generation_quarantine whenever a tool event
+-- is associated with a quarantined parent session (INSERT or UPDATE).
+CREATE TRIGGER IF NOT EXISTS trg_fact_tool_event_quarantine_gen_insert
+AFTER INSERT ON fact_tool_event
+FOR EACH ROW
+WHEN EXISTS (
+    SELECT 1 FROM fact_session AS s
+    WHERE s.session_sk = NEW.session_sk AND s.scope_id = 'work_quarantine'
+)
+BEGIN
+    INSERT OR IGNORE INTO ods_generation_quarantine (generation_id, first_quarantined_utc_ms, reason)
+    SELECT NEW.source_generation_id, NEW.ingested_at_utc_ms, 'fact_tool_event_quarantined_session'
+    WHERE NOT EXISTS (
+        SELECT 1 FROM ods_generation_quarantine WHERE generation_id = NEW.source_generation_id
+    );
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_fact_tool_event_quarantine_gen_update
+AFTER UPDATE ON fact_tool_event
+FOR EACH ROW
+WHEN EXISTS (
+    SELECT 1 FROM fact_session AS s
+    WHERE s.session_sk IN (OLD.session_sk, NEW.session_sk) AND s.scope_id = 'work_quarantine'
+)
+BEGIN
+    INSERT OR IGNORE INTO ods_generation_quarantine (generation_id, first_quarantined_utc_ms, reason)
+    SELECT OLD.source_generation_id, NEW.ingested_at_utc_ms, 'fact_tool_event_quarantined_session'
+    WHERE NOT EXISTS (
+        SELECT 1 FROM ods_generation_quarantine WHERE generation_id = OLD.source_generation_id
+    );
+    INSERT OR IGNORE INTO ods_generation_quarantine (generation_id, first_quarantined_utc_ms, reason)
+    SELECT NEW.source_generation_id, NEW.ingested_at_utc_ms, 'fact_tool_event_quarantined_session'
+    WHERE NOT EXISTS (
+        SELECT 1 FROM ods_generation_quarantine WHERE generation_id = NEW.source_generation_id
+    );
+END;
 
 -- 3. fact_skill_exposure (Grain: 1 Skill/Reference/Script load scoped to session_sk)
 -- Allows unknown_historical version resolution without fabricating fake hashes.
@@ -579,10 +1054,11 @@ CREATE TABLE IF NOT EXISTS fact_skill_exposure (
                                       (privacy_tier = 'public' AND scope_id = 'global_public')
                                       OR (privacy_tier != 'public' AND scope_id != 'global_public')
                                   )
+                                  AND (scope_id != 'work_quarantine' OR privacy_tier = 'work')
                               ),
     skill_version_sk          INTEGER,
     version_resolution_status TEXT NOT NULL CHECK (version_resolution_status IN ('resolved', 'unknown_historical')),
-    rule_id                   TEXT REFERENCES dim_rule(rule_id),
+    rule_id                   TEXT,
     model_harness_sk          INTEGER NOT NULL REFERENCES dim_model_harness(model_harness_sk),
     exposure_kind             TEXT NOT NULL CHECK (exposure_kind IN ('skill_md', 'reference', 'script')),
     artifact_rel_path         TEXT,
@@ -590,12 +1066,12 @@ CREATE TABLE IF NOT EXISTS fact_skill_exposure (
     ingested_at_utc_ms        INTEGER NOT NULL CHECK (typeof(ingested_at_utc_ms) = 'integer' AND ingested_at_utc_ms >= 0),
     event_date_cst            TEXT NOT NULL
                               CHECK (length(event_date_cst) = 10 AND event_date_cst GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]'),
-    post_exposure_errors      INTEGER NOT NULL DEFAULT 0 CHECK (post_exposure_errors >= 0),
-    edit_churn_lines          INTEGER NOT NULL DEFAULT 0 CHECK (edit_churn_lines >= 0),
-    exposure_tokens           INTEGER NOT NULL DEFAULT 0 CHECK (exposure_tokens >= 0),
+    post_exposure_errors      INTEGER NOT NULL DEFAULT 0 CHECK (typeof(post_exposure_errors) = 'integer' AND post_exposure_errors >= 0),
+    edit_churn_lines          INTEGER NOT NULL DEFAULT 0 CHECK (typeof(edit_churn_lines) = 'integer' AND edit_churn_lines >= 0),
+    exposure_tokens           INTEGER NOT NULL DEFAULT 0 CHECK (typeof(exposure_tokens) = 'integer' AND exposure_tokens >= 0),
     source_generation_id      INTEGER NOT NULL REFERENCES ods_source_generation(generation_id),
-    byte_offset_start         INTEGER NOT NULL DEFAULT 0 CHECK (byte_offset_start >= 0),
-    byte_offset_end           INTEGER NOT NULL DEFAULT 0 CHECK (byte_offset_end >= byte_offset_start),
+    byte_offset_start         INTEGER NOT NULL DEFAULT 0 CHECK (typeof(byte_offset_start) = 'integer' AND byte_offset_start >= 0),
+    byte_offset_end           INTEGER NOT NULL DEFAULT 0 CHECK (typeof(byte_offset_end) = 'integer' AND byte_offset_end >= byte_offset_start),
     excerpt_sha256            TEXT NOT NULL
                               CHECK (length(excerpt_sha256) = 64 AND excerpt_sha256 NOT GLOB '*[^0-9a-f]*'),
     ingest_batch_id           TEXT NOT NULL REFERENCES ods_ingest_batch(batch_id),
@@ -604,9 +1080,15 @@ CREATE TABLE IF NOT EXISTS fact_skill_exposure (
         OR (version_resolution_status = 'unknown_historical' AND skill_version_sk IS NULL)
     ),
     FOREIGN KEY (session_sk, privacy_tier, scope_id)
-        REFERENCES fact_session(session_sk, privacy_tier, scope_id),
+        REFERENCES fact_session(session_sk, privacy_tier, scope_id)
+        DEFERRABLE INITIALLY DEFERRED,
+    FOREIGN KEY (session_sk, device_id, agent_host, model_harness_sk)
+        REFERENCES fact_session(session_sk, device_id, agent_host, model_harness_sk)
+        DEFERRABLE INITIALLY DEFERRED,
     FOREIGN KEY (skill_version_sk, privacy_tier, scope_id)
         REFERENCES dim_skill_version(skill_version_sk, privacy_tier, scope_id),
+    FOREIGN KEY (rule_id, privacy_tier, scope_id)
+        REFERENCES dim_rule(rule_id, privacy_tier, scope_id),
     UNIQUE (session_sk, exposure_natural_id),
     UNIQUE (skill_exposure_sk, privacy_tier, scope_id)
 );
@@ -624,6 +1106,65 @@ WHEN NOT EXISTS (
      )
 BEGIN
     SELECT RAISE(ABORT, 'fact_skill_exposure INSERT violated immediate session scope invariant');
+END;
+
+-- Generation ownership & source_kind backstop on fact_skill_exposure
+CREATE TRIGGER IF NOT EXISTS trg_fact_skill_exposure_generation_insert
+BEFORE INSERT ON fact_skill_exposure
+FOR EACH ROW
+WHEN NOT EXISTS (
+    SELECT 1
+    FROM ods_source_generation AS g
+    WHERE g.generation_id = NEW.source_generation_id
+      AND g.device_id = NEW.device_id
+      AND g.source_kind NOT IN ('falcon_jev', 'info_flow_event')
+      AND (g.agent_host IS NULL OR g.agent_host = NEW.agent_host)
+      AND (
+          (NEW.agent_host = 'pi' AND g.source_kind = 'pi_session')
+          OR (NEW.agent_host = 'cindy' AND g.source_kind = 'cindy_session')
+          OR (NEW.agent_host = 'copilot_cli' AND g.source_kind = 'copilot_cli_session')
+          OR (NEW.agent_host = 'claude_code' AND g.source_kind = 'claude_code_session')
+          OR (NEW.agent_host = 'codex' AND g.source_kind = 'codex_session')
+          OR (
+              NEW.agent_host NOT IN ('pi', 'cindy', 'copilot_cli', 'claude_code', 'codex')
+              AND g.source_kind NOT IN (
+                  'pi_session', 'cindy_session', 'copilot_cli_session',
+                  'claude_code_session', 'codex_session'
+              )
+          )
+      )
+)
+BEGIN
+    SELECT RAISE(ABORT, 'fact_skill_exposure.source_generation_id must reference a compatible session/collector generation on the same device_id and agent_host');
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_fact_skill_exposure_generation_update
+BEFORE UPDATE OF device_id, agent_host, source_generation_id ON fact_skill_exposure
+FOR EACH ROW
+WHEN NOT EXISTS (
+    SELECT 1
+    FROM ods_source_generation AS g
+    WHERE g.generation_id = NEW.source_generation_id
+      AND g.device_id = NEW.device_id
+      AND g.source_kind NOT IN ('falcon_jev', 'info_flow_event')
+      AND (g.agent_host IS NULL OR g.agent_host = NEW.agent_host)
+      AND (
+          (NEW.agent_host = 'pi' AND g.source_kind = 'pi_session')
+          OR (NEW.agent_host = 'cindy' AND g.source_kind = 'cindy_session')
+          OR (NEW.agent_host = 'copilot_cli' AND g.source_kind = 'copilot_cli_session')
+          OR (NEW.agent_host = 'claude_code' AND g.source_kind = 'claude_code_session')
+          OR (NEW.agent_host = 'codex' AND g.source_kind = 'codex_session')
+          OR (
+              NEW.agent_host NOT IN ('pi', 'cindy', 'copilot_cli', 'claude_code', 'codex')
+              AND g.source_kind NOT IN (
+                  'pi_session', 'cindy_session', 'copilot_cli_session',
+                  'claude_code_session', 'codex_session'
+              )
+          )
+      )
+)
+BEGIN
+    SELECT RAISE(ABORT, 'fact_skill_exposure.source_generation_id must reference a compatible session/collector generation on the same device_id and agent_host');
 END;
 
 -- Immediate (non-deferrable) guard preventing cross-tier session re-pointing or reclassification even under defer_foreign_keys
@@ -679,6 +1220,46 @@ CREATE INDEX IF NOT EXISTS idx_fact_skill_exposure_rule_date
 CREATE INDEX IF NOT EXISTS idx_fact_skill_exposure_session_ver
     ON fact_skill_exposure (skill_version_sk, version_resolution_status, session_sk);
 
+-- Automatically persist source_generation_id in ods_generation_quarantine whenever a skill exposure
+-- is quarantined or associated with a quarantined parent session (INSERT or UPDATE).
+CREATE TRIGGER IF NOT EXISTS trg_fact_skill_exposure_quarantine_gen_insert
+AFTER INSERT ON fact_skill_exposure
+FOR EACH ROW
+WHEN NEW.scope_id = 'work_quarantine'
+  OR EXISTS (
+      SELECT 1 FROM fact_session AS s
+      WHERE s.session_sk = NEW.session_sk AND s.scope_id = 'work_quarantine'
+  )
+BEGIN
+    INSERT OR IGNORE INTO ods_generation_quarantine (generation_id, first_quarantined_utc_ms, reason)
+    SELECT NEW.source_generation_id, NEW.ingested_at_utc_ms, 'fact_skill_exposure_quarantined'
+    WHERE NOT EXISTS (
+        SELECT 1 FROM ods_generation_quarantine WHERE generation_id = NEW.source_generation_id
+    );
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_fact_skill_exposure_quarantine_gen_update
+AFTER UPDATE ON fact_skill_exposure
+FOR EACH ROW
+WHEN NEW.scope_id = 'work_quarantine'
+  OR OLD.scope_id = 'work_quarantine'
+  OR EXISTS (
+      SELECT 1 FROM fact_session AS s
+      WHERE s.session_sk IN (OLD.session_sk, NEW.session_sk) AND s.scope_id = 'work_quarantine'
+  )
+BEGIN
+    INSERT OR IGNORE INTO ods_generation_quarantine (generation_id, first_quarantined_utc_ms, reason)
+    SELECT OLD.source_generation_id, NEW.ingested_at_utc_ms, 'fact_skill_exposure_quarantined'
+    WHERE NOT EXISTS (
+        SELECT 1 FROM ods_generation_quarantine WHERE generation_id = OLD.source_generation_id
+    );
+    INSERT OR IGNORE INTO ods_generation_quarantine (generation_id, first_quarantined_utc_ms, reason)
+    SELECT NEW.source_generation_id, NEW.ingested_at_utc_ms, 'fact_skill_exposure_quarantined'
+    WHERE NOT EXISTS (
+        SELECT 1 FROM ods_generation_quarantine WHERE generation_id = NEW.source_generation_id
+    );
+END;
+
 -- 4. fact_info_flow_event (Grain: 1 information-flow / automation patrol anomaly)
 CREATE TABLE IF NOT EXISTS fact_info_flow_event (
     info_flow_event_sk    INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -699,25 +1280,62 @@ CREATE TABLE IF NOT EXISTS fact_info_flow_event (
                                   (privacy_tier = 'public' AND scope_id = 'global_public')
                                   OR (privacy_tier != 'public' AND scope_id != 'global_public')
                               )
+                              AND (scope_id != 'work_quarantine' OR privacy_tier = 'work')
                           ),
     skill_version_sk      INTEGER,
-    rule_id               TEXT REFERENCES dim_rule(rule_id),
+    rule_id               TEXT,
     occurred_at_utc_ms    INTEGER NOT NULL CHECK (typeof(occurred_at_utc_ms) = 'integer' AND occurred_at_utc_ms >= 0),
     ingested_at_utc_ms    INTEGER NOT NULL CHECK (typeof(ingested_at_utc_ms) = 'integer' AND ingested_at_utc_ms >= 0),
     event_date_cst        TEXT NOT NULL
                           CHECK (length(event_date_cst) = 10 AND event_date_cst GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]'),
-    evidence_bundle_id    TEXT REFERENCES dwd_evidence_bundle(evidence_bundle_id),
+    evidence_bundle_id    TEXT,
     source_generation_id  INTEGER REFERENCES ods_source_generation(generation_id),
-    byte_offset_start     INTEGER NOT NULL DEFAULT 0 CHECK (byte_offset_start >= 0),
-    byte_offset_end       INTEGER NOT NULL DEFAULT 0 CHECK (byte_offset_end >= byte_offset_start),
+    byte_offset_start     INTEGER NOT NULL DEFAULT 0 CHECK (typeof(byte_offset_start) = 'integer' AND byte_offset_start >= 0),
+    byte_offset_end       INTEGER NOT NULL DEFAULT 0 CHECK (typeof(byte_offset_end) = 'integer' AND byte_offset_end >= byte_offset_start),
     excerpt_sha256        TEXT
                           CHECK (excerpt_sha256 IS NULL OR (length(excerpt_sha256) = 64 AND excerpt_sha256 NOT GLOB '*[^0-9a-f]*')),
     ingest_batch_id       TEXT NOT NULL REFERENCES ods_ingest_batch(batch_id),
     CHECK (source_generation_id IS NULL OR excerpt_sha256 IS NOT NULL),
     FOREIGN KEY (skill_version_sk, privacy_tier, scope_id)
         REFERENCES dim_skill_version(skill_version_sk, privacy_tier, scope_id),
+    FOREIGN KEY (rule_id, privacy_tier, scope_id)
+        REFERENCES dim_rule(rule_id, privacy_tier, scope_id),
+    FOREIGN KEY (evidence_bundle_id, privacy_tier, scope_id)
+        REFERENCES dwd_evidence_bundle(evidence_bundle_id, privacy_tier, scope_id),
     UNIQUE (device_id, channel_name, flow_event_natural_id)
 );
+
+-- Enforce that whenever fact_info_flow_event.source_generation_id IS NOT NULL,
+-- it references an ods_source_generation row with matching device_id and source_kind = 'info_flow_event'.
+CREATE TRIGGER IF NOT EXISTS trg_fact_info_flow_event_generation_insert
+BEFORE INSERT ON fact_info_flow_event
+FOR EACH ROW
+WHEN NEW.source_generation_id IS NOT NULL
+ AND NOT EXISTS (
+     SELECT 1
+     FROM ods_source_generation AS g
+     WHERE g.generation_id = NEW.source_generation_id
+       AND g.device_id = NEW.device_id
+       AND g.source_kind = 'info_flow_event'
+ )
+BEGIN
+    SELECT RAISE(ABORT, 'fact_info_flow_event.source_generation_id must reference an info_flow_event generation on the same device_id');
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_fact_info_flow_event_generation_update
+BEFORE UPDATE OF device_id, source_generation_id ON fact_info_flow_event
+FOR EACH ROW
+WHEN NEW.source_generation_id IS NOT NULL
+ AND NOT EXISTS (
+     SELECT 1
+     FROM ods_source_generation AS g
+     WHERE g.generation_id = NEW.source_generation_id
+       AND g.device_id = NEW.device_id
+       AND g.source_kind = 'info_flow_event'
+ )
+BEGIN
+    SELECT RAISE(ABORT, 'fact_info_flow_event.source_generation_id must reference an info_flow_event generation on the same device_id');
+END;
 
 CREATE INDEX IF NOT EXISTS idx_fact_info_flow_date_channel
     ON fact_info_flow_event (event_date_cst, channel_name, anomaly_kind, severity, privacy_tier, scope_id);
@@ -738,6 +1356,7 @@ CREATE TABLE IF NOT EXISTS fact_scorer_judgement (
                                    (privacy_tier = 'public' AND scope_id = 'global_public')
                                    OR (privacy_tier != 'public' AND scope_id != 'global_public')
                                )
+                               AND (scope_id != 'work_quarantine' OR privacy_tier = 'work')
                            ),
     skill_version_sk       INTEGER,
     session_sk             INTEGER,
@@ -748,8 +1367,8 @@ CREATE TABLE IF NOT EXISTS fact_scorer_judgement (
     verdict                TEXT NOT NULL CHECK (verdict IN ('scored', 'incomplete_evidence', 'error')),
     label                  TEXT NOT NULL,
     score                  REAL,
-    passed                 INTEGER,
-    evidence_complete      INTEGER NOT NULL CHECK (evidence_complete IN (0, 1)),
+    passed                 INTEGER CHECK (passed IS NULL OR (typeof(passed) = 'integer' AND passed IN (0, 1))),
+    evidence_complete      INTEGER NOT NULL CHECK (typeof(evidence_complete) = 'integer' AND evidence_complete IN (0, 1)),
     evidence_bundle_id     TEXT NOT NULL REFERENCES dwd_evidence_bundle(evidence_bundle_id)
                            CHECK (length(trim(evidence_bundle_id)) > 0),
     jev_request_id         TEXT CHECK (jev_request_id IS NULL OR length(trim(jev_request_id)) > 0),
@@ -770,11 +1389,12 @@ CREATE TABLE IF NOT EXISTS fact_scorer_judgement (
     event_date_cst         TEXT NOT NULL
                            CHECK (length(event_date_cst) = 10 AND event_date_cst GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]'),
     source_generation_id   INTEGER REFERENCES ods_source_generation(generation_id),
-    byte_offset_start      INTEGER NOT NULL DEFAULT 0 CHECK (byte_offset_start >= 0),
-    byte_offset_end        INTEGER NOT NULL DEFAULT 0 CHECK (byte_offset_end >= byte_offset_start),
+    byte_offset_start      INTEGER NOT NULL DEFAULT 0 CHECK (typeof(byte_offset_start) = 'integer' AND byte_offset_start >= 0),
+    byte_offset_end        INTEGER NOT NULL DEFAULT 0 CHECK (typeof(byte_offset_end) = 'integer' AND byte_offset_end >= byte_offset_start),
     excerpt_sha256         TEXT
                            CHECK (excerpt_sha256 IS NULL OR (length(excerpt_sha256) = 64 AND excerpt_sha256 NOT GLOB '*[^0-9a-f]*')),
     ingest_batch_id        TEXT NOT NULL REFERENCES ods_ingest_batch(batch_id),
+    is_revoked             INTEGER NOT NULL DEFAULT 0 CHECK (typeof(is_revoked) = 'integer' AND is_revoked IN (0, 1)),
     CHECK (
         (verdict = 'scored' AND evidence_complete = 1 AND score IS NOT NULL AND score >= 0.0 AND score <= 1.0 AND passed IS NOT NULL AND passed IN (0, 1))
         OR (verdict = 'incomplete_evidence' AND evidence_complete = 0 AND score IS NULL AND passed IS NULL)
@@ -833,42 +1453,392 @@ BEGIN
     SELECT RAISE(ABORT, 'fact_scorer_judgement.session_sk must match (privacy_tier, scope_id)');
 END;
 
--- Enforce promoted EvidenceBundle scope match and completeness/scorability before scoring (INSERT)
+-- Enforce promoted EvidenceBundle scope match, completeness/scorability, and live generation availability before scoring (INSERT)
 CREATE TRIGGER IF NOT EXISTS trg_fact_scorer_judgement_bundle_insert
 BEFORE INSERT ON fact_scorer_judgement
 FOR EACH ROW
-WHEN NOT EXISTS (
-    SELECT 1
-    FROM dwd_evidence_bundle AS b
-    WHERE b.evidence_bundle_id = NEW.evidence_bundle_id
-      AND b.privacy_tier = NEW.privacy_tier
-      AND b.scope_id = NEW.scope_id
-      AND (
-          NEW.verdict != 'scored'
-          OR (b.zero_pii_verified = 1 AND b.evidence_complete = 1 AND b.scorable = 1)
-      )
-)
 BEGIN
-    SELECT RAISE(ABORT, 'fact_scorer_judgement requires a matching-scope promoted dwd_evidence_bundle (and zero_pii_verified=1, evidence_complete=1, scorable=1 for verdict=scored)');
+    SELECT RAISE(ABORT, 'fact_scorer_judgement requires a matching-scope promoted dwd_evidence_bundle (and zero_pii_verified=1, evidence_complete=1, scorable=1 for verdict=scored)')
+    WHERE NOT EXISTS (
+        SELECT 1
+        FROM dwd_evidence_bundle AS b
+        WHERE b.evidence_bundle_id = NEW.evidence_bundle_id
+          AND b.privacy_tier = NEW.privacy_tier
+          AND b.scope_id = NEW.scope_id
+          AND b.is_revoked = 0
+          AND (
+              NEW.verdict != 'scored'
+              OR (b.zero_pii_verified = 1 AND b.evidence_complete = 1 AND b.scorable = 1)
+          )
+    );
+    SELECT RAISE(ABORT, 'fact_scorer_judgement cannot score bundle with retired/purged/absent source generation')
+    WHERE NEW.verdict = 'scored'
+      AND (
+          (
+              NEW.source_generation_id IS NOT NULL
+              AND NOT EXISTS (
+                  SELECT 1
+                  FROM ods_source_generation AS g
+                  WHERE g.generation_id = NEW.source_generation_id
+                    AND g.retention_status = 'available'
+              )
+          )
+          OR (
+              NEW.session_sk IS NOT NULL
+              AND (
+                  SELECT g.retention_status
+                  FROM fact_session AS fs
+                  INNER JOIN ods_source_generation AS g
+                      ON g.generation_id = fs.source_generation_id
+                  WHERE fs.session_sk = NEW.session_sk
+              ) IS NOT 'available'
+          )
+          OR (
+              (SELECT b.source_session_sk FROM dwd_evidence_bundle AS b WHERE b.evidence_bundle_id = NEW.evidence_bundle_id) IS NOT NULL
+              AND (
+                  SELECT g.retention_status
+                  FROM dwd_evidence_bundle AS b
+                  INNER JOIN fact_session AS fs
+                      ON fs.session_sk = b.source_session_sk
+                  INNER JOIN ods_source_generation AS g
+                      ON g.generation_id = fs.source_generation_id
+                  WHERE b.evidence_bundle_id = NEW.evidence_bundle_id
+              ) IS NOT 'available'
+          )
+          OR EXISTS (
+              SELECT 1
+              FROM dwd_evidence_bundle AS b
+              WHERE b.evidence_bundle_id = NEW.evidence_bundle_id
+                AND b.bundle_json IS NOT NULL
+                AND (
+                    (
+                        json_type(b.bundle_json, '$.dossier.rawPointers') = 'array'
+                        AND EXISTS (
+                            SELECT 1
+                            FROM json_each(
+                                CASE
+                                    WHEN json_type(b.bundle_json, '$.dossier.rawPointers') = 'array'
+                                    THEN json_extract(b.bundle_json, '$.dossier.rawPointers')
+                                    ELSE '[]'
+                                END
+                            ) AS je
+                            WHERE je.type = 'object'
+                              AND (
+                                  EXISTS (
+                                      SELECT 1
+                                      FROM ods_source_generation AS g
+                                      WHERE CAST(g.generation_id AS TEXT) = (
+                                          CASE
+                                              WHEN je.type = 'object'
+                                              THEN CAST(json_extract(je.value, '$.sourceGenerationId') AS TEXT)
+                                          END
+                                      )
+                                        AND g.retention_status != 'available'
+                                  )
+                                  OR (
+                                      (
+                                          CASE
+                                              WHEN je.type = 'object'
+                                              THEN json_extract(je.value, '$.pointerUri')
+                                          END
+                                      ) LIKE 'rsi-source://%'
+                                      AND NOT EXISTS (
+                                          SELECT 1
+                                          FROM ods_source_generation AS g
+                                          WHERE CAST(g.generation_id AS TEXT) = (
+                                              CASE
+                                                  WHEN je.type = 'object'
+                                                  THEN CAST(json_extract(je.value, '$.sourceGenerationId') AS TEXT)
+                                              END
+                                          )
+                                            AND g.retention_status = 'available'
+                                      )
+                                  )
+                              )
+                        )
+                    )
+                    OR (
+                        json_type(b.bundle_json, '$.artifacts.rawPointers') = 'array'
+                        AND EXISTS (
+                            SELECT 1
+                            FROM json_each(
+                                CASE
+                                    WHEN json_type(b.bundle_json, '$.artifacts.rawPointers') = 'array'
+                                    THEN json_extract(b.bundle_json, '$.artifacts.rawPointers')
+                                    ELSE '[]'
+                                END
+                            ) AS je
+                            WHERE je.type = 'object'
+                              AND (
+                                  EXISTS (
+                                      SELECT 1
+                                      FROM ods_source_generation AS g
+                                      WHERE CAST(g.generation_id AS TEXT) = (
+                                          CASE
+                                              WHEN je.type = 'object'
+                                              THEN CAST(json_extract(je.value, '$.sourceGenerationId') AS TEXT)
+                                          END
+                                      )
+                                        AND g.retention_status != 'available'
+                                  )
+                                  OR (
+                                      (
+                                          CASE
+                                              WHEN je.type = 'object'
+                                              THEN json_extract(je.value, '$.pointerUri')
+                                          END
+                                      ) LIKE 'rsi-source://%'
+                                      AND NOT EXISTS (
+                                          SELECT 1
+                                          FROM ods_source_generation AS g
+                                          WHERE CAST(g.generation_id AS TEXT) = (
+                                              CASE
+                                                  WHEN je.type = 'object'
+                                                  THEN CAST(json_extract(je.value, '$.sourceGenerationId') AS TEXT)
+                                              END
+                                          )
+                                            AND g.retention_status = 'available'
+                                      )
+                                  )
+                              )
+                        )
+                    )
+                )
+          )
+      );
 END;
 
--- Enforce promoted EvidenceBundle scope match and completeness/scorability before scoring (UPDATE)
+-- Enforce promoted EvidenceBundle scope match, completeness/scorability, and live generation availability before scoring (UPDATE)
 CREATE TRIGGER IF NOT EXISTS trg_fact_scorer_judgement_bundle_update
-BEFORE UPDATE OF evidence_bundle_id, verdict, privacy_tier, scope_id ON fact_scorer_judgement
+BEFORE UPDATE OF evidence_bundle_id, verdict, privacy_tier, scope_id, session_sk, source_generation_id ON fact_scorer_judgement
 FOR EACH ROW
-WHEN NOT EXISTS (
-    SELECT 1
-    FROM dwd_evidence_bundle AS b
-    WHERE b.evidence_bundle_id = NEW.evidence_bundle_id
-      AND b.privacy_tier = NEW.privacy_tier
-      AND b.scope_id = NEW.scope_id
+WHEN NEW.is_revoked = 0
+BEGIN
+    SELECT RAISE(ABORT, 'fact_scorer_judgement requires a matching-scope promoted dwd_evidence_bundle (and zero_pii_verified=1, evidence_complete=1, scorable=1 for verdict=scored)')
+    WHERE NOT EXISTS (
+        SELECT 1
+        FROM dwd_evidence_bundle AS b
+        WHERE b.evidence_bundle_id = NEW.evidence_bundle_id
+          AND b.privacy_tier = NEW.privacy_tier
+          AND b.scope_id = NEW.scope_id
+          AND b.is_revoked = 0
+          AND (
+              NEW.verdict != 'scored'
+              OR (b.zero_pii_verified = 1 AND b.evidence_complete = 1 AND b.scorable = 1)
+          )
+    );
+    SELECT RAISE(ABORT, 'fact_scorer_judgement cannot score bundle with retired/purged/absent source generation')
+    WHERE NEW.verdict = 'scored'
       AND (
-          NEW.verdict != 'scored'
-          OR (b.zero_pii_verified = 1 AND b.evidence_complete = 1 AND b.scorable = 1)
-      )
+          (
+              NEW.source_generation_id IS NOT NULL
+              AND NOT EXISTS (
+                  SELECT 1
+                  FROM ods_source_generation AS g
+                  WHERE g.generation_id = NEW.source_generation_id
+                    AND g.retention_status = 'available'
+              )
+          )
+          OR (
+              NEW.session_sk IS NOT NULL
+              AND (
+                  SELECT g.retention_status
+                  FROM fact_session AS fs
+                  INNER JOIN ods_source_generation AS g
+                      ON g.generation_id = fs.source_generation_id
+                  WHERE fs.session_sk = NEW.session_sk
+              ) IS NOT 'available'
+          )
+          OR (
+              (SELECT b.source_session_sk FROM dwd_evidence_bundle AS b WHERE b.evidence_bundle_id = NEW.evidence_bundle_id) IS NOT NULL
+              AND (
+                  SELECT g.retention_status
+                  FROM dwd_evidence_bundle AS b
+                  INNER JOIN fact_session AS fs
+                      ON fs.session_sk = b.source_session_sk
+                  INNER JOIN ods_source_generation AS g
+                      ON g.generation_id = fs.source_generation_id
+                  WHERE b.evidence_bundle_id = NEW.evidence_bundle_id
+              ) IS NOT 'available'
+          )
+          OR EXISTS (
+              SELECT 1
+              FROM dwd_evidence_bundle AS b
+              WHERE b.evidence_bundle_id = NEW.evidence_bundle_id
+                AND b.bundle_json IS NOT NULL
+                AND (
+                    (
+                        json_type(b.bundle_json, '$.dossier.rawPointers') = 'array'
+                        AND EXISTS (
+                            SELECT 1
+                            FROM json_each(
+                                CASE
+                                    WHEN json_type(b.bundle_json, '$.dossier.rawPointers') = 'array'
+                                    THEN json_extract(b.bundle_json, '$.dossier.rawPointers')
+                                    ELSE '[]'
+                                END
+                            ) AS je
+                            WHERE je.type = 'object'
+                              AND (
+                                  EXISTS (
+                                      SELECT 1
+                                      FROM ods_source_generation AS g
+                                      WHERE CAST(g.generation_id AS TEXT) = (
+                                          CASE
+                                              WHEN je.type = 'object'
+                                              THEN CAST(json_extract(je.value, '$.sourceGenerationId') AS TEXT)
+                                          END
+                                      )
+                                        AND g.retention_status != 'available'
+                                  )
+                                  OR (
+                                      (
+                                          CASE
+                                              WHEN je.type = 'object'
+                                              THEN json_extract(je.value, '$.pointerUri')
+                                          END
+                                      ) LIKE 'rsi-source://%'
+                                      AND NOT EXISTS (
+                                          SELECT 1
+                                          FROM ods_source_generation AS g
+                                          WHERE CAST(g.generation_id AS TEXT) = (
+                                              CASE
+                                                  WHEN je.type = 'object'
+                                                  THEN CAST(json_extract(je.value, '$.sourceGenerationId') AS TEXT)
+                                              END
+                                          )
+                                            AND g.retention_status = 'available'
+                                      )
+                                  )
+                              )
+                        )
+                    )
+                    OR (
+                        json_type(b.bundle_json, '$.artifacts.rawPointers') = 'array'
+                        AND EXISTS (
+                            SELECT 1
+                            FROM json_each(
+                                CASE
+                                    WHEN json_type(b.bundle_json, '$.artifacts.rawPointers') = 'array'
+                                    THEN json_extract(b.bundle_json, '$.artifacts.rawPointers')
+                                    ELSE '[]'
+                                END
+                            ) AS je
+                            WHERE je.type = 'object'
+                              AND (
+                                  EXISTS (
+                                      SELECT 1
+                                      FROM ods_source_generation AS g
+                                      WHERE CAST(g.generation_id AS TEXT) = (
+                                          CASE
+                                              WHEN je.type = 'object'
+                                              THEN CAST(json_extract(je.value, '$.sourceGenerationId') AS TEXT)
+                                          END
+                                      )
+                                        AND g.retention_status != 'available'
+                                  )
+                                  OR (
+                                      (
+                                          CASE
+                                              WHEN je.type = 'object'
+                                              THEN json_extract(je.value, '$.pointerUri')
+                                          END
+                                      ) LIKE 'rsi-source://%'
+                                      AND NOT EXISTS (
+                                          SELECT 1
+                                          FROM ods_source_generation AS g
+                                          WHERE CAST(g.generation_id AS TEXT) = (
+                                              CASE
+                                                  WHEN je.type = 'object'
+                                                  THEN CAST(json_extract(je.value, '$.sourceGenerationId') AS TEXT)
+                                              END
+                                          )
+                                            AND g.retention_status = 'available'
+                                      )
+                                  )
+                              )
+                        )
+                    )
+                )
+          )
+      );
+END;
+
+-- Enforce session_sk <-> dwd_evidence_bundle.source_session_sk match (INSERT)
+CREATE TRIGGER IF NOT EXISTS trg_fact_scorer_judgement_bundle_session_insert
+BEFORE INSERT ON fact_scorer_judgement
+FOR EACH ROW
+WHEN NEW.session_sk IS NOT NULL
+ AND (SELECT source_session_sk FROM dwd_evidence_bundle WHERE evidence_bundle_id = NEW.evidence_bundle_id) IS NOT NEW.session_sk
+BEGIN
+    SELECT RAISE(ABORT, 'fact_scorer_judgement session_sk must match dwd_evidence_bundle.source_session_sk');
+END;
+
+-- Enforce session_sk <-> dwd_evidence_bundle.source_session_sk match (UPDATE)
+CREATE TRIGGER IF NOT EXISTS trg_fact_scorer_judgement_bundle_session_update
+BEFORE UPDATE OF evidence_bundle_id, session_sk ON fact_scorer_judgement
+FOR EACH ROW
+WHEN NEW.session_sk IS NOT NULL
+ AND (SELECT source_session_sk FROM dwd_evidence_bundle WHERE evidence_bundle_id = NEW.evidence_bundle_id) IS NOT NEW.session_sk
+BEGIN
+    SELECT RAISE(ABORT, 'fact_scorer_judgement session_sk must match dwd_evidence_bundle.source_session_sk');
+END;
+
+-- Immutable append-only scorer judgements: permits ONLY one-way quarantine revocation
+-- (OLD.is_revoked = 0 -> NEW.is_revoked = 1, NEW.session_sk IS NULL, all other columns identical)
+CREATE TRIGGER IF NOT EXISTS trg_fact_scorer_judgement_immutable_update
+BEFORE UPDATE ON fact_scorer_judgement
+FOR EACH ROW
+WHEN NOT (
+    OLD.is_revoked = 0
+    AND NEW.is_revoked = 1
+    AND NEW.session_sk IS NULL
+    AND NEW.scorer_judgement_sk IS OLD.scorer_judgement_sk
+    AND NEW.judgement_natural_id IS OLD.judgement_natural_id
+    AND NEW.scorer_slug IS OLD.scorer_slug
+    AND NEW.skill_slug IS OLD.skill_slug
+    AND NEW.privacy_tier IS OLD.privacy_tier
+    AND NEW.scope_id IS OLD.scope_id
+    AND NEW.skill_version_sk IS OLD.skill_version_sk
+    AND NEW.device_id IS OLD.device_id
+    AND NEW.judge_model_harness_sk IS OLD.judge_model_harness_sk
+    AND NEW.judge_tier IS OLD.judge_tier
+    AND NEW.verdict IS OLD.verdict
+    AND NEW.label IS OLD.label
+    AND NEW.score IS OLD.score
+    AND NEW.passed IS OLD.passed
+    AND NEW.evidence_complete IS OLD.evidence_complete
+    AND NEW.evidence_bundle_id IS OLD.evidence_bundle_id
+    AND NEW.jev_request_id IS OLD.jev_request_id
+    AND NEW.jev_fingerprint_sha256 IS OLD.jev_fingerprint_sha256
+    AND NEW.jev_confidence IS OLD.jev_confidence
+    AND NEW.jev_margin IS OLD.jev_margin
+    AND NEW.jev_band IS OLD.jev_band
+    AND NEW.owner_review_status IS OLD.owner_review_status
+    AND NEW.owner_override_label IS OLD.owner_override_label
+    AND NEW.owner_agreed IS OLD.owner_agreed
+    AND NEW.owner_reviewed_at_utc_ms IS OLD.owner_reviewed_at_utc_ms
+    AND NEW.latency_ms IS OLD.latency_ms
+    AND NEW.cost_usd IS OLD.cost_usd
+    AND NEW.token_count IS OLD.token_count
+    AND NEW.occurred_at_utc_ms IS OLD.occurred_at_utc_ms
+    AND NEW.ingested_at_utc_ms IS OLD.ingested_at_utc_ms
+    AND NEW.event_date_cst IS OLD.event_date_cst
+    AND NEW.source_generation_id IS OLD.source_generation_id
+    AND NEW.byte_offset_start IS OLD.byte_offset_start
+    AND NEW.byte_offset_end IS OLD.byte_offset_end
+    AND NEW.excerpt_sha256 IS OLD.excerpt_sha256
+    AND NEW.ingest_batch_id IS OLD.ingest_batch_id
 )
 BEGIN
-    SELECT RAISE(ABORT, 'fact_scorer_judgement requires a matching-scope promoted dwd_evidence_bundle (and zero_pii_verified=1, evidence_complete=1, scorable=1 for verdict=scored)');
+    SELECT RAISE(ABORT, 'fact_scorer_judgement rows are immutable except one-way quarantine revocation');
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_fact_scorer_judgement_no_delete
+BEFORE DELETE ON fact_scorer_judgement
+FOR EACH ROW
+BEGIN
+    SELECT RAISE(ABORT, 'fact_scorer_judgement is append-only and cannot be deleted');
 END;
 
 -- 6. fact_benchmark_trial (Grain: 1 multi-repo Ref-Set SHA-locked benchmark trial)
@@ -896,21 +1866,22 @@ CREATE TABLE IF NOT EXISTS fact_benchmark_trial (
                                          (privacy_tier = 'public' AND scope_id = 'global_public')
                                          OR (privacy_tier != 'public' AND scope_id != 'global_public')
                                      )
+                                     AND (scope_id != 'work_quarantine' OR privacy_tier = 'work')
                                  ),
     model_harness_sk             INTEGER NOT NULL REFERENCES dim_model_harness(model_harness_sk),
     skill_version_sk             INTEGER,
-    passed                       INTEGER NOT NULL CHECK (passed IN (0, 1)),
+    passed                       INTEGER NOT NULL CHECK (typeof(passed) = 'integer' AND passed IN (0, 1)),
     score                        REAL NOT NULL CHECK (score >= 0.0 AND score <= 1.0),
     cost_usd                     REAL NOT NULL DEFAULT 0.0 CHECK (cost_usd >= 0.0),
-    duration_ms                  INTEGER NOT NULL DEFAULT 0 CHECK (duration_ms >= 0),
+    duration_ms                  INTEGER NOT NULL DEFAULT 0 CHECK (typeof(duration_ms) = 'integer' AND duration_ms >= 0),
     occurred_at_utc_ms           INTEGER NOT NULL CHECK (typeof(occurred_at_utc_ms) = 'integer' AND occurred_at_utc_ms >= 0),
     ingested_at_utc_ms           INTEGER NOT NULL CHECK (typeof(ingested_at_utc_ms) = 'integer' AND ingested_at_utc_ms >= 0),
     event_date_cst               TEXT NOT NULL
                                  CHECK (length(event_date_cst) = 10 AND event_date_cst GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]'),
     evidence_bundle_id           TEXT REFERENCES dwd_evidence_bundle(evidence_bundle_id),
     source_generation_id         INTEGER REFERENCES ods_source_generation(generation_id),
-    byte_offset_start            INTEGER NOT NULL DEFAULT 0 CHECK (byte_offset_start >= 0),
-    byte_offset_end              INTEGER NOT NULL DEFAULT 0 CHECK (byte_offset_end >= byte_offset_start),
+    byte_offset_start            INTEGER NOT NULL DEFAULT 0 CHECK (typeof(byte_offset_start) = 'integer' AND byte_offset_start >= 0),
+    byte_offset_end              INTEGER NOT NULL DEFAULT 0 CHECK (typeof(byte_offset_end) = 'integer' AND byte_offset_end >= byte_offset_start),
     excerpt_sha256               TEXT
                                  CHECK (excerpt_sha256 IS NULL OR (length(excerpt_sha256) = 64 AND excerpt_sha256 NOT GLOB '*[^0-9a-f]*')),
     ingest_batch_id              TEXT NOT NULL REFERENCES ods_ingest_batch(batch_id),
@@ -941,6 +1912,7 @@ CREATE TABLE IF NOT EXISTS fact_evolution_outcome (
                                       (privacy_tier = 'public' AND scope_id = 'global_public')
                                       OR (privacy_tier != 'public' AND scope_id != 'global_public')
                                   )
+                                  AND (scope_id != 'work_quarantine' OR privacy_tier = 'work')
                               ),
     target_kind               TEXT NOT NULL CHECK (target_kind IN (
                                   'public_skill', 'private_work_skill', 'repo_agents_md',
@@ -949,7 +1921,7 @@ CREATE TABLE IF NOT EXISTS fact_evolution_outcome (
     action_scope              TEXT NOT NULL CHECK (action_scope IN (
                                   'in_skill_autonomous', 'create_new_skill', 'retire_whole_skill'
                               )),
-    requires_owner            INTEGER NOT NULL CHECK (requires_owner IN (0, 1)),
+    requires_owner            INTEGER NOT NULL CHECK (typeof(requires_owner) = 'integer' AND requires_owner IN (0, 1)),
     baseline_skill_version_sk INTEGER,
     target_skill_version_sk   INTEGER,
     rule_id                   TEXT,
@@ -961,9 +1933,9 @@ CREATE TABLE IF NOT EXISTS fact_evolution_outcome (
                                   'unchanged', 'pr_opened', 'deployed', 'rollback_requested',
                                   'reverted', 'deploy_blocked', 'rollback_blocked'
                               )),
-    priority_rank             INTEGER NOT NULL DEFAULT 50 CHECK (priority_rank >= 1 AND priority_rank <= 100),
-    min_verification_samples  INTEGER NOT NULL DEFAULT 5 CHECK (min_verification_samples >= 5),
-    observed_samples          INTEGER NOT NULL DEFAULT 0 CHECK (observed_samples >= 0),
+    priority_rank             INTEGER NOT NULL DEFAULT 50 CHECK (typeof(priority_rank) = 'integer' AND priority_rank >= 1 AND priority_rank <= 100),
+    min_verification_samples  INTEGER NOT NULL DEFAULT 5 CHECK (typeof(min_verification_samples) = 'integer' AND min_verification_samples >= 5),
+    observed_samples          INTEGER NOT NULL DEFAULT 0 CHECK (typeof(observed_samples) = 'integer' AND observed_samples >= 0),
     fixed_commit_sha          TEXT
                               CHECK (fixed_commit_sha IS NULL OR (length(fixed_commit_sha) = 40 AND fixed_commit_sha NOT GLOB '*[^0-9a-f]*')),
     auto_merge_blocked_by_trial INTEGER NOT NULL DEFAULT 1 CHECK (typeof(auto_merge_blocked_by_trial) = 'integer' AND auto_merge_blocked_by_trial IN (0, 1)),
@@ -1273,6 +2245,7 @@ CREATE TABLE IF NOT EXISTS fact_outcome_verification_exposure (
                                (privacy_tier = 'public' AND scope_id = 'global_public')
                                OR (privacy_tier != 'public' AND scope_id != 'global_public')
                            )
+                           AND (scope_id != 'work_quarantine' OR privacy_tier = 'work')
                        ),
     occurred_at_utc_ms INTEGER NOT NULL CHECK (typeof(occurred_at_utc_ms) = 'integer' AND occurred_at_utc_ms >= 0),
     ingested_at_utc_ms INTEGER NOT NULL CHECK (typeof(ingested_at_utc_ms) = 'integer' AND ingested_at_utc_ms >= 0),
@@ -1351,6 +2324,7 @@ CREATE TABLE IF NOT EXISTS fact_candidate (
                                  (privacy_tier = 'public' AND scope_id = 'global_public')
                                  OR (privacy_tier != 'public' AND scope_id != 'global_public')
                              )
+                             AND (scope_id != 'work_quarantine' OR privacy_tier = 'work')
                          ),
     target_kind          TEXT NOT NULL CHECK (target_kind IN (
                              'public_skill', 'private_work_skill', 'repo_agents_md',
@@ -1445,6 +2419,7 @@ CREATE TABLE IF NOT EXISTS fact_jev_observation (
     device_id                TEXT NOT NULL REFERENCES dim_device(device_id),
     jev_request_id           TEXT NOT NULL CHECK (length(trim(jev_request_id)) > 0),
     question_id              TEXT NOT NULL CHECK (length(trim(question_id)) > 0),
+    source_question_key      TEXT CHECK (source_question_key IS NULL OR length(trim(source_question_key)) > 0),
     source_name              TEXT NOT NULL CHECK (length(trim(source_name)) > 0),
     skill_slug               TEXT NOT NULL CHECK (length(trim(skill_slug)) > 0),
     privacy_tier             TEXT NOT NULL CHECK (privacy_tier IN ('work', 'single_repo', 'public')),
@@ -1454,6 +2429,7 @@ CREATE TABLE IF NOT EXISTS fact_jev_observation (
                                      (privacy_tier = 'public' AND scope_id = 'global_public')
                                      OR (privacy_tier != 'public' AND scope_id != 'global_public')
                                  )
+                                 AND (scope_id != 'work_quarantine' OR privacy_tier = 'work')
                              ),
     jev_fingerprint_sha256   TEXT NOT NULL
                              CHECK (length(jev_fingerprint_sha256) = 64 AND jev_fingerprint_sha256 NOT GLOB '*[^0-9a-f]*'),
@@ -1486,6 +2462,37 @@ CREATE TABLE IF NOT EXISTS fact_jev_observation (
 CREATE INDEX IF NOT EXISTS idx_fact_jev_obs_grey_zone
     ON fact_jev_observation (jev_band, owner_review_status, jev_fingerprint_sha256, privacy_tier, scope_id, occurred_at_utc_ms);
 
+CREATE INDEX IF NOT EXISTS idx_fact_jev_obs_device_source_qkey
+    ON fact_jev_observation (device_id, source_question_key);
+
+CREATE TRIGGER IF NOT EXISTS trg_fact_jev_observation_generation_insert
+BEFORE INSERT ON fact_jev_observation
+FOR EACH ROW
+WHEN NOT EXISTS (
+    SELECT 1
+    FROM ods_source_generation AS g
+    WHERE g.generation_id = NEW.source_generation_id
+      AND g.device_id = NEW.device_id
+      AND g.source_kind = 'falcon_jev'
+)
+BEGIN
+    SELECT RAISE(ABORT, 'fact_jev_observation.source_generation_id must reference a falcon_jev generation on the same device_id');
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_fact_jev_observation_generation_update
+BEFORE UPDATE OF device_id, source_generation_id ON fact_jev_observation
+FOR EACH ROW
+WHEN NOT EXISTS (
+    SELECT 1
+    FROM ods_source_generation AS g
+    WHERE g.generation_id = NEW.source_generation_id
+      AND g.device_id = NEW.device_id
+      AND g.source_kind = 'falcon_jev'
+)
+BEGIN
+    SELECT RAISE(ABORT, 'fact_jev_observation.source_generation_id must reference a falcon_jev generation on the same device_id');
+END;
+
 -- 9a. dim_shadow_trial (Immutable trial start anchor; CST start date derived directly from started_at_utc_ms in views)
 CREATE TABLE IF NOT EXISTS dim_shadow_trial (
     trial_id            TEXT PRIMARY KEY NOT NULL CHECK (length(trim(trial_id)) > 0),
@@ -1499,6 +2506,7 @@ CREATE TABLE IF NOT EXISTS dim_shadow_trial (
                                 (privacy_tier = 'public' AND scope_id = 'global_public')
                                 OR (privacy_tier != 'public' AND scope_id != 'global_public')
                             )
+                            AND (scope_id != 'work_quarantine' OR privacy_tier = 'work')
                         ),
     started_at_utc_ms   INTEGER NOT NULL CHECK (typeof(started_at_utc_ms) = 'integer' AND started_at_utc_ms >= 0),
     ingest_batch_id     TEXT NOT NULL REFERENCES ods_ingest_batch(batch_id),
@@ -1536,13 +2544,15 @@ CREATE TABLE IF NOT EXISTS fact_shadow_evaluation (
                                    (privacy_tier = 'public' AND scope_id = 'global_public')
                                    OR (privacy_tier != 'public' AND scope_id != 'global_public')
                                )
+                               AND (scope_id != 'work_quarantine' OR privacy_tier = 'work')
                            ),
-    session_sk             INTEGER NOT NULL,
+    session_sk             INTEGER,
     would_block            INTEGER NOT NULL CHECK (typeof(would_block) = 'integer' AND would_block IN (0, 1)),
     occurred_at_utc_ms     INTEGER NOT NULL CHECK (typeof(occurred_at_utc_ms) = 'integer' AND occurred_at_utc_ms >= 0),
     event_date_cst         TEXT NOT NULL
                            CHECK (length(event_date_cst) = 10 AND event_date_cst GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]'),
     ingest_batch_id        TEXT NOT NULL REFERENCES ods_ingest_batch(batch_id),
+    is_revoked             INTEGER NOT NULL DEFAULT 0 CHECK (typeof(is_revoked) = 'integer' AND is_revoked IN (0, 1)),
     FOREIGN KEY (trial_id, rule_id, rule_version_sha256, privacy_tier, scope_id)
         REFERENCES dim_shadow_trial(trial_id, rule_id, rule_version_sha256, privacy_tier, scope_id),
     FOREIGN KEY (rule_id, privacy_tier, scope_id)
@@ -1558,7 +2568,8 @@ CREATE INDEX IF NOT EXISTS idx_fact_shadow_eval_rule_date
 CREATE TRIGGER IF NOT EXISTS trg_fact_shadow_eval_scope_insert
 BEFORE INSERT ON fact_shadow_evaluation
 FOR EACH ROW
-WHEN NOT EXISTS (
+WHEN NEW.session_sk IS NULL
+  OR NOT EXISTS (
          SELECT 1
          FROM dim_rule AS r
          WHERE r.rule_id = NEW.rule_id
@@ -1578,14 +2589,40 @@ WHEN NOT EXISTS (
          WHERE st.trial_id = NEW.trial_id
            AND NEW.occurred_at_utc_ms >= st.started_at_utc_ms
      )
+  OR (SELECT device_id FROM ods_ingest_batch WHERE batch_id = NEW.ingest_batch_id)
+     IS NOT (SELECT device_id FROM fact_session WHERE session_sk = NEW.session_sk)
 BEGIN
+    SELECT CASE
+        WHEN NEW.session_sk IS NOT NULL
+         AND (SELECT device_id FROM ods_ingest_batch WHERE batch_id = NEW.ingest_batch_id)
+             != (SELECT device_id FROM fact_session WHERE session_sk = NEW.session_sk)
+        THEN RAISE(ABORT, 'fact_shadow_evaluation batch device_id must match fact_session.device_id')
+    END;
     SELECT RAISE(ABORT, 'fact_shadow_evaluation INSERT violated immediate scope binding or pre-trial start lower bound');
 END;
 
--- Immutable append-only observations (blocks would_block mutation, PK/rowid mutation, and REPLACE)
+-- Immutable append-only observations (blocks would_block mutation, PK/rowid mutation, and REPLACE;
+-- permits ONLY one-way atomic quarantine revocation: session_sk -> NULL and is_revoked 0 -> 1 with all other columns identical)
 CREATE TRIGGER IF NOT EXISTS trg_fact_shadow_eval_immutable_update
 BEFORE UPDATE ON fact_shadow_evaluation
 FOR EACH ROW
+WHEN NOT (
+    OLD.is_revoked = 0
+    AND NEW.is_revoked = 1
+    AND OLD.session_sk IS NOT NULL
+    AND NEW.session_sk IS NULL
+    AND NEW.shadow_eval_sk IS OLD.shadow_eval_sk
+    AND NEW.shadow_eval_natural_id IS OLD.shadow_eval_natural_id
+    AND NEW.rule_id IS OLD.rule_id
+    AND NEW.rule_version_sha256 IS OLD.rule_version_sha256
+    AND NEW.trial_id IS OLD.trial_id
+    AND NEW.privacy_tier IS OLD.privacy_tier
+    AND NEW.scope_id IS OLD.scope_id
+    AND NEW.would_block IS OLD.would_block
+    AND NEW.occurred_at_utc_ms IS OLD.occurred_at_utc_ms
+    AND NEW.event_date_cst IS OLD.event_date_cst
+    AND NEW.ingest_batch_id IS OLD.ingest_batch_id
+)
 BEGIN
     SELECT RAISE(ABORT, 'fact_shadow_evaluation observations are append-only and immutable');
 END;
@@ -1626,6 +2663,14 @@ WHEN NEW.label_seq != COALESCE((SELECT MAX(label_seq) FROM fact_shadow_label_eve
       WHERE b.batch_id = NEW.ingest_batch_id
         AND b.started_at_utc_ms <= NEW.recorded_at_utc_ms
   )
+  OR NOT EXISTS (
+      SELECT 1
+      FROM fact_shadow_evaluation AS se
+      JOIN ods_ingest_batch AS se_b ON se_b.batch_id = se.ingest_batch_id
+      JOIN ods_ingest_batch AS lbl_b ON lbl_b.batch_id = NEW.ingest_batch_id
+      WHERE se.shadow_eval_sk = NEW.shadow_eval_sk
+        AND se_b.device_id = lbl_b.device_id
+  )
   OR (
       (NEW.confirmed_true_positive IS NOT NULL OR NEW.confirmed_false_positive IS NOT NULL)
       AND NOT EXISTS (
@@ -1633,7 +2678,7 @@ WHEN NEW.label_seq != COALESCE((SELECT MAX(label_seq) FROM fact_shadow_label_eve
       )
   )
 BEGIN
-    SELECT RAISE(ABORT, 'fact_shadow_label_event violated monotonic seq, monotonic ods_sealed_watermark, existing batch start bound, or would_block=1 precondition');
+    SELECT RAISE(ABORT, 'fact_shadow_label_event violated monotonic seq, monotonic ods_sealed_watermark, existing batch start bound, device ownership, or would_block=1 precondition');
 END;
 
 CREATE TRIGGER IF NOT EXISTS trg_fact_shadow_label_event_immutable_update
@@ -1672,10 +2717,11 @@ CREATE TABLE IF NOT EXISTS dws_collection_coverage_daily (
                                     (privacy_tier = 'public' AND scope_id = 'global_public')
                                     OR (privacy_tier != 'public' AND scope_id != 'global_public')
                                 )
+                                AND (scope_id != 'work_quarantine' OR privacy_tier = 'work')
                             ),
     coverage_status         TEXT NOT NULL CHECK (coverage_status IN ('complete', 'partial', 'missing', 'stale')),
-    files_expected          INTEGER NOT NULL DEFAULT 0 CHECK (files_expected >= 0),
-    files_ingested          INTEGER NOT NULL DEFAULT 0 CHECK (files_ingested >= 0),
+    files_expected          INTEGER NOT NULL DEFAULT 0 CHECK (typeof(files_expected) = 'integer' AND files_expected >= 0),
+    files_ingested          INTEGER NOT NULL DEFAULT 0 CHECK (typeof(files_ingested) = 'integer' AND files_ingested >= 0),
     last_ingested_at_utc_ms INTEGER CHECK (last_ingested_at_utc_ms IS NULL OR (typeof(last_ingested_at_utc_ms) = 'integer' AND last_ingested_at_utc_ms >= 0)),
     refreshed_at_utc_ms     INTEGER NOT NULL CHECK (typeof(refreshed_at_utc_ms) = 'integer' AND refreshed_at_utc_ms >= 0),
     PRIMARY KEY (event_date_cst, device_id, source_kind, privacy_tier, scope_id)
@@ -1698,15 +2744,16 @@ CREATE TABLE IF NOT EXISTS dws_skill_daily (
                                      (privacy_tier = 'public' AND scope_id = 'global_public')
                                      OR (privacy_tier != 'public' AND scope_id != 'global_public')
                                  )
+                                 AND (scope_id != 'work_quarantine' OR privacy_tier = 'work')
                              ),
-    exposure_count           INTEGER NOT NULL DEFAULT 0 CHECK (exposure_count >= 0),
-    skill_md_exposure_count  INTEGER NOT NULL DEFAULT 0 CHECK (skill_md_exposure_count >= 0),
-    reference_exposure_count INTEGER NOT NULL DEFAULT 0 CHECK (reference_exposure_count >= 0),
-    script_exposure_count    INTEGER NOT NULL DEFAULT 0 CHECK (script_exposure_count >= 0),
-    error_count              INTEGER NOT NULL DEFAULT 0 CHECK (error_count >= 0),
-    session_count            INTEGER NOT NULL DEFAULT 0 CHECK (session_count >= 0),
-    edit_churn_lines_sum     INTEGER NOT NULL DEFAULT 0 CHECK (edit_churn_lines_sum >= 0),
-    token_sum                INTEGER NOT NULL DEFAULT 0 CHECK (token_sum >= 0),
+    exposure_count           INTEGER NOT NULL DEFAULT 0 CHECK (typeof(exposure_count) = 'integer' AND exposure_count >= 0),
+    skill_md_exposure_count  INTEGER NOT NULL DEFAULT 0 CHECK (typeof(skill_md_exposure_count) = 'integer' AND skill_md_exposure_count >= 0),
+    reference_exposure_count INTEGER NOT NULL DEFAULT 0 CHECK (typeof(reference_exposure_count) = 'integer' AND reference_exposure_count >= 0),
+    script_exposure_count    INTEGER NOT NULL DEFAULT 0 CHECK (typeof(script_exposure_count) = 'integer' AND script_exposure_count >= 0),
+    error_count              INTEGER NOT NULL DEFAULT 0 CHECK (typeof(error_count) = 'integer' AND error_count >= 0),
+    session_count            INTEGER NOT NULL DEFAULT 0 CHECK (typeof(session_count) = 'integer' AND session_count >= 0),
+    edit_churn_lines_sum     INTEGER NOT NULL DEFAULT 0 CHECK (typeof(edit_churn_lines_sum) = 'integer' AND edit_churn_lines_sum >= 0),
+    token_sum                INTEGER NOT NULL DEFAULT 0 CHECK (typeof(token_sum) = 'integer' AND token_sum >= 0),
     refreshed_at_utc_ms      INTEGER NOT NULL CHECK (typeof(refreshed_at_utc_ms) = 'integer' AND refreshed_at_utc_ms >= 0),
     PRIMARY KEY (event_date_cst, device_id, skill_version_sk, model_harness_sk, privacy_tier, scope_id),
     FOREIGN KEY (skill_version_sk, privacy_tier, scope_id)
@@ -1728,12 +2775,13 @@ CREATE TABLE IF NOT EXISTS dws_bare_gap_weekly (
                                 (privacy_tier = 'public' AND scope_id = 'global_public')
                                 OR (privacy_tier != 'public' AND scope_id != 'global_public')
                             )
+                            AND (scope_id != 'work_quarantine' OR privacy_tier = 'work')
                         ),
     topic_cluster       TEXT NOT NULL,
-    bare_session_count  INTEGER NOT NULL DEFAULT 0 CHECK (bare_session_count >= 0),
-    total_session_count INTEGER NOT NULL DEFAULT 0 CHECK (total_session_count >= 0),
-    bare_turn_sum       INTEGER NOT NULL DEFAULT 0 CHECK (bare_turn_sum >= 0),
-    bare_token_sum      INTEGER NOT NULL DEFAULT 0 CHECK (bare_token_sum >= 0),
+    bare_session_count  INTEGER NOT NULL DEFAULT 0 CHECK (typeof(bare_session_count) = 'integer' AND bare_session_count >= 0),
+    total_session_count INTEGER NOT NULL DEFAULT 0 CHECK (typeof(total_session_count) = 'integer' AND total_session_count >= 0),
+    bare_turn_sum       INTEGER NOT NULL DEFAULT 0 CHECK (typeof(bare_turn_sum) = 'integer' AND bare_turn_sum >= 0),
+    bare_token_sum      INTEGER NOT NULL DEFAULT 0 CHECK (typeof(bare_token_sum) = 'integer' AND bare_token_sum >= 0),
     refreshed_at_utc_ms INTEGER NOT NULL CHECK (typeof(refreshed_at_utc_ms) = 'integer' AND refreshed_at_utc_ms >= 0),
     PRIMARY KEY (week_start_cst, device_id, privacy_tier, scope_id, topic_cluster)
 );
@@ -1755,12 +2803,13 @@ CREATE TABLE IF NOT EXISTS dws_scorer_trend_weekly (
                                       (privacy_tier = 'public' AND scope_id = 'global_public')
                                       OR (privacy_tier != 'public' AND scope_id != 'global_public')
                                   )
+                                  AND (scope_id != 'work_quarantine' OR privacy_tier = 'work')
                               ),
     label                     TEXT NOT NULL,
-    scored_count              INTEGER NOT NULL DEFAULT 0 CHECK (scored_count >= 0),
-    passed_count              INTEGER NOT NULL DEFAULT 0 CHECK (passed_count >= 0 AND passed_count <= scored_count),
-    incomplete_evidence_count INTEGER NOT NULL DEFAULT 0 CHECK (incomplete_evidence_count >= 0),
-    error_count               INTEGER NOT NULL DEFAULT 0 CHECK (error_count >= 0),
+    scored_count              INTEGER NOT NULL DEFAULT 0 CHECK (typeof(scored_count) = 'integer' AND scored_count >= 0),
+    passed_count              INTEGER NOT NULL DEFAULT 0 CHECK (typeof(passed_count) = 'integer' AND passed_count >= 0 AND passed_count <= scored_count),
+    incomplete_evidence_count INTEGER NOT NULL DEFAULT 0 CHECK (typeof(incomplete_evidence_count) = 'integer' AND incomplete_evidence_count >= 0),
+    error_count               INTEGER NOT NULL DEFAULT 0 CHECK (typeof(error_count) = 'integer' AND error_count >= 0),
     score_sum                 REAL NOT NULL DEFAULT 0.0 CHECK (score_sum >= 0.0),
     refreshed_at_utc_ms       INTEGER NOT NULL CHECK (typeof(refreshed_at_utc_ms) = 'integer' AND refreshed_at_utc_ms >= 0),
     PRIMARY KEY (week_start_cst, scorer_slug, skill_slug, privacy_tier, scope_id, label)
@@ -1802,7 +2851,8 @@ daily_agg AS (
 exact_sessions AS (
     SELECT
         e.skill_version_sk,
-        COUNT(DISTINCT e.session_sk) AS distinct_session_count
+        COUNT(DISTINCT e.session_sk) AS distinct_session_count,
+        COUNT(DISTINCT (CAST(e.session_sk AS TEXT) || '|' || e.event_date_cst)) AS exact_session_days
     FROM fact_skill_exposure AS e
     CROSS JOIN warehouse_as_of AS clk
     WHERE e.version_resolution_status = 'resolved'
@@ -1879,7 +2929,7 @@ SELECT
     COALESCE(da.active_days, 0)              AS active_days,
     COALESCE(da.total_exposures, 0)          AS total_exposures,
     COALESCE(da.total_errors, 0)             AS total_errors,
-    COALESCE(da.session_days, 0)             AS session_days,
+    COALESCE(es.exact_session_days, da.session_days, 0) AS session_days,
     COALESCE(es.distinct_session_count, 0)   AS distinct_session_count,
     COALESCE(da.total_edit_churn_lines, 0)   AS total_edit_churn_lines,
     COALESCE(da.total_tokens, 0)             AS total_tokens,
@@ -2231,6 +3281,7 @@ SELECT
     eo.skill_slug,
     eo.privacy_tier,
     eo.scope_id,
+    ib.device_id                                            AS device_id,
     eo.target_kind,
     eo.action_scope,
     eo.requires_owner,
@@ -2272,6 +3323,10 @@ SELECT
     eo.verified_at_utc_ms,
     eo.updated_at_utc_ms
 FROM fact_evolution_outcome AS eo
+LEFT JOIN dwd_evidence_bundle AS b
+    ON b.evidence_bundle_id = eo.evidence_bundle_id
+LEFT JOIN ods_ingest_batch AS ib
+    ON ib.batch_id = b.ingest_batch_id
 LEFT JOIN dim_skill_version AS bv
     ON bv.skill_version_sk = eo.baseline_skill_version_sk
 LEFT JOIN dim_skill_version AS tv
@@ -2311,7 +3366,10 @@ scopes AS (
     UNION
     SELECT privacy_tier, scope_id FROM fact_evolution_outcome
     UNION
-    SELECT privacy_tier, scope_id FROM fact_scorer_judgement
+    SELECT j.privacy_tier, j.scope_id
+    FROM fact_scorer_judgement AS j
+    JOIN dwd_evidence_bundle AS b ON b.evidence_bundle_id = j.evidence_bundle_id
+    WHERE j.is_revoked = 0 AND b.is_revoked = 0
     UNION
     SELECT privacy_tier, scope_id FROM fact_jev_observation
 ),
@@ -2388,8 +3446,11 @@ judge_agg AS (
         SUM(j.cost_usd)                                                          AS judge_cost_usd_sum,
         SUM(j.token_count)                                                       AS judge_token_sum
     FROM fact_scorer_judgement AS j
+    JOIN dwd_evidence_bundle AS b ON b.evidence_bundle_id = j.evidence_bundle_id
     CROSS JOIN warehouse_as_of AS clk
     WHERE j.occurred_at_utc_ms <= clk.as_of_utc_ms
+      AND j.is_revoked = 0
+      AND b.is_revoked = 0
     GROUP BY j.privacy_tier, j.scope_id
 ),
 jev_obs_agg AS (
@@ -2484,8 +3545,11 @@ unreviewed_grey AS (
         j.jev_request_id,
         j.evidence_bundle_id
     FROM fact_scorer_judgement AS j
+    JOIN dwd_evidence_bundle AS b ON b.evidence_bundle_id = j.evidence_bundle_id
     CROSS JOIN warehouse_as_of AS clk
-    WHERE j.judge_tier = 'L15_jev'
+    WHERE j.is_revoked = 0
+      AND b.is_revoked = 0
+      AND j.judge_tier = 'L15_jev'
       AND j.jev_band = 'grey_zone'
       AND j.jev_fingerprint_sha256 IS NOT NULL
       AND j.occurred_at_utc_ms <= clk.as_of_utc_ms
@@ -2607,6 +3671,7 @@ shadow_obs AS (
     FROM fact_shadow_evaluation AS se
     CROSS JOIN warehouse_as_of AS clk
     WHERE se.occurred_at_utc_ms <= clk.as_of_utc_ms
+      AND se.is_revoked = 0
 ),
 shadow_agg AS (
     SELECT
@@ -2702,3 +3767,5 @@ LEFT JOIN shadow_agg AS sa
     ON sa.trial_id = tb.trial_id
 WHERE r.active_flag = 1
   AND tb.started_at_utc_ms <= clk.as_of_utc_ms;
+
+PRAGMA user_version = 2;
