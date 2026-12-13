@@ -304,7 +304,8 @@ def _scan(args: argparse.Namespace) -> dict[str, Any]:
         observations = [x for x in observations if x.get("upstream_skill") in allowed or role_filter in x.get("skill", "").lower()]
     metrics: list[dict[str, Any]] = []
     counts = Counter(x["metric"] for x in observations if x["status"] != "healthy_progressive_disclosure")
-    for layer, metric in METRIC_ORDER:
+    selected_metric_rows = METRIC_ORDER if not layers else tuple(row for row in METRIC_ORDER if row[0] in layers)
+    for layer, metric in selected_metric_rows:
         healthy = any(x["metric"] == metric and x["status"] == "healthy_progressive_disclosure" for x in observations)
         missing_coverage = (not event_source["available"] and not handoff_source["available"]) or event_source["truncated"]
         metrics.append({"metric": metric, "layer": layer, "count": counts.get(metric, 0), "status": "healthy_progressive_disclosure" if healthy and not counts.get(metric) else ("unknown" if missing_coverage and not counts.get(metric) else "observed")})

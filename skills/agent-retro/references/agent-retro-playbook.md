@@ -58,27 +58,23 @@
 
 ## 4. Version Watermark Delta (`vN-1@sha -> vN@sha`) & Dual-Flywheel Guardrails
 
-- **Version Watermark Split**: Every event is compared against the target skill's `resolve_skill_version()` (`v<commit_count>@<subtree_sha>` and `last_modified_epoch`). Events older than the current version watermark are bucketed into `pre_fix` (`watermarked_resolved`), while only `post_fix` (`>= watermark`) anomalies trigger new Stage 2/3 dispatches.
-- **Fast (`N=1`) vs. Slow (`N>=50`) Flywheel**:
-  - **Objective Bug / `exit=2` Roadblock / Ungrounded Receipt**: Fix immediately in Fast Flywheel with **Positive + Counter-Case Dual Replay**.
-  - **Scenario-Specific Need**: Encode as a **scenario-conditioned branch**; never mutate global defaults.
-  - **Low-Sample Anecdote (`<3` occurrences)**: Hold in `observation_pool` until `>=3` occurrences or Slow Flywheel cohort (`N>=50` sessions) confirms.
-  - **Low-Frequency Scenario Protection**: Never prune drawers or rules for scenarios with `scenario_sessions < 5`; apply **One-In-One-Out** when at budget cap.
+- **Watermark**: `resolve_skill_version()` compares `v<commit_count>@<subtree_sha>` + `last_modified_epoch`; old events become `pre_fix`/`watermarked_resolved`, and only `post_fix >= watermark` anomalies trigger dispatch.
+- **Fast (`N=1`) vs. Slow (`N>=50`)**: Fast-fix objective bugs, `exit=2` roadblocks, or ungrounded receipts with Positive + Counter-Case Dual Replay. Put scenario needs behind scenario branches; hold `<3`-sample anecdotes in `observation_pool` until recurrence or `N>=50`.
+- **Low-frequency protection**: Preserve drawers/rules with `scenario_sessions < 5`; use One-In-One-Out at budget cap.
 
 ---
 
 ## 5. Independent M3 Rollup (`[Agent Retro YYYY-MM-DD]`) & Multica Autopilot
 
-- **`rollup --issue-brief` & `file-issue`**: Aggregate `K` M1 receipts (`FIXED_AND_MERGED`, `HEALTHY_NO_ISSUES`, `CROSS_SKILL_RELAY`), anomaly counts, and `observation_pool` into a verified Dual-Zone issue (`<=45` human lines + `<details>` evidence via `verify_issue_format.py`).
-- **`setup-autopilot`**: Configures the Multica scheduled `run_only` autopilot (`40 4 * * *` `Asia/Shanghai`).
+- **`rollup --issue-brief` / `file-issue`**: Aggregate `K` receipts (`FIXED_AND_MERGED`, `HEALTHY_NO_ISSUES`, `CROSS_SKILL_RELAY`), anomalies, and `observation_pool` into a `<=45`-line Dual-Zone issue verified by `verify_issue_format.py`.
+- **`setup-autopilot`**: Configures Multica `run_only` at `40 4 * * *` (`Asia/Shanghai`).
 
 ## 6. v2 Parity Discovery and L-Horizon
 
 - **Target watermarks**: Resolve each target skill as `v<path-commit-count>@<subtree-sha>` plus `last_modified_epoch`. Triage uses only recurring `post_fix` evidence unless `--include-pre-fix` is explicitly requested; a hermetic skill with no Git history is post-fix.
-- **H5 contract drift**: Probe scans literal `skills/<callee>/scripts/<script>.py` calls, AST-extracts argparse flags/subcommands, skips `parse_known_args`/canonical wrappers/placeholders, and reads guarded read-only `warehouse.db`.
-- **I5 wild glue**: `>=5` sessions repeating `herdr` reads, receipt/ledger polling, or `gh pr view` loops become upstream `m2-dispatcher`/`team-lead` crystallization candidates.
-- **Jev and M1**: `triage --use-jev` calls `team-lead/scripts/jev_client.py` with a 1.5-second bound; `--mock-jev-json` never contacts live Jev.
-- **Horizon entry**: `agent_retro.py horizon --days 7 --min-turns 40 --min-duration-min 15 --json` profiles HZN1..HZN5; `probe`/`triage`/`rollup` accept `--layer horizon`.
+- **H5**: AST-extract CLI flags/subcommands from literal skill script calls, skip `parse_known_args`/canonical wrappers/placeholders, and read guarded `warehouse.db` read-only.
+- **I5 / Jev**: `>=5` `herdr`/receipt/ledger/`gh pr view` loops route to `m2-dispatcher`/`team-lead`; Jev triage has a 1.5-second bound and `--mock-jev-json` is offline.
+- **Horizon**: `horizon --days 7 --min-turns 40 --min-duration-min 15` profiles HZN1..HZN5; probe/triage/rollup accept `--layer horizon`.
 
 ## 7. Live connectivity boundary
 
