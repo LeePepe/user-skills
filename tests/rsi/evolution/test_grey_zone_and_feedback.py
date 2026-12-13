@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
+import hashlib
 from pathlib import Path
 import sqlite3
 import tempfile
 import unittest
 
-from rsi_control.privacy_guard import PrivacyGuard
+from rsi_control.privacy_guard import InMemoryEvidenceResolver, PrivacyGuard
 from rsi_eval.scorer_port import LLMJudgeAdapter
 from rsi_evolution.compute_router import ComputeTierRouter
 from rsi_evolution.grey_zone_renderer import FingerprintGreyZoneCardRenderer
@@ -362,14 +363,32 @@ class ComputeAndFeedbackTests(unittest.TestCase):
             )
 
     def test_llm_mapping_score_is_fail_closed(self) -> None:
+        # Pass RG-02 with real promoted evidence so this test reaches score validation.
+        raw = b"synthetic score evidence"
+        pointer = {
+            "kind": "raw_pointer", "refId": "pointer-score", "sourceGenerationId": "generation-score",
+            "contentSha256": hashlib.sha256(raw).hexdigest(),
+            "pointerUri": "rsi-source://device-1/pi_session/score", "byteStart": 0, "byteEnd": len(raw),
+        }
+        resolver = InMemoryEvidenceResolver()
+        resolver.register("pointer-score", raw, device_id="device-1", privacy_tier="public", scope_id="global_public")
         bundle = PrivacyGuard().promote_draft({
             "schemaVersion": "rsi-spec/v1", "draftId": "draft-score", "evalKind": "candidate_admission",
             "deviceId": "device-1", "privacyTier": "public", "scopeId": "global_public",
-            "sourceObservationIds": ["obs-1"], "dossier": None, "userIntent": "Check score",
-            "toolEvents": [], "skillVersions": [], "artifacts": {"diff": None, "verifyOutput": None, "rawPointers": []},
-            "zeroPiiVerified": False, "scorable": False, "missingArtifacts": ["rawPointers"],
+            "sourceObservationIds": ["obs-1"],
+            "dossier": {
+                "schemaVersion": "rsi-spec/v1", "dossierId": "dossier-score",
+                "sessionKey": {"deviceId": "device-1", "agentHost": "pi", "externalSessionId": "session-score"},
+                "privacyTier": "public", "scopeId": "global_public", "userIntent": "Check score",
+                "toolSummary": {"totalCalls": 0, "errorCalls": 0}, "skillExposures": [],
+                "rawPointers": [pointer], "zeroPiiVerified": False,
+            },
+            "userIntent": "Check score", "toolEvents": [], "skillVersions": [],
+            "artifacts": {"diff": "safe patch", "verifyOutput": "OK", "rawPointers": [pointer]},
+            "zeroPiiVerified": False, "scorable": False, "missingArtifacts": [],
             "assembledAtUtcMs": 1,
-        })
+        }, evidence_resolver=resolver)
+        self.assertTrue(bundle.scorable)
         spec = {"slug": "llm-check", "passingScore": 0.5, "labels": []}
         for payload in (
             {"label": "unknown", "citations": [bundle.bundle_id]},

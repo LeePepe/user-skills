@@ -46,6 +46,17 @@ _Avoid_: evolution log, audit trail
 A mandatory data-classification boundary governing where observations and derived improvements may live and travel: `work` (raw work observations and unsanitized evidence remain permanently on the originating host, while approved work-private asset changes are delivered exclusively to that host's bound private work skills repository and never flow to the public repository or to another host), `single_repo` (scoped to one specific repository's conventions, with `scope_id` distinguishing same-named assets across different repositories), and `public` (sanitized, general-purpose knowledge safe for open sharing).
 _Avoid_: bucket, scope
 
+**HostRuntimeManifest / PrivacyPolicyMatrix**:
+`HostRuntimeManifest` is the authoritative per-host binding of `host_role`,
+`warehouse_path`, runtime identity, and warehouse identity; it is the only
+metadata source used to identify a host's local RSI warehouse. `PrivacyPolicyMatrix`
+is the fail-closed routing contract that maps `(host_role, privacy_tier, scope_id,
+target_kind, action_scope)` to an allowed read or delivery boundary. The manifest
+and matrix are domain invariants: a cross-host read must be public, aggregate,
+read-only, and source-gated, while `work` and `single_repo` data remain on their
+own bounded host/repository scope.
+_Avoid_: unbound runtime metadata, implicit privacy routing
+
 **CleanWorktree**:
 An isolated, pristine workspace rooted at a known clean remote trunk baseline—without binding to a specific branch or detached checkout mechanism—where a candidate change is applied and verified without contaminating active work or inheriting uncommitted state.
 _Avoid_: dev checkout, working copy

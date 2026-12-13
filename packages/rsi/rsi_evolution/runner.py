@@ -1,0 +1,694 @@
+"""Deterministic, zero-token RSI v2 runtime runner."""
+
+from __future__ import annotations
+
+from collections import Counter
+from contextlib import contextmanager
+from datetime import datetime, timedelta, timezone
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import sys
+import time
+from typing import Any, Iterator, Mapping
+
+from rsi_control.host_manifest import (
+    HostRuntimeManifest,
+    SOURCE_KINDS,
+    bootstrap_host_manifest,
+    load_host_manifest,
+)
+from rsi_control.privacy_guard import PrivacyGuard
+from rsi_evolution.discovery.fast_sql import FastSQLDiscoveryAdapter
+from rsi_evolution.state_machine import EvolutionStateMachine
+from rsi_evolution.state_store import AtomicFlockFileStoreAdapter, SQLiteStateStoreAdapter
+from rsi_warehouse import RSIWarehouse
+from rsi_warehouse.collectors import COLLECTOR_REGISTRY
+from rsi_warehouse.collectors.base import (
+    IngestWatermarkRecord,
+    SourceGenerationRecord,
+    build_logical_source_key,
+)
+
+
+_MODES = frozenset({"fast-heal", "daily", "weekly", "monthly"})
+
+
+def _now_ms() -> int:
+    return int(time.time_ns() // 1_000_000)
+
+
+def _safe_error(exc: BaseException) -> str:
+    """Return an exception class only; paths and source text never enter CLI output."""
+    return type(exc).__name__
+
+
+def _json_line(payload: Mapping[str, Any]) -> str:
+    return json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+
+
+def _write_private_json(path: Path, payload: Mapping[str, Any]) -> None:
+    body = (_json_line(payload) + "\n").encode("utf-8")
+    AtomicFlockFileStoreAdapter.atomic_write_bytes(path, body, mode=0o600)
+
+
+@contextmanager
+def _execution_lease(state_root: Path) -> Iterator[bool]:
+    """Hold a non-blocking host-wide POSIX lease for the complete run."""
+    state_root.mkdir(parents=True, mode=0o700, exist_ok=True)
+    os.chmod(state_root, 0o700)
+    lock_path = state_root / "runner.lock"
+    if lock_path.is_symlink():
+        raise ValueError("unsafe runner lease path")
+    fd = os.open(lock_path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    try:
+        os.fchmod(fd, 0o600)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            yield False
+            return
+        try:
+            yield True
+        finally:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+    finally:
+        os.close(fd)
+
+
+def _manifest_summary(manifest: HostRuntimeManifest, *, db_exists: bool) -> dict[str, Any]:
+    return {
+        "schema_version": manifest.schema_version,
+        "host_role": manifest.host_role,
+        "device_id": manifest.device_id,
+        "warehouse_identity_sha256": manifest.warehouse_identity_sha256,
+        "warehouse_exists": db_exists,
+        "source_kinds": list(SOURCE_KINDS),
+    }
+
+
+def _known_public_skills(runtime_root: Path) -> frozenset[str]:
+    skills: set[str] = set()
+    root = runtime_root / "skills"
+    if not root.is_dir():
+        return frozenset()
+    for skill_dir in sorted(root.iterdir(), key=lambda p: p.name):
+        if not skill_dir.is_dir() or skill_dir.is_symlink():
+            continue
+        skill_file = skill_dir / "SKILL.md"
+        if skill_file.is_file() and not skill_file.is_symlink():
+            try:
+                skill_file.read_bytes()
+            except OSError:
+                continue
+            skills.add(skill_dir.name)
+    return frozenset(skills)
+
+
+def _sync_public_skill_versions(manifest: HostRuntimeManifest, wh: RSIWarehouse, now_ms: int) -> None:
+    root = manifest.runtime_root / "skills"
+    if not root.is_dir():
+        return
+    for skill_dir in sorted(root.iterdir(), key=lambda p: p.name):
+        if not skill_dir.is_dir() or skill_dir.is_symlink():
+            continue
+        skill_file = skill_dir / "SKILL.md"
+        if not skill_file.is_file() or skill_file.is_symlink():
+            continue
+        try:
+            digest = hashlib.sha256(skill_file.read_bytes()).hexdigest()
+        except OSError:
+            continue
+        _, current_rows = wh.store.query_readonly(
+            """SELECT skill_version_sk FROM dim_skill_version
+               WHERE skill_slug = ? AND privacy_tier = 'public'
+                 AND scope_id = 'global_public' AND is_current = 1""",
+            (skill_dir.name,),
+        )
+        # The first observed public version is the baseline for historical raw
+        # sessions; later content changes become ordinary SCD2 transitions.
+        valid_from = now_ms if current_rows else 0
+        wh.store.upsert_skill_version_scd2(
+            skill_dir.name,
+            "public",
+            "global_public",
+            digest,
+            valid_from,
+            now_utc_ms=now_ms,
+        )
+
+
+def _today_cst(now_ms: int) -> str:
+    return datetime.fromtimestamp(now_ms / 1000.0, tz=timezone.utc).astimezone(
+        timezone(timedelta(hours=8))
+    ).strftime("%Y-%m-%d")
+
+
+_SQLITE_SUFFIXES = frozenset({".db", ".sqlite", ".sqlite3"})
+
+
+def _is_self_origin_jsonl(path: Path, markers: tuple[str, ...]) -> bool:
+    """Check only bounded session headers and the first user prompt, never tool output."""
+    if not markers:
+        return False
+    try:
+        with path.open("r", encoding="utf-8") as stream:
+            for line_number, line in enumerate(stream):
+                if line_number >= 5:
+                    break
+                try:
+                    payload = json.loads(line)
+                except (TypeError, ValueError):
+                    continue
+                if not isinstance(payload, Mapping):
+                    continue
+                metadata_values: list[str] = []
+                for key in ("title", "session_title", "cwd", "working_dir"):
+                    value = payload.get(key)
+                    if isinstance(value, str):
+                        metadata_values.append(value)
+                    for container_name in ("metadata", "data"):
+                        container = payload.get(container_name)
+                        if isinstance(container, Mapping) and isinstance(container.get(key), str):
+                            metadata_values.append(str(container[key]))
+                if any(marker in value for marker in markers for value in metadata_values):
+                    return True
+
+                event_type = str(payload.get("type") or payload.get("event") or "").lower()
+                role = str(payload.get("role") or "").lower()
+                nested_message = payload.get("message")
+                if isinstance(nested_message, Mapping):
+                    role = role or str(nested_message.get("role") or "").lower()
+                is_user = role == "user" or event_type in {"user", "user.message", "user_message"}
+                if not is_user:
+                    continue
+                prompt_values: list[str] = []
+                for container in (payload, payload.get("data"), nested_message):
+                    if not isinstance(container, Mapping):
+                        continue
+                    for key in ("prompt", "content", "text"):
+                        value = container.get(key)
+                        if isinstance(value, str):
+                            prompt_values.append(value)
+                        elif isinstance(value, list):
+                            for item in value:
+                                if isinstance(item, Mapping) and item.get("type") in {None, "text"}:
+                                    text = item.get("text")
+                                    if isinstance(text, str):
+                                        prompt_values.append(text)
+                return any(marker in value for marker in markers for value in prompt_values)
+    except (OSError, UnicodeError):
+        return False
+    return False
+
+
+def _under_named_directory(path: Path, directory_name: str) -> bool:
+    try:
+        return directory_name in path.resolve().parts
+    except OSError:
+        return True
+
+
+def _is_cindy_sqlite_name(name: str) -> bool:
+    lowered = name.lower()
+    return (lowered.startswith("cindy-") and lowered.endswith(".db")) or (
+        lowered.startswith("cindy") and lowered.endswith((".sqlite", ".sqlite3"))
+    )
+
+
+def _file_allowed(kind: str, path: Path, explicit_file: bool) -> bool:
+    name = path.name
+    lowered = name.lower()
+    if name.startswith(".bak") or ".bak" in lowered or lowered.endswith(("~", "-wal", "-shm")):
+        return False
+    suffix = path.suffix.lower()
+    if kind == "cindy_session":
+        if _under_named_directory(path, "pi-agent-home") or _under_named_directory(path, "Falcon"):
+            return False
+        if suffix in _SQLITE_SUFFIXES:
+            return _is_cindy_sqlite_name(name)
+        return explicit_file and suffix == ".jsonl"
+    if kind == "copilot_cli_session":
+        return suffix in _SQLITE_SUFFIXES or suffix == ".jsonl"
+    if kind == "falcon_jev":
+        return suffix in _SQLITE_SUFFIXES
+    return suffix == ".jsonl"
+
+
+def _under_root(candidate: Path, root: Path) -> bool:
+    try:
+        candidate.resolve().relative_to(root.resolve())
+        return True
+    except ValueError:
+        return False
+
+
+def _resolve_source_files(kind: str, configured_paths: list[str], markers: tuple[str, ...], limit: int) -> list[Path]:
+    found: dict[str, Path] = {}
+    for raw_root in configured_paths:
+        root = Path(raw_root).expanduser()
+        if not root.exists():
+            continue
+        try:
+            if root.is_file():
+                candidates = [root]
+                containment_root = root.parent.resolve()
+                explicit_file = True
+            elif root.is_dir():
+                # Cindy's SQLite database is a top-level CindyGlobal source; never recurse
+                # into pi-agent-home, Falcon, or any other nested runtime directory.
+                if kind == "cindy_session":
+                    candidates = [p for p in root.iterdir() if p.is_file()]
+                else:
+                    candidates = [p for p in root.rglob("*") if p.is_file()]
+                containment_root = root.resolve()
+                explicit_file = False
+            else:
+                continue
+        except OSError:
+            continue
+        for candidate in candidates:
+            if not _file_allowed(kind, candidate, explicit_file) or not _under_root(candidate, containment_root):
+                continue
+            try:
+                resolved = candidate.resolve(strict=True)
+                if not resolved.is_file() or not _under_root(resolved, containment_root):
+                    continue
+                # Shared SQLite databases may contain multiple sessions.  Their bytes
+                # are never scanned for self-origin markers; JSONL gets only its
+                # bounded header/first-user-prompt check.
+                if resolved.suffix.lower() == ".jsonl" and _is_self_origin_jsonl(resolved, markers):
+                    continue
+                found[str(resolved)] = resolved
+            except (OSError, UnicodeError):
+                continue
+    def _sort_key(path: Path) -> tuple[int, str]:
+        try:
+            return (-path.stat().st_mtime_ns, path.as_posix())
+        except OSError:
+            return (0, path.as_posix())
+
+    ordered = sorted(found.values(), key=_sort_key)
+    return ordered[: max(0, limit)]
+
+
+def _previous_records(store: Any, device_id: str, kind: str, natural_key: str) -> tuple[SourceGenerationRecord | None, IngestWatermarkRecord | None]:
+    _, generation_rows = store.query_readonly(
+        """
+        SELECT g.* FROM ods_source_generation AS g
+        WHERE g.device_id = ? AND g.source_kind = ? AND g.source_natural_key = ?
+        ORDER BY g.generation_id DESC LIMIT 1
+        """,
+        (device_id, kind, natural_key),
+    )
+    _, watermark_rows = store.query_readonly(
+        """
+        SELECT * FROM ods_ingest_watermark
+        WHERE device_id = ? AND source_kind = ? AND source_natural_key = ?
+        LIMIT 1
+        """,
+        (device_id, kind, natural_key),
+    )
+    generation: SourceGenerationRecord | None = None
+    watermark: IngestWatermarkRecord | None = None
+    if generation_rows:
+        row = generation_rows[0]
+        generation = SourceGenerationRecord(
+            device_id=str(row["device_id"]), source_kind=str(row["source_kind"]),
+            agent_host=None if row["agent_host"] is None else str(row["agent_host"]),
+            source_natural_key=str(row["source_natural_key"]), first_line_sha256=str(row["first_line_sha256"]),
+            file_inode_token=str(row["file_inode_token"]), generation_token=str(row["generation_token"]),
+            pointer_uri=str(row["pointer_uri"]), last_known_size_bytes=int(row["last_known_size_bytes"]),
+            first_seen_utc_ms=int(row["first_seen_utc_ms"]), retention_status=str(row["retention_status"]),
+            generation_id=int(row["generation_id"]),
+        )
+    if watermark_rows:
+        row = watermark_rows[0]
+        watermark = IngestWatermarkRecord(
+            device_id=str(row["device_id"]), source_kind=str(row["source_kind"]),
+            source_natural_key=str(row["source_natural_key"]), watermark_byte_offset=int(row["watermark_byte_offset"]),
+            consumed_prefix_sha256=None if row["consumed_prefix_sha256"] is None else str(row["consumed_prefix_sha256"]),
+            file_mtime_epoch_ms=int(row["file_mtime_epoch_ms"]), collection_status=str(row["collection_status"]),
+            updated_at_utc_ms=int(row["updated_at_utc_ms"]), current_generation_id=int(row["current_generation_id"]),
+        )
+    return generation, watermark
+
+
+def _collector(
+    kind: str,
+    known_skills: frozenset[str],
+    *,
+    trusted_public_repos: frozenset[str],
+    trusted_public_scopes: frozenset[str],
+    trusted_public_channels: frozenset[str],
+) -> Any:
+    collector_type = COLLECTOR_REGISTRY[kind]
+    if kind == "falcon_jev":
+        return collector_type(known_public_skills=known_skills)
+    if kind == "info_flow_event":
+        return collector_type(
+            known_public_skills=known_skills,
+            trusted_public_scopes=trusted_public_scopes,
+            trusted_public_channels=trusted_public_channels,
+        )
+    return collector_type(
+        known_public_skills=known_skills,
+        trusted_public_repos=trusted_public_repos,
+        trusted_public_scopes=trusted_public_scopes,
+    )
+
+
+def _record_source_coverage(
+    manifest: HostRuntimeManifest,
+    wh: RSIWarehouse,
+    kind: str,
+    status: str,
+    files_discovered: int,
+    files_processed: int,
+    now_ms: int,
+    today_cst: str,
+) -> None:
+    warehouse_status = {
+        "enabled": "complete",
+        "stale": "stale",
+        "error": "partial",
+        "unavailable": "missing",
+        "disabled": "missing",
+    }.get(status, "missing")
+    wh.store.upsert_coverage_daily(
+        today_cst,
+        manifest.device_id,
+        kind,
+        "public",
+        "global_public",
+        warehouse_status,
+        files_expected=max(files_discovered, 1 if status != "disabled" else 0),
+        files_ingested=files_processed,
+        last_ingested_at_utc_ms=now_ms if files_processed else None,
+        refreshed_at_utc_ms=now_ms,
+    )
+
+
+def _harvest(manifest: HostRuntimeManifest, wh: RSIWarehouse, max_override: int | None, now_ms: int) -> tuple[dict[str, dict[str, Any]], int]:
+    wh.store.upsert_device(manifest.device_id, manifest.host_role, now_utc_ms=now_ms)
+    today_cst = _today_cst(now_ms)
+    wh.store.set_warehouse_clock(now_ms, today_cst)
+    tuning_path = Path(__file__).resolve().parents[3] / "rsi" / "config" / "tuning.json"
+    wh.store.sync_tuning_config(json.loads(tuning_path.read_text(encoding="utf-8")), updated_at_utc_ms=now_ms)
+    _sync_public_skill_versions(manifest, wh, now_ms)
+    known_skills = _known_public_skills(manifest.runtime_root)
+    public_repos = frozenset({"user-skills", "rsi-v2-runtime"}) | frozenset(
+        alias for alias, repo in manifest.allowed_delivery_repos.items()
+        if repo["privacy_tier"] == "public"
+    )
+    coverage: dict[str, dict[str, Any]] = {}
+    new_records_total = 0
+    for kind in SOURCE_KINDS:
+        cfg = manifest.sources[kind]
+        if cfg["enabled"] is not True:
+            coverage[kind] = {
+                "status": "disabled", "files_discovered": 0, "files_processed": 0,
+                "new_records": 0, "sessions_ingested": 0, "exposures_ingested": 0, "errors": [],
+            }
+            _record_source_coverage(manifest, wh, kind, "disabled", 0, 0, now_ms, today_cst)
+            continue
+        wh.store.register_coverage_expectation(
+            "public", "global_public", manifest.device_id, kind,
+            "rule_reference" if kind in {"info_flow_event", "falcon_jev"} else "skill_exposure",
+            created_at_utc_ms=now_ms,
+        )
+        limit = int(cfg["max_files_per_run"])
+        if max_override is not None:
+            limit = min(limit, max_override)
+        errors: list[str] = []
+        files = _resolve_source_files(kind, list(cfg["paths"]), manifest.excluded_session_markers, limit)
+        processed = sessions = exposures = new_records = up_to_date = 0
+        adapter = _collector(
+            kind, known_skills,
+            trusted_public_repos=public_repos,
+            trusted_public_scopes=frozenset({"global_public"}),
+            trusted_public_channels=public_repos,
+        )
+        for source_path in files:
+            natural_key = build_logical_source_key(kind, source_path)
+            try:
+                prev_generation, prev_watermark = _previous_records(wh.store, manifest.device_id, kind, natural_key)
+                output = adapter.collect(
+                    source_path,
+                    device_id=manifest.device_id,
+                    prev_generation=prev_generation,
+                    prev_watermark=prev_watermark,
+                    now_utc_ms=now_ms,
+                )
+                receipt = wh.ingest([output])
+                is_sqlite_source = source_path.suffix.lower() in _SQLITE_SUFFIXES
+                sqlite_caught_up = (
+                    is_sqlite_source
+                    and prev_watermark is not None
+                    and prev_watermark.consumed_prefix_sha256 is not None
+                    and output.watermark.consumed_prefix_sha256 == prev_watermark.consumed_prefix_sha256
+                )
+                jsonl_caught_up = (
+                    not is_sqlite_source
+                    and prev_watermark is not None
+                    and output.watermark.watermark_byte_offset >= output.generation.last_known_size_bytes
+                )
+                if (
+                    output.watermark.collection_status == "ok"
+                    and output.generation.retention_status == "available"
+                    and (sqlite_caught_up or jsonl_caught_up)
+                ):
+                    up_to_date += 1
+                processed += 1
+                sessions += len(output.sessions)
+                exposures += len(output.skill_exposures)
+                new_records += int(receipt.inserted_rows)
+            except Exception as exc:
+                # A single malformed, rotated, or unreadable source never aborts the seven-source run.
+                errors.append(_safe_error(exc))
+        new_records_total += new_records
+        if errors:
+            status = "error" if processed else "unavailable"
+        elif not files:
+            status = "unavailable"
+        elif new_records or sessions or exposures or up_to_date == len(files):
+            status = "enabled"
+        else:
+            status = "stale"
+        coverage[kind] = {
+            "status": status,
+            "files_discovered": len(files),
+            "files_processed": processed,
+            "new_records": new_records,
+            "sessions_ingested": sessions,
+            "exposures_ingested": exposures,
+            "errors": sorted(errors),
+        }
+        _record_source_coverage(manifest, wh, kind, status, len(files), processed, now_ms, today_cst)
+    # The store owns DWS materialization; no alternate SQL writer is introduced here.
+    wh.store.refresh_dws_skill_daily()
+    return coverage, new_records_total
+
+
+def _discover(
+    wh: RSIWarehouse,
+    *,
+    host_role: str,
+    state_store: SQLiteStateStoreAdapter,
+    max_items: int = 5,
+) -> tuple[list[dict[str, Any]], int]:
+    existing_ids = {candidate.candidate_id for candidate in state_store.list_candidates()}
+    discovered = FastSQLDiscoveryAdapter(wh).discover(host_role=host_role)
+    new_candidates = [candidate for candidate in discovered if candidate.candidate_id not in existing_ids]
+    new_candidates.sort(key=lambda candidate: candidate.candidate_id)
+    machine = EvolutionStateMachine(state_store)
+    actionable_candidates = new_candidates[:max(0, max_items)]
+    for candidate in actionable_candidates:
+        machine.register_discovered(candidate)
+    return [candidate.to_wire_dict() for candidate in actionable_candidates], len(new_candidates)
+
+
+def _grey_zone_summary(wh: RSIWarehouse) -> dict[str, Any]:
+    try:
+        result = wh.run_query("v_ads_jev_grey_zone_queue", level="L1", limit=50)
+        rows = result.get("rows", ()) if isinstance(result, Mapping) else ()
+    except (ValueError, RuntimeError, KeyError):
+        rows = ()
+    top: list[dict[str, Any]] = []
+    for row in rows:
+        if not isinstance(row, Mapping):
+            continue
+        item = {
+            "jev_band": "grey_zone",
+            "count": int(row.get("recurrence_count", 1)),
+        }
+        top.append(item)
+    top.sort(key=lambda item: (-item["count"], item["jev_band"]))
+    return {"count": len(rows), "top": top[:2]}
+
+
+def _ledger_reconciliation(state_store: SQLiteStateStoreAdapter, now_ms: int) -> dict[str, Any]:
+    outcomes = state_store.list_outcomes()
+    states = Counter(str(entry.evaluation_state) for entry in outcomes)
+    pending = sum(max(0, int(entry.min_verification_samples) - int(entry.observed_samples)) for entry in outcomes)
+    expired_trials = 0
+    for entry in outcomes:
+        try:
+            deadline = entry.trial_deadline.replace("Z", "+00:00")
+            from datetime import datetime
+            if datetime.fromisoformat(deadline).timestamp() * 1000 <= now_ms:
+                expired_trials += 1
+        except (AttributeError, TypeError, ValueError, OverflowError):
+            continue
+    return {
+        "open_count": len(outcomes),
+        "evaluation_states": dict(sorted(states.items())),
+        "pending_verification_exposures": pending,
+        "trial_deadlines_reached": expired_trials,
+    }
+
+
+def _run(manifest: HostRuntimeManifest, mode: str, max_files: int | None, max_items: int = 5) -> dict[str, Any]:
+    if mode not in _MODES:
+        raise ValueError("unsupported run mode")
+    now_ms = _now_ms()
+    # Read-only preflight prevents an existing zero-byte or non-RSI file from being initialized implicitly.
+    with RSIWarehouse.open_readonly(manifest.warehouse_path) as probe:
+        probe.run_query("dws_skill_daily", level="L0", limit=1)
+    guard = PrivacyGuard()
+    with RSIWarehouse(manifest.warehouse_path, promotion_verifier=guard.verify_promotion_proof) as wh:
+        coverage, new_records = _harvest(manifest, wh, max_files, now_ms)
+        state_store = SQLiteStateStoreAdapter(wh.store)
+        actionable, candidate_count = _discover(
+            wh,
+            host_role=manifest.host_role,
+            state_store=state_store,
+            max_items=max_items,
+        )
+        ledger = _ledger_reconciliation(state_store, now_ms) if mode in {"daily", "weekly", "monthly"} else {
+            "open_count": 0, "evaluation_states": {}, "pending_verification_exposures": 0, "trial_deadlines_reached": 0,
+        }
+        run_seed = f"{manifest.warehouse_identity_sha256}:{manifest.host_role}:{mode}:{now_ms}"
+        run_id = "run-" + hashlib.sha256(run_seed.encode("utf-8")).hexdigest()[:24]
+        packet: dict[str, Any] = {
+            "run_id": run_id,
+            "mode": mode,
+            "host_role": manifest.host_role,
+            "warehouse_identity_sha256": manifest.warehouse_identity_sha256,
+            "as_of_utc_ms": now_ms,
+            "source_coverage": coverage,
+            "new_records_total": new_records,
+            "actionable_candidates": actionable,
+            "actionable_count": len(actionable),
+            "grey_zone_summary": _grey_zone_summary(wh),
+            "ledger_reconciliation": ledger,
+            "recommended_action": "wake_agent" if actionable else "skip_idle",
+        }
+        if not guard.audit_payload(packet).ok:
+            raise ValueError("RG-01 work packet audit failed")
+        packet_path = manifest.state_root / "work-packets" / f"latest-{mode}.json"
+        _write_private_json(packet_path, packet)
+        return packet
+
+
+def _coalesced_receipt(manifest: HostRuntimeManifest, mode: str) -> dict[str, Any]:
+    payload = {
+        "status": "coalesced_lease_busy",
+        "mode": mode,
+        "host_role": manifest.host_role,
+        "warehouse_identity_sha256": manifest.warehouse_identity_sha256,
+        "actionable_count": 0,
+        "recommended_action": "skip_idle",
+    }
+    _write_private_json(manifest.state_root / "receipts" / "latest-run.json", payload)
+    return payload
+
+
+def _run_cli(manifest: HostRuntimeManifest, mode: str, *, precheck: bool, max_files: int | None, as_json: bool) -> int:
+    with _execution_lease(manifest.state_root) as acquired:
+        if not acquired:
+            payload = _coalesced_receipt(manifest, mode)
+            if as_json or precheck:
+                print(_json_line(payload))
+            if precheck:
+                print("CINDY_PRECHECK_OK")
+            return 2
+        payload = _run(manifest, mode, max_files)
+    print(_json_line(payload))
+    if precheck:
+        print("CINDY_PRECHECK_OK")
+        return 0 if int(payload["actionable_count"]) > 0 else 2
+    return 0
+
+
+def _build_parser() -> Any:
+    import argparse
+    parser = argparse.ArgumentParser(prog="rsi_evolution.runner")
+    sub = parser.add_subparsers(dest="command", required=True)
+    bootstrap = sub.add_parser("bootstrap")
+    bootstrap.add_argument("--host-role", choices=("primary", "auxiliary"), required=True)
+    bootstrap.add_argument("--device-id")
+    bootstrap.add_argument("--runtime-root")
+    bootstrap.add_argument("--state-root")
+    bootstrap.add_argument("--json", action="store_true")
+    run = sub.add_parser("run")
+    run.add_argument("--mode", choices=tuple(sorted(_MODES)), required=True)
+    run.add_argument("--manifest")
+    run.add_argument("--precheck", action="store_true")
+    run.add_argument("--max-files-per-source", type=int)
+    run.add_argument("--json", action="store_true")
+    status = sub.add_parser("status")
+    status.add_argument("--manifest")
+    status.add_argument("--json", action="store_true")
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = _build_parser().parse_args(argv)
+    try:
+        if args.command == "bootstrap":
+            bootstrap_device_id = args.device_id or f"rsi-{args.host_role}-host"
+
+            def initialize_bootstrap_warehouse(path: Path) -> None:
+                now_ms = _now_ms()
+                tuning_path = Path(__file__).resolve().parents[3] / "rsi" / "config" / "tuning.json"
+                tuning = json.loads(tuning_path.read_text(encoding="utf-8"))
+                with RSIWarehouse(path) as wh:
+                    wh.store.upsert_device(bootstrap_device_id, args.host_role, now_utc_ms=now_ms)
+                    wh.store.set_warehouse_clock(now_ms, _today_cst(now_ms))
+                    wh.store.sync_tuning_config(tuning, updated_at_utc_ms=now_ms)
+
+            manifest = bootstrap_host_manifest(
+                args.host_role,
+                device_id=args.device_id,
+                runtime_root=args.runtime_root,
+                state_root=args.state_root,
+                warehouse_initializer=initialize_bootstrap_warehouse,
+            )
+            payload = {"status": "bootstrapped", **_manifest_summary(manifest, db_exists=True)}
+            print(_json_line(payload) if args.json else "bootstrapped")
+            return 0
+        if args.command == "status":
+            manifest = load_host_manifest(args.manifest, require_existing_warehouse=False)
+            payload = {"status": "ready" if manifest.warehouse_path.is_file() else "missing_warehouse", **_manifest_summary(manifest, db_exists=manifest.warehouse_path.is_file())}
+            print(_json_line(payload) if args.json else _json_line(payload))
+            return 0
+        if args.max_files_per_source is not None and args.max_files_per_source < 0:
+            raise ValueError("max-files-per-source must be non-negative")
+        manifest = load_host_manifest(args.manifest, require_existing_warehouse=True)
+        return _run_cli(
+            manifest,
+            args.mode,
+            precheck=bool(args.precheck),
+            max_files=args.max_files_per_source,
+            as_json=bool(args.json),
+        )
+    except BaseException as exc:
+        print(f"RSI runner error: {_safe_error(exc)}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

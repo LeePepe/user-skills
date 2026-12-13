@@ -1,7 +1,7 @@
 # RSI v2 独立分层数仓蓝图（Warehouse Blueprint）
 
 > 权威 DDL：`rsi/warehouse/schema.sql`（SQLite 3 + WAL + 每连接强制 `PRAGMA foreign_keys = ON` & `PRAGMA recursive_triggers = ON`）
-> 默认物理存储位置：`${RSI_DATA_DIR}/warehouse/rsi_dw.sqlite`（可移植环境变量，严禁硬编码本机绝对路径）
+> 默认生产物理存储位置：`~/.local/state/rsi-v2/warehouse.db`，由本机 `host-manifest.json` 的 `warehouse_path` 绑定（测试/可移植环境可显式覆盖；严禁在代码中硬编码其他本机绝对路径）
 > **连接级 PRAGMA 读回契约（Per-Connection PRAGMA Read-Back Contract）**：`PRAGMA foreign_keys = ON` 与 `PRAGMA recursive_triggers = ON` 均属于**每连接设置**（不持久化在 SQLite 库文件头中）。`WarehouseStore` 每次打开已有数据库文件后，**MUST** 立即执行这两条 PRAGMA 并读回 `PRAGMA foreign_keys;` 与 `PRAGMA recursive_triggers;` 断言返回值均为 `1`；否则立即失败拒绝写入。
 
 ---
@@ -33,7 +33,7 @@ RSI v2 数仓服务于自我演进闭环（`Observation -> Candidate -> Verifica
 | `host_role` | `('primary', 'auxiliary')` | `dim_device` |
 | `privacy_tier` | `('work', 'single_repo', 'public')` | 全仓 DIM / DWD / DWS / ADS |
 | `agent_host` | `('pi', 'cindy', 'copilot_cli', 'claude_code', 'codex')` | `dim_agent_host`, `ods_source_generation`（可为 `NULL`）, `fact_session`, `fact_tool_event`, `fact_skill_exposure` |
-| `source_kind` | `('pi_session', 'cindy_session', 'copilot_cli_session', 'claude_code_session', 'codex_session', 'git_snapshot', 'pr_event', 'info_flow_event', 'benchmark_run', 'manual_entry')` | `ods_source_generation`, `ods_ingest_watermark`, `dws_collection_coverage_daily`；仅 `*_session` 必填并严格匹配 `agent_host`，其余 5 类强制 `agent_host IS NULL` |
+| `source_kind` | `('pi_session', 'cindy_session', 'copilot_cli_session', 'claude_code_session', 'codex_session', 'git_snapshot', 'pr_event', 'info_flow_event', 'benchmark_run', 'manual_entry', 'falcon_jev')` | `ods_source_generation`, `ods_ingest_watermark`, `dws_collection_coverage_daily`；仅 `*_session` 必填并严格匹配 `agent_host`，其余 6 类强制 `agent_host IS NULL` |
 | `origin_source` | `('fast_sql', 'slow_semantic', 'skillopt_mine', 'info_flow', 'manual')` | `fact_evolution_outcome` |
 | `evaluation_state` (8 态) | `('observed', 'confirmed', 'intervened', 'awaiting_exposure', 'preliminary', 'verified', 'inconclusive', 'no_action')` | `fact_evolution_outcome`, `fact_outcome_event`（100% 对齐 `rsi-outcome-ledger.schema.json`） |
 | `deployment_state` (7 态) | `('unchanged', 'pr_opened', 'deployed', 'rollback_requested', 'reverted', 'deploy_blocked', 'rollback_blocked')` | `fact_evolution_outcome`, `fact_outcome_event`（100% 对齐 `rsi-outcome-ledger.schema.json`） |

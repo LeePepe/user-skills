@@ -9,6 +9,11 @@ import math
 from pathlib import Path
 from typing import Any
 
+from rsi_control.privacy_policy import (
+    LOCAL_JEV_LOOPBACK_PROFILE,
+    ModelProviderProfile,
+    PrivacyPolicyMatrix,
+)
 from rsi_warehouse.models import SessionDossierDraft
 
 from ..models import CandidateRecord
@@ -27,6 +32,7 @@ class SlowSemanticDiscoveryAdapter:
         tuning_path: str | Path | None = None,
         stratified_target_rate: float | None = None,
         random_baseline_rate: float | None = None,
+        provider_profile: ModelProviderProfile = LOCAL_JEV_LOOPBACK_PROFILE,
     ) -> None:
         if not callable(semantic_synthesizer):
             raise TypeError("semantic_synthesizer must be callable")
@@ -40,6 +46,8 @@ class SlowSemanticDiscoveryAdapter:
             random_baseline_rate if random_baseline_rate is not None else sampling["randomBaselineRate"]
         )
         self._synthesizer = semantic_synthesizer
+        self._provider_profile = provider_profile
+        self._privacy_policy = PrivacyPolicyMatrix()
 
     @staticmethod
     def _rate(value: Any) -> float:
@@ -82,6 +90,14 @@ class SlowSemanticDiscoveryAdapter:
             raise TypeError("dossier_drafts must contain exact SessionDossierDraft values")
         output: list[CandidateRecord] = []
         for dossier in self._sample(dossiers):
+            # SessionDossierDraft is always unverified.  Keep the gate directly
+            # adjacent to the synthesizer call so no provider can observe it
+            # before authorization.
+            self._privacy_policy.authorize_model_call(
+                privacy_tier=dossier.privacy_tier,
+                zero_pii_verified=False,
+                provider=self._provider_profile,
+            )
             raw = self._synthesizer(dossier, dict(context))
             values: Sequence[Any] = raw if isinstance(raw, Sequence) and not isinstance(raw, (str, bytes, Mapping)) else (raw,)
             for index, raw_value in enumerate(values):

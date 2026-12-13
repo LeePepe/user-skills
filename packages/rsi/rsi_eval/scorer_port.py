@@ -12,6 +12,11 @@ from typing import Any, Callable, Literal, Mapping, Protocol, Sequence
 
 from rsi_control.evidence_models import EvidenceBundle, ScorerReport, ScorerResult
 from rsi_control.privacy_guard import PrivacyGuard
+from rsi_control.privacy_policy import (
+    EXTERNAL_PUBLIC_LLM_PROFILE,
+    ModelProviderProfile,
+    PrivacyPolicyMatrix,
+)
 
 
 JudgeTier = Literal["L1", "L1.5", "L2", "replay"]
@@ -174,10 +179,16 @@ class LLMJudgeAdapter:
 
     tier: Literal["L2"] = "L2"
 
-    def __init__(self, llm_callable: LLMCallable) -> None:
+    def __init__(
+        self,
+        llm_callable: LLMCallable,
+        provider_profile: ModelProviderProfile | None = None,
+    ) -> None:
         if not callable(llm_callable):
             raise TypeError("llm_callable must be callable")
         self._llm_callable = llm_callable
+        self.provider_profile = provider_profile or EXTERNAL_PUBLIC_LLM_PROFILE
+        self._privacy_policy = PrivacyPolicyMatrix()
 
     def supports(self, scorer_spec: Mapping[str, Any]) -> bool:
         return True
@@ -196,6 +207,38 @@ class LLMJudgeAdapter:
         )
 
     def evaluate(self, bundle: EvidenceBundle, scorer_spec: Mapping[str, Any]) -> ScorerResult:
+        # Extract wire/draft metadata without dereferencing EvidenceBundle-only
+        # fields.  Authorization must precede every callable and every later
+        # evidence operation so external models fail closed on unverified data.
+        if type(bundle) is EvidenceBundle:
+            privacy_tier = bundle.privacy_tier
+            zero_pii_verified = bundle.zero_pii_verified is True
+        elif isinstance(bundle, Mapping):
+            privacy_tier = bundle.get("privacyTier", bundle.get("privacy_tier", "work"))
+            zero_pii_verified = False
+        else:
+            privacy_tier = getattr(bundle, "privacy_tier", "work")
+            zero_pii_verified = False
+        self._privacy_policy.authorize_model_call(
+            privacy_tier=privacy_tier,
+            zero_pii_verified=zero_pii_verified,
+            provider=self.provider_profile,
+        )
+        if type(bundle) is not EvidenceBundle or not (
+            bundle.zero_pii_verified is True
+            and bundle.evidence_complete is True
+            and bundle.scorable is True
+        ):
+            return ScorerResult(
+                scorer_slug=_scorer_slug(scorer_spec),
+                verdict="incomplete_evidence",
+                score=None,
+                passing_score=float(scorer_spec.get("passingScore", 0.5)),
+                passed=None,
+                label=None,
+                evaluated_at_utc_ms=_now_ms(),
+                rationale="RG-02: evidence is incomplete or unverified.",
+            )
         payload = self._llm_callable(bundle, scorer_spec)
         if isinstance(payload, ScorerResult):
             citations = ()

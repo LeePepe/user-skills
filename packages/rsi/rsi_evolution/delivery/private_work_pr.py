@@ -6,6 +6,7 @@ from typing import Any
 
 from rsi_control.evidence_models import EvidenceBundle
 from rsi_control.privacy_guard import PrivacyGuard
+from rsi_control.privacy_policy import PrivacyPolicyMatrix
 
 from .base import (
     DeliveryPolicy,
@@ -51,6 +52,17 @@ class PrivateWorkSkillsRepoPRAdapter:
             raise DeliveryPrivacyError("private work delivery requires host_role='primary'")
         if not self.supports(candidate):
             raise DeliveryPrivacyError("candidate is not a supported private work-skill delivery")
+        disposition = PrivacyPolicyMatrix().authorize_delivery(
+            candidate_privacy_tier=candidate.privacy_tier,
+            candidate_scope_id=getattr(candidate, "scope_id", ""),
+            target_kind=candidate.target_kind,
+            host_role=policy.host_role,
+            has_private_work_repo=policy.effective_has_private_work_repo,
+        )
+        if not disposition.allowed:
+            # Direct adapter calls retain their historical exception contract;
+            # DeliveryRouter can opt into a terminal local-only receipt.
+            raise DeliveryPrivacyError(disposition.reason)
 
         auto_merge, blocked = _verify_delivery_preconditions(
             candidate,

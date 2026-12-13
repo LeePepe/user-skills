@@ -257,6 +257,21 @@ def _require_sha256(value: Any, *, context: str) -> str:
     return value
 
 
+_HEALTHY_COVERAGE_STATUSES = frozenset({"complete", "complete_30d", "covered", "fresh", "ok"})
+
+
+def _aggregate_coverage_freshness(statuses: set[str], *, healthy_status: str = "ok") -> str:
+    """Reduce observed coverage signals without letting healthy rows mask gaps."""
+    degraded = statuses - _HEALTHY_COVERAGE_STATUSES
+    if not degraded:
+        return healthy_status
+    if statuses & _HEALTHY_COVERAGE_STATUSES or degraded & {"partial", "degraded"}:
+        return "partial"
+    if "stale" in degraded:
+        return "stale"
+    return "missing_coverage"
+
+
 class RSIWarehouse:
     """High-level facade over WarehouseStore for ingestion, draft export, and L0/L1/L2 queries."""
 
@@ -2415,6 +2430,14 @@ class RSIWarehouse:
                 "freshness_status": "empty",
             }
 
+        coverage_signals = {
+            str(row[column] or "unavailable")
+            for row in rows
+            for column in ("coverage_status", "coverage_state")
+            if column in row
+        }
+        freshness = _aggregate_coverage_freshness(coverage_signals)
+
         if view_or_slice == "v_ads_skill_version_comparison":
             total_exp = sum(int(r.get("total_exposures") or 0) for r in rows)
             total_err = sum(int(r.get("total_errors") or 0) for r in rows)
@@ -2465,7 +2488,7 @@ class RSIWarehouse:
                     "session_days": sess_days,
                 },
                 "sample_sufficient": sufficient,
-                "freshness_status": "covered" if covered else "missing_coverage",
+                "freshness_status": _aggregate_coverage_freshness(coverage_signals, healthy_status="covered"),
             }
 
         if view_or_slice == "session_grain_summary":
@@ -2490,15 +2513,16 @@ class RSIWarehouse:
                     "total_exposures": total_exp,
                 },
                 "sample_sufficient": distinct_sess >= 1,
-                "freshness_status": "complete",
+                "freshness_status": _aggregate_coverage_freshness(coverage_signals, healthy_status="complete"),
             }
 
+        status = "green" if freshness == "ok" else "yellow"
         return {
-            "status": "green",
-            "headline": f"[{view_or_slice}] status=GREEN | rows={len(rows)}",
+            "status": status,
+            "headline": f"[{view_or_slice}] status={status.upper()} | rows={len(rows)}",
             "metrics": {"row_count": len(rows)},
             "sample_sufficient": len(rows) > 0,
-            "freshness_status": "ok",
+            "freshness_status": freshness,
         }
 
     @staticmethod

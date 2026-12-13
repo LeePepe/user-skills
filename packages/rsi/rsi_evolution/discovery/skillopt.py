@@ -6,6 +6,11 @@ from collections.abc import Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
+from rsi_control.privacy_policy import (
+    LOCAL_JEV_LOOPBACK_PROFILE,
+    ModelProviderProfile,
+    PrivacyPolicyMatrix,
+)
 from rsi_warehouse.models import SessionDossierDraft, SkillExposureSummary
 
 from ..models import CandidateRecord
@@ -15,13 +20,21 @@ from .base import CandidateSynthesizer, candidate_from_discovery, dossier_natura
 class SkillOptDiscoveryAdapter:
     track_name = "skillopt_mine"
 
-    def __init__(self, skill_refiner: CandidateSynthesizer, *, max_workers: int = 4) -> None:
+    def __init__(
+        self,
+        skill_refiner: CandidateSynthesizer,
+        *,
+        max_workers: int = 4,
+        provider_profile: ModelProviderProfile = LOCAL_JEV_LOOPBACK_PROFILE,
+    ) -> None:
         if not callable(skill_refiner):
             raise TypeError("skill_refiner must be callable")
         if type(max_workers) is not int or not 1 <= max_workers <= 4:
             raise ValueError("max_workers must be in 1..4")
         self._refiner = skill_refiner
         self._max_workers = max_workers
+        self._provider_profile = provider_profile
+        self._privacy_policy = PrivacyPolicyMatrix()
 
     @staticmethod
     def _value(raw: Any) -> Mapping[str, Any]:
@@ -37,6 +50,11 @@ class SkillOptDiscoveryAdapter:
         exposure: SkillExposureSummary | None,
         context: Mapping[str, Any],
     ) -> tuple[CandidateRecord, ...]:
+        self._privacy_policy.authorize_model_call(
+            privacy_tier=dossier.privacy_tier,
+            zero_pii_verified=False,
+            provider=self._provider_profile,
+        )
         raw = self._refiner(dossier, exposure, dict(context))
         values: Sequence[Any] = raw if isinstance(raw, Sequence) and not isinstance(raw, (str, bytes, Mapping)) else (raw,)
         output: list[CandidateRecord] = []
@@ -79,6 +97,15 @@ class SkillOptDiscoveryAdapter:
             for dossier in dossiers
             for exposure in (tuple(sorted(dossier.skill_exposures, key=lambda x: x.skill_slug)) or (None,))
         ]
+        # Preflight the complete work set before creating worker threads.  This
+        # guarantees an external provider cannot receive any draft even when a
+        # later future would otherwise fail first.
+        for dossier, _exposure in work:
+            self._privacy_policy.authorize_model_call(
+                privacy_tier=dossier.privacy_tier,
+                zero_pii_verified=False,
+                provider=self._provider_profile,
+            )
         with ThreadPoolExecutor(max_workers=min(self._max_workers, 4), thread_name_prefix="rsi-skillopt") as pool:
             futures = [
                 pool.submit(self._refine_one, dossier, exposure, dict(context))
