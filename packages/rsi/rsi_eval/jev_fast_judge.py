@@ -10,6 +10,13 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
+from rsi_control.privacy_policy import (
+    EXTERNAL_PUBLIC_LLM_PROFILE,
+    LOCAL_JEV_LOOPBACK_PROFILE,
+    ModelProviderProfile,
+    PrivacyPolicyMatrix,
+)
+
 from .models import EvidenceBundle, JevBand, JevFastDecision, ScorerResult
 
 DEFAULT_JEV_BASE_URL = "http://127.0.0.1:19823"
@@ -123,8 +130,23 @@ class JevFastJudgeAdapter:
         tuning: Mapping[str, Any] | None = None,
         base_url: str = DEFAULT_JEV_BASE_URL,
         timeout_seconds: float = 1.5,
+        provider_profile: ModelProviderProfile | None = None,
     ) -> None:
+        injected_client = client is not None
         self.client: JevClientPort = client or StdlibHttpJevClient(base_url, timeout_seconds=timeout_seconds)
+        # The concrete HTTP client is structurally constrained to loopback.
+        # DeterministicJevClient is the sanctioned offline test double; any
+        # other injected client must declare its provider locality explicitly
+        # (or is conservatively treated as external public LLM traffic).
+        if provider_profile is not None:
+            self.provider_profile = provider_profile
+        elif isinstance(self.client, (StdlibHttpJevClient, DeterministicJevClient)):
+            self.provider_profile = LOCAL_JEV_LOOPBACK_PROFILE
+        elif injected_client:
+            self.provider_profile = EXTERNAL_PUBLIC_LLM_PROFILE
+        else:
+            self.provider_profile = EXTERNAL_PUBLIC_LLM_PROFILE
+        self._privacy_policy = PrivacyPolicyMatrix()
         raw = dict(tuning or {})
         bounds = raw.get("jevGreyZoneBounds", raw.get("jev_grey_zone_bounds", raw))
         if not isinstance(bounds, Mapping):
@@ -177,7 +199,17 @@ class JevFastJudgeAdapter:
         criteria: str = "",
         choices: tuple[str, ...] | list[str] | None = None,
         context: Mapping[str, Any] | None = None,
+        privacy_tier: str = "work",
+        zero_pii_verified: bool = False,
     ) -> JevFastDecision:
+        # Authorization is deliberately outside the client-error fallback: a
+        # privacy denial must remain observable and must never become a Jev
+        # incomplete-evidence result.
+        self._privacy_policy.authorize_model_call(
+            privacy_tier=privacy_tier,
+            zero_pii_verified=zero_pii_verified,
+            provider=self.provider_profile,
+        )
         if isinstance(question_id, Mapping):
             request = dict(question_id)
             question_id = str(request.get("questionId", request.get("id", "")))
@@ -246,13 +278,36 @@ class JevFastJudgeAdapter:
         return self.judge_bundle(bundle, scorer_spec)
 
     def judge_bundle(self, bundle: EvidenceBundle, scorer_spec: Mapping[str, Any]) -> ScorerResult:
+        if type(bundle) is EvidenceBundle:
+            privacy_tier = bundle.privacy_tier
+            zero_pii_verified = bundle.zero_pii_verified is True
+        elif isinstance(bundle, Mapping):
+            privacy_tier = bundle.get("privacyTier", bundle.get("privacy_tier", "work"))
+            zero_pii_verified = False
+        else:
+            privacy_tier = getattr(bundle, "privacy_tier", "work")
+            zero_pii_verified = False
+        self._privacy_policy.authorize_model_call(
+            privacy_tier=privacy_tier,
+            zero_pii_verified=zero_pii_verified,
+            provider=self.provider_profile,
+        )
         scorer_slug = str(
             scorer_spec.get(
                 "scorerSlug",
                 scorer_spec.get("slug", scorer_spec.get("id", scorer_spec.get("name", "jev-fast"))),
             )
         )
-        if type(bundle) is not EvidenceBundle or bundle.scorable is not True or bundle.zero_pii_verified is not True:
+        if type(bundle) is not EvidenceBundle:
+            return ScorerResult(
+                scorer_slug=scorer_slug,
+                verdict="incomplete_evidence",
+                score=None,
+                passing_score=None,
+                passed=None,
+                label="incomplete_evidence",
+            )
+        if bundle.scorable is not True or bundle.zero_pii_verified is not True:
             return ScorerResult(
                 scorer_slug=scorer_slug,
                 verdict="incomplete_evidence",
@@ -272,7 +327,11 @@ class JevFastJudgeAdapter:
         }
         if "choices" in scorer_spec:
             question["choices"] = scorer_spec["choices"]
-        decision = self.judge(question)
+        decision = self.judge(
+            question,
+            privacy_tier=privacy_tier,
+            zero_pii_verified=zero_pii_verified,
+        )
         try:
             passing_score = float(scorer_spec.get("passingScore", 0.70))
         except (TypeError, ValueError):

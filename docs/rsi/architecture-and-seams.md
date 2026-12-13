@@ -63,6 +63,10 @@ RSI v2 collapses scattered retro, contract, and autopilot scripts into three ort
 Thin CLI Compatibility Layer (command forwarders only, zero business logic):
   skills/skill-contract/scripts/skill_contract.py  --> rsi_eval / rsi_control
   skills/skill-retro/scripts/skill_retro.py        --> rsi_warehouse / rsi_evolution
+
+Deterministic local execution is provided by the 0-token `rsi_evolution.runner`; the
+fixed cross-host read-only public-summary command is `rsi_evolution.cross_host_cli`.
+The latter is source-gated on `auxiliary` and transports only public L0/L1 aggregates.
 ```
 
 ### Plane-to-Module Mapping
@@ -208,7 +212,7 @@ class RSIEvolution(Protocol):
 #### Wire-Aligned Canonical Contracts (`rsi-candidate.schema.json` & `rsi-outcome-ledger.schema.json`)
 
 - **`Candidate`** (strictly aligned with `rsi/schemas/rsi-candidate.schema.json` & contract matrix; `discover()` emits `status = "discovered"` with `scorerResult = None` — **never fabricating a non-empty `scorerResult` during discovery**):
-  - **Identity & Provenance**: `candidateId`, `schemaVersion` (`"rsi-spec/v1"`), `originSource`, `discoveryMethod` (aligned with `originTrack`: `fast_sql | slow_semantic | skillopt_mine | info_flow | manual`), `privacyTier` (`work | single_repo | public`), `scopeId`, `targetKind` (`public_skill | private_work_skill | repo_agents_md | whole_skill_create | whole_skill_retire`), `targetRef`, `actionScope` (`in_skill_autonomous | create_new_skill | retire_whole_skill`), `requiresOwner` (physically locked `true` for `create_new_skill` / `retire_whole_skill`, `false` for `in_skill_autonomous`), `imperativeRule`, `ttlExpiresAt`.
+  - **Identity & Provenance**: `candidateId`, `schemaVersion` (`"rsi-spec/v1"`), `originSource`, `discoveryMethod` (the contract-matrix enum: `deterministic_sql | semantic_dossier_miner | skillopt_readonly | info_flow_scanner | human_manual`), `privacyTier` (`work | single_repo | public`), `scopeId`, `targetKind` (`public_skill | private_work_skill | repo_agents_md | whole_skill_create | whole_skill_retire`), `targetRef`, `actionScope` (`in_skill_autonomous | create_new_skill | retire_whole_skill`), `requiresOwner` (physically locked `true` for `create_new_skill` / `retire_whole_skill`, `false` for `in_skill_autonomous`), `imperativeRule`, `ttlExpiresAt`.
   - **Evidence & Scoring (populated after `PrivacyGuard.promote_draft()` + `rsi_eval`)**: `evidenceBundleId` (nullable until `draft_evidence` promoted), `scorerResult` (nullable until `scored_ready` / `needs_owner_decision`).
   - **8-State `Candidate` Lifecycle**:
     ```text
@@ -241,7 +245,7 @@ class RSIEvolution(Protocol):
 | `DiscoveryTrack` | Mines local host `Observation`s / `SessionDossierDraft`s into `status="discovered"` `Candidate`s (zero fake `scorerResult`) | 1. `FastSQLDiscoveryAdapter` (deterministic zero-token SQL anomaly & friction mining)<br>2. `SlowSemanticDiscoveryAdapter` (stratified `SessionDossierDraft` semantic synthesis)<br>3. `SkillOptDiscoveryAdapter` (directly consumes warehouse `SessionDossierDraft` — zero redundant rewriting of 35 JSONL traces — with multi-Skill concurrent refinement) |
 | `GreyZoneCardRenderer` | Progressive `L0` human-triage renderer (**exclusively owned by `rsi_evolution` W3-A**) | Reads `v_ads_jev_grey_zone_queue` (unioning `fact_jev_observation` and `fact_scorer_judgement`) into Top **`<=5` `L0` human adjudication cards** with `L1`/`L2` drill-down and writes owner one-click rulings back to Falcon / warehouse gold labels | `FingerprintGreyZoneCardRenderer` |
 | `OwnerFeedbackIngestor` | Closed-loop taste & calibration ingestor (`rsi_evolution` W3-A) | Ingests owner PR approve / review-comment / reject / manual-edit Diff signals and `GreyZoneCardRenderer` one-click rulings back into `fact_shadow_evaluation`, `fact_jev_observation`, Falcon gold labels, and `TasteClassifier` calibration | `GitHubAndFalconFeedbackIngestor` (domain-isolated by `PrivacyTier`) |
-| `DeliveryAdapter` | Routes promoted `Candidate`s to the exact sink permitted by `PrivacyTier`; enforces top-level `trialPolicy.autoMergeEnabled = false` | 1. `PublicSkillsRepoPRAdapter` (`PrivacyTier=public` -> Ready PR to `public_skills_repo`)<br>2. `PrivateWorkSkillsRepoPRAdapter` (`PrivacyTier=work` -> Ready PR to `private_work_skills_repo`)<br>3. `RepoLocalAgentsMDAdapter` (`PrivacyTier=single_repo` -> repo-local `AGENTS.md` patch/PR) |
+| `DeliveryAdapter` | Routes promoted `Candidate`s to the exact sink permitted by `PrivacyTier`; enforces top-level `trialPolicy.autoMergeEnabled = false` | 1. `PublicSkillsRepoPRAdapter` (`PrivacyTier=public` -> Ready PR to `public_skills_repo`)<br>2. `PrivateWorkSkillsRepoPRAdapter` (`PrivacyTier=work` -> Ready PR to `private_work_skills_repo`)<br>3. `RepoLocalAgentsMDAdapter` (`PrivacyTier=single_repo | work | public` -> repo-local `AGENTS.md` patch/PR; it MUST enforce `target_repo_privacy_tier == candidate.privacy_tier`) |
 
 #### PrivacyTier & Trial-Period Delivery Rules
 - `PrivacyTier=work` MUST NEVER route to `public_skills_repo`; `DeliveryAdapter` re-verifies `PrivacyGuard` clearance and `zeroPiiVerified == true` before opening any PR.

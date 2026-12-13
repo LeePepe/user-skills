@@ -1,6 +1,7 @@
 """Public RSI evolution models, FSM, discovery, delivery, feedback, and StateStore adapters."""
 
 from .compute_router import ComputeTierRouter
+from .cross_host_cli import SubprocessCrossHostQueryAdapter
 from .cross_host_reader import (
     AuxiliarySourcePrivacyGate,
     CrossHostPrivacyDeniedError,
@@ -63,6 +64,7 @@ __all__ = [
     "PublicSkillsRepoPRAdapter",
     "RepoLocalAgentsMDAdapter",
     "SQLiteStateStoreAdapter",
+    "SubprocessCrossHostQueryAdapter",
     "SkillOptDiscoveryAdapter",
     "SlowSemanticDiscoveryAdapter",
     "StateStore",

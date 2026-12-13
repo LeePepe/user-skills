@@ -8,16 +8,22 @@ from typing import Any
 
 from rsi_control.evidence_models import EvidenceBundle
 from rsi_control.privacy_guard import PrivacyGuard
+from rsi_control.privacy_policy import (
+    PrivacyPolicyDeniedError,
+    PrivacyPolicyMatrix,
+)
 from rsi_control.worktree_manager import CleanWorktreeManager, WorktreeError
 
 from .base import (
     DeliveryPolicy,
+    DeliveryPrivacyError,
     DeliveryReceipt,
     DeliveryViolationError,
     PrOpener,
     _call_pr_opener,
     _opened_pr_url,
     _patch_sha256,
+    _resolve_target_repo_binding,
     _verify_delivery_preconditions,
 )
 
@@ -33,6 +39,8 @@ class RepoLocalAgentsMDAdapter:
         repo_root: str | Path | None = None,
         worktree_manager: CleanWorktreeManager | None = None,
         privacy_guard: PrivacyGuard | None = None,
+        target_repo_privacy_tier: str | None = None,
+        target_repo_scope_id: str | None = None,
     ) -> None:
         self._repo_root = Path(repo_root or Path.cwd()).absolute()
         if self._repo_root.is_symlink():
@@ -40,6 +48,8 @@ class RepoLocalAgentsMDAdapter:
         self._worktree_manager = worktree_manager
         self._pr_opener = pr_opener
         self._privacy_guard = privacy_guard or PrivacyGuard()
+        self._target_repo_privacy_tier = target_repo_privacy_tier
+        self._target_repo_scope_id = target_repo_scope_id
 
     def supports(self, candidate: Any) -> bool:
         return (
@@ -88,6 +98,22 @@ class RepoLocalAgentsMDAdapter:
     ) -> DeliveryReceipt:
         if not self.supports(candidate):
             raise DeliveryViolationError("candidate is not a repo_agents_md delivery")
+
+        target_repo = _resolve_target_repo_binding(candidate, policy, self)
+        try:
+            disposition = PrivacyPolicyMatrix().authorize_delivery(
+                candidate_privacy_tier=candidate.privacy_tier,
+                candidate_scope_id=candidate.scope_id,
+                target_kind="repo_agents_md",
+                host_role=policy.host_role,
+                has_private_work_repo=policy.effective_has_private_work_repo,
+                target_repo=target_repo,
+            )
+        except PrivacyPolicyDeniedError as exc:
+            raise DeliveryPrivacyError(exc.reason_code) from exc
+        if not disposition.allowed:
+            raise DeliveryPrivacyError(disposition.reason)
+
         auto_merge, blocked = _verify_delivery_preconditions(
             candidate,
             bundle,
