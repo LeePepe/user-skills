@@ -15,6 +15,10 @@ import unittest
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
+RSI_PACKAGES = ROOT / "packages" / "rsi"
+if str(RSI_PACKAGES) not in sys.path:
+    sys.path.insert(0, str(RSI_PACKAGES))
+from rsi_evolution import legacy_cli_compat as COMPAT  # noqa: E402
 
 
 def _load_module(name: str, rel_path: str):
@@ -28,7 +32,6 @@ def _load_module(name: str, rel_path: str):
 
 
 ISSUE_BRIEF = _load_module("verify_issue_format_test", "skills/issue-brief/scripts/verify_issue_format.py")
-AUTOPILOT = _load_module("autopilot_dual_zone_test", "skills/retro-loop/scripts/multica_skills_autopilot.py")
 DIGEST = _load_module("digest_dual_zone_test", "skills/knowledge-digest/scripts/digest_vault.py")
 DAILY_BRIEF = _load_module("daily_brief_dual_zone_test", "skills/linear-board/scripts/daily-brief.py")
 
@@ -42,7 +45,7 @@ class IssueBriefSkillTests(unittest.TestCase):
                 {"what": "为 `knowledge-digest` 补齐防重断言", "why": "避免旧状态阻塞每日新选题推荐"},
             ],
             cursor="skills-roi-2026-11-19",
-            extra_comments=["<!-- multica-skills-autopilot:skills-roi-2026-11-19 -->"],
+            extra_comments=["<!-- rsi-v2-compat:skills-roi-2026-11-19 -->"],
             ai_context_md="## Telemetry\n\n| Metric | Value |\n|---|---|\n| `S10` | `0.0199` |\n| `EV-001` | `pass` |",
             ai_payload={"topic_key": "team-lead", "sample_size": 1420},
         )
@@ -65,7 +68,7 @@ class IssueBriefSkillTests(unittest.TestCase):
             "| team-lead | EV-001 / DC-002 / H3 / R10 / V2 |",
             "",
             "```bash",
-            "python3 skills/retro-loop/scripts/multica_skills_autopilot.py --dry-run",
+            "python3 scripts/example.py --dry-run",
             "```",
             *[f"- [ ] {idx}. 额外人类区噪音行 {idx} — 具体原因 #{idx}" for idx in range(1, 42)],
             "",
@@ -362,58 +365,27 @@ class IssueBriefSkillTests(unittest.TestCase):
             self.assertLessEqual(len(invalid.stderr.splitlines()), 3)
             self.assertIn("skills/issue-brief/references/dual-zone-spec.md", invalid.stderr)
 
-    def test_multica_skills_autopilot_renders_dual_zone_and_supports_update_issue_id(self) -> None:
-        raw_skill_retro = {
+    def test_skill_retro_compat_payload_renders_and_verifies_as_dual_zone_issue(self) -> None:
+        observed = {
             "ok": True,
             "schema": "skill-retro-diagnostic/v1",
-            "wall_clock_date": "2026-11-21",
-            "window_cst": "30d",
-            "source_as_of": "2026-11-21T00:30:00+08:00",
-            "sample_size": 68,
-            "coverage_status": "healthy",
-            "summary": {
-                "trigger_miss_skills": 0,
-                "directional_drifts": 1,
-                "unwired_drawers_count": 1,
-                "rigid_roadblock_scripts_count": 1,
-                "slow_flywheel_ready": True,
-                "observation_pool_count": 0,
-            },
-            "proposals": [
-                {
-                    "id": "skill-retro-l2-roadblock-team-lead-goal-queue-py",
-                    "skill": "team-lead",
-                    "layer": "L2",
-                    "category": "rigid_roadblock",
-                    "priority": "P1",
-                    "title": "[Skill Retro L2] 柔化 `team-lead/goal-queue.py` 参数路障（`exit=2` 触发 4 次）",
-                    "plain_reason": "`team-lead` 的脚本 `goal-queue.py` 发生 4 次参数报错，需补兼容参数与自解释提示",
-                    "action": "Add compatible CLI flag aliases to `skills/team-lead/scripts/goal-queue.py`.",
-                    "scope_triage": {"emit_proposal": True},
-                }
-            ],
-            "observation_pool": [],
+            "sample_size": 3,
+            "proposals": [{"skill": "team-lead", "category": "rigid_roadblock"}],
         }
-        snap = AUTOPILOT.collect_skill_retro_snapshot(skill_retro_fn=lambda **_kw: raw_skill_retro)
-        report = ISSUE_BRIEF.verify_dual_zone_issue(snap["markdown_brief"])
-        self.assertTrue(report["ok"], report)
-        self.assertLessEqual(report["human_zone_lines"], 15)
-
-        calls: list[list[str]] = []
-
-        def fake_runner(args: list[str], *, stdin_text: str | None = None, **_kw):
-            calls.append(args)
-            self.assertIsNotNone(stdin_text)
-            self.assertTrue(ISSUE_BRIEF.verify_dual_zone_issue(stdin_text or "")["ok"])
-            return subprocess.CompletedProcess(args, 0, json.dumps({"id": "tia-1-id", "identifier": "TIA-1"}), "")
-
-        res = AUTOPILOT.file_actionable_issue(
-            snap,
-            update_issue_id="TIA-1",
-            runner=fake_runner,
+        snapshot = COMPAT.collect_skill_retro_snapshot(skill_retro_fn=lambda **_kw: observed)
+        md = ISSUE_BRIEF.render_dual_zone_issue(
+            tldr="RSI-v2 兼容巡检已收敛，可按确定性证据继续处理。",
+            items=[
+                {"what": "复核 team-lead 的参数契约", "why": "保持兼容层只转发观测结果"},
+                {"what": "验证 issue-brief 写入格式", "why": "确保人类区与证据区边界稳定"},
+            ],
+            cursor="rsi-v2-compat-2026-11-21",
+            ai_context_md=COMPAT.render_json_payload(snapshot, full=True),
         )
-        self.assertEqual(res["action"], "updated_existing")
-        self.assertEqual(calls[0][:3], ["issue", "update", "TIA-1"])
+        report = ISSUE_BRIEF.verify_dual_zone_issue(md)
+        self.assertTrue(report["ok"], report)
+        self.assertEqual(report["checkbox_count"], 2)
+        self.assertIn('"schema": "rsi-v2-compat/v1"', md)
 
     def test_digest_vault_dual_zone_digest_issue_passes_verifier(self) -> None:
         topics = [
@@ -533,13 +505,11 @@ class IssueBriefSkillTests(unittest.TestCase):
         self.assertIn("S10", internal_tokens)
         self.assertNotIn("M3", internal_tokens)
 
-        # Autopilot sanitizer keeps script basename in backticks instead of ghost words
-        cleaned = AUTOPILOT._sanitize_human_zone_label(
-            "运行 `python3 skills/team-lead/scripts/goal-supervisor.py --bad` 触发报错"
+        # The formatter keeps static Markdown link labels readable without exposing URL targets.
+        cleaned = ISSUE_BRIEF._strip_markdown_link_targets(
+            "运行 [`goal-supervisor.py`](https://example.test/goal-supervisor.py) 触发报错"
         )
-        self.assertIn("`goal-supervisor.py`", cleaned)
-        self.assertNotIn("该高频探针模式", cleaned)
-        self.assertNotIn("脚本入口", cleaned)
+        self.assertEqual(cleaned, "运行 `goal-supervisor.py` 触发报错")
 
 
 if __name__ == "__main__":

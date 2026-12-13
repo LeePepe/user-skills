@@ -16,11 +16,11 @@ Deterministic Dual-Zone formatting and verification contract for all Multica and
 | Verify a path or stdin; alias `-f` / `--file` / `-i` / `--input` -> position-free path input | `python3 skills/issue-brief/scripts/verify_issue_format.py verify --file <issue.md> --json` |
 | Inspect issue JSON (`<issue.json|issue_id|->`, with `--input`/`--file`/`-i`/`-f` aliases) or run read-only `multica issue get` facts | `python3 skills/issue-brief/scripts/verify_issue_format.py inspect-issue <target> --summary` |
 | Regression & routing cases | [`references/eval-cases.json`](references/eval-cases.json) |
-| Upstream producers | `multica_loop_runner.py`, `multica_skills_autopilot.py`, `digest_vault.py`, `daily-brief.py` |
+| Upstream producers | `multica_loop_runner.py`, `skill_retro.py`, `digest_vault.py`, `daily-brief.py` (`rsi_evolution` delivery) |
 
 ## `/howto` P7 Global 5-Tuple
 
-- **Inbound**: Any producer writing Multica or Linear issue descriptions (`multica_loop_runner.py`, `multica_skills_autopilot.py`, `digest_vault.py`, `daily-brief.py`, or manual/automated issue drafting).
+- **Inbound**: Any producer writing Multica or Linear issue descriptions (`multica_loop_runner.py`, `skill_retro.py`, `digest_vault.py`, `daily-brief.py`, or manual/automated issue drafting); RSI v2 evidence/control remains in `rsi_warehouse` / `rsi_control`.
 - **Internal**:
   - **Upper Zone — Human Zone (`上半区 · 给人看`)**: `<= 45` non-empty visible lines before `<details>`. Encourages concrete numbers, percentages, currency amounts, fund codes (`017811`), issue/PR IDs (`TIA-15`, `#196`), file/module names, and compact Markdown tables! Must contain `**一句话结论**：...` (or `**核心结论**：...`) plus distinct checkable `- [ ] 1. <具体对象+动作> — <具体指标/原因>` items. Rejects repetitive/boilerplate checklist items (`duplicate_boilerplate_items`), internal codes (`S1..S12`, `M1..M5`, `EV-001`, `DC-001`, `H1..H5`, `R10`, `V1..V5`), raw commit SHAs/UUIDs, and multi-line fenced code blocks or CLI invocations.
   - **Lower Zone — AI Context Zone (`下半区 · 给 AI 看`)**: Closed `<details><summary>🤖 AI 执行上下文与确定性证据（人无需展开）</summary>...</details>` holding `topic_key`, telemetry JSON payloads, reproduction & remediation CLI commands, and verification gates, paired with `<!-- multica-cursor:... -->` watermarks.

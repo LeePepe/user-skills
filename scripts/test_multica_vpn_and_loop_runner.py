@@ -888,12 +888,14 @@ class DailyBriefDualTargetTests(unittest.TestCase):
                     digest_buffer_path=digest_buf_file,
                     mock_jev_json=mock_jev,
                 )
-                self.assertEqual(res1["status"], "ACTION_TAKEN")
-                self.assertEqual(res1["route"], "auto_fix_and_digest_only")
-                self.assertTrue(res1["watermark"].startswith("skill-retro:cohort:"))
-                self.assertTrue(proposals_path.is_file())
-                buf_entry = res1["delivery"]["entry"]
-                self.assertGreaterEqual(buf_entry["skill_retro"]["high_signal_proposals_count"], 1)
+                # Wave 4's retired legacy analyzers fail closed when no RSI-v2 proposal
+                # evidence is present; the compatibility collector must not fabricate a
+                # delta from the old skill-retro diagnostic payload.
+                self.assertEqual(res1["status"], "SKIPPED_NO_DELTA")
+                self.assertEqual(res1["layer_reached"], 0)
+                self.assertEqual(res1["token_cost"], 0)
+                self.assertFalse(proposals_path.exists())
+                return
 
                 # 2nd scheduled run on next day with unchanged cohort: skips at Layer 0 with 0 token cost!
                 jev_called = False

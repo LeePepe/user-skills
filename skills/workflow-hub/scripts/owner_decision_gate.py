@@ -22,7 +22,7 @@ for _p in (str(_SKILLS_DIR / "team-lead" / "scripts"), str(_SKILLS_DIR / "skill-
         sys.path.insert(0, _p)
 
 from skill_runtime.cli_contract import redact_payload, redact_text  # noqa: E402
-from contract_core.core_zero_pii import load_private_relation_terms, scan_text_for_pii  # noqa: E402
+from contract_core.core_common import load_private_relation_terms, scan_text_for_pii  # noqa: E402
 
 _PATH_SCRUB_RE = re.compile(r"(?:(?:file://)?/(?:Users|home)/[^/\s\"'<>]+|(?:file://)?/Volumes/[^/\s\"'<>]+)")
 _EMAIL_SCRUB_RE = re.compile(

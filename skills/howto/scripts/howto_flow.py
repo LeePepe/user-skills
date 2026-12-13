@@ -137,7 +137,7 @@ _SKILL_CLI_ROUTES: tuple[dict[str, Any], ...] = (
         "id": "ai-metrics",
         "keywords": ("ai metric", "ai metrics", "aidash", "aidata", "l1", "l2", "l3", "l4", "l5", "指标", "看板", "roi", "telemetry"),
         "nodes": ["P9", "P2", "P1", "E7", "E4"], "skills": ["aidash-metrics", "codebase-design", "retro-loop"],
-        "cli_commands": ["python3 skills/retro-loop/scripts/multica_skills_autopilot.py collect --output /tmp/skills-roi.json", "python3 skills/skill-contract/scripts/skill_contract.py audit --skill aidash-metrics --strict"],
+        "cli_commands": ["python3 -m rsi_warehouse.cli query --level L1 --json", "python3 skills/skill-retro/scripts/skill_retro.py diagnose --json", "python3 skills/skill-contract/scripts/skill_contract.py audit --skill aidash-metrics --strict"],
     },
     {
         "id": "bug-fix",

@@ -7,7 +7,11 @@ from pathlib import Path
 import sys
 
 from skill_runtime.cli_contract import SelfDisclosingArgumentParser, redact_payload, redact_text
-from skill_retro_core.cli import _render_json_payload
+
+_RSI_ROOT = Path(__file__).resolve().parents[3] / "packages" / "rsi"
+if str(_RSI_ROOT) not in sys.path:
+    sys.path.insert(0, str(_RSI_ROOT))
+from rsi_evolution.legacy_cli_compat import render_json_payload as _render_json_payload, verify_blind_review_findings
 from .effectiveness import effectiveness_audit
 from .freshness import DEFAULT_PATHS as FRESHNESS_DEFAULT_PATHS, precheck_freshness
 from .handoff_distill import DEFAULT_ARCHIVE_DIR, handoff_distill
@@ -194,7 +198,6 @@ def dispatch(argv: list[str] | None = None) -> int | None:
             parser.add_argument("--target-path", default=None)
             _add_common_output_flags(parser)
             ns = parser.parse_args(args[1:])
-            from skill_retro_core.verify_findings import verify_blind_review_findings
             findings_input = ns.findings_json if ns.findings_json is not None else str(ns.findings_file)
             payload = verify_blind_review_findings(findings_input, cwd=ns.cwd, timeout_sec=ns.timeout_sec,
                                                    summary=ns.summary, record_outcome=True, ledger_path=ns.ledger_path,
@@ -369,7 +372,7 @@ def dispatch(argv: list[str] | None = None) -> int | None:
             ns = parser.parse_args(args[1:])
             paths = {source: getattr(ns, source) for source in FRESHNESS_DEFAULT_PATHS}
             payload, exit_code = precheck_freshness(paths, outcome_path=ns.outcome_path)
-            _rendered = _render_json_payload(redact_payload(payload), summary=bool(ns.summary), force_full=bool(ns.full_output), max_bytes=_SUMMARY_MAX_BYTES if ns.summary else _DEFAULT_MAX_BYTES)
+            _rendered = _render_json_payload(redact_payload(payload), summary=bool(ns.summary), full=bool(ns.full_output), max_bytes=_SUMMARY_MAX_BYTES if ns.summary else _DEFAULT_MAX_BYTES)
             print(_rendered)
             return exit_code
         else:
@@ -465,7 +468,7 @@ def dispatch(argv: list[str] | None = None) -> int | None:
                    "record-exposure", "attach-evidence", "advance-deployment", "rebuild-outcome-index"}:
         payload = _outcome_public_receipt(payload)
     max_bytes = _SUMMARY_MAX_BYTES if is_summary else _DEFAULT_MAX_BYTES
-    print(_render_json_payload(redact_payload(payload), summary=is_summary, force_full=is_full, max_bytes=max_bytes))
+    print(_render_json_payload(redact_payload(payload), summary=is_summary, full=is_full, max_bytes=max_bytes))
     if args[0] in {"precheck-exposure", "outcome-ledger"} and isinstance(payload, dict) and payload.get("action") == "skip":
         return 2
     return exit_code

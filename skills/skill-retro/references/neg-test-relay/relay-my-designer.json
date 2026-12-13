@@ -1,0 +1,9 @@
+{
+  "ok": true,
+  "subcommand": "emit-relay",
+  "schema": "rsi-v2-compat/v1",
+  "from_skill": "my-designer",
+  "to_skill": "my-designer",
+  "requirement": "invalid self relay",
+  "dry_run": false
+}

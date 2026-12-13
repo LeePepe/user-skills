@@ -48,6 +48,7 @@ def parser() -> argparse.ArgumentParser:
     sink.add_argument("--remediation", default="")
     sink.add_argument("--bad-snippet", default=None)
     sink.add_argument("--good-snippet", default=None)
+    _add_repo_aliases(sink, default=None)
     _add_output_flags(sink)
 
     add_p = sub.add_parser("add-case")

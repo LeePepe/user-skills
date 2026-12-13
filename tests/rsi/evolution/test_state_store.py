@@ -11,6 +11,7 @@ from pathlib import Path
 import stat
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from rsi_control.privacy_guard import PrivacyGuard
 from rsi_control.spec_validator import SpecValidator
@@ -270,6 +271,23 @@ class FileStateStoreContractTests(StateStoreContractMixin, unittest.TestCase):
         self.assertEqual(stat.S_IMODE(self.path.stat().st_mode), 0o600)
         self.assertEqual(stat.S_IMODE(self.path.parent.stat().st_mode), 0o700)
         self.assertEqual(stat.S_IMODE(Path(f"{self.path}.lock").stat().st_mode), 0o600)
+
+    def test_atomic_writes_without_follow_symlinks_chmod_support(self) -> None:
+        real_chmod = os.chmod
+
+        def linux_chmod(path, mode, **kwargs):
+            self.assertNotIn("follow_symlinks", kwargs)
+            return real_chmod(path, mode, **kwargs)
+
+        with patch.object(os, "supports_follow_symlinks", set()), patch.object(os, "chmod", side_effect=linux_chmod):
+            raw_path = self.path.parent / "raw.bin"
+            AtomicFlockFileStoreAdapter.atomic_write_bytes(raw_path, b"private bytes")
+            self.assertEqual(raw_path.read_bytes(), b"private bytes")
+            store = self.make_store()
+            self.assertEqual(store.save_candidate(_candidate()), _candidate())
+            self.assertEqual(store.get_candidate(_candidate().candidate_id), _candidate())
+        for path in (raw_path, self.path, self.path.with_name(self.path.name + ".lock")):
+            self.assertEqual(stat.S_IMODE(os.lstat(path).st_mode), 0o600)
 
     def test_symlink_state_path_is_rejected(self) -> None:
         self.path.parent.mkdir(parents=True)

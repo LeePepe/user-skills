@@ -20,7 +20,7 @@ SCRIPTS_DIR = ROOT / "skills" / "skill-contract" / "scripts"
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
-from contract_core import core_common, core_zero_pii  # noqa: E402
+from contract_core import core_common  # noqa: E402
 
 
 def _run_contract(
@@ -272,10 +272,31 @@ class SkillContractZeroPiiLocksTests(unittest.TestCase):
                     finally:
                         target.write_text(original, encoding="utf-8")
 
+    def test_scan_text_for_pii_reports_exact_lines_combined_findings_and_benign_literals(self) -> None:
+        email_findings = core_common.scan_text_for_pii("clean\ncontact bad@gmail.com\nend", sensitive_terms=[])
+        self.assertEqual(email_findings, [{"code": "non-example-email", "line": 2}])
+
+        combined = core_common.scan_text_for_pii(
+            "private_marker\nclean\ncontact bad@gmail.com", sensitive_terms=["private_marker"]
+        )
+        self.assertEqual(
+            {(item["code"], item["line"]) for item in combined},
+            {("private-relation-term", 1), ("non-example-email", 3)},
+        )
+
+        for benign in (
+            "remote git@github.com:org/repo.git",
+            "unit openvpn@server-udp.service",
+            "volume /Volumes/Example/cache",
+            "fixture 00000000-0000-0000-0000-000000000000",
+        ):
+            with self.subTest(benign=benign):
+                self.assertEqual(core_common.scan_text_for_pii(benign, sensitive_terms=[]), [])
+
     def test_lock3_and_lock4_docs_and_rsi_prompts_wired(self) -> None:
         self.assertIn("private-relation-term", core_common.VALVE_FINDING_GUIDANCE)
         self.assertIn("non-example-email", core_common.VALVE_FINDING_GUIDANCE)
-        self.assertEqual(len(core_zero_pii.load_private_relation_terms(Path("/nonexistent/private-relations.json"))), 0)
+        self.assertEqual(len(core_common.load_private_relation_terms(Path("/nonexistent/private-relations.json"))), 0)
 
         sc_skill = (ROOT / "skills" / "skill-contract" / "SKILL.md").read_text(encoding="utf-8")
         sc_valves = (ROOT / "skills" / "skill-contract" / "references" / "valves-and-metabolism.md").read_text(encoding="utf-8")
@@ -322,9 +343,9 @@ class SkillContractIncomingSinkPiiTests(unittest.TestCase):
             relations.write_text(json.dumps({"sensitive_terms": ["alice"]}), encoding="utf-8")
             with patch.dict(os.environ, {"SKILL_CONTRACT_PRIVATE_RELATIONS_PATH": str(relations)}):
                 with self.assertRaisesRegex(ValueError, "private-relation-term"):
-                    core_zero_pii.assert_zero_pii("route to alice")
-                self.assertEqual(core_zero_pii.scan_text_for_pii("route to current_user"), [])
-            self.assertEqual(core_zero_pii.scan_text_for_pii("alice@example.com", sensitive_terms=[]), [])
+                    core_common.assert_zero_pii("route to alice")
+                self.assertEqual(core_common.scan_text_for_pii("route to current_user"), [])
+            self.assertEqual(core_common.scan_text_for_pii("alice@example.com", sensitive_terms=[]), [])
 
     def test_positive_distillation_rejects_pii_before_model_call(self) -> None:
         from unittest.mock import patch

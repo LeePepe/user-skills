@@ -1,64 +1,54 @@
 #!/usr/bin/env python3
-"""Thin CLI and backward-compatible facade for the modular skill-retro engine."""
+"""Thin RSI-v2 CLI forwarder for modular and frozen skill-retro commands."""
 from __future__ import annotations
-import inspect
+
 import sys
 from pathlib import Path
 
-# spec_from_file_location callers load this file as a standalone module.
 _SCRIPT_DIR = Path(__file__).resolve().parent
-if str(_SCRIPT_DIR) not in sys.path:
-    sys.path.insert(0, str(_SCRIPT_DIR))
+_REPO_ROOT = _SCRIPT_DIR.parents[2]
+for _path in (_SCRIPT_DIR, _REPO_ROOT / "packages" / "rsi"):
+    if str(_path) not in sys.path:
+        sys.path.insert(0, str(_path))
 
-import skill_retro_core as _core
+from retro_core.cli import COMMANDS, dispatch as _modular_dispatch
+from rsi_evolution.legacy_cli_compat import (
+    LEGACY_SUBCOMMANDS,
+    _discover_skill_inventory,
+    _is_safe_local_file,
+    build_issue_markdown,
+    collect_skill_retro_snapshot,
+    compute_skill_roi_diagnostics,
+    compute_skill_retro,
+    evaluate_skill_uptake,
+    mirror_skills_to_icloud,
+    load_uptake_registry,
+    main as _legacy_main,
+    render_json_payload,
+    verify_blind_review_findings,
+)
 
-_CORE_MODULES = list(getattr(_core, "_MODULES", ()))
-_FACADE_NAMES = tuple(name for name in vars(_core) if not name.startswith("__") and name not in {"_MODULES", "_SYMBOLS", "_ORIGINAL_SYMBOLS"})
-_CANONICAL = getattr(_core, "_ORIGINAL_SYMBOLS", vars(_core))
-_CORE_FUNCTIONS = {
-    name: value
-    for name, value in _CANONICAL.items()
-    if name in _FACADE_NAMES and inspect.isfunction(value) and value.__module__.startswith("skill_retro_core")
-}
-_BASE_VALUES = {name: _CANONICAL.get(name) for name in _FACADE_NAMES}
-_FACADE_WRAPPERS = {}
 
-def _sync_facade_state() -> None:
-    """Propagate only values changed by unittest.mock.patch on the facade."""
-    for name in _FACADE_NAMES:
-        if name not in globals():
-            continue
-        value = globals()[name]
-        desired = _BASE_VALUES.get(name) if name in _FACADE_WRAPPERS and value is _FACADE_WRAPPERS[name] else value
-        for module in _CORE_MODULES:
-            if module.__dict__.get(name) is not desired:
-                module.__dict__[name] = desired
-        if _core.__dict__.get(name) is not desired:
-            _core.__dict__[name] = desired
+def dispatch(argv: list[str] | None = None) -> int:
+    """Route modular commands first, then the frozen RSI-v2 legacy shim."""
+    values = list(sys.argv[1:] if argv is None else argv)
+    result = _modular_dispatch(values)
+    if result is not None:
+        return int(result)
+    return int(_legacy_main(values))
 
-def _make_facade_function(name):
-    def _facade_call(*args, **kwargs):
-        if name == "main":
-            from retro_core.cli import dispatch
-            result = dispatch(*args, **kwargs)
-            if result is not None:
-                return result
-        _sync_facade_state()
-        return _CORE_FUNCTIONS[name](*args, **kwargs)
-    _facade_call.__name__ = name
-    _facade_call.__qualname__ = name
-    _facade_call.__doc__ = getattr(_CORE_FUNCTIONS[name], "__doc__", None)
-    return _facade_call
 
-for _name in _FACADE_NAMES:
-    _value = _BASE_VALUES[_name]
-    if _name in _CORE_FUNCTIONS:
-        globals()[_name] = _make_facade_function(_name)
-        _FACADE_WRAPPERS[_name] = globals()[_name]
-    else:
-        globals()[_name] = _value
+def main(argv: list[str] | None = None) -> int:
+    return dispatch(argv)
 
-__all__ = [name for name in _FACADE_NAMES if not name.startswith("_")] + [name for name in _FACADE_NAMES if name.startswith("_")]
+
+__all__ = [
+    "main", "dispatch", "COMMANDS", "LEGACY_SUBCOMMANDS", "render_json_payload",
+    "verify_blind_review_findings", "collect_skill_retro_snapshot", "load_uptake_registry",
+    "evaluate_skill_uptake", "compute_skill_roi_diagnostics", "compute_skill_retro",
+    "_discover_skill_inventory", "mirror_skills_to_icloud", "build_issue_markdown", "_is_safe_local_file",
+]
+
 
 if __name__ == "__main__":
     raise SystemExit(main())

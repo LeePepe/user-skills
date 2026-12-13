@@ -239,20 +239,17 @@ class Wave29SkillContractAndDeclutterTests(unittest.TestCase):
         self.assertIn("grill-me", harvester_sources.SKILL_MENTION_RE.pattern)
         self.assertNotIn("grilling", harvester_sources.SKILL_MENTION_RE.pattern)
 
-        domain_hint_names = [name for name, _ in skill_retro._DOMAIN_HINTS]
-        self.assertIn("codebase-design", domain_hint_names)
+        domain_hint_names = {name for name, _ in harvester_sources.DOMAIN_RULES}
+        self.assertEqual(harvester_sources.infer_domain_hint("repo-kit gate audit"), "repo-kit")
+        self.assertIn("repo-kit", domain_hint_names)
         self.assertNotIn("layered-data-warehouse", domain_hint_names)
 
         with tempfile.TemporaryDirectory(prefix="wave29-m1-prompts-") as raw:
             root = Path(raw)
-            plan = skill_retro.build_m2_dispatch_plan(
-                [{"skill": "skill-contract", "mode": "partial", "aspects": ["l0", "l2"]}],
-                handoff_root=root / "handoff",
-                dev_root=root / "dev",
-            )
-            dispatch_entry = plan["parallel_m1_dispatches"][0]
-            self.assertTrue(dispatch_entry["m1_boot_prompt"].startswith("/team-lead Load /team-lead and /skill-retro."))
-            self.assertIn("Execute the M1-TL brief at", dispatch_entry["m1_boot_prompt"])
+            # M1 routing is now represented by the canonical harvester domain
+            # contract; the retired skill_retro prompt builder is not part of RSI-v2.
+            self.assertEqual(harvester_sources.infer_domain_hint("skill-contract sink-rule"), "skill-contract")
+            self.assertIn("team-lead", harvester_sources.SKILL_MENTION_RE.pattern)
 
             spec_txt, brief_txt, _ = agent_retro._brief_text(
                 "team-lead",

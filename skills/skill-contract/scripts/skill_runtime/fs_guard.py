@@ -5,10 +5,17 @@ import hashlib
 import json
 import os
 from pathlib import Path
-import tempfile
+import sys
 import threading
 import time
 from typing import Any, Mapping
+
+_RSI_ROOT = Path(__file__).resolve().parents[4] / "packages" / "rsi"
+AtomicFlockFileStoreAdapter = None
+if _RSI_ROOT.is_dir():
+    if str(_RSI_ROOT) not in sys.path:
+        sys.path.insert(0, str(_RSI_ROOT))
+    from rsi_evolution.state_store import AtomicFlockFileStoreAdapter
 
 _SF_DATALESS = getattr(os, "SF_DATALESS", 0x40000000)
 _CACHE: dict[tuple[str, str], tuple[float, tuple[int, int, int, str], Any]] = {}
@@ -111,26 +118,42 @@ def safe_read_text(path: str | os.PathLike[str], *, encoding: str = "utf-8", def
 
 
 def atomic_write_json(path: str | os.PathLike[str], payload: Any, *, encoding: str = "utf-8") -> Path:
-    """Write JSON through a same-directory temporary file and atomic replace."""
+    """Atomically write JSON through RSI, or use a standalone stdlib fallback."""
     target = _path(path)
-    parent = target.parent
-    if not is_safe_local_dir(parent):
-        raise OSError(f"unsafe local directory: {parent}")
-    data = json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True) + "\n"
-    fd, temporary = tempfile.mkstemp(prefix=f".{target.name}.", dir=parent)
+    if not is_safe_local_dir(target.parent) or target.is_symlink():
+        raise OSError(f"unsafe local path: {target}")
+    data = (json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")) + "\n").encode(encoding)
+    if _RSI_ROOT.is_dir() and AtomicFlockFileStoreAdapter is not None:
+        AtomicFlockFileStoreAdapter.atomic_write_bytes(target, data, mode=0o600)
+        return target
+
+    tmp = target.parent / f".{target.name}.{os.getpid()}.{threading.get_ident()}.{time.time_ns()}.tmp"
+    fd: int | None = None
     try:
-        with os.fdopen(fd, "w", encoding=encoding) as handle:
-            handle.write(data)
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(temporary, target)
-    except BaseException:
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
+        os.fchmod(fd, 0o600)
+        remaining = memoryview(data)
+        while remaining:
+            remaining = remaining[os.write(fd, remaining):]
+        os.fsync(fd)
+        os.close(fd)
+        fd = None
+        os.replace(tmp, target)
+        if os.chmod in os.supports_follow_symlinks:
+            os.chmod(target, 0o600, follow_symlinks=False)
+        parent_fd = os.open(target.parent, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
         try:
-            os.unlink(temporary)
-        except OSError:
+            os.fsync(parent_fd)
+        finally:
+            os.close(parent_fd)
+        return target
+    finally:
+        if fd is not None:
+            os.close(fd)
+        try:
+            tmp.unlink()
+        except FileNotFoundError:
             pass
-        raise
-    return target
 
 
 def _watermark(path: Path) -> tuple[int, int, int, str]:

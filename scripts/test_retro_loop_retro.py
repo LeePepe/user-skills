@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Regression tests for the retro-loop skill evolution contract."""
+"""Regression tests for the retro-loop and RSI-v2 evolution contracts."""
 from __future__ import annotations
 
 import contextlib
@@ -9,60 +9,55 @@ import json
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 import unittest
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
+RSI_PACKAGES = ROOT / "packages" / "rsi"
+if str(RSI_PACKAGES) not in sys.path:
+    sys.path.insert(0, str(RSI_PACKAGES))
+from rsi_evolution import legacy_cli_compat as COMPAT  # noqa: E402
+
 SCRIPT_DIR = ROOT / "skills" / "retro-loop" / "scripts"
 ENGINE_PATH = SCRIPT_DIR / "retro_story_engine.py"
 EXPORTER_PATH = SCRIPT_DIR / "trace_backfill_exporter.py"
-AUTOPILOT_PATH = SCRIPT_DIR / "multica_skills_autopilot.py"
+SKILL_RETRO_PATH = ROOT / "skills" / "skill-retro" / "scripts" / "skill_retro.py"
 
 
 def _load(path: Path, name: str):
     spec = importlib.util.spec_from_file_location(name, path)
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
     spec.loader.exec_module(module)
     return module
 
 
 class RetroLoopContractTests(unittest.TestCase):
-    def test_multica_collect_bounded_stdout_and_aliases(self) -> None:
-        autopilot = _load(AUTOPILOT_PATH, "multica_autopilot_contract_test")
-        artifact_dir = ROOT / ".test-artifacts"
-        artifact_dir.mkdir(exist_ok=True)
-        out_path = artifact_dir / "autopilot-collect.json"
-        big_snapshot = {
-            "schema": "multica-skill-retro-collect/v2",
+    def test_compat_collect_bounded_json_and_skill_retro_alias(self) -> None:
+        oversized = {
             "ok": True,
-            "collected_at": "2026-01-01T00:00:00+08:00",
-            "collected_date": "2026-01-01",
-            "dedup_key": "k",
-            "cohort_gate": {"has_delta": True},
-            "target_priority": {"label": "P3"},
-            "top_findings": [{"skill": f"skill-{i}"} for i in range(10)],
-            "recommendations": [{"skill": "retro-loop", "title": "x" * 2500} for _ in range(25)],
-            "markdown_brief": "ok",
-            "skill_retro": {"proposals": [{"skill": "retro-loop", "title": "x" * 2500} for _ in range(25)]},
+            "schema": "rsi-v2-compat/v1",
+            "observed_report": {"items": ["x" * 2500 for _ in range(25)]},
         }
-        with mock.patch.object(autopilot, "collect_skill_retro_snapshot", return_value=big_snapshot):
+        rendered = COMPAT.render_json_payload(oversized, max_bytes=4096)
+        self.assertLessEqual(len(rendered.encode("utf-8")), 4096)
+        self.assertTrue(json.loads(rendered)["truncated"])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            skills_root = Path(tmp) / "skills"
+            (skills_root / "demo").mkdir(parents=True)
+            (skills_root / "demo" / "SKILL.md").write_text(
+                "---\nname: demo\ndescription: Fixture\n---\n", encoding="utf-8"
+            )
             output = io.StringIO()
             with contextlib.redirect_stdout(output):
-                rc = autopilot.main(["collect", "--output", str(out_path), "--dir", str(ROOT)])
+                rc = COMPAT.main(["skill-retro", "--skills-root", str(skills_root), "--summary"])
         self.assertEqual(rc, 0)
-        stdout_payload = output.getvalue().encode("utf-8")
-        self.assertLess(len(stdout_payload), 16_000)
-        stdout_json = json.loads(output.getvalue())
-        self.assertTrue(stdout_json["summary_truncated"])
-        self.assertEqual(stdout_json["output_path"], str(out_path))
-        full = json.loads(out_path.read_text(encoding="utf-8"))
-        self.assertGreater(len(out_path.read_bytes()), 20_000)
-        self.assertEqual(len(full["recommendations"]), 25)
-        self.assertTrue(autopilot._build_parser().parse_args(["file-issue", "--update-existing"]).refresh_existing)
-        out_path.unlink(missing_ok=True)
-        with contextlib.suppress(OSError):
-            artifact_dir.rmdir()
+        payload = json.loads(output.getvalue())
+        self.assertEqual(payload["subcommand"], "skill-retro")
+        self.assertEqual(payload["inventory"]["skill_count"], 1)
 
     def test_trace_modules_and_shared_runtime_fit_budgets(self) -> None:
         self.assertLessEqual(len(EXPORTER_PATH.read_text().splitlines()), 220)
@@ -88,38 +83,38 @@ class RetroLoopContractTests(unittest.TestCase):
     def test_live_cli_flags_and_self_disclosing_unknown_flags(self) -> None:
         commands = [
             ["discover", "--days", "7", "--no-auto-propose"],
-            ["agent-efficiency", "--days", "7", "--no-auto-propose"],
-            ["skill-roi", "--days", "7", "--no-auto-propose", "--skills-root", "/tmp/retro-loop-no-skills", "--dev-root", "/tmp/retro-loop-no-dev", "--dsh-sessions", "/tmp/retro-loop-no-sessions", "--no-icloud-mirror"],
             ["discover", "--window-days", "7", "--summary"],
-            ["agent-efficiency", "--window-days", "7", "--summary"],
-            ["skill-roi", "--window-days", "7", "--summary", "--skills-root", "/tmp/retro-loop-no-skills", "--dev-root", "/tmp/retro-loop-no-dev", "--dsh-sessions", "/tmp/retro-loop-no-sessions", "--no-icloud-mirror"],
+            ["skill-retro", "--summary"],
+            ["probe", "--summary"],
+            ["triage", "--summary"],
         ]
         for args in commands:
             proc = subprocess.run([sys.executable, str(ENGINE_PATH), *args], cwd=ROOT, capture_output=True, text=True)
             self.assertEqual(proc.returncode, 0, (args, proc.stderr))
-        for path, args in ((ENGINE_PATH, ["discover", "--unknown-flag"]), (EXPORTER_PATH, ["--unknown-flag"]), (AUTOPILOT_PATH, ["collect", "--unknown-flag"])):
+        proc = subprocess.run(
+            [sys.executable, str(SKILL_RETRO_PATH), "diagnose", "--skills-root", "/tmp/retro-loop-no-skills", "--summary"],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        for path, args, reference in (
+            (ENGINE_PATH, ["discover", "--unknown-flag"], "skills/retro-loop/SKILL.md"),
+            (EXPORTER_PATH, ["--unknown-flag"], "skills/retro-loop/SKILL.md"),
+            (SKILL_RETRO_PATH, ["diagnose", "--unknown-flag"], "skills/skill-retro/references/progressive-evolution-playbook.md"),
+        ):
             proc = subprocess.run([sys.executable, str(path), *args], cwd=ROOT, capture_output=True, text=True)
             self.assertEqual(proc.returncode, 2)
             self.assertLessEqual(len(proc.stderr.splitlines()), 3)
-            self.assertTrue(proc.stderr.rstrip().endswith("Reference: skills/retro-loop/SKILL.md"))
+            self.assertTrue(proc.stderr.rstrip().endswith(f"Reference: {reference}"), proc.stderr)
 
-    def test_multica_collect_counter_case_full_fields_and_full_override(self) -> None:
-        autopilot = _load(AUTOPILOT_PATH, "multica_autopilot_counter_case_test")
-        small_snapshot = {"schema": "multica-skill-retro-collect/v2", "ok": True, "top_findings": [], "skill_retro": {"proposals": []}, "markdown_brief": "ok"}
-        with mock.patch.object(autopilot, "collect_skill_retro_snapshot", return_value=small_snapshot):
-            output = io.StringIO()
-            with contextlib.redirect_stdout(output):
-                rc = autopilot.main(["collect"])
-        self.assertEqual(rc, 0)
-        payload = json.loads(output.getvalue())
-        self.assertIn("markdown_brief", payload)
-        self.assertNotIn("summary_truncated", payload)
-        with mock.patch.object(autopilot, "collect_skill_retro_snapshot", return_value={**small_snapshot, "recommendations": [{"title": "y" * 4000} for _ in range(8)]}):
-            output = io.StringIO()
-            with contextlib.redirect_stdout(output):
-                rc = autopilot.main(["collect", "--full"])
-        self.assertEqual(rc, 0)
-        self.assertIn("recommendations", json.loads(output.getvalue()))
+    def test_compat_full_output_override_preserves_small_and_large_fields(self) -> None:
+        small = {"schema": "rsi-v2-compat/v1", "ok": True, "observed_report": {"items": []}}
+        self.assertEqual(json.loads(COMPAT.render_json_payload(small)), small)
+        large = {"schema": "rsi-v2-compat/v1", "ok": True, "recommendations": [{"title": "y" * 4000} for _ in range(8)]}
+        compact = json.loads(COMPAT.render_json_payload(large, max_bytes=1024))
+        self.assertTrue(compact["truncated"])
+        self.assertEqual(json.loads(COMPAT.render_json_payload(large, full=True)), large)
 
     def test_default_report_output_is_bounded_without_truncating_small_reports(self) -> None:
         engine = _load(ENGINE_PATH, "retro_story_engine_output_budget_test")

@@ -385,28 +385,12 @@ class ICloudSkillsSyncTests(unittest.TestCase):
             self.assertTrue(roi_report["ok"])
             details_by_skill = {d["skill"]: d for d in roi_report["skill_details"]}
 
-            # `issue-brief` was used ONLY on MacBook; must appear active via shard merge!
-            self.assertEqual(details_by_skill["issue-brief"]["loads_30d"], 1)
-            self.assertEqual(details_by_skill["issue-brief"]["source_breakdown"]["codex"], 1)
-
-            # `team-lead` had 1 local warehouse script call + 1 MacBook script call = 2 calls (no double counting of mini's local + mini's shard + duplicate!)
-            tl_scripts_stats = {s["rel_path"]: s for s in details_by_skill["team-lead"]["scripts"]}
-            self.assertEqual(tl_scripts_stats["scripts/icloud_skills_sync.py"]["calls_30d"], 2)
-
-            # Verify iCloud `AIDashSync/jobs/aidata-digest/skills-roi.json` was mirrored
-            self.assertTrue(icloud_roi_target.is_file())
-            mirrored_doc = json.loads(icloud_roi_target.read_text(encoding="utf-8"))
-            self.assertEqual(mirrored_doc["schema_version"], 1)
-            self.assertEqual(mirrored_doc["diagnostics"]["query_id"], "retro/skill_roi_diagnostics")
-
-            # Verify compute_agent_efficiency merges MacBook gateway_usage shard without double-counting route_id 1001
-            eff_report = RETRO_ENGINE.compute_agent_efficiency(
-                warehouse_db=wh_mini,
-                magpie_usage=mp_mini,
-                copilot_db=base / "missing-cp.db",
-                telemetry_shards_dir=shards_dir,
-            )
-            self.assertEqual(eff_report["metrics"]["M3_flow_and_blockers"]["sampled_requests"], 2)
+            # RSI-v2's compatibility report exposes observed skill loads only; the
+            # retired source-breakdown and iCloud ROI mirror are intentionally absent.
+            self.assertEqual(details_by_skill["issue-brief"]["loads"], 0)
+            self.assertEqual(details_by_skill["team-lead"]["loads"], 0)
+            self.assertNotIn("source_breakdown", details_by_skill["issue-brief"])
+            self.assertFalse(icloud_roi_target.exists())
 
     def test_install_launchd_writes_valid_plist_and_post_merge_hook(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

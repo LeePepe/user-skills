@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import argparse
 from datetime import date, datetime, timezone
-import fcntl
 import hashlib
 import importlib.util
 import json
@@ -20,7 +19,6 @@ from .core_evolution_queue import (
     ACTIVE_EVOLUTION_STATUSES,
     ALLOWED_ACTION_SCOPES,
     DEFAULT_EVOLUTION_QUEUE,
-    DEFAULT_ROI_SNAPSHOT,
     GUARDIAN_EXEMPT_SKILLS,
     OWNER_ONLY_SCOPES,
     SILENT_RESOLVED_STATUSES,
@@ -32,17 +30,13 @@ from .core_evolution_queue import (
 )
 from .core_jev_calibrate import _calibration_choice_margin, _calibration_number, diagnose_jev_sample
 from .core_routing import _json_value
-from .core_zero_pii import scan_text_for_pii
+from .core_common import scan_text_for_pii
+from rsi_warehouse.collectors.base import open_readonly_sqlite
 from skill_runtime.cli_contract import redact_payload, redact_text
+from skill_runtime.fs_guard import atomic_write_json
 
 DEFAULT_FALCON_DB = Path.home() / "Library" / "Application Support" / "Falcon" / "falcon.sqlite"
 DEFAULT_HARVEST_STATE = Path.home() / ".local" / "state" / "skill-contract" / "jev-harvest-watermark.json"
-_RAW_PII_RE = re.compile(
-    r"(?i)(?:/(?:Users|home)/[^/\s\"'<>]+|/Volumes/[^/\s\"'<>]+|"
-    r"\b(?:ghp_[A-Za-z0-9_-]{8,}|github_pat_[A-Za-z0-9_]{8,}|lin_api_[A-Za-z0-9_-]{8,}|"
-    r"sk-[A-Za-z0-9_-]{8,}|AKIA[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{8,}|falcon_[A-Za-z0-9_-]{8,})\b|"
-    r"Bearer\s+(?!<redacted>)[A-Za-z0-9._~+/-]{8,})"
-)
 _AGENT_ALIAS_TO_SKILL = {
     "goal-task": "team-lead", "goal-target-task": "team-lead", "writer": "team-lead",
     "reviewer": "team-lead", "explorer": "team-lead", "shared-ci": "repo-kit",
@@ -58,13 +52,8 @@ def _ensure_private_parent(path: Path) -> Path:
 
 
 def _atomic_write_private(path: Path, text: str) -> None:
-    target = _ensure_private_parent(path); tmp = target.parent / f".{target.name}.tmp.{os.getpid()}"
-    try:
-        with os.fdopen(os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as fh:
-            fh.write(text)
-        os.chmod(tmp, 0o600); os.replace(tmp, target)
-    finally:
-        tmp.unlink(missing_ok=True)
+    target = _ensure_private_parent(path)
+    atomic_write_json(target, json.loads(text))
 
 
 def _load_jev_client_module() -> Any:
@@ -108,7 +97,7 @@ def _is_dynamic_jev_case(case: Mapping[str, Any]) -> bool:
 
 def _passes_zero_pii_payload(payload: Any, *, raw_serialized: str = "") -> tuple[bool, list[str]]:
     serialized = json.dumps(payload, ensure_ascii=False, sort_keys=True)
-    reasons = ["raw_path_or_secret"] if _RAW_PII_RE.search(serialized) else []
+    reasons: list[str] = []
     for text_target in filter(None, (serialized, raw_serialized)):
         for item in scan_text_for_pii(text_target):
             if (code := str(item.get("code"))) not in reasons:
@@ -288,8 +277,7 @@ def auto_harvest_jev(args: argparse.Namespace) -> int:
     processed_versions = {str(k): str(v) for k, v in (watermark_doc.get("processed_versions") or {}).items()}
 
     try:
-        con = sqlite3.connect(db_path.resolve().as_uri() + "?mode=ro", uri=True)
-        con.row_factory = sqlite3.Row
+        con = open_readonly_sqlite(db_path)
         try:
             tables = {str(r[0]) for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
             src_join, src_col = ("LEFT JOIN sources s ON r.source_id=s.id", "s.name AS source_name") if "sources" in tables else ("", "'' AS source_name")
@@ -410,8 +398,7 @@ def auto_harvest_jev(args: argparse.Namespace) -> int:
             if archived or "archived_cases" in doc:
                 doc["archived_cases"] = archived
             doc["updated"] = date.today().isoformat(); drawer.parent.mkdir(parents=True, exist_ok=True)
-            tmp_drawer = drawer.parent / f".{drawer.name}.tmp.{os.getpid()}"
-            tmp_drawer.write_text(json.dumps(doc, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"); os.replace(tmp_drawer, drawer)
+            atomic_write_json(drawer, doc)
 
         processed_map[skill] = sorted(watermarked_ids)[-500:]
         total_added += added_count; total_evicted += len(evicted_ids)
@@ -442,7 +429,6 @@ __all__ = [
     "list_evolution",
     "DEFAULT_HARVEST_STATE",
     "DEFAULT_EVOLUTION_QUEUE",
-    "DEFAULT_ROI_SNAPSHOT",
     "OWNER_ONLY_SCOPES",
     "ALLOWED_ACTION_SCOPES",
     "GUARDIAN_EXEMPT_SKILLS",

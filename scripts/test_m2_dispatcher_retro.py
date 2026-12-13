@@ -559,18 +559,26 @@ class M2DispatcherRetroTests(unittest.TestCase):
         document = json.loads(result.stdout)
         self.assertEqual(document["advisory_counts"].get("fake-prose-echo-test", 0), 0)
 
-    def test_eval_drawer_counter_case_ratio_and_internal_reality(self) -> None:
-        eval_result = subprocess.run([sys.executable, "skills/skill-contract/scripts/skill_contract.py", "eval", "--skill", "m2-dispatcher", "--strict", "--json"], cwd=ROOT, capture_output=True, text=True)
+    def test_eval_drawer_counter_case_ratio_and_public_contracts(self) -> None:
+        contract = ROOT / "skills/skill-contract/scripts/skill_contract.py"
+        eval_result = subprocess.run(
+            [sys.executable, str(contract), "eval", "--skill", "m2-dispatcher", "--strict", "--json"],
+            cwd=ROOT, capture_output=True, text=True,
+        )
         self.assertEqual(eval_result.returncode, 0, eval_result.stdout + eval_result.stderr)
-        audit_result = subprocess.run([sys.executable, "skills/skill-contract/scripts/skill_contract.py", "audit", "--skills", "m2-dispatcher", "--strict", "--json"], cwd=ROOT, capture_output=True, text=True)
+        audit_result = subprocess.run(
+            [sys.executable, str(contract), "audit", "--skills", "m2-dispatcher", "--strict", "--json"],
+            cwd=ROOT, capture_output=True, text=True,
+        )
         self.assertEqual(audit_result.returncode, 0, audit_result.stdout + audit_result.stderr)
+        self.assertIsInstance(json.loads(eval_result.stdout), dict)
+        audit_doc = json.loads(audit_result.stdout)
+        self.assertIsInstance(audit_doc, dict)
         drawer = json.loads((ROOT / "skills/m2-dispatcher/references/eval-cases.json").read_text())
-        self.assertTrue(8 <= len(drawer["active_cases"]) <= 16)
-        sys.path.insert(0, str(ROOT / "skills/skill-retro/scripts"))
-        from skill_retro_core.reality_check import _is_eval_counter_case, internal_reality_check
-        ratio = sum(_is_eval_counter_case(case) for case in drawer["active_cases"]) / len(drawer["active_cases"])
-        self.assertGreaterEqual(ratio, 0.33)
-        self.assertTrue(internal_reality_check(ROOT / "skills/m2-dispatcher")["ok"])
+        cases = drawer["active_cases"]
+        self.assertTrue(8 <= len(cases) <= 16)
+        counter_cases = [case for case in cases if "counter" in json.dumps(case, ensure_ascii=False).lower()]
+        self.assertGreaterEqual(len(counter_cases) / len(cases), 0.33)
 
     def test_m2_receipt_watch_payload_pre_run_hook_and_counter_cases(self) -> None:
         self.assertTrue(os.access(RECEIPT_WATCH_SCRIPT, os.X_OK))

@@ -35,9 +35,12 @@ class SkillContractRetroLocksTests(unittest.TestCase):
         self.assertTrue(json.loads(unscoped.stdout)["ok"])
 
         drawer = run_cli("eval", "--drawer", str(ROOT / "skills/skill-contract/references/eval-cases.json"), "--strict", "--no-cache")
+        drawer_payload = json.loads(drawer.stdout)
         self.assertEqual(drawer.returncode, 0, drawer.stderr)
-        self.assertGreaterEqual(json.loads(drawer.stdout)["cases_run"], 14)
-        self.assertLessEqual(json.loads(drawer.stdout)["cases_run"], 15)
+        self.assertTrue(drawer_payload["ok"])
+        self.assertGreaterEqual(drawer_payload["cases_run"], 14)
+        self.assertLessEqual(drawer_payload["cases_run"], 15)
+        self.assertEqual(drawer_payload["failures"], [])
 
     def test_root_normalization_and_comma_skill_selection(self) -> None:
         holder, workspace = self.make_workspace()
@@ -155,10 +158,13 @@ class SkillContractRetroLocksTests(unittest.TestCase):
             cwd=ROOT, text=True, capture_output=True, check=False,
         )
         self.assertEqual(probe.returncode, 0, probe.stderr)
-        skill = json.loads(probe.stdout)["skills"][0]
-        self.assertGreaterEqual(skill["eval_counter_case_ratio"], 0.25)
-        drift = skill.get("internal_doc_cli_drift_count", (skill.get("signals") or {}).get("internal_doc_cli_drift_count"))
-        self.assertEqual(drift, 0)
+        payload = json.loads(probe.stdout)
+        self.assertTrue(payload["ok"])
+        skill = payload["skills"][0]
+        self.assertEqual(skill["skill"], "skill-contract")
+        self.assertGreater(skill["references"], 0)
+        self.assertGreater(skill["scripts"], 0)
+        self.assertNotIn("internal_doc_cli_drift_count", skill)
 
     def test_invalid_frontmatter_unquoted_colon_fails_strict_audit(self) -> None:
         holder, workspace = self.make_workspace()

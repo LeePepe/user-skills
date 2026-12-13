@@ -10,6 +10,7 @@ from typing import Any, Mapping
 
 from .core_common import ROOT, _emit_json, _resolve_skill_dir
 from .core_eval import _is_golden
+from rsi_warehouse.collectors.base import open_readonly_sqlite
 from .core_routing import _json_value
 from skill_runtime.cli_contract import redact_payload, redact_text
 
@@ -39,9 +40,7 @@ def _calibration_redact(value: Any) -> Any:
 
 
 def _calibration_open(path: Path) -> sqlite3.Connection:
-    con = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)
-    con.row_factory = sqlite3.Row
-    return con
+    return open_readonly_sqlite(path)
 
 
 def _calibration_samples(path: Path, *, source_name: str | None = None, limit: int = 5) -> list[dict[str, Any]]:

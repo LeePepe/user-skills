@@ -16,7 +16,6 @@ import subprocess
 import sys
 import tempfile
 from typing import Any, Mapping, Sequence
-from urllib.request import pathname2url
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 SKILLS_ROOT_FALLBACK = SCRIPT_DIR.parents[1]
@@ -31,7 +30,9 @@ CONTRACT_SCRIPTS = SKILLS_ROOT_FALLBACK / "skill-contract" / "scripts"
 if str(CONTRACT_SCRIPTS) not in sys.path:
     sys.path.insert(0, str(CONTRACT_SCRIPTS))
 
-from contract_core.core_zero_pii import load_private_relation_terms, scan_text_for_pii  # noqa: E402
+from contract_core.core_common import load_private_relation_terms, scan_text_for_pii  # noqa: E402
+from rsi_evolution.state_store import AtomicFlockFileStoreAdapter  # noqa: E402
+from rsi_warehouse.collectors.base import open_readonly_sqlite  # noqa: E402
 from retro_core.harvester_sources import extract_skills_from_text, file_sig, infer_domain_hint  # noqa: E402
 from retro_core.instinct_pool import format_iso_utc, parse_iso_utc, scrub_zero_pii_text  # noqa: E402
 from skill_runtime.cli_contract import SelfDisclosingArgumentParser, compact_json_dumps, redact_payload, strip_herdr_origin_comments  # noqa: E402
@@ -92,18 +93,11 @@ def _write_json_0600(path: Path, payload: Any) -> Path:
 def _write_jsonl_0600(path: Path, records: Sequence[Mapping[str, Any]]) -> Path:
     path = path.expanduser()
     _mkdir_private(path.parent)
-    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-    try:
-        with tmp.open("w", encoding="utf-8") as handle:
-            for record in records:
-                handle.write(json.dumps(redact_payload(dict(record)), ensure_ascii=False, separators=(",", ":")) + "\n")
-            handle.flush()
-            os.fsync(handle.fileno())
-        tmp.chmod(0o600)
-        os.replace(tmp, path)
-        path.chmod(0o600)
-    finally:
-        tmp.unlink(missing_ok=True)
+    payload = "".join(
+        json.dumps(redact_payload(dict(record)), ensure_ascii=False, separators=(",", ":")) + "\n"
+        for record in records
+    ).encode("utf-8")
+    AtomicFlockFileStoreAdapter.atomic_write_bytes(path, payload, mode=0o600)
     return path
 
 
@@ -198,9 +192,8 @@ def _parse_timestamp(value: Any) -> datetime | None:
 def _copilot_latest(db_path: Path) -> str | None:
     if not db_path.is_file():
         return None
-    uri = "file:" + pathname2url(str(db_path.resolve())) + "?mode=ro"
     try:
-        con = sqlite3.connect(uri, uri=True, timeout=0)
+        con = open_readonly_sqlite(db_path)
         try:
             row = con.execute("SELECT MAX(updated_at) FROM sessions").fetchone()
             return str(row[0]) if row and row[0] else None
@@ -356,9 +349,8 @@ def _session_evidence(source_sessions: Any, sessions_dir: Path | None, copilot_d
                     except (OSError, UnicodeError, ValueError):
                         pass
     if copilot_db and copilot_db.is_file():
-        uri = "file:" + pathname2url(str(copilot_db.resolve())) + "?mode=ro"
         try:
-            con = sqlite3.connect(uri, uri=True, timeout=0)
+            con = open_readonly_sqlite(copilot_db)
             try:
                 for ref in refs:
                     rows = con.execute(

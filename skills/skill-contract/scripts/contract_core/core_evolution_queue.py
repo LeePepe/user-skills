@@ -2,24 +2,23 @@
 from __future__ import annotations
 
 import argparse
-from contextlib import contextmanager, nullcontext
+from contextlib import nullcontext
 from datetime import datetime, timedelta, timezone
-import fcntl
 import json
 import os
 from pathlib import Path
 import subprocess
 import sys
-from typing import Any, Iterator, Mapping
+from typing import Any, Mapping
+
+from rsi_evolution.state_store import AtomicFlockFileStoreAdapter
 
 from .core_common import ROOT, _discover_packages, _emit_json, _resolve_skill_dir
 from .core_eval import _frontmatter_fields
-from .core_zero_pii import scan_text_for_pii
+from .core_common import scan_text_for_pii
 from skill_runtime.cli_contract import redact_payload, redact_text
 
 DEFAULT_EVOLUTION_QUEUE = Path.home() / ".local" / "state" / "skill-contract" / "evolution-queue.jsonl"
-DEFAULT_ROI_SNAPSHOT = Path.home() / "Library" / "Application Support" / "AIDash" / "snapshots" / "skills-roi.json"
-
 OWNER_ONLY_SCOPES = frozenset({"create_new_skill", "retire_whole_skill"})
 ALLOWED_ACTION_SCOPES = frozenset({"in_skill_autonomous", "create_new_skill", "retire_whole_skill"})
 GUARDIAN_EXEMPT_SKILLS = frozenset({
@@ -66,22 +65,8 @@ def _ensure_private_queue_path(raw: str | Path | None, *, create_dir: bool = Tru
     return target
 
 
-@contextmanager
-def _locked_queue(queue_path: Path) -> Iterator[None]:
-    lock_file = queue_path.parent / ".evolution-queue.lock"
-    lock_fd = os.open(str(lock_file), os.O_CREAT | os.O_RDWR, 0o600)
-    try:
-        os.chmod(lock_file, 0o600)
-    except OSError:
-        pass
-    try:
-        fcntl.flock(lock_fd, fcntl.LOCK_EX)
-        yield
-    finally:
-        try:
-            fcntl.flock(lock_fd, fcntl.LOCK_UN)
-        finally:
-            os.close(lock_fd)
+def _locked_queue(queue_path: Path):
+    return AtomicFlockFileStoreAdapter.file_lock(queue_path)
 
 
 def _enforce_autonomy_redline(record: dict[str, Any]) -> dict[str, Any]:
@@ -181,16 +166,9 @@ def _load_deduped_queue(queue_path: Path) -> list[dict[str, Any]]:
 
 def _atomic_save_queue(queue_path: Path, records: list[dict[str, Any]]) -> None:
     target = _ensure_private_queue_path(queue_path)
-    tmp = target.parent / f".{target.name}.tmp.{os.getpid()}"
     lines = [json.dumps(_normalize_record(r), ensure_ascii=False, sort_keys=True) for r in records]
-    payload = ("\n".join(lines) + "\n") if lines else ""
-    try:
-        with os.fdopen(os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as fh:
-            fh.write(payload)
-        os.chmod(tmp, 0o600)
-        os.replace(tmp, target)
-    finally:
-        tmp.unlink(missing_ok=True)
+    payload = (("\n".join(lines) + "\n") if lines else "").encode("utf-8")
+    AtomicFlockFileStoreAdapter.atomic_write_bytes(target, payload, mode=0o600)
 
 
 def _is_truthy_frontmatter_bool(val: Any) -> bool:
@@ -453,7 +431,8 @@ def precheck_evolution(args: argparse.Namespace) -> int:
     repo_root = Path(repo_arg).expanduser().resolve() if repo_arg else ROOT
     dry_run = bool(getattr(args, "dry_run", False))
     queue_path = _ensure_private_queue_path(getattr(args, "queue_path", None), create_dir=not dry_run)
-    roi_path = Path(getattr(args, "roi_snapshot", None) or DEFAULT_ROI_SNAPSHOT).expanduser()
+    roi_raw = getattr(args, "roi_snapshot", None)
+    roi_path = Path(roi_raw).expanduser() if roi_raw else None
     cindy_precheck = bool(getattr(args, "cindy_precheck", False))
 
     now_dt = _utc_now()
@@ -462,7 +441,7 @@ def precheck_evolution(args: argparse.Namespace) -> int:
 
     roi_by_skill: dict[str, Mapping[str, Any]] = {}
     roi_loaded = False
-    if roi_path.is_file():
+    if roi_path is not None and roi_path.is_file():
         try:
             roi_doc = json.loads(roi_path.read_text(encoding="utf-8"))
             if isinstance(roi_doc, Mapping):
@@ -794,7 +773,7 @@ def list_evolution(args: argparse.Namespace) -> int:
 
 
 __all__ = [
-    "DEFAULT_EVOLUTION_QUEUE", "DEFAULT_ROI_SNAPSHOT", "OWNER_ONLY_SCOPES", "ALLOWED_ACTION_SCOPES",
+    "DEFAULT_EVOLUTION_QUEUE", "OWNER_ONLY_SCOPES", "ALLOWED_ACTION_SCOPES",
     "GUARDIAN_EXEMPT_SKILLS", "ACTIVE_EVOLUTION_STATUSES", "SILENT_RESOLVED_STATUSES",
     "enqueue_evolution", "precheck_evolution", "claim_evolution", "complete_evolution", "list_evolution",
 ]

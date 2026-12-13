@@ -11,13 +11,13 @@ from .outcome_ledger import DEFAULT_OUTCOME_PATH, list_outcomes
 
 DEFAULT_PATHS: dict[str, Path] = {
     "capability_radar": Path.home() / ".local/state/workflow-hub/capability-radar.json",
-    "aidata_l1": Path.home() / "Development/AIDash/aidata/L1_collect/raw",
+    "rsi_warehouse": Path.home() / ".local/state/rsi-v2/warehouse.db",
     "dsat_pipeline": Path.home() / ".local/state/dsat-pipeline",
     "wat_email": Path.home() / ".local/state/wat-email/items.jsonl",
     "wat_teams": Path.home() / ".local/state/wat-teams/items.jsonl",
     "evolution_queue": Path.home() / ".local/state/skill-contract/evolution-queue.jsonl",
 }
-MAX_AGE_HOURS = {"capability_radar": 26, "aidata_l1": 24, "dsat_pipeline": 168,
+MAX_AGE_HOURS = {"capability_radar": 26, "rsi_warehouse": 24, "dsat_pipeline": 168,
                  "wat_email": 26, "wat_teams": 26, "evolution_queue": 168}
 
 

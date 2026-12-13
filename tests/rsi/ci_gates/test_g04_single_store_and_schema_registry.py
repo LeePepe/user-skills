@@ -11,9 +11,12 @@ from urllib.parse import parse_qsl
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 PACKAGES_RSI_DIR = REPO_ROOT / "packages" / "rsi"
+CONTRACT_SCRIPTS_DIR = REPO_ROOT / "skills" / "skill-contract" / "scripts"
+RETRO_SCRIPTS_DIR = REPO_ROOT / "skills" / "skill-retro" / "scripts"
 STORE_REL_PATH = "packages/rsi/rsi_warehouse/store.py"
 ALLOWED_COLLECTOR_RO_PATH = "packages/rsi/rsi_warehouse/collectors/base.py"
 ALLOWED_COLLECTOR_RO_FUNC = "open_readonly_sqlite"
+INTERNAL_FTS_CACHE_REL_PATH = "skills/skill-contract/scripts/skill_runtime/hybrid_rag.py"
 _SQLITE_WHITESPACE: frozenset[str] = frozenset({" ", "\t", "\n", "\r", "\f", "\v", "\ufeff"})
 _PRAGMA_ON_VALUES: frozenset[str] = frozenset({"ON", "1", "TRUE", "YES"})
 _PRAGMA_OFF_VALUES: frozenset[str] = frozenset({"OFF", "0", "FALSE", "NO"})
@@ -881,14 +884,18 @@ def find_stray_schema_files(repo_root: Path, canonical_dir: Path) -> list[str]:
 
 class TestG04SingleStoreAndSchemaRegistry(unittest.TestCase):
     def test_single_sqlite_connect_seam(self) -> None:
+        roots = (PACKAGES_RSI_DIR, CONTRACT_SCRIPTS_DIR, RETRO_SCRIPTS_DIR)
         py_files = sorted(
-            p for p in PACKAGES_RSI_DIR.rglob("*.py") if "__pycache__" not in p.parts
+            p for root in roots for p in root.rglob("*.py") if "__pycache__" not in p.parts
         )
-        self.assertTrue(py_files, "Expected python modules under packages/rsi")
+        self.assertTrue(py_files, "Expected python modules under RSI and skill script roots")
 
         violations: list[str] = []
         for path in py_files:
             rel = path.relative_to(REPO_ROOT).as_posix()
+            # This module owns an ephemeral writable FTS cache, not a source SQLite read.
+            if rel == INTERNAL_FTS_CACHE_REL_PATH:
+                continue
             violations.extend(
                 scan_sqlite_connect_violations(path.read_text(encoding="utf-8"), rel)
             )

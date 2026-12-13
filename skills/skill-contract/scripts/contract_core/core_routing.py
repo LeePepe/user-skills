@@ -3,6 +3,7 @@ from __future__ import annotations
 from .core_common import *
 from .core_eval import *
 from .core_facts import *
+from rsi_warehouse.collectors.base import open_readonly_sqlite
 from skill_runtime.cli_contract import redact_payload
 
 _ASCII_DOMAIN_ACRONYMS = frozenset({"ui", "qa", "pr", "ci", "db", "ai", "m1", "m2", "m3"})
@@ -357,7 +358,7 @@ def _sync_single_skill_stars(args: argparse.Namespace) -> tuple[int, dict[str, A
     if not db_path.is_file():
         return 1, {"ok": False, "error": f"database not found: {db_path}"}
     try:
-        con = sqlite3.connect(db_path.resolve().as_uri() + "?mode=ro", uri=True); con.row_factory = sqlite3.Row
+        con = open_readonly_sqlite(db_path)
         try:
             has_reviews = con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='reviews'").fetchone() is not None
             review_join = " LEFT JOIN reviews rv ON rv.request_id=r.id" if has_reviews else ""

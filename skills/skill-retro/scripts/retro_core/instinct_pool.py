@@ -10,11 +10,15 @@ from pathlib import Path
 import re
 import subprocess
 import sys
-import tempfile
 from typing import Any, Callable, Mapping, Sequence
 
 from skill_runtime.cli_contract import redact_payload, redact_text
 from skill_runtime.fs_guard import is_safe_local_dir
+
+try:
+    from rsi_evolution.state_store import AtomicFlockFileStoreAdapter
+except ImportError:  # pragma: no cover - direct legacy invocation without PYTHONPATH=packages/rsi
+    AtomicFlockFileStoreAdapter = None  # type: ignore[assignment,misc]
 
 from .rule_distiller import distill_imperative_rule_text, is_valid_imperative_rule
 
@@ -48,26 +52,8 @@ def requires_owner_approval_card(record: Mapping[str, Any]) -> bool:
     return False
 
 _WHITESPACE_RE = re.compile(r"\s+")
+_EMAIL_SPAN_RE = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
 _NORM_KEY_STRIP_RE = re.compile(r"[^\w\u4e00-\u9fff/-]+")
-_EMAIL_SCRUB_RE = re.compile(
-    r"(?<![A-Za-z0-9._%+-])(?P<local>[A-Za-z0-9][A-Za-z0-9._%+-]*)"
-    r"@(?P<domain>[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)+)"
-    r"(?![A-Za-z0-9._%+-])"
-)
-_ALLOWED_EMAIL_DOMAINS = frozenset(
-    {
-        "example.com",
-        "example.org",
-        "example.net",
-        "example.invalid",
-        "users.noreply.github.com",
-        "noreply.github.com",
-        "multica.local",
-    }
-)
-_ALLOWED_EMAIL_SUFFIXES = (".example", ".invalid", ".test", ".localhost")
-_NON_EMAIL_TLDS = frozenset({"service", "socket", "target", "timer", "mount", "path", "slice", "scope"})
-
 _SKILL_TARGET_RE = re.compile(r"(?:^|/)(?:skills|\.agents/skills)/(?P<skill>[a-z0-9][a-z0-9_-]*)(?:/(?P<rel>.+))?$")
 
 
@@ -134,22 +120,33 @@ def format_iso_utc(dt: datetime) -> str:
     return dt.astimezone(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
 
 
+def _mount_contract_scripts() -> None:
+    contract_scripts = Path(__file__).resolve().parents[3] / "skill-contract" / "scripts"
+    if str(contract_scripts) not in sys.path:
+        sys.path.insert(0, str(contract_scripts))
+
+
 def _load_zero_pii_scrubbers(
     *,
     env: Mapping[str, str] | None = None,
 ) -> list[re.Pattern[str]]:
-    """Load private-relations sensitive term patterns via skill-contract `core_zero_pii` when available."""
-    contract_scripts = Path(__file__).resolve().parents[3] / "skill-contract" / "scripts"
+    """Load private-relations sensitive term patterns via skill-contract `core_common` when available."""
+    _mount_contract_scripts()
     with contextlib.suppress(Exception):
-        if contract_scripts.is_dir() and str(contract_scripts) not in sys.path:
-            sys.path.insert(0, str(contract_scripts))
-        from contract_core.core_zero_pii import (  # type: ignore[import-not-found]
-            _compile_sensitive_term_regex,
-            load_private_relation_terms,
-        )
+        from contract_core.core_common import load_private_relation_terms  # type: ignore[import-not-found]
+
+        def compile_sensitive_term_regex(term: str) -> re.Pattern[str]:
+            escaped = re.escape(term)
+            if "@" in term:
+                return re.compile(rf"(?<![A-Za-z0-9._%+-]){escaped}(?![A-Za-z0-9._%+-])", re.IGNORECASE)
+            starts_word = term[0].isalnum() or term[0] == "_"
+            ends_word = term[-1].isalnum() or term[-1] == "_"
+            prefix = r"(?<![A-Za-z0-9_])" if starts_word else ""
+            suffix = r"(?![A-Za-z0-9_])" if ends_word else ""
+            return re.compile(f"{prefix}{escaped}{suffix}", re.IGNORECASE)
 
         terms = load_private_relation_terms(env=env)
-        return [_compile_sensitive_term_regex(term) for term in terms]
+        return [compile_sensitive_term_regex(term) for term in terms]
     return []
 
 
@@ -168,19 +165,17 @@ def scrub_zero_pii_text(
     for pat in patterns:
         text = pat.sub("<role_user>", text)
 
-    def _replace_email(match: re.Match[str]) -> str:
-        local = match.group("local")
-        domain = match.group("domain").lower().strip(".")
-        if local.lower() == "git" and domain == "github.com":
-            return match.group(0)
-        tld = domain.rsplit(".", 1)[-1] if "." in domain else domain
-        if tld in _NON_EMAIL_TLDS or domain in _ALLOWED_EMAIL_DOMAINS:
-            return match.group(0)
-        if any(domain.endswith(sfx) for sfx in _ALLOWED_EMAIL_SUFFIXES):
-            return match.group(0)
-        return "<redacted_email>"
+    # Locate email spans only; the canonical scanner decides whether each is private.
+    _mount_contract_scripts()
+    from contract_core.core_common import scan_text_for_pii  # type: ignore[import-not-found]
 
-    text = _EMAIL_SCRUB_RE.sub(_replace_email, text)
+    text = _EMAIL_SPAN_RE.sub(
+        lambda match: "<redacted_email>" if any(
+            item["code"] == "non-example-email"
+            for item in scan_text_for_pii(match.group(0), sensitive_terms=(), env=env)
+        ) else match.group(0),
+        text,
+    )
     if max_chars > 8 and len(text) > max_chars:
         text = text[: max_chars - 3].rstrip(" ,;，；、") + "..."
     return text
@@ -238,34 +233,20 @@ def _count_distinct_evidence_sources(evidence_refs: Sequence[str]) -> int:
 
 
 def _atomic_write_jsonl_0600(path: Path, records: Sequence[Mapping[str, Any]]) -> Path:
-    """Atomically write JSONL records with `0700` parent dir and strict `0600` file mode."""
+    """Write JSONL through the canonical StateStore POSIX atomic-write contract."""
     target = path.expanduser()
-    parent = target.parent
-    parent.mkdir(parents=True, mode=0o700, exist_ok=True)
+    if AtomicFlockFileStoreAdapter is None:  # pragma: no cover - guarded for direct legacy imports
+        raise OSError("canonical RSI StateStore atomic writer is unavailable")
+    store = AtomicFlockFileStoreAdapter(target)
+    parent = store.state_path.parent
     with contextlib.suppress(OSError):
         os.chmod(parent, 0o700)
     if not is_safe_local_dir(parent):
         raise OSError(f"unsafe local directory for instinct pool: {parent}")
 
-    lines = [
-        json.dumps(redact_payload(dict(rec)), ensure_ascii=False, sort_keys=True)
-        for rec in records
-    ]
-    payload_text = ("\n".join(lines) + "\n") if lines else ""
-    fd, tmp_name = tempfile.mkstemp(prefix=f".{target.name}.", dir=parent)
-    try:
-        os.fchmod(fd, 0o600)
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            handle.write(payload_text)
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.chmod(tmp_name, 0o600)
-        os.replace(tmp_name, target)
-        os.chmod(target, 0o600)
-    except BaseException:
-        with contextlib.suppress(OSError):
-            os.unlink(tmp_name)
-        raise
+    lines = [json.dumps(redact_payload(dict(rec)), ensure_ascii=False, sort_keys=True) for rec in records]
+    payload = (("\n".join(lines) + "\n") if lines else "").encode("utf-8")
+    store.atomic_write_bytes(target, payload, mode=0o600)
     return target
 
 

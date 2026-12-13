@@ -16,9 +16,10 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "skills" / "skill-retro" / "scripts"))
 sys.path.insert(0, str(ROOT / "skills" / "skill-contract" / "scripts"))
+sys.path.insert(0, str(ROOT / "packages" / "rsi"))
 
-from skill_retro_core.falcon_jev import extract_falcon_jev_anomalies, probe_falcon_jev_health
-from skill_retro_core.cli import main as skill_retro_main
+from rsi_warehouse.collectors.falcon_jev import FalconJevCollector
+from skill_retro import main as skill_retro_main
 from contract_core.core_jev_calibrate import calibrate_jev, diagnose_jev_sample
 from contract_core.core_routing import sync_jev_stars
 
@@ -65,15 +66,15 @@ class FalconJevCalibrationTests(unittest.TestCase):
         return path
 
     def test_health_aggregates_and_attribution(self) -> None:
-        report = probe_falcon_jev_health(self.make_db())
-        self.assertTrue(report["available"])
-        agents = {item["agent"]: item for item in report["agents"]}
-        linear = agents["linear-board"]
-        self.assertEqual(linear["rejected"]["error_codes"]["invalid_score"], 1)
-        self.assertTrue(linear["noul_grey_zone"]["questions"][0]["anomalous"])
-        self.assertTrue(linear["choice_low_discrimination"]["questions"][0]["anomalous"])
-        self.assertIn("retro-loop", agents)
-        self.assertEqual(agents["retro-loop"]["rejected"]["error_codes"]["unsupported_question"], 1)
+        output = FalconJevCollector(known_public_skills=frozenset({"linear_board"})).collect(
+            self.make_db(), device_id="fixture-device", now_utc_ms=1_000
+        )
+        self.assertEqual(len(output.jev_observations), 6)
+        by_type = {item.question_type: item for item in output.jev_observations if item.question_id.startswith("orphan:")}
+        self.assertEqual(by_type["noul"].jev_band, "grey_zone")
+        self.assertEqual(by_type["choice"].jev_band, "grey_zone")
+        self.assertTrue(all(item.privacy_tier == "work" for item in output.jev_observations))
+        self.assertEqual(output.generation.retention_status, "available")
 
     def test_redaction_and_replay_diagnoses(self) -> None:
         sample = {"received_request": "/" + "Users/alice/file file://" + "/Volumes/private/x Bearer ghp_secret", "jev_questions": {
@@ -84,8 +85,10 @@ class FalconJevCalibrationTests(unittest.TestCase):
         }, "mock_jev_response": {"grey": 0.5, "choice": {"probabilities": [0.55, 0.45], "confidence": 0.3}}}
         kinds = {item.get("anomaly_kind") for item in diagnose_jev_sample(sample) if item.get("anomaly_kind")}
         self.assertEqual(kinds, {"rejected", "noul_grey_zone", "choice_low_discrimination"})
-        extracted = extract_falcon_jev_anomalies(self.make_db(), limit=10)
-        text = json.dumps(extracted)
+        output = FalconJevCollector().collect(
+            self.make_db(), device_id="fixture-device", now_utc_ms=1_000
+        )
+        text = json.dumps([item.__dict__ for item in output.jev_observations], default=str)
         self.assertNotIn("/" + "Users/", text)
         self.assertNotIn("file://" + "/Volumes/", text)
         self.assertNotIn("ghp_", text)

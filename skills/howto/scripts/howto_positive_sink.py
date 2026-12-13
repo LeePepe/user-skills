@@ -179,7 +179,7 @@ def _falcon_nomination(candidate: Mapping[str, Any]) -> dict[str, Any] | None:
 def triage_positive_sink(raw_input: str | Mapping[str, Any], *, mock_jev_json: Any = None,
                          radar_json: Path | str | None = None, offline: bool = False,
                          skills_root: Path = SKILLS_ROOT) -> dict[str, Any]:
-    from contract_core.core_zero_pii import assert_zero_pii
+    from contract_core.core_common import assert_zero_pii
     if isinstance(raw_input, Mapping):
         candidate = dict(raw_input)
     else:

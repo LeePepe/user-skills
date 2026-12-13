@@ -4,7 +4,7 @@ description: "结合 aidata 数仓（L1–L4）发现产品与工程异常 (disc
 ---
 # Retro Loop（aidata 发现 → AIDash 展示 → Linear 回流）
 
-`retro-loop` reads local `aidata` L1–L4 signals, writes actionable proposals to L5 `proposals.jsonl`, displays them in AIDash, and returns approved Star/Done events to Linear TIA. It does not replace Owner decisions.
+`retro-loop` reads local `aidata` L1–L4 signals, writes actionable proposals to L5 `proposals.jsonl`, displays them in AIDash, and returns approved Star/Done events to Linear TIA. RSI v2 evidence/control/evolution boundaries are `rsi_warehouse` / `rsi_control` / `rsi_evolution`; it does not replace Owner decisions.
 
 ## When-to-Read L1 抽屉 + 必跑 L2 CLI 路由表
 
@@ -46,7 +46,7 @@ python3 skills/retro-loop/scripts/trace_backfill_exporter.py --target both --lim
 
 Trace backfill uses recorded execution telemetry, injected skill contexts, and structured receipt `- Tokens:` headers—not path mentions or recommendations. Copilot tool start/completion pairs provide measured durations; point events use a 1 ms display width with `timing.measured=false` and `timing.provenance=point_event_unmeasured` in attributes/output. Generations use all token-bearing rows from the first available source (Copilot usage → usage JSONL → warehouse). Missing process exits stay unknown even when tool transport fails. Five-category presence is coverage, not proof of measured timing or complete history.
 
-`proposals.jsonl.lock` serializes idempotent writes. `learning-topic://` remains a separate Owner-approved exploration path; Star never auto-publishes or syncs design data. Implementations live in `retro_story_engine.py`, `multica_skills_autopilot.py`, and `trace_backfill_exporter.py` (with `skill-retro` delegated to `skills/skill-retro/scripts/skill_retro.py`).
+`proposals.jsonl.lock` serializes idempotent writes. `learning-topic://` remains a separate Owner-approved exploration path; Star never auto-publishes or syncs design data. Implementations live in `retro_story_engine.py` and `trace_backfill_exporter.py`; `skill-retro` is delegated to `skills/skill-retro/scripts/skill_retro.py`, with RSI v2 routing through `rsi_evolution`.
 
 ## Verification drawer
 
