@@ -10,6 +10,14 @@ globals().update({k: v for module in (_base, _metrics, _contracts, _horizon, _an
 
 _PLAYBOOK_REF = "skills/agent-retro/references/agent-retro-playbook.md"
 _EVAL_REF = "skills/agent-retro/references/eval-cases.json"
+_ASPECT_LAYER_MAP = {
+    "l0": ("role", "handoff"),
+    "l1": ("invoke",),
+    "l2": ("invoke", "exec"),
+    "l3": ("exec", "friction"),
+    "creative": VALID_LAYERS,
+    "eval": VALID_LAYERS,
+}
 
 
 def _print_guidance(message: str) -> None:
@@ -63,9 +71,25 @@ def _diagnose_skill_from_context(goal_id: str | None) -> str | None:
 
 
 def _normalize_args(args: argparse.Namespace) -> None:
-    aspects = str(getattr(args, "aspects", "") or "").strip()
-    if hasattr(args, "layer") and aspects and not str(getattr(args, "layer", "") or "").strip():
-        args.layer = aspects
+    if hasattr(args, "layer"):
+        raw_layer = str(getattr(args, "layer", "") or "")
+        tokens: list[str] = []
+        if raw_layer.strip():
+            tokens = [token.strip() for token in raw_layer.split(",") if token.strip()]
+        else:
+            for aspect in (token.strip() for token in str(getattr(args, "aspects", "") or "").split(",") if token.strip()):
+                if aspect in VALID_LAYERS:
+                    tokens.append(aspect)
+                elif aspect in _ASPECT_LAYER_MAP:
+                    tokens.extend(_ASPECT_LAYER_MAP[aspect])
+                else:
+                    tokens.append(aspect)
+        invalid = [token for token in tokens if token not in VALID_LAYERS]
+        if invalid:
+            rendered = ", ".join(dict.fromkeys(invalid))
+            valid = ", ".join(VALID_LAYERS)
+            raise ValueError(f"invalid layer '{rendered}'; valid layers: {valid}")
+        args.layer = ",".join(dict.fromkeys(tokens))
     if args.command != "diagnose":
         return
     explicit = [str(getattr(args, key, "") or "").strip() for key in ("skill", "skill_pos")]

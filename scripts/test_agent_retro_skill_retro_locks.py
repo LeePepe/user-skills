@@ -107,6 +107,44 @@ class AgentRetroSkillRetroLocksTests(unittest.TestCase):
             self.assertIn("eval-cases.json", strict.stderr)
             self.assertLessEqual(len(strict.stderr.splitlines()), 3)
 
+    def test_probe_layer_filter_is_exact_and_bounded(self):
+        env = self.fixture_env()
+        expected_counts = {"role": 5, "handoff": 5, "invoke": 5, "exec": 4, "friction": 3, "horizon": 5}
+        for layer, expected_count in expected_counts.items():
+            with self.subTest(layer=layer):
+                proc = self.run_cli(["probe", "--layer", layer, "--fast", "--json"], env=env)
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                payload = json.loads(proc.stdout)
+                self.assertTrue(payload["ok"])
+                self.assertEqual(len(payload["metrics"]), expected_count)
+                self.assertEqual({row["layer"] for row in payload["metrics"]}, {layer})
+                self.assertLess(len(proc.stdout.encode("utf-8")), 16_000)
+        horizon = self.run_cli(["probe", "--layer", "horizon", "--fast", "--json"], env=env)
+        self.assertEqual(
+            {row["metric"] for row in json.loads(horizon.stdout)["metrics"]},
+            {f"HZN{i}_{suffix}" for i, suffix in enumerate((
+                "context_carry_tax",
+                "wakeup_lag_and_missed_parallelism",
+                "rework_detour_and_premature_full_verify",
+                "context_fatigue_inflection",
+                "steering_overkill_mechanical_span",
+            ), start=1)},
+        )
+
+    def test_invalid_layers_fail_closed_with_three_line_pointer(self):
+        env = self.fixture_env()
+        for args in (
+            ["probe", "--layer", "bogus_layer", "--fast", "--json"],
+            ["triage", "--layer", "role,bogus_layer", "--json"],
+        ):
+            with self.subTest(args=args):
+                proc = self.run_cli(args, env=env)
+                self.assertEqual(proc.returncode, 2)
+                self.assertIn("bogus_layer", proc.stderr)
+                self.assertIn("role, handoff, invoke, exec, friction, horizon", proc.stderr)
+                self.assertIn("skills/agent-retro/references/agent-retro-playbook.md", proc.stderr)
+                self.assertLessEqual(len(proc.stderr.splitlines()), 3)
+
     def test_probe_triage_diagnose_and_rollup_stay_compatible(self):
         with tempfile.TemporaryDirectory() as tmp:
             handoff = Path(tmp) / "handoff"

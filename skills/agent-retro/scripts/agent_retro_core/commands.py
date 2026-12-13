@@ -27,12 +27,12 @@ def _bounded_json(payload: Any, *, budget: int, summary: bool) -> str:
     if isinstance(payload, dict):
         compact = _compact_payload(payload, list_limit=1, string_limit=48, map_limit=4, summary=summary)
         for key, value in list(compact.items()):
-            if key in {"schema", "ok", "truncated", "summary", "total_horizon_sessions", "total_observations"}: continue
+            if key in {"schema", "ok", "truncated", "summary", "metrics", "total_horizon_sessions", "total_observations"}: continue
             compact[key] = value[:1] if isinstance(value, list) else {} if isinstance(value, dict) else value[:48] if isinstance(value, str) else value
         text = json.dumps(compact, ensure_ascii=False, separators=(",", ":"), default=str)
         if len(text.encode("utf-8")) <= budget:
             return text
-        compact = {key: (value if key in {"schema", "ok", "truncated", "summary"} else [] if isinstance(value, list) else {} if isinstance(value, dict) else value) for key, value in compact.items()}
+        compact = {key: (value if key in {"schema", "ok", "truncated", "summary", "metrics"} else [] if isinstance(value, list) else {} if isinstance(value, dict) else value) for key, value in compact.items()}
         return json.dumps(compact, ensure_ascii=False, separators=(",", ":"), default=str)
     return json.dumps(payload, ensure_ascii=False, separators=(",", ":"), default=str)[:budget]
 

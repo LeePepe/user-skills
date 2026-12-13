@@ -70,6 +70,8 @@ def _compact_payload(payload: Any, *, list_limit: int, string_limit: int,
     compact = _compact_value(payload, list_limit=list_limit, string_limit=string_limit,
                              map_limit=map_limit)
     if isinstance(compact, dict):
+        if isinstance(payload, dict) and isinstance(payload.get("metrics"), list):
+            compact["metrics"] = payload["metrics"]
         compact["truncated"] = True
         if isinstance(payload, dict) and isinstance(payload.get("horizon"), list):
             compact["total_horizon_sessions"] = len(payload["horizon"])
@@ -105,6 +107,7 @@ METRIC_ORDER = (
     ("horizon", "HZN3_rework_detour_and_premature_full_verify"),
     ("horizon", "HZN4_context_fatigue_inflection"), ("horizon", "HZN5_steering_overkill_mechanical_span"),
 )
+VALID_LAYERS = tuple(dict.fromkeys(layer for layer, _ in METRIC_ORDER))
 UPSTREAM = {
     "R1_m3_prompt_prelock": "personal-m2-assistant", "R2_m2_direct_code_edit": "m2-dispatcher",
     "R3_m1_inline_overwork": "team-lead", "R4_session_skill_pollution": "m2-dispatcher",
