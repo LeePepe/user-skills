@@ -88,15 +88,33 @@ def _discover_canonical_skills(user_skills_root: Path) -> list[Path]:
     )
 
 
+def _resolve_user_skills_root(dev_dir: Path, user_skills_root: Path | None) -> Path:
+    if user_skills_root is not None:
+        return user_skills_root
+    canonical_root = dev_dir / "user-skills"
+    if (canonical_root / "skills").is_dir():
+        return canonical_root
+    return REPO_ROOT
+
+
+def _format_home_path(path: Path, home_dir: Path) -> str:
+    try:
+        relative = path.relative_to(home_dir)
+    except ValueError:
+        return redact_text(str(path))
+    return "~" if relative == Path(".") else f"~/{relative.as_posix()}"
+
+
 def mount_hub(
     *,
     home_dir: Path,
     dev_dir: Path,
-    user_skills_root: Path,
+    user_skills_root: Path | None = None,
     personal_vault_root: Path,
     sync_clients: bool = True,
     ssd_vendor_cache: Path | None = None,
 ) -> dict[str, Any]:
+    user_skills_root = _resolve_user_skills_root(dev_dir, user_skills_root)
     agents_dir = home_dir / ".agents"
     agents_skills = agents_dir / "skills"
     agents_shared = agents_dir / "shared"
@@ -165,7 +183,7 @@ def mount_hub(
                 link.unlink()
             elif link.is_dir():
                 shutil.rmtree(link)
-            link.symlink_to(skill_path)
+            link.symlink_to(skill_path.resolve(strict=False))
 
     if sync_clients:
         claude_dir = home_dir / ".claude"
@@ -180,6 +198,7 @@ def mount_hub(
         dev_dir=dev_dir,
         user_skills_root=user_skills_root,
         personal_vault_root=personal_vault_root,
+        sync_clients=sync_clients,
     )
 
 
@@ -187,10 +206,12 @@ def verify_hub(
     *,
     home_dir: Path,
     dev_dir: Path,
-    user_skills_root: Path,
+    user_skills_root: Path | None = None,
     personal_vault_root: Path,
     require_mounted: bool = False,
+    sync_clients: bool = True,
 ) -> dict[str, Any]:
+    user_skills_root = _resolve_user_skills_root(dev_dir, user_skills_root)
     agents_dir = home_dir / ".agents"
     profile_path = agents_dir / "AGENT_PROFILE.md"
     agents_skills = agents_dir / "skills"
@@ -230,6 +251,19 @@ def verify_hub(
             elif entry.is_dir() and (entry / "SKILL.md").is_file():
                 external_skills.append(entry.name)
 
+    broken_client_links: list[str] = []
+    if sync_clients:
+        claude_md = home_dir / ".claude/CLAUDE.md"
+        if claude_md.is_symlink() and not claude_md.exists():
+            broken_client_links.append(".claude/CLAUDE.md")
+        for client_rel in (".claude/skills", ".copilot/skills", ".codex/skills"):
+            client_dir = home_dir / client_rel
+            if not client_dir.is_dir():
+                continue
+            for entry in sorted(client_dir.iterdir()):
+                if entry.is_symlink() and not entry.exists():
+                    broken_client_links.append(f"{client_rel}/{entry.name}")
+
     shared_links: list[str] = []
     if agents_shared.is_dir():
         for name in SHARED_REPOS:
@@ -243,6 +277,8 @@ def verify_hub(
     ]
 
     issues: list[str] = []
+    if broken_client_links:
+        issues.append(f"broken client symlinks: {broken_client_links}")
     if require_mounted:
         if not profile_ok:
             issues.append("AGENT_PROFILE.md missing or >= 50 lines")
@@ -260,13 +296,14 @@ def verify_hub(
     return {
         "schema": "agent-bootstrap-hub/v1",
         "ok": len(issues) == 0,
-        "agents_dir": redact_text(str(agents_dir)),
+        "agents_dir": _format_home_path(agents_dir, home_dir),
         "profile_exists": profile_path.is_file(),
         "profile_lines": profile_lines,
         "profile_within_50_lines": profile_ok,
         "canonical_skills_count": len(canonical_names),
         "linked_skills_count": len(skill_links),
         "broken_skill_links": broken_links,
+        "broken_client_links": broken_client_links,
         "non_canonical_skill_links": non_canonical_links,
         "external_skills": sorted(external_skills),
         "external_skills_count": len(external_skills),
@@ -288,7 +325,7 @@ def _build_parser() -> argparse.ArgumentParser:
         sp = sub.add_parser(name, help=help_text)
         sp.add_argument("--home-dir", type=Path, default=Path.home())
         sp.add_argument("--dev-dir", type=Path, default=Path.home() / "Development")
-        sp.add_argument("--user-skills-root", type=Path, default=REPO_ROOT)
+        sp.add_argument("--user-skills-root", type=Path)
         sp.add_argument("--personal-vault-root", type=Path, default=Path.home() / "Development" / "Personal")
         sp.add_argument("--no-sync-clients", action="store_true")
         sp.add_argument("--require-mounted", action="store_true")
@@ -303,7 +340,7 @@ def main(argv: list[str] | None = None) -> int:
         payload = mount_hub(
             home_dir=args.home_dir.expanduser(),
             dev_dir=args.dev_dir.expanduser(),
-            user_skills_root=args.user_skills_root.expanduser(),
+            user_skills_root=args.user_skills_root.expanduser() if args.user_skills_root else None,
             personal_vault_root=args.personal_vault_root.expanduser(),
             sync_clients=not args.no_sync_clients,
         )
@@ -311,9 +348,10 @@ def main(argv: list[str] | None = None) -> int:
         payload = verify_hub(
             home_dir=args.home_dir.expanduser(),
             dev_dir=args.dev_dir.expanduser(),
-            user_skills_root=args.user_skills_root.expanduser(),
+            user_skills_root=args.user_skills_root.expanduser() if args.user_skills_root else None,
             personal_vault_root=args.personal_vault_root.expanduser(),
             require_mounted=args.require_mounted,
+            sync_clients=not args.no_sync_clients,
         )
     print(json.dumps(payload, ensure_ascii=False, indent=2))
     return 0 if payload.get("ok") else 1
