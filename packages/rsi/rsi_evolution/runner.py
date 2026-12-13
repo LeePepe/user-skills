@@ -474,6 +474,7 @@ def _harvest(manifest: HostRuntimeManifest, wh: RSIWarehouse, max_override: int 
             trusted_public_scopes=frozenset({"global_public"}),
             trusted_public_channels=public_repos,
         )
+        pending_outputs = []
         for source_path in files:
             natural_key = build_logical_source_key(kind, source_path)
             try:
@@ -485,7 +486,6 @@ def _harvest(manifest: HostRuntimeManifest, wh: RSIWarehouse, max_override: int 
                     prev_watermark=prev_watermark,
                     now_utc_ms=now_ms,
                 )
-                receipt = wh.ingest([output])
                 is_sqlite_source = source_path.suffix.lower() in _SQLITE_SUFFIXES
                 sqlite_caught_up = (
                     is_sqlite_source
@@ -504,13 +504,40 @@ def _harvest(manifest: HostRuntimeManifest, wh: RSIWarehouse, max_override: int 
                     and (sqlite_caught_up or jsonl_caught_up)
                 ):
                     up_to_date += 1
+                output_is_noop = (
+                    prev_generation is not None
+                    and prev_watermark is not None
+                    and not output.sessions
+                    and not output.tool_events
+                    and not output.skill_exposures
+                    and not output.jev_observations
+                    and not output.info_flow_events
+                    and output.generation.generation_id == prev_generation.generation_id
+                    and output.generation.retention_status == prev_generation.retention_status
+                    and output.generation.last_known_size_bytes == prev_generation.last_known_size_bytes
+                    and output.watermark.collection_status == prev_watermark.collection_status
+                    and output.watermark.watermark_byte_offset == prev_watermark.watermark_byte_offset
+                    and output.watermark.consumed_prefix_sha256 == prev_watermark.consumed_prefix_sha256
+                )
+                if not output_is_noop:
+                    pending_outputs.append(output)
                 processed += 1
                 sessions += len(output.sessions)
                 exposures += len(output.skill_exposures)
-                new_records += int(receipt.inserted_rows)
             except Exception as exc:
                 # A single malformed, rotated, or unreadable source never aborts the seven-source run.
                 errors.append(_safe_error(exc))
+        if pending_outputs:
+            try:
+                receipt = wh.ingest(pending_outputs)
+                new_records += int(receipt.inserted_rows)
+            except Exception:
+                for item in pending_outputs:
+                    try:
+                        receipt = wh.ingest([item])
+                        new_records += int(receipt.inserted_rows)
+                    except Exception as exc:
+                        errors.append(_safe_error(exc))
         new_records_total += new_records
         if errors:
             status = "error" if processed else "unavailable"
