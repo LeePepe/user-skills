@@ -22,6 +22,7 @@ EVENT_SOURCES = SESSION_SOURCES | {"gtt_ledger", "gtt_receipt", "bot_tl", "aidas
 ATTRIBUTION = ("skill_names", "attributionskill", "attribution_skill")
 INPUT = ("usage.input_tokens", "input_tokens")
 OUTPUT = ("usage.output_tokens", "output_tokens")
+METRIC_ALIASES = {"skill_roi": "skills_roi"}
 METRICS = {
     "skills_roi": {
         "l1": (ATTRIBUTION, INPUT, OUTPUT),
@@ -52,6 +53,7 @@ METRICS = {
         "l5": (("eval_effect",), ("interception",), ("escape",)),
     },
 }
+SUPPORTED_METRICS_TEXT = "eval_effect, reference_hits, script_latency, skills_roi (alias: skill_roi)"
 CANONICAL = {
     "l3": "schema/warehouse.sql",
     "l4": "L4_serve/queries/retro/skill_roi_diagnostics.sql",
@@ -69,8 +71,9 @@ class LineageArgumentParser(argparse.ArgumentParser):
 def parser() -> argparse.ArgumentParser:
     p = LineageArgumentParser(description=DESCRIPTION)
     p.add_argument("--aidata-root", "--root", "--dir", "--aidata-dir", dest="aidata_root", required=True, type=Path)
-    p.add_argument("--metric", action="append", dest="metrics", help="Metric name (repeatable)")
-    p.add_argument("--metrics", dest="metrics_csv", help="Comma-separated metric names")
+    metric_help = f"Supported metrics: {SUPPORTED_METRICS_TEXT}. Omit to inspect all four."
+    p.add_argument("--metric", action="append", dest="metrics", help=f"Metric name (repeatable). {metric_help}")
+    p.add_argument("--metrics", dest="metrics_csv", help=f"Comma-separated metric names. {metric_help}")
     p.add_argument("--summary", action="store_true", help="Use the bounded JSON summary (the default)")
     p.add_argument("--full", action="store_true", help="Include unlimited raw lists in JSON output")
     p.add_argument("--check-contract", action="store_true", help="Validate required collector/clean DDL/schema/SQL/Snapshot sources; generated data is optional")
@@ -385,10 +388,21 @@ def metric_coverage(metric: str, layer: str, entries: list[dict]) -> dict:
             "sample_present": any(entry["kind"] == "observed" for entry in eligible)}
 
 
-def lineage_error(message: str) -> int:
+def lineage_error(message: str, *, show_supported_metrics: bool = False) -> int:
     print(f"error: {message}", file=sys.stderr)
+    if show_supported_metrics:
+        print(f"Supported metrics: {SUPPORTED_METRICS_TEXT}", file=sys.stderr)
     print(f"See {LINEAGE_POINTER}", file=sys.stderr)
     return 2
+
+
+def normalize_metrics(values: list[str]) -> list[str]:
+    normalized = []
+    for value in values:
+        metric = value.strip().lower()
+        if metric:
+            normalized.append(METRIC_ALIASES.get(metric, metric))
+    return list(dict.fromkeys(normalized))
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -398,11 +412,14 @@ def main(argv: list[str] | None = None) -> int:
         return lineage_error(f"aidata root is missing or not a directory: {root}")
     requested = list(args.metrics or [])
     if args.metrics_csv:
-        requested.extend(x.strip() for x in args.metrics_csv.split(",") if x.strip())
-    requested = list(dict.fromkeys(requested or METRICS))
+        requested.extend(args.metrics_csv.split(","))
+    requested = normalize_metrics(requested) or list(METRICS)
     unknown = sorted(set(requested) - set(METRICS))
     if unknown:
-        return lineage_error(f"unknown metric(s): {', '.join(unknown)}")
+        return lineage_error(
+            f"unknown metric(s): {', '.join(unknown)}",
+            show_supported_metrics=True,
+        )
     try:
         layers, entries, limited_shards = inspect(root)
         if args.check_contract:

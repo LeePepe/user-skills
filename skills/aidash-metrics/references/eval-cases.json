@@ -33,7 +33,12 @@
       "cmd": "python3 skills/aidash-metrics/scripts/inspect_aidata_pipeline.py --help",
       "expect_exit": 0,
       "expect_stdout_contains": [
-        "aidata-root"
+        "aidata-root",
+        "skills_roi",
+        "skill_roi",
+        "reference_hits",
+        "script_latency",
+        "eval_effect"
       ],
       "registered_at": "2026-11-15"
     },
@@ -110,7 +115,35 @@
       "cmd": "python3 -I -B scripts/test_aidash_metrics_compact.py",
       "expect_exit": 0,
       "registered_at": "2026-11-25"
+    },
+    {
+      "id": "EV-008",
+      "title": "Metric discovery and singular ROI alias resolve",
+      "tags": [
+        "positive",
+        "aliases",
+        "contract"
+      ],
+      "cmd": "python3 -m unittest scripts.test_aidash_metrics_compact.AidataCompactTests.test_help_lists_supported_metrics_and_alias scripts.test_aidash_metrics_compact.AidataCompactTests.test_skill_roi_alias_resolves_to_canonical_metric",
+      "expect_exit": 0,
+      "registered_at": "2026-12-14"
+    },
+    {
+      "id": "EV-009",
+      "title": "Unknown metric remains fail-closed and self-disclosing",
+      "tags": [
+        "counter-case",
+        "contract"
+      ],
+      "negative_cmd": "python3 skills/aidash-metrics/scripts/inspect_aidata_pipeline.py --aidata-root . --metrics unknown_metric --json",
+      "expect_fail_exit": 2,
+      "negative_stderr_contains": [
+        "unknown metric(s): unknown_metric",
+        "Supported metrics: eval_effect, reference_hits, script_latency, skills_roi (alias: skill_roi)",
+        "aidata-l1-l5-lineage.md"
+      ],
+      "registered_at": "2026-12-14"
     }
   ],
-  "updated": "2026-11-25"
+  "updated": "2026-12-14"
 }
