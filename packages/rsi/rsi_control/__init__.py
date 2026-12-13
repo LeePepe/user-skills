@@ -42,6 +42,20 @@ from .spec_validator import (
     UPSTREAM_SCHEMA_SHA256,
     compute_repo_refs_fingerprint,
 )
+from .control import RSIControl
+from .gate_evaluator import (
+    GateDecision,
+    GateEvaluator,
+    GateManifestError,
+    HardGateResult,
+    SoftAdvisoryResult,
+)
+from .scheduler_compiler import (
+    CompiledScheduleInstance,
+    CompiledSchedulePlan,
+    RollbackSnapshotReceipt,
+    SchedulerCompiler,
+)
 from .worktree_manager import (
     COMMIT_SHA40_RE,
     CleanWorktreeManager,
@@ -58,6 +72,16 @@ __all__ = [
     "CleanWorktreeManager",
     "CleanWorktreeReceipt",
     "CompiledAutomationInstance",
+    "CompiledScheduleInstance",
+    "CompiledSchedulePlan",
+    "GateDecision",
+    "GateEvaluator",
+    "GateManifestError",
+    "HardGateResult",
+    "RSIControl",
+    "RollbackSnapshotReceipt",
+    "SchedulerCompiler",
+    "SoftAdvisoryResult",
     "DEFAULT_SCHEMAS_DIR",
     "Draft202012SchemaValidator",
     "DraftPromotionError",
