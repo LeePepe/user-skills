@@ -23,9 +23,16 @@ from urllib.request import Request, urlopen
 _SCRIPT_DIR = Path(__file__).resolve().parent
 if str(_SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPT_DIR))
+_REPO_ROOT = _SCRIPT_DIR.parents[2]
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
+_RSI_ROOT = _REPO_ROOT / "packages" / "rsi"
+if str(_RSI_ROOT) not in sys.path:
+    sys.path.insert(0, str(_RSI_ROOT))
 from skill_runtime import SelfDisclosingArgumentParser as _RuntimeArgumentParser, compact_json_dumps
 from skill_runtime import fs_guard as _fs_guard
 from handoff_probe import build_handoff_trace_proposals, collect_handoff_trace_proposals, detect_handoff_trace_signals
+from rsi_evolution.runtime_telemetry import runtime_evidence
 class SelfDisclosingArgumentParser(_RuntimeArgumentParser):
     def error(self, message: str) -> None:
         sys.stderr.write(f"{self.prog}: {message}\n")
@@ -1134,6 +1141,36 @@ def route_retro_candidate(
 
 
 route_retro_Candidate = route_retro_candidate
+
+
+def route_runtime_telemetry(
+    task_id: str,
+    records: Sequence[Mapping[str, Any]],
+    *,
+    proposals_path: Path | None = None,
+    deduplicate_pending: bool = True,
+) -> dict[str, Any]:
+    """Expose queue runtime evidence to the existing retro proposal seam."""
+    evidence = runtime_evidence(task_id, records)
+    summary = evidence["summary"]
+    signal_count = sum(int(summary.get(key, 0)) for key in ("timeouts", "requeues", "retries", "recoveries", "over_split_signals"))
+    candidate = {
+        "id": f"runtime-telemetry-{task_id}",
+        "title": f"Runtime telemetry for {task_id}",
+        "detail": json.dumps(summary, ensure_ascii=False, sort_keys=True),
+        "ref": f"runtime://{task_id}",
+        "scope": "work",
+        "priority": "medium" if signal_count else "low",
+        "event_kind": "runtime_telemetry",
+        "signature": f"{task_id}:{signal_count}",
+        "telemetry": evidence,
+    }
+    return route_retro_candidate(
+        candidate,
+        mode="observe",
+        proposals_path=proposals_path,
+        deduplicate_pending=deduplicate_pending,
+    )
 
 
 def _emit_cli_report(report: dict[str, Any], summary: bool, preserve_keys: tuple[str, ...]) -> None:

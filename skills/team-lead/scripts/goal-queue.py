@@ -29,7 +29,17 @@ from typing import Any, Iterator, Mapping, Sequence
 _SCRIPT_DIR = Path(__file__).resolve().parent
 if str(_SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPT_DIR))
+_REPO_ROOT = _SCRIPT_DIR.parents[2]
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
+_RSI_ROOT = _REPO_ROOT / "packages" / "rsi"
+if str(_RSI_ROOT) not in sys.path:
+    sys.path.insert(0, str(_RSI_ROOT))
 from skill_runtime.cli_contract import SelfDisclosingArgumentParser  # noqa: E402
+from rsi_evolution.runtime_telemetry import (  # noqa: E402
+    BudgetCheckpointTracker,
+    deduplicate_records,
+)
 
 try:
     from feedback_guard import (
@@ -553,6 +563,105 @@ def _dependency_satisfied(
     return str(current.get("status")) == "done"
 
 
+def _validate_dependency_graph(tasks: Sequence[Mapping[str, Any]]) -> None:
+    """Reject missing dependency IDs and cycles before a queue can be persisted."""
+    task_ids = [str(task.get("task_id") or "").strip() for task in tasks]
+    if any(not task_id for task_id in task_ids):
+        raise ValueError("task dependency graph contains a task without task_id")
+    if len(task_ids) != len(set(task_ids)):
+        raise ValueError("task dependency graph contains duplicate task IDs")
+    known = set(task_ids)
+    graph: dict[str, list[str]] = {}
+    for task, task_id in zip(tasks, task_ids):
+        dependencies = _normalize_list(task.get("depends_on"))
+        missing = [dependency for dependency in dependencies if dependency not in known]
+        if missing:
+            raise ValueError(
+                f"task '{task_id}' has unknown dependencies: {', '.join(missing)}"
+            )
+        if task_id in dependencies:
+            raise ValueError(f"task dependency cycle detected: {task_id} -> {task_id}")
+        graph[task_id] = dependencies
+
+    visiting: set[str] = set()
+    visited: set[str] = set()
+
+    def visit(task_id: str, trail: list[str]) -> None:
+        if task_id in visiting:
+            cycle_start = trail.index(task_id) if task_id in trail else 0
+            cycle = trail[cycle_start:] + [task_id]
+            raise ValueError("task dependency cycle detected: " + " -> ".join(cycle))
+        if task_id in visited:
+            return
+        visiting.add(task_id)
+        for dependency in graph[task_id]:
+            visit(dependency, [*trail, task_id])
+        visiting.remove(task_id)
+        visited.add(task_id)
+
+    for task_id in graph:
+        visit(task_id, [])
+
+
+def _intent_task_specs(payload: Any) -> tuple[list[dict[str, Any]], str]:
+    """Convert an intent list into stable queue task specs without remote calls."""
+    if isinstance(payload, dict):
+        raw_intents = payload.get("intents", payload.get("tasks"))
+        simple = bool(payload.get("simple_request"))
+    else:
+        raw_intents, simple = payload, False
+    if not isinstance(raw_intents, list) or not raw_intents:
+        raise ValueError("intent payload must contain a non-empty 'intents' list")
+    if simple:
+        raw_intents = [dict(raw_intents[0]) if isinstance(raw_intents[0], dict) else {"title": str(raw_intents[0])}]
+
+    ids = {
+        str(item.get("id") or item.get("intent_id") or item.get("task_id") or "").strip()
+        for item in raw_intents
+        if isinstance(item, dict)
+    }
+    ids.discard("")
+    specs: list[dict[str, Any]] = []
+    for index, raw in enumerate(raw_intents, start=1):
+        if isinstance(raw, str):
+            raw = {"title": raw}
+        if not isinstance(raw, dict):
+            raise ValueError("each intent must be an object or string")
+        intent_id = str(raw.get("id") or raw.get("intent_id") or raw.get("task_id") or f"I{index}").strip()
+        task_id = str(raw.get("task_id") or raw.get("result_id") or f"T{index}").strip()
+        dependencies = _normalize_list(raw.get("depends_on") or raw.get("dependencies"))
+        dependencies = [
+            str(next(
+                (
+                    other.get("task_id") or other.get("result_id") or f"T{position}"
+                    for position, other in enumerate(raw_intents, start=1)
+                    if isinstance(other, dict)
+                    and str(other.get("id") or other.get("intent_id") or other.get("task_id") or f"I{position}").strip() == dependency
+                ),
+                dependency,
+            ))
+            for dependency in dependencies
+        ]
+        acceptance = raw.get("acceptance") or raw.get("acceptance_criteria") or []
+        if isinstance(acceptance, str):
+            acceptance = [acceptance]
+        spec = {
+            "task_id": task_id,
+            "intent_id": intent_id,
+            "title": str(raw.get("title") or raw.get("outcome") or raw.get("description") or task_id),
+            "repo": str(raw.get("repo") or ""),
+            "paths": _normalize_list(raw.get("paths") or raw.get("owned_paths")),
+            "depends_on": dependencies,
+            "acceptance": [str(item) for item in acceptance],
+            "evidence": [str(item) for item in (raw.get("evidence") or [])] if isinstance(raw.get("evidence") or [], list) else [str(raw.get("evidence"))],
+            "slow_investigation": bool(raw.get("slow_investigation") or raw.get("slow")),
+            "priority": str(raw.get("priority") or "normal"),
+        }
+        specs.append(spec)
+    _validate_dependency_graph(specs)
+    return specs, "deterministic"
+
+
 def _save_queue(handoff_dir: Path, queue_data: dict[str, Any]) -> None:
     serialized = json.dumps(queue_data, ensure_ascii=False, indent=2) + "\n"
     _atomic_write_text(handoff_dir, "queue.json", serialized)
@@ -797,6 +906,7 @@ def cmd_enqueue(args: argparse.Namespace) -> dict[str, Any]:
     with _queue_lock(handoff_dir):
         queue_data = _load_queue(handoff_dir)
         tasks: list[dict[str, Any]] = queue_data["tasks"]
+        _validate_dependency_graph(tasks)
         feedback_validation, existing_mappings = _feedback_validation(queue_data, tasks)
         tracked = feedback_validation == FEEDBACK_VALIDATION_VERIFIED
         if tracked and supplied_manifest is None:
@@ -914,6 +1024,7 @@ def cmd_enqueue(args: argparse.Namespace) -> dict[str, Any]:
             enqueued_tasks.append(candidate)
 
         _refresh_ready_statuses(tasks)
+        _validate_dependency_graph(tasks)
         if supplied_manifest is not None:
             pending_replacements = {
                 str(task["task_id"]): str(task["replacement_of"])
@@ -980,6 +1091,7 @@ def cmd_next_wave(args: argparse.Namespace) -> dict[str, Any]:
     with _queue_lock(handoff_dir):
         queue_data = _load_queue(handoff_dir)
         tasks: list[dict[str, Any]] = queue_data["tasks"]
+        _validate_dependency_graph(tasks)
         feedback_validation, _ = _feedback_validation(queue_data, tasks)
         _refresh_ready_statuses(tasks)
 
@@ -1141,6 +1253,7 @@ def cmd_set_status(args: argparse.Namespace) -> dict[str, Any]:
     with _queue_lock(handoff_dir):
         queue_data = _load_queue(handoff_dir)
         tasks: list[dict[str, Any]] = queue_data["tasks"]
+        _validate_dependency_graph(tasks)
         feedback_validation, _ = _feedback_validation(queue_data, tasks)
         target_index = next(
             (
@@ -1153,16 +1266,41 @@ def cmd_set_status(args: argparse.Namespace) -> dict[str, Any]:
         if target_index is None:
             raise ValueError(f"Task '{args.task_id}' not found in {handoff_dir / 'queue.json'}")
 
+        original_target = tasks[target_index]
+        if (
+            str(original_target.get("status")) == args.status
+            and not any(
+                getattr(args, field, None)
+                for field in (
+                    "pr", "owner", "note", "reason", "evidence_json",
+                    "feedback_manifest", "superseded_by", "authorization",
+                    "run_metrics_json", "trigger_id",
+                )
+            )
+        ):
+            in_progress_count, pending_count, drained = _queue_metrics(tasks)
+            return {
+                "ok": True,
+                "task_id": args.task_id,
+                "status": str(original_target.get("status")),
+                "idempotent": True,
+                "in_progress_count": in_progress_count,
+                "pending_count": pending_count,
+                "drained": drained,
+                "feedback_validation": feedback_validation,
+            }
+
         staged_tasks = deepcopy(tasks)
         target_task = staged_tasks[target_index]
-        original_target = tasks[target_index]
         if getattr(args, "run_metrics_json", ""):
             metrics = parse_json_argument(args.run_metrics_json, "--run-metrics-json")
             if isinstance(metrics, dict):
                 metrics = [metrics]
             if not isinstance(metrics, list):
                 raise ValueError("--run-metrics-json must be an object or array")
-            target_task["run_metrics"] = [*(target_task.get("run_metrics") or []), *metrics]
+            target_task["run_metrics"] = deduplicate_records(
+                [*(target_task.get("run_metrics") or []), *metrics]
+            )
         completion_evidence: Any | None = None
         if feedback_validation == FEEDBACK_VALIDATION_VERIFIED:
             dependencies = [
@@ -1269,6 +1407,7 @@ def cmd_set_status(args: argparse.Namespace) -> dict[str, Any]:
                 attach_task_mapping(task, mappings[str(task["task_id"])])
 
         _refresh_ready_statuses(staged_tasks)
+        _validate_dependency_graph(staged_tasks)
         queue_data["tasks"] = staged_tasks
         if feedback_validation == FEEDBACK_VALIDATION_VERIFIED:
             _feedback_validation(queue_data, staged_tasks)
@@ -1541,6 +1680,43 @@ def cmd_init_goal(args: argparse.Namespace) -> dict[str, Any]:
     return {"ok": True, "intent": queue_data["intent"], "budget": queue_data.get("budget", {})}
 
 
+def cmd_decompose(args: argparse.Namespace) -> dict[str, Any]:
+    payload = parse_json_argument(args.intents_json, "--intents-json")
+    specs, source = _intent_task_specs(payload)
+    result: dict[str, Any] = {
+        "ok": True,
+        "decision_source": source,
+        "task_count": len(specs),
+        "tasks": specs,
+        "waves": [],
+    }
+    remaining = {str(task["task_id"]): task for task in specs}
+    completed: set[str] = set()
+    while remaining:
+        wave_ids = [
+            task_id
+            for task_id, task in remaining.items()
+            if all(str(dep) in completed for dep in task.get("depends_on") or [])
+        ]
+        if not wave_ids:
+            raise ValueError("task dependency cycle detected during wave planning")
+        result["waves"].append(wave_ids)
+        completed.update(wave_ids)
+        for task_id in wave_ids:
+            remaining.pop(task_id)
+    if args.enqueue:
+        if not args.handoff_dir:
+            raise ValueError("--handoff-dir is required with --enqueue")
+        enqueue_args = argparse.Namespace(
+            handoff_dir=args.handoff_dir,
+            batch_json=json.dumps(specs, ensure_ascii=False),
+            task_id="", title="", repo="", paths="", depends_on="", brief="", owner="",
+            priority="normal", feedback_manifest="", replacement_of="",
+        )
+        result["enqueue"] = cmd_enqueue(enqueue_args)
+    return result
+
+
 def cmd_budget(args: argparse.Namespace) -> dict[str, Any]:
     handoff_dir = _ensure_safe_dir(args.handoff_dir)
     with _queue_lock(handoff_dir):
@@ -1556,6 +1732,19 @@ def cmd_budget(args: argparse.Namespace) -> dict[str, Any]:
             budget["consumed_tokens"] = int(budget.get("consumed_tokens") or 0) + args.consume_tokens
         if args.elapsed_sec is not None:
             budget["elapsed_sec"] = args.elapsed_sec
+        tracker = BudgetCheckpointTracker(
+            max_seconds=int(budget["max_sec"]) if budget.get("max_sec") else None,
+            max_tokens=int(budget["max_tokens"]) if budget.get("max_tokens") else None,
+        )
+        checkpoints = tracker.observe(
+            elapsed_seconds=budget.get("elapsed_sec"),
+            consumed_tokens=budget.get("consumed_tokens"),
+            phase="budget",
+        )
+        if checkpoints:
+            budget["checkpoints"] = deduplicate_records(
+                [*(budget.get("checkpoints") or []), *checkpoints]
+            )
         queue_data["budget"] = budget
         _save_queue(handoff_dir, queue_data)
         sync_to_sqlite(handoff_dir, queue_data)
@@ -1697,6 +1886,8 @@ SUBCOMMAND_ALIASES: dict[str, str] = {
     "budget": "budget",
     "experiment": "experiment",
     "receive": "receive",
+    "decompose": "decompose",
+    "plan": "decompose",
 }
 
 
@@ -1796,6 +1987,7 @@ def _normalize_argv(argv: Sequence[str] | None) -> list[str]:
         "--evidence-ref",
         "--file",
         "--allowed-actors",
+        "--intents-json",
     }
     while i < len(cleaned):
         tok = cleaned[i]
@@ -2027,6 +2219,21 @@ def build_parser() -> argparse.ArgumentParser:
     init_parser.add_argument("--max-workers", type=int, default=None)
     init_parser.add_argument("--readonly", action="store_true")
 
+    decompose_parser = subparsers.add_parser(
+        "decompose",
+        aliases=["plan"],
+        help="Convert intent JSON into deterministic independent queue task specs.",
+    )
+    decompose_parser.add_argument(
+        "--intents-json",
+        "--intents",
+        required=True,
+        dest="intents_json",
+        help="JSON object/list containing the intent records.",
+    )
+    decompose_parser.add_argument("--enqueue", action="store_true")
+    decompose_parser.add_argument("--handoff-dir", "--handoff", "--dir", dest="handoff_dir", default="")
+
     budget_parser = subparsers.add_parser("budget", help="Adjust an evolve goal budget.")
     _add_handoff_dir_arg(budget_parser)
     budget_parser.add_argument("--extend-sec", type=int, default=None)
@@ -2072,6 +2279,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             payload = cmd_steer(args)
         elif subcmd == "init-goal":
             payload = cmd_init_goal(args)
+        elif subcmd == "decompose":
+            payload = cmd_decompose(args)
         elif subcmd == "budget":
             payload = cmd_budget(args)
         elif subcmd == "experiment":
