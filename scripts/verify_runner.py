@@ -36,6 +36,7 @@ FULL_RUN_PREFIXES: tuple[str, ...] = (
     "AGENTS.md",
     "README.md",
 )
+RSI_FAST_LANE_PREFIXES: tuple[str, ...] = ("packages/rsi/", "rsi/", "tests/rsi/")
 
 RAN_TESTS_RE = re.compile(r"Ran\s+(\d+)\s+tests?\s+in\s+([0-9.]+)s")
 # Empirical priority weights so heavy subprocess-spawning suites launch in Wave Slot 0 first.
@@ -158,11 +159,18 @@ def classify_scope(
     force_all: bool = False,
     repo_root: Path = REPO_ROOT,
 ) -> tuple[str, list[str], str]:
-    """Return (scope_mode, target_skills, reason). scope_mode is 'all' or 'scoped'."""
+    """Return (scope_mode, target_skills, reason). Scope modes are all, rsi, or scoped."""
     if force_all:
         return "all", [], "explicit --all flag"
     if not changed_files:
         return "all", [], "clean tree on base ref (full baseline)"
+
+    normalized = [raw.strip().lstrip("./") for raw in changed_files if raw.strip()]
+    if normalized and all(
+        any(path == prefix.rstrip("/") or path.startswith(prefix) for prefix in RSI_FAST_LANE_PREFIXES)
+        for path in normalized
+    ):
+        return "rsi", [], "isolated to RSI v2 package, schemas, and tests"
 
     skills = known_skills(repo_root)
     touched_skills: set[str] = set()
@@ -446,6 +454,61 @@ def build_execution_plan(
                         weight=HEAVY_SHARD_WEIGHTS.get(rel, max(0.5, total_methods * 0.2)),
                     )
                 )
+    elif scope_mode == "rsi":
+        rsi_tests_dir = repo_root / "tests" / "rsi"
+        if rsi_tests_dir.is_dir():
+            wave.append(
+                TaskSpec(
+                    "rsi-fast-tests",
+                    1,
+                    "RSI v2 fast-lane tests",
+                    (
+                        sys.executable,
+                        "-B",
+                        "-m",
+                        "unittest",
+                        "discover",
+                        "-s",
+                        str(rsi_tests_dir),
+                        "-p",
+                        "test_*.py",
+                        "-v",
+                    ),
+                    weight=3.0,
+                )
+            )
+        phase1 = repo_root / "tests" / "test_rsi_v2_phase1_contracts.py"
+        if phase1.is_file():
+            wave.append(
+                TaskSpec(
+                    "rsi-fast-phase1",
+                    1,
+                    "RSI v2 Phase 1 contracts",
+                    (sys.executable, "-B", "-m", "unittest", "-v", str(phase1)),
+                    weight=2.0,
+                )
+            )
+        cli = repo_root / "packages" / "rsi" / "rsi_warehouse" / "cli.py"
+        if cli.is_file():
+            wave.append(
+                TaskSpec(
+                    "rsi-fast-cli-smoke",
+                    1,
+                    "rsi_warehouse.cli --fixture-smoke L0",
+                    (
+                        sys.executable,
+                        "-B",
+                        "-m",
+                        "rsi_warehouse.cli",
+                        "query",
+                        "--fixture-smoke",
+                        "--level",
+                        "L0",
+                        "--json",
+                    ),
+                    weight=1.0,
+                )
+            )
     else:
         target_set = set(target_skills)
         for sk in sorted(target_set):
@@ -689,11 +752,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         }
         print(json.dumps(payload, ensure_ascii=False, indent=2))
     else:
-        scope_banner = (
-            f"all ({reason})"
-            if scope_mode == "all"
-            else f"scoped [{', '.join(target_skills)}] ({reason})"
-        )
+        if scope_mode == "all":
+            scope_banner = f"all ({reason})"
+        elif scope_mode == "rsi":
+            scope_banner = f"rsi fast lane ({reason})"
+        else:
+            scope_banner = f"scoped [{', '.join(target_skills)}] ({reason})"
         print(
             f"[verify] mode={scope_banner} | jobs={jobs} | shards={len(results)} | "
             f"tests={actual_tests}/{expected_tests} | wall={wall_sec:.2f}s"

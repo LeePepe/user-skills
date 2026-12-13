@@ -2357,6 +2357,10 @@ CREATE TABLE IF NOT EXISTS fact_candidate (
     event_date_cst          TEXT NOT NULL
                             CHECK (length(event_date_cst) = 10 AND event_date_cst GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]'),
     ingest_batch_id         TEXT NOT NULL REFERENCES ods_ingest_batch(batch_id),
+    wire_payload_json       TEXT CHECK (
+                                wire_payload_json IS NULL
+                                OR (json_valid(wire_payload_json) = 1 AND json_type(wire_payload_json) = 'object')
+                            ),
     CHECK (
         (target_kind = 'public_skill'       AND privacy_tier = 'public' AND action_scope = 'in_skill_autonomous' AND requires_owner = 0)
         OR (target_kind = 'private_work_skill' AND privacy_tier = 'work'   AND action_scope = 'in_skill_autonomous' AND requires_owner = 0)

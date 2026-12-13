@@ -1,0 +1,12 @@
+{
+  "name": "RSI Smoke",
+  "description": "Minimal local Tier-2 execution smoke suite.",
+  "scopeMode": "task",
+  "correctnessScorer": {
+    "runner": "local-worktree",
+    "model": "local-configured"
+  },
+  "tasks": [
+    "smoke-task"
+  ]
+}

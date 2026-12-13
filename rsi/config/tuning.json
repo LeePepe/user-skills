@@ -1,0 +1,61 @@
+{
+  "schemaVersion": "rsi-spec/v1",
+  "configId": "canonical-zero-pii",
+  "displayName": "Canonical Zero-PII Meta-RSI",
+  "description": "Fail-closed Meta-RSI evaluation and reversible soft-rule policy.",
+  "defaultDisclosureLevel": "L0",
+  "jevGreyZoneBounds": {
+    "low": 0.30,
+    "high": 0.70,
+    "minMargin": 0.25
+  },
+  "slowTrackSampling": {
+    "stratifiedTargetRate": 0.10,
+    "randomBaselineRate": 0.01
+  },
+  "shadowPolicy": {
+    "minShadowDays": 7,
+    "maxShadowDays": 14,
+    "minShadowSamples": 20,
+    "minPrecision": 0.85,
+    "maxFalsePositiveRate": 0.05,
+    "demoteFalsePositiveRate": 0.05,
+    "demoteZeroHitDays": 30
+  },
+  "greyZoneCardBudget": {
+    "maxCardsPerBatch": 5,
+    "cadence": "daily"
+  },
+  "modelTierRouting": {
+    "L1_deterministic": {
+      "enabled": true,
+      "provider": "local",
+      "fallbackTier": "none",
+      "timeoutSeconds": 1
+    },
+    "L15_jev": {
+      "enabled": true,
+      "provider": "local-fast-judge",
+      "fallbackTier": "L2_fast_semantic",
+      "timeoutSeconds": 2
+    },
+    "L2_fast_semantic": {
+      "enabled": true,
+      "provider": "injected-llm",
+      "model": "local-configured",
+      "reasoningLevel": "low",
+      "maxTokens": 2048,
+      "timeoutSeconds": 30,
+      "fallbackTier": "L1_deterministic"
+    },
+    "L3_frontier_review": {
+      "enabled": true,
+      "provider": "owner-review",
+      "model": "frontier-configured",
+      "reasoningLevel": "high",
+      "maxTokens": 4096,
+      "timeoutSeconds": 120,
+      "fallbackTier": "L2_fast_semantic"
+    }
+  }
+}

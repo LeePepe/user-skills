@@ -1,0 +1,11 @@
+{
+  "title": "RSI Smoke Task",
+  "prompt": "Run a side-effect-free local smoke command in the pinned repository.",
+  "successCriteria": "The local command exits successfully and the isolated worktree remains clean and detached.",
+  "tags": ["smoke", "local"],
+  "startingRepoRefs": [
+    "github:open-factory/rsi@32ecdde15d670ca6d30b5a21a7e933c2df31ce34"
+  ],
+  "x-slug": "smoke-task",
+  "x-command": ["python3", "-B", "-c", "print('rsi-smoke')"]
+}

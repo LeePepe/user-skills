@@ -19,6 +19,8 @@ SCAN_TARGETS: tuple[str, ...] = (
     "packages/rsi",
     "rsi",
     "docs/rsi",
+    "scorers",
+    "benchmarks",
     "CONTEXT.md",
     "docs/adr",
     "tests/rsi",

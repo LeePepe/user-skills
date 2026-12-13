@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import re
+import stat
 import subprocess
 import sys
 import tempfile
@@ -34,6 +35,56 @@ _HEAVY_SKILL_PRIORITY: dict[str, int] = {
     "agent-retro": 580,
     "retro-loop": 540,
 }
+
+# Process-local case-level fast path. A cache entry is valid only for the full
+# regular-file stat identity captured in one os.stat call. A post-read stat
+# must match before bytes are admitted, closing the read/atomic-replace race.
+_EVAL_CASE_HASH_CACHE: dict[tuple[int, int, int, int, int], tuple[str, bytes]] = {}
+
+
+def eval_case_file_fingerprint(path: Path) -> tuple[int, int, int, int, int] | None:
+    """Return full stat identity for a regular file, using exactly one os.stat call."""
+    try:
+        stat_result = os.stat(path)
+    except OSError:
+        return None
+    if not stat.S_ISREG(stat_result.st_mode):
+        return None
+    return (
+        stat_result.st_dev,
+        stat_result.st_ino,
+        stat_result.st_mtime_ns,
+        stat_result.st_ctime_ns,
+        stat_result.st_size,
+    )
+
+
+def _eval_case_file_bytes_fast_path(path: Path) -> bytes:
+    fingerprint = eval_case_file_fingerprint(path)
+    cached = _EVAL_CASE_HASH_CACHE.get(fingerprint) if fingerprint is not None else None
+    if cached is not None:
+        return cached[1]
+    raw = path.read_bytes()
+    post_stat = eval_case_file_fingerprint(path)
+    if fingerprint is not None and post_stat == fingerprint:
+        digest = hashlib.sha256(raw).hexdigest()
+        _EVAL_CASE_HASH_CACHE[fingerprint] = (digest, raw)
+    return raw
+
+
+def hash_eval_case_file_sha256(path: Path) -> str:
+    """Hash an eval case file, reusing only an exact full stat-identity hit."""
+    fingerprint = eval_case_file_fingerprint(path)
+    cached = _EVAL_CASE_HASH_CACHE.get(fingerprint) if fingerprint is not None else None
+    if cached is not None:
+        return cached[0]
+    raw = path.read_bytes()
+    digest = hashlib.sha256(raw).hexdigest()
+    post_stat = eval_case_file_fingerprint(path)
+    if fingerprint is not None and post_stat == fingerprint:
+        _EVAL_CASE_HASH_CACHE[fingerprint] = (digest, raw)
+    return digest
+
 
 _BATCH_WORKER_SCRIPT = """
 import contextlib, io, json, os, runpy, shlex, subprocess, sys, tempfile
@@ -241,7 +292,12 @@ def hash_tree_sha256(root_dir: Path) -> str:
                 digest.update(os.readlink(path).encode("utf-8", errors="replace"))
             elif path.is_file():
                 digest.update(b"file:")
-                digest.update(path.read_bytes())
+                if path.name == "eval-cases.json":
+                    # Preserve the historical tree-hash input bytes while
+                    # avoiding a redundant read/hash on an unchanged Case file.
+                    digest.update(_eval_case_file_bytes_fast_path(path))
+                else:
+                    digest.update(path.read_bytes())
         except OSError:
             digest.update(b"<unreadable>")
         digest.update(b"\n")
@@ -659,6 +715,8 @@ __all__ = [
     "EVAL_CACHE_SCHEMA",
     "resolve_eval_cache_path",
     "hash_tree_sha256",
+    "eval_case_file_fingerprint",
+    "hash_eval_case_file_sha256",
     "compute_shared_runtime_sha256",
     "compute_skill_eval_cache_key",
     "load_eval_cache",
