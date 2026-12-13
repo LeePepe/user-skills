@@ -50,7 +50,8 @@ def default_source_config(host_role: str, home_dir: str | os.PathLike[str] | Pat
     if host_role not in _HOST_ROLES:
         raise ValueError("host_role must be 'primary' or 'auxiliary'")
     home = _path_value(home_dir) if home_dir is not None else Path.home()
-    app_support = home / "Library" / "Application Support" / "CindyGlobal"
+    mac_app_support = home / "Library" / "Application Support"
+    app_support = mac_app_support / "CindyGlobal"
     return {
         "pi_session": {
             "enabled": True,
@@ -85,12 +86,14 @@ def default_source_config(host_role: str, home_dir: str | os.PathLike[str] | Pat
             "paths": [
                 str(home / ".local" / "state" / "work-patrols"),
                 str(home / ".local" / "lib" / "cindy-work-patrols"),
+                str(home / ".local" / "state" / "wat-email"),
+                str(home / ".local" / "state" / "wat-teams"),
             ],
             "max_files_per_run": 20,
         },
         "falcon_jev": {
             "enabled": True,
-            "paths": [str(app_support / "Falcon" / "falcon.sqlite")],
+            "paths": [str(mac_app_support / "Falcon" / "falcon.sqlite")],
             "max_files_per_run": 20,
         },
     }
