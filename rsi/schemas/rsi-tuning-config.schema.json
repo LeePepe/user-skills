@@ -1,0 +1,353 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "RSI Meta-RSI Tuning Configuration (rsi-spec/v1)",
+  "description": "Externalized Meta-RSI parameter configuration controlling progressive disclosure, Jev L1.5 grey-zone thresholds, slow-track sampling rates, shadow trial graduation policy, grey-zone card budgets, and layered model tier routing.",
+  "type": "object",
+  "required": [
+    "schemaVersion",
+    "configId",
+    "defaultDisclosureLevel",
+    "jevGreyZoneBounds",
+    "slowTrackSampling",
+    "shadowPolicy",
+    "greyZoneCardBudget",
+    "modelTierRouting"
+  ],
+  "additionalProperties": false,
+  "patternProperties": {
+    "^x-": {}
+  },
+  "properties": {
+    "schemaVersion": {
+      "$ref": "rsi-common.schema.json#/$defs/schemaVersion"
+    },
+    "configId": {
+      "$ref": "rsi-common.schema.json#/$defs/slug",
+      "description": "Stable lowercase kebab-case identifier for this tuning profile."
+    },
+    "displayName": {
+      "$ref": "rsi-common.schema.json#/$defs/nonEmptyString"
+    },
+    "description": {
+      "$ref": "rsi-common.schema.json#/$defs/nonEmptyString"
+    },
+    "defaultDisclosureLevel": {
+      "$ref": "rsi-common.schema.json#/$defs/disclosureLevel",
+      "default": "L0",
+      "description": "Default progressive disclosure depth for briefings and decision cards."
+    },
+    "jevGreyZoneBounds": {
+      "$ref": "#/$defs/jevGreyZoneBounds",
+      "description": "Confidence and margin bounds governing Jev L1.5 high_confidence / grey_zone / low_confidence routing."
+    },
+    "slowTrackSampling": {
+      "$ref": "#/$defs/slowTrackSampling",
+      "description": "Sampling rates for stratified and random baseline slow-track semantic mining."
+    },
+    "shadowPolicy": {
+      "$ref": "#/$defs/shadowPolicy",
+      "description": "Shadow trial duration, precision, false-positive ceiling, and zero-hit demotion policy."
+    },
+    "greyZoneCardBudget": {
+      "$ref": "#/$defs/greyZoneCardBudget",
+      "description": "Owner attention budget capping grey-zone decision cards per batch and cadence."
+    },
+    "modelTierRouting": {
+      "$ref": "#/$defs/modelTierRouting",
+      "description": "Four-tier model routing configuration across deterministic, Jev L1.5, fast semantic L2, and frontier review L3."
+    },
+    "updatedAt": {
+      "$ref": "rsi-common.schema.json#/$defs/rfc3339Timestamp"
+    },
+    "updatedAtUtcMs": {
+      "$ref": "rsi-common.schema.json#/$defs/utcEpochMs"
+    }
+  },
+  "$defs": {
+    "jevGreyZoneBounds": {
+      "type": "object",
+      "required": [
+        "low",
+        "high",
+        "minMargin"
+      ],
+      "additionalProperties": false,
+      "patternProperties": {
+        "^x-": {}
+      },
+      "description": "Unit-interval thresholds defining the Jev L1.5 grey zone (defaults: low=0.30, high=0.70, minMargin=0.25). Runtime validators must verify low < high.",
+      "properties": {
+        "low": {
+          "$ref": "rsi-common.schema.json#/$defs/unitInterval",
+          "default": 0.30,
+          "description": "Lower confidence threshold below which Jev classifies as low_confidence."
+        },
+        "high": {
+          "$ref": "rsi-common.schema.json#/$defs/unitInterval",
+          "default": 0.70,
+          "description": "Upper confidence threshold at or above which Jev classifies as high_confidence (when margin >= minMargin)."
+        },
+        "minMargin": {
+          "$ref": "rsi-common.schema.json#/$defs/unitInterval",
+          "default": 0.25,
+          "description": "Minimum top-2 probability margin required to avoid grey_zone escalation."
+        }
+      }
+    },
+    "slowTrackSampling": {
+      "type": "object",
+      "required": [
+        "stratifiedTargetRate",
+        "randomBaselineRate"
+      ],
+      "additionalProperties": false,
+      "patternProperties": {
+        "^x-": {}
+      },
+      "description": "Sampling configuration for slow-track semantic dossier mining.",
+      "properties": {
+        "stratifiedTargetRate": {
+          "$ref": "rsi-common.schema.json#/$defs/unitInterval",
+          "description": "Target sampling rate in [0, 1] for anomaly-stratified sessions."
+        },
+        "randomBaselineRate": {
+          "$ref": "rsi-common.schema.json#/$defs/unitInterval",
+          "description": "Random baseline sampling rate in [0, 1] for unbiased drift calibration."
+        }
+      }
+    },
+    "shadowPolicy": {
+      "type": "object",
+      "required": [
+        "minShadowDays",
+        "maxShadowDays",
+        "minShadowSamples",
+        "minPrecision",
+        "maxFalsePositiveRate",
+        "demoteFalsePositiveRate",
+        "demoteZeroHitDays"
+      ],
+      "additionalProperties": false,
+      "patternProperties": {
+        "^x-": {}
+      },
+      "description": "Execution-tier graduation and demotion bounds for non-blocking shadow_trial rules (synced 1:1 to SQL ods_tuning_config). Shadow graduation lowers execution cost/determinism (llm_advisory -> deterministic_advisory) and NEVER grants blocking hard-gate authority. Runtime validators must verify minShadowDays <= maxShadowDays and maxFalsePositiveRate <= demoteFalsePositiveRate.",
+      "properties": {
+        "minShadowDays": {
+          "type": "integer",
+          "minimum": 7,
+          "default": 7,
+          "description": "Minimum observation window in days before a shadow rule may become promote_ready."
+        },
+        "maxShadowDays": {
+          "type": "integer",
+          "minimum": 7,
+          "maximum": 30,
+          "default": 14,
+          "description": "Maximum shadow observation window in days before an ungraduated shadow rule becomes demote_candidate."
+        },
+        "minShadowSamples": {
+          "type": "integer",
+          "minimum": 1,
+          "default": 5,
+          "description": "Minimum triggered & labeled shadow observations required for graduation or FP-based demotion."
+        },
+        "minPrecision": {
+          "$ref": "rsi-common.schema.json#/$defs/unitInterval",
+          "description": "Minimum precision in [0, 1] required for execution-tier promotion to deterministic_advisory (non-blocking)."
+        },
+        "maxFalsePositiveRate": {
+          "$ref": "rsi-common.schema.json#/$defs/unitInterval",
+          "description": "Maximum tolerable false-positive rate in [0, 1] for execution-tier promotion."
+        },
+        "demoteFalsePositiveRate": {
+          "$ref": "rsi-common.schema.json#/$defs/unitInterval",
+          "description": "False-positive rate ceiling above which a shadow rule becomes demote_candidate."
+        },
+        "demoteZeroHitDays": {
+          "type": "integer",
+          "minimum": 14,
+          "default": 30,
+          "description": "Rolling consecutive observed days with zero confirmed true positives after which a rule becomes demote_candidate."
+        }
+      }
+    },
+    "greyZoneCardBudget": {
+      "type": "object",
+      "required": [
+        "maxCardsPerBatch",
+        "cadence"
+      ],
+      "additionalProperties": false,
+      "patternProperties": {
+        "^x-": {}
+      },
+      "description": "Attention budget limiting owner-facing grey-zone escalation cards.",
+      "properties": {
+        "maxCardsPerBatch": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 10,
+          "default": 5,
+          "description": "Maximum number of grey-zone decision cards surfaced per batch (1..10)."
+        },
+        "cadence": {
+          "$ref": "rsi-common.schema.json#/$defs/nonEmptyString",
+          "examples": [
+            "daily",
+            "weekly",
+            "per_run"
+          ],
+          "description": "Delivery cadence for batched grey-zone decision cards."
+        }
+      }
+    },
+    "modelTierRoute": {
+      "type": "object",
+      "required": [
+        "enabled"
+      ],
+      "additionalProperties": false,
+      "patternProperties": {
+        "^x-": {}
+      },
+      "description": "Execution routing entry for a single evaluation or review tier.",
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "description": "Whether this tier is active in the current tuning profile."
+        },
+        "provider": {
+          "$ref": "rsi-common.schema.json#/$defs/nonEmptyString",
+          "description": "Logical provider or local execution engine identifier."
+        },
+        "model": {
+          "$ref": "rsi-common.schema.json#/$defs/nonEmptyString",
+          "description": "Logical model identifier for LLM or classifier tiers."
+        },
+        "reasoningLevel": {
+          "$ref": "rsi-common.schema.json#/$defs/nonEmptyString",
+          "description": "Optional reasoning effort level for reasoning-capable models."
+        },
+        "maxTokens": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Optional output token cap for this tier."
+        },
+        "timeoutSeconds": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Optional execution timeout in seconds."
+        },
+        "fallbackTier": {
+          "type": "string",
+          "enum": [
+            "L1_deterministic",
+            "L15_jev",
+            "L2_fast_semantic",
+            "L3_frontier_review",
+            "none"
+          ],
+          "description": "Optional fallback tier when this tier is unavailable or inconclusive."
+        },
+        "notes": {
+          "$ref": "rsi-common.schema.json#/$defs/nonEmptyString"
+        }
+      }
+    },
+    "modelTierRouting": {
+      "type": "object",
+      "required": [
+        "L1_deterministic",
+        "L15_jev",
+        "L2_fast_semantic",
+        "L3_frontier_review"
+      ],
+      "additionalProperties": false,
+      "patternProperties": {
+        "^x-": {}
+      },
+      "description": "Mandatory four-tier routing table for RSI verification and semantic review.",
+      "properties": {
+        "L1_deterministic": {
+          "allOf": [
+            {
+              "$ref": "#/$defs/modelTierRoute"
+            },
+            {
+              "properties": {
+                "enabled": {
+                  "const": true
+                },
+                "fallbackTier": {
+                  "const": "none"
+                }
+              }
+            }
+          ],
+          "description": "Mandatory zero-LLM deterministic SQL, schema, and static verification tier (cannot be disabled or self-loop)."
+        },
+        "L15_jev": {
+          "allOf": [
+            {
+              "$ref": "#/$defs/modelTierRoute"
+            },
+            {
+              "properties": {
+                "fallbackTier": {
+                  "enum": [
+                    "L1_deterministic",
+                    "L2_fast_semantic",
+                    "L3_frontier_review",
+                    "none"
+                  ]
+                }
+              }
+            }
+          ],
+          "description": "Fast Jev L1.5 pre-check and structured rubric triage tier."
+        },
+        "L2_fast_semantic": {
+          "allOf": [
+            {
+              "$ref": "#/$defs/modelTierRoute"
+            },
+            {
+              "properties": {
+                "fallbackTier": {
+                  "enum": [
+                    "L1_deterministic",
+                    "L15_jev",
+                    "L3_frontier_review",
+                    "none"
+                  ]
+                }
+              }
+            }
+          ],
+          "description": "Fast semantic LLM evaluation and dossier mining tier."
+        },
+        "L3_frontier_review": {
+          "allOf": [
+            {
+              "$ref": "#/$defs/modelTierRoute"
+            },
+            {
+              "properties": {
+                "fallbackTier": {
+                  "enum": [
+                    "L1_deterministic",
+                    "L15_jev",
+                    "L2_fast_semantic",
+                    "none"
+                  ]
+                }
+              }
+            }
+          ],
+          "description": "High-reasoning frontier model tier reserved for complex reviews and grey-zone resolution."
+        }
+      }
+    }
+  }
+}

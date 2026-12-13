@@ -1,0 +1,369 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "RSI Dual-Host Declarative Automation Template (rsi-spec/v1)",
+  "description": "Declarative scheduling and execution contract for dual-host RSI automations with buddyBindings role alignment, non-colliding dual-host stagger bounds, closed cadence branches, pre-run hook protocol, budget caps, and mandatory clean-worktree enforcement.",
+  "type": "object",
+  "required": [
+    "schemaVersion",
+    "id",
+    "displayName",
+    "cadence",
+    "hostScope",
+    "buddyBindings",
+    "staggerMinutes",
+    "timezone",
+    "executionMode",
+    "preRunHook",
+    "silentWhenIdle",
+    "budgetCap",
+    "cleanWorktreeRequired",
+    "enabled"
+  ],
+  "additionalProperties": false,
+  "patternProperties": {
+    "^x-": {}
+  },
+  "properties": {
+    "schemaVersion": {
+      "$ref": "rsi-common.schema.json#/$defs/schemaVersion"
+    },
+    "id": {
+      "$ref": "rsi-common.schema.json#/$defs/slug",
+      "description": "Stable unique identifier for this automation template."
+    },
+    "displayName": {
+      "$ref": "rsi-common.schema.json#/$defs/nonEmptyString",
+      "description": "Human-readable automation title."
+    },
+    "description": {
+      "$ref": "rsi-common.schema.json#/$defs/nonEmptyString",
+      "description": "Optional summary of what the automation inspects or executes."
+    },
+    "cadence": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/cronCadence"
+        },
+        {
+          "$ref": "#/$defs/intervalCadence"
+        },
+        {
+          "$ref": "#/$defs/manualOrEventCadence"
+        }
+      ],
+      "description": "Closed discriminated schedule definition. Mixed payloads across cadence kinds are forbidden."
+    },
+    "hostScope": {
+      "$ref": "rsi-common.schema.json#/$defs/hostScope",
+      "description": "Which host(s) in the dual-host topology are eligible to execute this automation."
+    },
+    "buddyBindings": {
+      "$ref": "#/$defs/buddyBindings",
+      "description": "Explicit mapping from participating host role(s) to their bound RSI buddy role(s)."
+    },
+    "staggerMinutes": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 1440,
+      "description": "Minutes to offset auxiliary host execution relative to primary host. May be 0 for single-host scopes; must be in [5, 55] for dual_host to prevent zero-offset or hourly-multiple collisions."
+    },
+    "timezone": {
+      "$ref": "rsi-common.schema.json#/$defs/nonEmptyString",
+      "description": "IANA timezone name used to evaluate cadence (for example 'UTC' or 'Asia/Shanghai')."
+    },
+    "executionMode": {
+      "type": "string",
+      "enum": [
+        "script",
+        "agent"
+      ],
+      "description": "Whether the automation runs a deterministic script or invokes an agent harness."
+    },
+    "preRunHook": {
+      "$ref": "#/$defs/preRunHook",
+      "description": "Pre-run hook protocol executed prior to the main automation body."
+    },
+    "agentHost": {
+      "$ref": "rsi-common.schema.json#/$defs/agentHost",
+      "description": "Optional agent host harness when executionMode is 'agent'."
+    },
+    "silentWhenIdle": {
+      "type": "boolean",
+      "description": "When true, suppress notifications and report output if no actionable items are detected."
+    },
+    "budgetCap": {
+      "$ref": "#/$defs/budgetCap",
+      "description": "Hard per-run resource and dispatch caps."
+    },
+    "cleanWorktreeRequired": {
+      "type": "boolean",
+      "const": true,
+      "description": "Must always be true; automations must run in an isolated clean worktree."
+    },
+    "enabled": {
+      "type": "boolean",
+      "description": "Whether the automation is currently active."
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "hostScope": {
+            "const": "primary_only"
+          }
+        },
+        "required": [
+          "hostScope"
+        ]
+      },
+      "then": {
+        "properties": {
+          "buddyBindings": {
+            "required": [
+              "primary"
+            ],
+            "not": {
+              "required": [
+                "auxiliary"
+              ]
+            },
+            "properties": {
+              "primary": {
+                "const": "primary_rsi_buddy"
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "hostScope": {
+            "const": "auxiliary_only"
+          }
+        },
+        "required": [
+          "hostScope"
+        ]
+      },
+      "then": {
+        "properties": {
+          "buddyBindings": {
+            "required": [
+              "auxiliary"
+            ],
+            "not": {
+              "required": [
+                "primary"
+              ]
+            },
+            "properties": {
+              "auxiliary": {
+                "const": "auxiliary_rsi_buddy"
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "hostScope": {
+            "const": "dual_host"
+          }
+        },
+        "required": [
+          "hostScope"
+        ]
+      },
+      "then": {
+        "required": [
+          "staggerMinutes"
+        ],
+        "properties": {
+          "buddyBindings": {
+            "required": [
+              "primary",
+              "auxiliary"
+            ],
+            "properties": {
+              "primary": {
+                "const": "primary_rsi_buddy"
+              },
+              "auxiliary": {
+                "const": "auxiliary_rsi_buddy"
+              }
+            }
+          },
+          "staggerMinutes": {
+            "type": "integer",
+            "minimum": 5,
+            "maximum": 55
+          }
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "buddyBindings": {
+      "type": "object",
+      "minProperties": 1,
+      "additionalProperties": false,
+      "properties": {
+        "primary": {
+          "type": "string",
+          "const": "primary_rsi_buddy"
+        },
+        "auxiliary": {
+          "type": "string",
+          "const": "auxiliary_rsi_buddy"
+        }
+      }
+    },
+    "cronCadence": {
+      "type": "object",
+      "required": [
+        "kind",
+        "cron"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "type": "string",
+          "const": "cron"
+        },
+        "cron": {
+          "$ref": "rsi-common.schema.json#/$defs/nonEmptyString"
+        }
+      }
+    },
+    "intervalCadence": {
+      "type": "object",
+      "required": [
+        "kind",
+        "intervalMinutes"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "type": "string",
+          "const": "interval"
+        },
+        "intervalMinutes": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    },
+    "manualOrEventCadence": {
+      "type": "object",
+      "required": [
+        "kind",
+        "eventSource"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "type": "string",
+          "const": "manual_or_event"
+        },
+        "eventSource": {
+          "$ref": "rsi-common.schema.json#/$defs/nonEmptyString"
+        }
+      }
+    },
+    "preRunHook": {
+      "type": "object",
+      "required": [
+        "enabled",
+        "onFailure"
+      ],
+      "additionalProperties": false,
+      "patternProperties": {
+        "^x-": {}
+      },
+      "description": "Deterministic pre-run hook protocol (e.g. clean-worktree, lock check, or sync preflight).",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "command": {
+          "$ref": "rsi-common.schema.json#/$defs/nonEmptyString",
+          "description": "Repository-relative command or script invoked when enabled is true."
+        },
+        "timeoutSeconds": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 3600,
+          "default": 60
+        },
+        "onFailure": {
+          "type": "string",
+          "enum": [
+            "abort",
+            "skip_run",
+            "warn_and_continue"
+          ],
+          "description": "Action taken when the pre-run hook exits outside expectedExitCodes."
+        },
+        "expectedExitCodes": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "type": "integer"
+          },
+          "default": [
+            0
+          ]
+        }
+      },
+      "if": {
+        "properties": {
+          "enabled": {
+            "const": true
+          }
+        },
+        "required": [
+          "enabled"
+        ]
+      },
+      "then": {
+        "required": [
+          "command"
+        ]
+      }
+    },
+    "budgetCap": {
+      "type": "object",
+      "required": [
+        "maxTokensPerRun",
+        "maxDispatchesPerRun"
+      ],
+      "additionalProperties": false,
+      "patternProperties": {
+        "^x-": {}
+      },
+      "properties": {
+        "maxTokensPerRun": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Maximum total token budget allowed for a single automation run."
+        },
+        "maxDispatchesPerRun": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Maximum number of downstream tasks or PR dispatches allowed per run."
+        },
+        "maxWallClockSeconds": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Optional wall-clock timeout in seconds for a single run."
+        }
+      }
+    }
+  }
+}

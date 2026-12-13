@@ -1,0 +1,233 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "RSI Taste Rubric Contract (rsi-spec/v1)",
+  "description": "Declarative taste rubric contract for universal_taste and product_taste domains. Physically forbids persisting one_off_context as a rubric, locks constraintTier to soft_advisory so taste rules cannot bypass shadow trials into hard blocking, and cross-locks tasteScope x privacyTier x scopeId.",
+  "type": "object",
+  "required": [
+    "schemaVersion",
+    "rubricId",
+    "displayName",
+    "tasteScope",
+    "privacyTier",
+    "scopeId",
+    "domain",
+    "constraintTier",
+    "principles",
+    "jevQuestions"
+  ],
+  "additionalProperties": false,
+  "patternProperties": {
+    "^x-": {}
+  },
+  "properties": {
+    "schemaVersion": {
+      "$ref": "rsi-common.schema.json#/$defs/schemaVersion"
+    },
+    "rubricId": {
+      "$ref": "rsi-common.schema.json#/$defs/slug",
+      "description": "Stable lowercase kebab-case identifier for this taste rubric."
+    },
+    "displayName": {
+      "$ref": "rsi-common.schema.json#/$defs/nonEmptyString",
+      "description": "Human-readable name for this taste rubric."
+    },
+    "description": {
+      "$ref": "rsi-common.schema.json#/$defs/nonEmptyString",
+      "description": "Optional summary explaining the intent and boundaries of this rubric."
+    },
+    "tasteScope": {
+      "type": "string",
+      "enum": [
+        "universal_taste",
+        "product_taste"
+      ],
+      "description": "Persisted taste scope. Ephemeral one_off_context is physically forbidden from being persisted as a rubric."
+    },
+    "privacyTier": {
+      "$ref": "rsi-common.schema.json#/$defs/privacyTier"
+    },
+    "scopeId": {
+      "$ref": "rsi-common.schema.json#/$defs/nonEmptyString",
+      "description": "Logical scope identifier cross-locked with privacyTier via scopePrivacyRule and tasteScope."
+    },
+    "domain": {
+      "type": "string",
+      "enum": [
+        "architecture_code",
+        "ui_design",
+        "prose_spec"
+      ],
+      "description": "Craft domain evaluated by this taste rubric."
+    },
+    "constraintTier": {
+      "type": "string",
+      "const": "soft_advisory",
+      "description": "Physically locked to soft_advisory so taste rubrics can never bypass shadow trials to act as hard blocking gates."
+    },
+    "principles": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "$ref": "rsi-common.schema.json#/$defs/nonEmptyString"
+      },
+      "description": "Non-empty list of imperative taste principles defining this rubric."
+    },
+    "antiPatterns": {
+      "type": "array",
+      "items": {
+        "$ref": "rsi-common.schema.json#/$defs/nonEmptyString"
+      },
+      "description": "Optional list of recurring anti-patterns discouraged by this rubric."
+    },
+    "jevQuestions": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/jevQuestion"
+      },
+      "description": "Structured Jev L1.5 evaluation questions derived from this rubric."
+    },
+    "createdAt": {
+      "$ref": "rsi-common.schema.json#/$defs/rfc3339Timestamp"
+    },
+    "createdAtUtcMs": {
+      "$ref": "rsi-common.schema.json#/$defs/utcEpochMs"
+    },
+    "updatedAt": {
+      "$ref": "rsi-common.schema.json#/$defs/rfc3339Timestamp"
+    },
+    "updatedAtUtcMs": {
+      "$ref": "rsi-common.schema.json#/$defs/utcEpochMs"
+    }
+  },
+  "allOf": [
+    {
+      "$ref": "rsi-common.schema.json#/$defs/scopePrivacyRule"
+    },
+    {
+      "if": {
+        "properties": {
+          "tasteScope": {
+            "const": "universal_taste"
+          }
+        },
+        "required": [
+          "tasteScope"
+        ]
+      },
+      "then": {
+        "properties": {
+          "privacyTier": {
+            "const": "public"
+          },
+          "scopeId": {
+            "const": "global_public"
+          }
+        },
+        "required": [
+          "privacyTier",
+          "scopeId"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "tasteScope": {
+            "const": "product_taste"
+          }
+        },
+        "required": [
+          "tasteScope"
+        ]
+      },
+      "then": {
+        "properties": {
+          "privacyTier": {
+            "not": {
+              "const": "public"
+            }
+          },
+          "scopeId": {
+            "not": {
+              "const": "global_public"
+            }
+          }
+        },
+        "required": [
+          "privacyTier",
+          "scopeId"
+        ]
+      }
+    }
+  ],
+  "$defs": {
+    "jevQuestion": {
+      "type": "object",
+      "required": [
+        "questionId",
+        "type",
+        "prompt",
+        "criteria"
+      ],
+      "additionalProperties": false,
+      "patternProperties": {
+        "^x-": {}
+      },
+      "description": "Single Jev L1.5 rubric question.",
+      "properties": {
+        "questionId": {
+          "$ref": "rsi-common.schema.json#/$defs/nonEmptyString",
+          "description": "Stable identifier for this Jev question within the rubric."
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "noul",
+            "choice",
+            "score"
+          ],
+          "description": "Jev response schema type."
+        },
+        "prompt": {
+          "$ref": "rsi-common.schema.json#/$defs/nonEmptyString",
+          "description": "Question prompt presented to the Jev L1.5 judge."
+        },
+        "criteria": {
+          "$ref": "rsi-common.schema.json#/$defs/nonEmptyString",
+          "description": "Explicit evaluation criteria anchoring the Jev judge decision."
+        },
+        "choices": {
+          "type": "array",
+          "minItems": 2,
+          "items": {
+            "$ref": "rsi-common.schema.json#/$defs/nonEmptyString"
+          },
+          "description": "Optional discrete choice labels for type=='choice' questions."
+        },
+        "weight": {
+          "$ref": "rsi-common.schema.json#/$defs/unitInterval",
+          "description": "Optional relative weight in [0, 1] for rubric aggregation."
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "choice"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "required": [
+              "choices"
+            ]
+          }
+        }
+      ]
+    }
+  }
+}

@@ -1,0 +1,446 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Shared RSI Spec Definitions (rsi-spec/v1)",
+  "description": "Reusable primitive types, authoritative enums synchronized with rsi-contract-matrix.json, and lossless evidence reference definitions shared across rsi-spec/v1 JSON Schema 2020-12 contracts.",
+  "$defs": {
+    "schemaVersion": {
+      "type": "string",
+      "const": "rsi-spec/v1",
+      "description": "Fixed contract version identifier for rsi-spec/v1 documents."
+    },
+    "hostRole": {
+      "type": "string",
+      "enum": [
+        "primary",
+        "auxiliary"
+      ],
+      "description": "Logical role of a participating machine in a dual-host RSI topology."
+    },
+    "hostScope": {
+      "type": "string",
+      "enum": [
+        "primary_only",
+        "auxiliary_only",
+        "dual_host"
+      ],
+      "description": "Host eligibility scope for an automation or execution target."
+    },
+    "buddyRole": {
+      "type": "string",
+      "enum": [
+        "primary_rsi_buddy",
+        "auxiliary_rsi_buddy"
+      ],
+      "description": "Logical RSI buddy role bound to a host role."
+    },
+    "privacyTier": {
+      "type": "string",
+      "enum": [
+        "work",
+        "single_repo",
+        "public"
+      ],
+      "description": "Data and publication boundary tier governing where an artifact or candidate may be stored and shared."
+    },
+    "agentHost": {
+      "type": "string",
+      "enum": [
+        "pi",
+        "cindy",
+        "copilot_cli",
+        "claude_code",
+        "codex"
+      ],
+      "description": "Supported coding agent harness / host identifier."
+    },
+    "sourceKind": {
+      "type": "string",
+      "enum": [
+        "pi_session",
+        "cindy_session",
+        "copilot_cli_session",
+        "claude_code_session",
+        "codex_session",
+        "git_snapshot",
+        "pr_event",
+        "info_flow_event",
+        "benchmark_run",
+        "manual_entry",
+        "falcon_jev"
+      ],
+      "description": "Authoritative raw observation source category."
+    },
+    "originSource": {
+      "type": "string",
+      "enum": [
+        "fast_sql",
+        "slow_semantic",
+        "skillopt_mine",
+        "info_flow",
+        "manual"
+      ],
+      "description": "Upstream discovery pipeline track that originated a candidate or outcome."
+    },
+    "discoveryMethod": {
+      "type": "string",
+      "enum": [
+        "deterministic_sql",
+        "semantic_dossier_miner",
+        "skillopt_readonly",
+        "info_flow_scanner",
+        "human_manual"
+      ],
+      "description": "Concrete discovery method that produced a candidate."
+    },
+    "candidateStatus": {
+      "type": "string",
+      "enum": [
+        "discovered",
+        "draft_evidence",
+        "incomplete_evidence",
+        "scored_ready",
+        "needs_owner_decision",
+        "promoted_to_outcome",
+        "rejected",
+        "expired"
+      ],
+      "description": "Unified 8-state lifecycle status of a Candidate."
+    },
+    "evaluationState": {
+      "type": "string",
+      "enum": [
+        "observed",
+        "confirmed",
+        "intervened",
+        "awaiting_exposure",
+        "preliminary",
+        "verified",
+        "inconclusive",
+        "no_action"
+      ],
+      "description": "Unified 8-state evaluation axis for OutcomeLedger."
+    },
+    "deploymentState": {
+      "type": "string",
+      "enum": [
+        "unchanged",
+        "pr_opened",
+        "deployed",
+        "rollback_requested",
+        "reverted",
+        "deploy_blocked",
+        "rollback_blocked"
+      ],
+      "description": "Unified 7-state deployment axis for OutcomeLedger."
+    },
+    "scorerVerdict": {
+      "type": "string",
+      "enum": [
+        "scored",
+        "incomplete_evidence",
+        "error"
+      ],
+      "description": "Tri-state outcome returned by a scorer execution."
+    },
+    "evalKind": {
+      "type": "string",
+      "enum": [
+        "candidate_admission",
+        "skill_edit_review",
+        "pr_quality_review",
+        "benchmark_trial",
+        "info_flow_audit"
+      ],
+      "description": "Evaluation category governing required artifacts in an EvidenceBundle."
+    },
+    "gateStage": {
+      "type": "string",
+      "enum": [
+        "pre_ingest",
+        "pre_score",
+        "pre_dispatch",
+        "pre_pr_open",
+        "pre_merge",
+        "post_deploy"
+      ],
+      "description": "Ordered pipeline stage at which a safety gate executes."
+    },
+    "targetKind": {
+      "type": "string",
+      "enum": [
+        "public_skill",
+        "private_work_skill",
+        "repo_agents_md",
+        "whole_skill_create",
+        "whole_skill_retire"
+      ],
+      "description": "Category of target artifact modified, created, or retired."
+    },
+    "actionScope": {
+      "type": "string",
+      "enum": [
+        "in_skill_autonomous",
+        "create_new_skill",
+        "retire_whole_skill"
+      ],
+      "description": "Autonomy scope governing whether owner approval is required."
+    },
+    "tasteScope": {
+      "type": "string",
+      "enum": [
+        "universal_taste",
+        "product_taste",
+        "one_off_context"
+      ],
+      "description": "Scope of a taste preference or rubric (universal cross-repo taste, product/repo-specific taste, or ephemeral one-off context)."
+    },
+    "constraintTier": {
+      "type": "string",
+      "enum": [
+        "hard_baseline",
+        "soft_advisory",
+        "shadow_trial"
+      ],
+      "description": "Enforcement tier separating fail-closed deterministic baselines from non-blocking soft advisory and shadow trial rules."
+    },
+    "disclosureLevel": {
+      "type": "string",
+      "enum": [
+        "L0",
+        "L1",
+        "L2"
+      ],
+      "description": "Progressive disclosure depth for RSI briefings and decision cards."
+    },
+    "jevBand": {
+      "type": "string",
+      "enum": [
+        "high_confidence",
+        "grey_zone",
+        "low_confidence"
+      ],
+      "description": "Confidence band emitted by Jev L1.5 pre-check routing."
+    },
+    "judgeTier": {
+      "type": "string",
+      "enum": [
+        "L1_deterministic",
+        "L15_jev",
+        "L2_llm"
+      ],
+      "description": "Evaluation judge tier in the layered RSI verification stack."
+    },
+    "verifyLadderStage": {
+      "type": "string",
+      "enum": [
+        "D1",
+        "L1",
+        "L2",
+        "G2",
+        "L3",
+        "R1"
+      ],
+      "description": "Ordered stage along the RSI verification ladder."
+    },
+    "shadowStatus": {
+      "type": "string",
+      "enum": [
+        "shadow_active",
+        "promote_ready",
+        "keep_shadow",
+        "demote_candidate",
+        "promoted",
+        "demoted"
+      ],
+      "description": "Lifecycle status of a rule under shadow trial evaluation."
+    },
+    "utcEpochMs": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "UTC timestamp expressed as non-negative milliseconds since Unix epoch."
+    },
+    "cstDate": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+      "description": "Calendar date in Asia/Shanghai (CST, UTC+8) formatted as YYYY-MM-DD."
+    },
+    "sha256Hex": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "description": "Normalized lowercase 64-character hexadecimal SHA-256 digest."
+    },
+    "commitSha40": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{40}$",
+      "description": "Normalized lowercase full 40-character hexadecimal Git commit SHA."
+    },
+    "rfc3339Timestamp": {
+      "type": "string",
+      "format": "date-time",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}[Tt][0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?([Zz]|[+-][0-9]{2}:[0-9]{2})$",
+      "description": "RFC 3339 UTC or offset timestamp string (for example 2026-01-15T08:30:00Z)."
+    },
+    "nonEmptyString": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "\\S",
+      "description": "A string containing at least one non-whitespace character."
+    },
+    "slug": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$",
+      "description": "Stable lowercase ASCII kebab-case identifier."
+    },
+    "unitInterval": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 1,
+      "description": "Normalized numeric score in the closed interval [0, 1]."
+    },
+    "scopePrivacyRule": {
+      "description": "Cross-field privacyTier x scopeId invariant synchronized with SQL warehouse CHECK constraints: public tier must use scopeId == 'global_public'; non-public tiers (work, single_repo) must never use 'global_public'.",
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "privacyTier": {
+                "const": "public"
+              }
+            },
+            "required": [
+              "privacyTier"
+            ]
+          },
+          "then": {
+            "properties": {
+              "scopeId": {
+                "const": "global_public"
+              }
+            },
+            "required": [
+              "scopeId"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "privacyTier": {
+                "not": {
+                  "const": "public"
+                }
+              }
+            },
+            "required": [
+              "privacyTier"
+            ]
+          },
+          "then": {
+            "properties": {
+              "scopeId": {
+                "not": {
+                  "const": "global_public"
+                }
+              }
+            },
+            "required": [
+              "scopeId"
+            ]
+          }
+        }
+      ]
+    },
+    "evidenceRef": {
+      "type": "object",
+      "required": [
+        "kind",
+        "refId",
+        "sourceGenerationId",
+        "contentSha256",
+        "pointerUri"
+      ],
+      "additionalProperties": false,
+      "patternProperties": {
+        "^x-": {}
+      },
+      "description": "Lossless, Zero-PII logical pointer to an immutable raw evidence slice. Requires sourceGenerationId, contentSha256, pointerUri, and either byteStart/byteEnd or lineStart/lineEnd. Must never embed absolute local host paths or personal identifiers.",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "enum": [
+            "observation",
+            "session_dossier",
+            "evidence_bundle",
+            "diff",
+            "verify_output",
+            "raw_pointer",
+            "commit",
+            "pr",
+            "scorer_run"
+          ],
+          "description": "Artifact category referenced by this pointer."
+        },
+        "refId": {
+          "$ref": "#/$defs/nonEmptyString",
+          "description": "Stable logical identifier of the referenced artifact."
+        },
+        "sourceGenerationId": {
+          "$ref": "#/$defs/nonEmptyString",
+          "description": "Immutable generation identifier of the underlying source stream or snapshot."
+        },
+        "contentSha256": {
+          "$ref": "#/$defs/sha256Hex",
+          "description": "Lowercase SHA-256 digest of the referenced content slice for integrity verification."
+        },
+        "pointerUri": {
+          "$ref": "#/$defs/nonEmptyString",
+          "description": "Repository-relative or logical pointer URI (never an absolute local host path)."
+        },
+        "byteStart": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Zero-based inclusive start byte offset within the referenced source generation."
+        },
+        "byteEnd": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Zero-based exclusive end byte offset within the referenced source generation."
+        },
+        "lineStart": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "One-based inclusive start line number within the referenced source generation."
+        },
+        "lineEnd": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "One-based inclusive end line number within the referenced source generation."
+        },
+        "capturedAtUtcMs": {
+          "$ref": "#/$defs/utcEpochMs",
+          "description": "Optional UTC epoch milliseconds when the artifact was captured."
+        },
+        "capturedAt": {
+          "$ref": "#/$defs/rfc3339Timestamp",
+          "description": "Optional RFC 3339 timestamp when the artifact was captured."
+        }
+      },
+      "anyOf": [
+        {
+          "required": [
+            "byteStart",
+            "byteEnd"
+          ]
+        },
+        {
+          "required": [
+            "lineStart",
+            "lineEnd"
+          ]
+        }
+      ]
+    }
+  }
+}

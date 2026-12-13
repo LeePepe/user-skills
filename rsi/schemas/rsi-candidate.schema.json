@@ -1,0 +1,693 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "RSI Unified Candidate Model (rsi-spec/v1)",
+  "description": "Unified improvement candidate contract converging all 5 origin sources and discovery methods. Physically locks targetKind x actionScope x privacyTier x requiresOwner and enforces staged scorerResult invariants.",
+  "type": "object",
+  "required": [
+    "schemaVersion",
+    "candidateId",
+    "originSource",
+    "discoveryMethod",
+    "scopeId",
+    "targetKind",
+    "targetRef",
+    "actionScope",
+    "privacyTier",
+    "requiresOwner",
+    "imperativeRule",
+    "status",
+    "evidenceBundleId",
+    "scorerResult"
+  ],
+  "additionalProperties": false,
+  "patternProperties": {
+    "^x-": {}
+  },
+  "properties": {
+    "schemaVersion": {
+      "$ref": "rsi-common.schema.json#/$defs/schemaVersion"
+    },
+    "candidateId": {
+      "$ref": "rsi-common.schema.json#/$defs/nonEmptyString",
+      "description": "Stable unique identifier for this candidate."
+    },
+    "originSource": {
+      "$ref": "rsi-common.schema.json#/$defs/originSource",
+      "description": "Upstream discovery pipeline track that originated this candidate."
+    },
+    "discoveryMethod": {
+      "$ref": "rsi-common.schema.json#/$defs/discoveryMethod",
+      "description": "Concrete discovery method that produced this candidate."
+    },
+    "scopeId": {
+      "$ref": "rsi-common.schema.json#/$defs/nonEmptyString",
+      "description": "Logical repository, workspace, or skill scope identifier."
+    },
+    "targetKind": {
+      "$ref": "rsi-common.schema.json#/$defs/targetKind",
+      "description": "Category of target artifact modified, created, or retired by this candidate."
+    },
+    "targetRef": {
+      "$ref": "rsi-common.schema.json#/$defs/nonEmptyString",
+      "description": "Logical target slug or repository-relative path (never an absolute local path)."
+    },
+    "actionScope": {
+      "$ref": "rsi-common.schema.json#/$defs/actionScope",
+      "description": "Autonomy scope governing whether owner approval is required."
+    },
+    "privacyTier": {
+      "$ref": "rsi-common.schema.json#/$defs/privacyTier"
+    },
+    "requiresOwner": {
+      "type": "boolean",
+      "description": "Physically locked to true for create_new_skill / retire_whole_skill and false for in_skill_autonomous."
+    },
+    "imperativeRule": {
+      "$ref": "rsi-common.schema.json#/$defs/nonEmptyString",
+      "description": "Concise, actionable imperative rule or change specification derived from evidence."
+    },
+    "status": {
+      "$ref": "rsi-common.schema.json#/$defs/candidateStatus",
+      "description": "Unified 8-state lifecycle status of the candidate."
+    },
+    "evidenceBundleId": {
+      "oneOf": [
+        {
+          "$ref": "rsi-common.schema.json#/$defs/nonEmptyString"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Identifier of the PrivacyGuard-promoted EvidenceBundle backing this candidate. May be null only in discovered/draft_evidence/expired/rejected stages."
+    },
+    "scorerResult": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/scorerResult"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Structured scorer output. May be null in discovered/draft_evidence/expired stages; must have verdict=='scored' in scored_ready/promoted_to_outcome."
+    },
+    "ttlExpiresAt": {
+      "$ref": "rsi-common.schema.json#/$defs/rfc3339Timestamp",
+      "description": "Optional RFC 3339 expiration timestamp after which an unactioned candidate expires."
+    },
+    "ttlExpiresAtUtcMs": {
+      "$ref": "rsi-common.schema.json#/$defs/utcEpochMs",
+      "description": "Optional UTC epoch milliseconds expiration timestamp."
+    },
+    "createdAt": {
+      "$ref": "rsi-common.schema.json#/$defs/rfc3339Timestamp"
+    },
+    "createdAtUtcMs": {
+      "$ref": "rsi-common.schema.json#/$defs/utcEpochMs"
+    },
+    "updatedAt": {
+      "$ref": "rsi-common.schema.json#/$defs/rfc3339Timestamp"
+    },
+    "updatedAtUtcMs": {
+      "$ref": "rsi-common.schema.json#/$defs/utcEpochMs"
+    },
+    "evidenceRefs": {
+      "type": "array",
+      "items": {
+        "$ref": "rsi-common.schema.json#/$defs/evidenceRef"
+      }
+    },
+    "tasteScope": {
+      "$ref": "rsi-common.schema.json#/$defs/tasteScope",
+      "description": "Optional taste scope classification for taste-oriented improvement candidates."
+    },
+    "constraintTier": {
+      "$ref": "rsi-common.schema.json#/$defs/constraintTier",
+      "description": "Optional enforcement tier of the proposed rule (hard_baseline, soft_advisory, or shadow_trial)."
+    },
+    "jevPrecheck": {
+      "$ref": "#/$defs/jevPrecheck",
+      "description": "Optional Jev L1.5 pre-check summary including confidence, margin, band classification, and grey-zone escalation status."
+    }
+  },
+  "allOf": [
+    {
+      "$ref": "rsi-common.schema.json#/$defs/scopePrivacyRule"
+    },
+    {
+      "if": {
+        "properties": {
+          "tasteScope": {
+            "const": "universal_taste"
+          }
+        },
+        "required": [
+          "tasteScope"
+        ]
+      },
+      "then": {
+        "properties": {
+          "privacyTier": {
+            "const": "public"
+          },
+          "scopeId": {
+            "const": "global_public"
+          }
+        },
+        "required": [
+          "privacyTier",
+          "scopeId"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "tasteScope": {
+            "const": "product_taste"
+          }
+        },
+        "required": [
+          "tasteScope"
+        ]
+      },
+      "then": {
+        "properties": {
+          "privacyTier": {
+            "not": {
+              "const": "public"
+            }
+          },
+          "scopeId": {
+            "not": {
+              "const": "global_public"
+            }
+          }
+        },
+        "required": [
+          "privacyTier",
+          "scopeId"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "targetKind": {
+            "const": "public_skill"
+          }
+        },
+        "required": [
+          "targetKind"
+        ]
+      },
+      "then": {
+        "properties": {
+          "privacyTier": {
+            "const": "public"
+          },
+          "actionScope": {
+            "const": "in_skill_autonomous"
+          },
+          "requiresOwner": {
+            "const": false
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "targetKind": {
+            "const": "private_work_skill"
+          }
+        },
+        "required": [
+          "targetKind"
+        ]
+      },
+      "then": {
+        "properties": {
+          "privacyTier": {
+            "const": "work"
+          },
+          "actionScope": {
+            "const": "in_skill_autonomous"
+          },
+          "requiresOwner": {
+            "const": false
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "targetKind": {
+            "const": "repo_agents_md"
+          }
+        },
+        "required": [
+          "targetKind"
+        ]
+      },
+      "then": {
+        "properties": {
+          "privacyTier": {
+            "enum": [
+              "single_repo",
+              "work",
+              "public"
+            ]
+          },
+          "actionScope": {
+            "const": "in_skill_autonomous"
+          },
+          "requiresOwner": {
+            "const": false
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "targetKind": {
+            "const": "whole_skill_create"
+          }
+        },
+        "required": [
+          "targetKind"
+        ]
+      },
+      "then": {
+        "properties": {
+          "actionScope": {
+            "const": "create_new_skill"
+          },
+          "requiresOwner": {
+            "const": true
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "targetKind": {
+            "const": "whole_skill_retire"
+          }
+        },
+        "required": [
+          "targetKind"
+        ]
+      },
+      "then": {
+        "properties": {
+          "actionScope": {
+            "const": "retire_whole_skill"
+          },
+          "requiresOwner": {
+            "const": true
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "actionScope": {
+            "enum": [
+              "create_new_skill",
+              "retire_whole_skill"
+            ]
+          }
+        },
+        "required": [
+          "actionScope"
+        ]
+      },
+      "then": {
+        "properties": {
+          "requiresOwner": {
+            "const": true
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "actionScope": {
+            "const": "in_skill_autonomous"
+          }
+        },
+        "required": [
+          "actionScope"
+        ]
+      },
+      "then": {
+        "properties": {
+          "requiresOwner": {
+            "const": false
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "status": {
+            "enum": [
+              "incomplete_evidence",
+              "scored_ready",
+              "needs_owner_decision",
+              "promoted_to_outcome"
+            ]
+          }
+        },
+        "required": [
+          "status"
+        ]
+      },
+      "then": {
+        "properties": {
+          "evidenceBundleId": {
+            "$ref": "rsi-common.schema.json#/$defs/nonEmptyString"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "status": {
+            "const": "incomplete_evidence"
+          }
+        },
+        "required": [
+          "status"
+        ]
+      },
+      "then": {
+        "properties": {
+          "scorerResult": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "verdict": {
+                    "const": "incomplete_evidence"
+                  },
+                  "score": {
+                    "type": "null"
+                  },
+                  "passed": {
+                    "type": "null"
+                  }
+                }
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "status": {
+            "enum": [
+              "scored_ready",
+              "promoted_to_outcome"
+            ]
+          }
+        },
+        "required": [
+          "status"
+        ]
+      },
+      "then": {
+        "properties": {
+          "scorerResult": {
+            "type": "object",
+            "properties": {
+              "verdict": {
+                "const": "scored"
+              }
+            }
+          }
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "scorerResult": {
+      "type": "object",
+      "required": [
+        "scorerSlug",
+        "verdict",
+        "score",
+        "passingScore",
+        "passed",
+        "label"
+      ],
+      "additionalProperties": false,
+      "patternProperties": {
+        "^x-": {}
+      },
+      "description": "Classification result aligned with open-factory-spec scorer.schema.json and tri-state scorerVerdict.",
+      "properties": {
+        "scorerSlug": {
+          "$ref": "rsi-common.schema.json#/$defs/slug"
+        },
+        "verdict": {
+          "$ref": "rsi-common.schema.json#/$defs/scorerVerdict"
+        },
+        "score": {
+          "oneOf": [
+            {
+              "$ref": "scorer.schema.json#/$defs/unitInterval"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "passingScore": {
+          "oneOf": [
+            {
+              "$ref": "scorer.schema.json#/$defs/unitInterval"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "passed": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "label": {
+          "oneOf": [
+            {
+              "$ref": "rsi-common.schema.json#/$defs/nonEmptyString"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "evaluatedAtUtcMs": {
+          "$ref": "rsi-common.schema.json#/$defs/utcEpochMs",
+          "description": "Optional UTC epoch milliseconds when the scorer verdict was produced (used by ScorerReport)."
+        },
+        "rationale": {
+          "$ref": "rsi-common.schema.json#/$defs/nonEmptyString"
+        },
+        "scoredAt": {
+          "$ref": "rsi-common.schema.json#/$defs/rfc3339Timestamp"
+        },
+        "scoredAtUtcMs": {
+          "$ref": "rsi-common.schema.json#/$defs/utcEpochMs"
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "verdict": {
+                "const": "scored"
+              }
+            },
+            "required": [
+              "verdict"
+            ]
+          },
+          "then": {
+            "properties": {
+              "score": {
+                "$ref": "scorer.schema.json#/$defs/unitInterval"
+              },
+              "passingScore": {
+                "$ref": "scorer.schema.json#/$defs/unitInterval"
+              },
+              "passed": {
+                "type": "boolean"
+              },
+              "label": {
+                "$ref": "rsi-common.schema.json#/$defs/nonEmptyString"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "verdict": {
+                "enum": [
+                  "incomplete_evidence",
+                  "error"
+                ]
+              }
+            },
+            "required": [
+              "verdict"
+            ]
+          },
+          "then": {
+            "properties": {
+              "score": {
+                "type": "null"
+              },
+              "passed": {
+                "type": "null"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "scorerReport": {
+      "type": "object",
+      "required": [
+        "evidenceBundleId",
+        "scorerResults",
+        "aggregateStatus",
+        "evaluatedAtUtcMs"
+      ],
+      "additionalProperties": false,
+      "patternProperties": {
+        "^x-": {}
+      },
+      "description": "Aggregated multi-scorer report emitted by rsi_eval.score_bundle() wrapping one or more scorerResult items.",
+      "properties": {
+        "evidenceBundleId": {
+          "$ref": "rsi-common.schema.json#/$defs/nonEmptyString"
+        },
+        "scorerResults": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/scorerResult"
+          }
+        },
+        "aggregateStatus": {
+          "type": "string",
+          "enum": [
+            "pass",
+            "fail",
+            "incomplete_evidence",
+            "error"
+          ]
+        },
+        "evaluatedAtUtcMs": {
+          "$ref": "rsi-common.schema.json#/$defs/utcEpochMs"
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "aggregateStatus": {
+                "const": "pass"
+              }
+            },
+            "required": [
+              "aggregateStatus"
+            ]
+          },
+          "then": {
+            "properties": {
+              "scorerResults": {
+                "items": {
+                  "properties": {
+                    "verdict": {
+                      "const": "scored"
+                    },
+                    "passed": {
+                      "const": true
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    "jevPrecheck": {
+      "type": "object",
+      "required": [
+        "jevRequestId",
+        "jevFingerprintSha256",
+        "confidence",
+        "margin",
+        "band",
+        "greyZoneEscalated"
+      ],
+      "additionalProperties": false,
+      "patternProperties": {
+        "^x-": {}
+      },
+      "description": "Structured Jev L1.5 pre-check record attached to a Candidate.",
+      "properties": {
+        "jevRequestId": {
+          "$ref": "rsi-common.schema.json#/$defs/nonEmptyString",
+          "description": "Unique identifier of the Jev L1.5 evaluation request."
+        },
+        "jevFingerprintSha256": {
+          "$ref": "rsi-common.schema.json#/$defs/sha256Hex",
+          "description": "Lowercase 64-character SHA-256 fingerprint of the canonicalized Jev input payload."
+        },
+        "confidence": {
+          "$ref": "rsi-common.schema.json#/$defs/unitInterval",
+          "description": "Top-class confidence probability in [0, 1] returned by Jev L1.5."
+        },
+        "margin": {
+          "$ref": "rsi-common.schema.json#/$defs/unitInterval",
+          "description": "Probability margin in [0, 1] between the top two Jev classes."
+        },
+        "band": {
+          "$ref": "rsi-common.schema.json#/$defs/jevBand",
+          "description": "Confidence routing band (high_confidence, grey_zone, or low_confidence)."
+        },
+        "greyZoneEscalated": {
+          "type": "boolean",
+          "description": "Whether this pre-check was escalated into the owner/L3 grey-zone review queue."
+        },
+        "evaluatedAt": {
+          "$ref": "rsi-common.schema.json#/$defs/rfc3339Timestamp"
+        },
+        "evaluatedAtUtcMs": {
+          "$ref": "rsi-common.schema.json#/$defs/utcEpochMs"
+        }
+      }
+    }
+  }
+}

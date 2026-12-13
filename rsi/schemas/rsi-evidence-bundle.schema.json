@@ -1,0 +1,687 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "RSI EvidenceBundle, EvidenceDraft, and SessionDossier (rsi-spec/v1)",
+  "description": "PrivacyGuard-promoted EvidenceBundle contract (root), pre-promotion EvidenceDraft ($defs.evidenceDraft), pre-promotion SessionDossierDraft ($defs.sessionDossierDraft), and promoted composite-keyed SessionDossier ($defs.sessionDossier). Enforces Zero-PII verification, privacyTier x scopeId isolation, and anti-empty-bundle completeness invariants before scoring.",
+  "type": "object",
+  "required": [
+    "schemaVersion",
+    "bundleId",
+    "evalKind",
+    "deviceId",
+    "privacyTier",
+    "scopeId",
+    "sourceObservationIds",
+    "dossier",
+    "userIntent",
+    "toolEvents",
+    "skillVersions",
+    "artifacts",
+    "zeroPiiVerified",
+    "evidenceComplete",
+    "scorable",
+    "missingArtifacts",
+    "assembledAtUtcMs"
+  ],
+  "additionalProperties": false,
+  "patternProperties": {
+    "^x-": {}
+  },
+  "properties": {
+    "schemaVersion": {
+      "$ref": "rsi-common.schema.json#/$defs/schemaVersion"
+    },
+    "bundleId": {
+      "$ref": "rsi-common.schema.json#/$defs/nonEmptyString",
+      "description": "Unique identifier for this PrivacyGuard-promoted EvidenceBundle."
+    },
+    "evalKind": {
+      "$ref": "rsi-common.schema.json#/$defs/evalKind",
+      "description": "Evaluation kind governing required artifacts for completeness."
+    },
+    "deviceId": {
+      "$ref": "rsi-common.schema.json#/$defs/slug",
+      "description": "Anonymized logical device identifier (Zero-PII)."
+    },
+    "hostRole": {
+      "$ref": "rsi-common.schema.json#/$defs/hostRole"
+    },
+    "agentHost": {
+      "$ref": "rsi-common.schema.json#/$defs/agentHost"
+    },
+    "privacyTier": {
+      "$ref": "rsi-common.schema.json#/$defs/privacyTier"
+    },
+    "scopeId": {
+      "$ref": "rsi-common.schema.json#/$defs/nonEmptyString",
+      "description": "Logical repository, workspace, or skill scope identifier."
+    },
+    "sourceObservationIds": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": {
+        "$ref": "rsi-common.schema.json#/$defs/nonEmptyString"
+      },
+      "description": "One or more anonymized source observation IDs aggregated into this bundle."
+    },
+    "dossier": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/sessionDossier"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Structured SessionDossier backing this bundle. May be null only when evidenceComplete is false."
+    },
+    "userIntent": {
+      "$ref": "rsi-common.schema.json#/$defs/nonEmptyString",
+      "description": "Sanitized, non-truncated statement of the user intent that initiated the observed task."
+    },
+    "toolEvents": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/toolEvent"
+      },
+      "description": "Ordered sequence of tool invocations captured without lossy truncation."
+    },
+    "skillVersions": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/skillVersionRef"
+      },
+      "description": "Exact skill versions active during the observed execution."
+    },
+    "artifacts": {
+      "$ref": "#/$defs/evidenceArtifacts",
+      "description": "Structured evidence payloads (diff, verifyOutput, rawPointers)."
+    },
+    "zeroPiiVerified": {
+      "type": "boolean",
+      "const": true,
+      "description": "Must be true; only PrivacyGuard-promoted bundles may conform to EvidenceBundle."
+    },
+    "evidenceComplete": {
+      "type": "boolean",
+      "description": "True only when all required evidence artifacts for evalKind are present and intact."
+    },
+    "scorable": {
+      "type": "boolean",
+      "description": "Whether this bundle may enter semantic scoring. Must equal evidenceComplete."
+    },
+    "missingArtifacts": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "$ref": "rsi-common.schema.json#/$defs/nonEmptyString"
+      },
+      "description": "Names of required artifacts missing from this bundle. Must be empty when evidenceComplete is true, and non-empty when evidenceComplete is false."
+    },
+    "assembledAtUtcMs": {
+      "$ref": "rsi-common.schema.json#/$defs/utcEpochMs",
+      "description": "UTC epoch milliseconds when this EvidenceBundle was assembled and promoted."
+    },
+    "truncated": {
+      "type": "boolean",
+      "const": false,
+      "description": "Optional explicit marker asserting the bundle has not been truncated."
+    },
+    "capturedAt": {
+      "$ref": "rsi-common.schema.json#/$defs/rfc3339Timestamp"
+    }
+  },
+  "allOf": [
+    {
+      "$ref": "rsi-common.schema.json#/$defs/scopePrivacyRule"
+    },
+    {
+      "if": {
+        "properties": {
+          "evidenceComplete": {
+            "const": true
+          }
+        },
+        "required": [
+          "evidenceComplete"
+        ]
+      },
+      "then": {
+        "properties": {
+          "scorable": {
+            "const": true
+          },
+          "missingArtifacts": {
+            "maxItems": 0
+          },
+          "dossier": {
+            "$ref": "#/$defs/sessionDossier"
+          },
+          "artifacts": {
+            "properties": {
+              "rawPointers": {
+                "minItems": 1
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "evidenceComplete": {
+            "const": true
+          },
+          "evalKind": {
+            "enum": [
+              "skill_edit_review",
+              "pr_quality_review"
+            ]
+          }
+        },
+        "required": [
+          "evidenceComplete",
+          "evalKind"
+        ]
+      },
+      "then": {
+        "properties": {
+          "artifacts": {
+            "properties": {
+              "diff": {
+                "$ref": "rsi-common.schema.json#/$defs/nonEmptyString"
+              },
+              "verifyOutput": {
+                "$ref": "rsi-common.schema.json#/$defs/nonEmptyString"
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "evidenceComplete": {
+            "const": false
+          }
+        },
+        "required": [
+          "evidenceComplete"
+        ]
+      },
+      "then": {
+        "properties": {
+          "scorable": {
+            "const": false
+          },
+          "missingArtifacts": {
+            "minItems": 1
+          }
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "sessionKey": {
+      "type": "object",
+      "required": [
+        "deviceId",
+        "agentHost",
+        "externalSessionId"
+      ],
+      "additionalProperties": false,
+      "description": "Composite key uniquely identifying an agent session across hosts, aligned 1:1 with fact_session(device_id, agent_host, external_session_id).",
+      "properties": {
+        "deviceId": {
+          "$ref": "rsi-common.schema.json#/$defs/slug"
+        },
+        "agentHost": {
+          "$ref": "rsi-common.schema.json#/$defs/agentHost"
+        },
+        "externalSessionId": {
+          "$ref": "rsi-common.schema.json#/$defs/nonEmptyString"
+        }
+      }
+    },
+    "toolSummary": {
+      "type": "object",
+      "required": [
+        "totalCalls",
+        "errorCalls"
+      ],
+      "additionalProperties": false,
+      "patternProperties": {
+        "^x-": {}
+      },
+      "properties": {
+        "totalCalls": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "errorCalls": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "timeoutCalls": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "distinctTools": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "$ref": "rsi-common.schema.json#/$defs/nonEmptyString"
+          }
+        }
+      }
+    },
+    "skillExposure": {
+      "type": "object",
+      "required": [
+        "skillSlug",
+        "exposureCount"
+      ],
+      "additionalProperties": false,
+      "patternProperties": {
+        "^x-": {}
+      },
+      "properties": {
+        "skillSlug": {
+          "$ref": "rsi-common.schema.json#/$defs/slug"
+        },
+        "exposureCount": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "commitSha": {
+          "$ref": "rsi-common.schema.json#/$defs/commitSha40"
+        },
+        "contentSha256": {
+          "$ref": "rsi-common.schema.json#/$defs/sha256Hex"
+        }
+      }
+    },
+    "toolEvent": {
+      "type": "object",
+      "required": [
+        "sequence",
+        "toolName",
+        "status"
+      ],
+      "additionalProperties": false,
+      "patternProperties": {
+        "^x-": {}
+      },
+      "properties": {
+        "sequence": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "toolName": {
+          "$ref": "rsi-common.schema.json#/$defs/nonEmptyString"
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "ok",
+            "error",
+            "timeout",
+            "skipped"
+          ]
+        },
+        "timestamp": {
+          "$ref": "rsi-common.schema.json#/$defs/rfc3339Timestamp"
+        },
+        "timestampUtcMs": {
+          "$ref": "rsi-common.schema.json#/$defs/utcEpochMs"
+        },
+        "durationMs": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "exitCode": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "summary": {
+          "$ref": "rsi-common.schema.json#/$defs/nonEmptyString"
+        }
+      }
+    },
+    "skillVersionRef": {
+      "type": "object",
+      "required": [
+        "skillSlug"
+      ],
+      "additionalProperties": false,
+      "patternProperties": {
+        "^x-": {}
+      },
+      "properties": {
+        "skillSlug": {
+          "$ref": "rsi-common.schema.json#/$defs/slug"
+        },
+        "version": {
+          "$ref": "rsi-common.schema.json#/$defs/nonEmptyString"
+        },
+        "commitSha": {
+          "$ref": "rsi-common.schema.json#/$defs/commitSha40"
+        },
+        "contentSha256": {
+          "$ref": "rsi-common.schema.json#/$defs/sha256Hex"
+        }
+      }
+    },
+    "evidenceArtifacts": {
+      "type": "object",
+      "required": [
+        "diff",
+        "verifyOutput",
+        "rawPointers"
+      ],
+      "additionalProperties": false,
+      "patternProperties": {
+        "^x-": {}
+      },
+      "properties": {
+        "diff": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Unified diff text produced during execution, or null if absent."
+        },
+        "verifyOutput": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Full verification/test command output, or null if absent."
+        },
+        "rawPointers": {
+          "type": "array",
+          "items": {
+            "$ref": "rsi-common.schema.json#/$defs/evidenceRef"
+          },
+          "description": "Lossless Zero-PII pointers to immutable raw evidence artifacts."
+        }
+      }
+    },
+    "evidenceDraft": {
+      "type": "object",
+      "required": [
+        "schemaVersion",
+        "draftId",
+        "evalKind",
+        "deviceId",
+        "privacyTier",
+        "scopeId",
+        "sourceObservationIds",
+        "assembledAtUtcMs"
+      ],
+      "additionalProperties": false,
+      "patternProperties": {
+        "^x-": {}
+      },
+      "description": "Pre-promotion staging draft prior to PrivacyGuard scrubbing. zeroPiiVerified may be false or omitted, and drafts are strictly forbidden from entering scoring.",
+      "properties": {
+        "schemaVersion": {
+          "$ref": "rsi-common.schema.json#/$defs/schemaVersion"
+        },
+        "draftId": {
+          "$ref": "rsi-common.schema.json#/$defs/nonEmptyString"
+        },
+        "evalKind": {
+          "$ref": "rsi-common.schema.json#/$defs/evalKind"
+        },
+        "deviceId": {
+          "$ref": "rsi-common.schema.json#/$defs/slug"
+        },
+        "privacyTier": {
+          "$ref": "rsi-common.schema.json#/$defs/privacyTier"
+        },
+        "scopeId": {
+          "$ref": "rsi-common.schema.json#/$defs/nonEmptyString"
+        },
+        "sourceObservationIds": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "rsi-common.schema.json#/$defs/nonEmptyString"
+          }
+        },
+        "dossier": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/sessionDossierDraft"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "userIntent": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "toolEvents": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/toolEvent"
+          }
+        },
+        "skillVersions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/skillVersionRef"
+          }
+        },
+        "artifacts": {
+          "$ref": "#/$defs/evidenceArtifacts"
+        },
+        "zeroPiiVerified": {
+          "type": "boolean",
+          "const": false,
+          "description": "May be false or omitted while in draft; strictly forbidden from being true before PrivacyGuard promotion to EvidenceBundle."
+        },
+        "scorable": {
+          "type": "boolean",
+          "const": false,
+          "description": "Drafts are never scorable directly."
+        },
+        "missingArtifacts": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "$ref": "rsi-common.schema.json#/$defs/nonEmptyString"
+          }
+        },
+        "assembledAtUtcMs": {
+          "$ref": "rsi-common.schema.json#/$defs/utcEpochMs"
+        }
+      },
+      "allOf": [
+        {
+          "$ref": "rsi-common.schema.json#/$defs/scopePrivacyRule"
+        }
+      ]
+    },
+    "sessionDossierDraft": {
+      "type": "object",
+      "required": [
+        "schemaVersion",
+        "dossierId",
+        "sessionKey",
+        "privacyTier",
+        "scopeId",
+        "userIntent",
+        "toolSummary",
+        "skillExposures",
+        "rawPointers"
+      ],
+      "additionalProperties": false,
+      "patternProperties": {
+        "^x-": {}
+      },
+      "description": "Pre-promotion session-level dossier draft keyed by composite sessionKey {deviceId, agentHost, externalSessionId}. zeroPiiVerified may be omitted or false, and is strictly forbidden from being true prior to PrivacyGuard promotion.",
+      "properties": {
+        "schemaVersion": {
+          "$ref": "rsi-common.schema.json#/$defs/schemaVersion"
+        },
+        "dossierId": {
+          "$ref": "rsi-common.schema.json#/$defs/nonEmptyString"
+        },
+        "sessionKey": {
+          "$ref": "#/$defs/sessionKey"
+        },
+        "hostRole": {
+          "$ref": "rsi-common.schema.json#/$defs/hostRole"
+        },
+        "privacyTier": {
+          "$ref": "rsi-common.schema.json#/$defs/privacyTier"
+        },
+        "scopeId": {
+          "$ref": "rsi-common.schema.json#/$defs/nonEmptyString"
+        },
+        "userIntent": {
+          "$ref": "rsi-common.schema.json#/$defs/nonEmptyString"
+        },
+        "toolSummary": {
+          "$ref": "#/$defs/toolSummary"
+        },
+        "skillExposures": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/skillExposure"
+          }
+        },
+        "rawPointers": {
+          "type": "array",
+          "items": {
+            "$ref": "rsi-common.schema.json#/$defs/evidenceRef"
+          }
+        },
+        "startedAtUtcMs": {
+          "$ref": "rsi-common.schema.json#/$defs/utcEpochMs"
+        },
+        "endedAtUtcMs": {
+          "$ref": "rsi-common.schema.json#/$defs/utcEpochMs"
+        },
+        "turnCount": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "observationIds": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "rsi-common.schema.json#/$defs/nonEmptyString"
+          }
+        },
+        "zeroPiiVerified": {
+          "type": "boolean",
+          "const": false,
+          "description": "May be false or omitted while in draft; strictly forbidden from being true before PrivacyGuard promotion."
+        }
+      },
+      "allOf": [
+        {
+          "$ref": "rsi-common.schema.json#/$defs/scopePrivacyRule"
+        }
+      ]
+    },
+    "sessionDossier": {
+      "type": "object",
+      "required": [
+        "schemaVersion",
+        "dossierId",
+        "sessionKey",
+        "privacyTier",
+        "scopeId",
+        "userIntent",
+        "toolSummary",
+        "skillExposures",
+        "rawPointers",
+        "zeroPiiVerified"
+      ],
+      "additionalProperties": false,
+      "patternProperties": {
+        "^x-": {}
+      },
+      "description": "PrivacyGuard-promoted session-level dossier keyed by composite sessionKey {deviceId, agentHost, externalSessionId}, isomorphic to sessionDossierDraft with mandatory zeroPiiVerified: true.",
+      "properties": {
+        "schemaVersion": {
+          "$ref": "rsi-common.schema.json#/$defs/schemaVersion"
+        },
+        "dossierId": {
+          "$ref": "rsi-common.schema.json#/$defs/nonEmptyString"
+        },
+        "sessionKey": {
+          "$ref": "#/$defs/sessionKey"
+        },
+        "hostRole": {
+          "$ref": "rsi-common.schema.json#/$defs/hostRole"
+        },
+        "privacyTier": {
+          "$ref": "rsi-common.schema.json#/$defs/privacyTier"
+        },
+        "scopeId": {
+          "$ref": "rsi-common.schema.json#/$defs/nonEmptyString"
+        },
+        "userIntent": {
+          "$ref": "rsi-common.schema.json#/$defs/nonEmptyString"
+        },
+        "toolSummary": {
+          "$ref": "#/$defs/toolSummary"
+        },
+        "skillExposures": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/skillExposure"
+          }
+        },
+        "rawPointers": {
+          "type": "array",
+          "items": {
+            "$ref": "rsi-common.schema.json#/$defs/evidenceRef"
+          }
+        },
+        "startedAtUtcMs": {
+          "$ref": "rsi-common.schema.json#/$defs/utcEpochMs"
+        },
+        "endedAtUtcMs": {
+          "$ref": "rsi-common.schema.json#/$defs/utcEpochMs"
+        },
+        "turnCount": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "observationIds": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "rsi-common.schema.json#/$defs/nonEmptyString"
+          }
+        },
+        "zeroPiiVerified": {
+          "type": "boolean",
+          "const": true
+        }
+      },
+      "allOf": [
+        {
+          "$ref": "rsi-common.schema.json#/$defs/scopePrivacyRule"
+        }
+      ]
+    }
+  }
+}
