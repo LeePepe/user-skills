@@ -64,7 +64,7 @@ SKILLS_ROOT = SCRIPT_PATH.parents[2]
 M2_ROUTER_SCRIPT_PATH = SKILLS_ROOT / "personal-m2-assistant" / "scripts" / "m2-router.py"
 HERDR_DISPATCH_SCRIPT_PATH = TEAM_LEAD_SCRIPTS_DIR / "herdr-dispatch.sh"
 ISSUE_BRIEF_SCRIPT_PATH = SKILLS_ROOT / "issue-brief" / "scripts" / "verify_issue_format.py"
-SKILL_RETRO_AUTOPILOT_SCRIPT_PATH = SKILLS_ROOT / "retro-loop" / "scripts" / "multica_skills_autopilot.py"
+SKILL_RETRO_AUTOPILOT_SCRIPT_PATH = SKILLS_ROOT / "skill-retro" / "scripts" / "skill_retro.py"
 DEFAULT_AIDATA_DIGEST_ARCHIVE_DIR = Path.home() / "Development" / "AIDash" / "aidata" / "L5_apps" / "digest" / "archive" / "daily"
 DEFAULT_AIDATA_JOBS_DIR = Path.home() / "Library" / "Application Support" / "AIDash" / "jobs" / "aidata-digest"
 DEFAULT_AIDATA_SKILLS_ROI_PATH = DEFAULT_AIDATA_JOBS_DIR / "skills-roi.json"
@@ -1347,29 +1347,23 @@ def _default_m2_escalator(
     no_popup_env = _build_no_popup_subprocess_env()
     remediation_detail["no_popup_shim_active"] = True
     if target == SKILL_RETRO_TARGET_KEY and SKILL_RETRO_AUTOPILOT_SCRIPT_PATH.is_file():
-        collect_out = Path(f"/tmp/multica-skills-autopilot-watchdog-{target_date_str}.json")
-        run_once_cmd = [
+        diagnose_cmd = [
             sys.executable,
             str(SKILL_RETRO_AUTOPILOT_SCRIPT_PATH),
-            "run-once",
-            "--collect-output",
-            str(collect_out),
-            "--server-url",
-            server_url,
-            "--workspace-id",
-            workspace_id,
+            "diagnose",
+            "--json",
         ]
         try:
             proc = _run_process_group_with_timeout(
-                run_once_cmd,
+                diagnose_cmd,
                 env=no_popup_env,
                 timeout=90.0,
             )
-            remediation_detail["skill_retro_run_once_exit"] = proc.returncode
+            remediation_detail["skill_retro_diagnose_exit"] = proc.returncode
             if proc.returncode == 0:
-                actions_taken.append("skill_retro_deterministic_recollect_and_file_issue")
+                actions_taken.append("skill_retro_diagnose_requested")
         except subprocess.TimeoutExpired:
-            remediation_detail["skill_retro_run_once_exit"] = 124
+            remediation_detail["skill_retro_diagnose_exit"] = 124
     elif target == AIDATA_TARGET_KEY:
         digest_script = aidata_digest_run_script_path or DEFAULT_AIDATA_DIGEST_RUN_SCRIPT_PATH
         if digest_script.is_file():

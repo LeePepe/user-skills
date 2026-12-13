@@ -24,6 +24,7 @@ _SCRIPT_DIR = Path(__file__).resolve().parent
 if str(_SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPT_DIR))
 from skill_runtime import SelfDisclosingArgumentParser as _RuntimeArgumentParser, compact_json_dumps
+from skill_runtime import fs_guard as _fs_guard
 from handoff_probe import build_handoff_trace_proposals, collect_handoff_trace_proposals, detect_handoff_trace_signals
 class SelfDisclosingArgumentParser(_RuntimeArgumentParser):
     def error(self, message: str) -> None:
@@ -557,11 +558,17 @@ def _event_fingerprint(rec: dict[str, Any]) -> str:
 
 
 def _is_safe_local_file(path: Path | None, *, timeout_sec: float = 0.5) -> bool:
-    return bool(_load_skill_retro_module()._is_safe_local_file(path, timeout_sec=timeout_sec))
+    del timeout_sec
+    if path is None:
+        return False
+    return bool(_fs_guard.is_safe_local_file(path))
 
 
 def _safe_read_text(path: Path | None, *, max_bytes: int | None = None, timeout_sec: float = 0.5) -> str:
-    return str(_load_skill_retro_module()._safe_read_text(path, max_bytes=max_bytes, timeout_sec=timeout_sec))
+    del timeout_sec
+    if path is None:
+        return ""
+    return _fs_guard.safe_read_text(path, default="", max_bytes=max_bytes or 4 * 1024 * 1024) or ""
 
 
 def _read_telemetry_shards(shards_dir: Path | None, days: int = 30) -> list[dict[str, Any]]:
@@ -622,16 +629,21 @@ def _load_skill_retro_module() -> Any:
     return module
 
 
+def _compat_module() -> Any:
+    from rsi_evolution import legacy_cli_compat
+    return legacy_cli_compat
+
+
 def _discover_skill_inventory(skills_root: Path | None = None, dev_root: Path | None = None) -> dict[str, dict[str, Any]]:
-    return _load_skill_retro_module()._discover_skill_inventory(skills_root, dev_root)
+    return _compat_module()._discover_skill_inventory(skills_root, dev_root)
 
 
 def mirror_skills_to_icloud(skill_details: Sequence[Mapping[str, Any]], *, icloud_sync_dir: Path | None = None) -> dict[str, Any]:
-    return _load_skill_retro_module().mirror_skills_to_icloud(skill_details, icloud_sync_dir=icloud_sync_dir)
+    return _compat_module().mirror_skills_to_icloud(skill_details, icloud_sync_dir=icloud_sync_dir)
 
 
 def compute_skill_roi_diagnostics(*args: Any, **kwargs: Any) -> dict[str, Any]:
-    return _load_skill_retro_module().compute_skill_roi_diagnostics(*args, **kwargs)
+    return _compat_module().compute_skill_roi_diagnostics(*args, **kwargs)
 
 
 def compute_skill_roi(
@@ -660,6 +672,7 @@ def compute_skill_roi(
         telemetry_shards_dir=telemetry_shards_dir,
         auto_propose=auto_propose,
         proposals_path=proposals_path,
+        days=days,
         icloud_sync_dir=icloud_sync_dir,
         mirror_icloud_roi=mirror_icloud_roi,
         icloud_roi_path=icloud_roi_path,
@@ -673,7 +686,11 @@ def compute_skill_roi(
 
 
 def compute_skill_retro(*args: Any, **kwargs: Any) -> dict[str, Any]:
-    return _load_skill_retro_module().compute_skill_retro(*args, **kwargs)
+    return _compat_module().compute_skill_retro(*args, **kwargs)
+
+
+def build_issue_markdown(snap: Mapping[str, Any]) -> str:
+    return _compat_module().build_issue_markdown(snap)
 
 
 def _usage_records(path: Path, *, telemetry_shards_dir: Path | None = None, days: int = 7) -> list[dict[str, Any]]:

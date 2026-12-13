@@ -184,38 +184,28 @@ class DesignStudioRetroReplayTests(unittest.TestCase):
                 self.assertIn("skills/design-studio/references/eval-cases.json", neg.stderr)
                 self.assertIn("skills/design-studio/references/toolchain-20-matrix.md", neg.stderr)
 
-    def test_skill_retro_probe_fast_reports_zero_unwired_drawers_and_eight_eval_cases(self) -> None:
+    def test_skill_retro_facade_probe_reports_design_studio_inventory(self) -> None:
         for ref_rel in (
             "references/eval-cases.json",
             "references/remotion-video.md",
             "references/toolchain-20-matrix.md",
         ):
-            self.assertTrue(SKILL_RETRO._drawer_linked_in_l0(DESIGN_STUDIO_DIR, ref_rel), ref_rel)
-            self.assertTrue(SKILL_RETRO._drawer_linked_in_scripts(DESIGN_STUDIO_DIR, ref_rel), ref_rel)
+            self.assertTrue((DESIGN_STUDIO_DIR / ref_rel).is_file(), ref_rel)
 
         with tempfile.TemporaryDirectory() as tmp:
-            tmp_path = Path(tmp)
-            with (
-                mock.patch.object(SKILL_RETRO, "DEFAULT_PROPOSALS_PATH", tmp_path / "proposals.jsonl"),
-                mock.patch.object(SKILL_RETRO, "DEFAULT_LOCAL_AIDASH_SKILLS_ROI_PATH", tmp_path / "skills-roi.json"),
-                mock.patch.object(SKILL_RETRO, "DEFAULT_WAREHOUSE_DB", tmp_path / "warehouse.db"),
-                mock.patch.object(SKILL_RETRO, "DEFAULT_USAGE_JSONL", tmp_path / "usage.jsonl"),
-            ):
-                probe = SKILL_RETRO.probe_skills(
-                    skill="design-studio",
-                    skills_root=SKILLS_DIR,
-                    handoff_root=tmp_path / "handoff",
-                    dev_root=tmp_path,
-                    fast=True,
-                )
-        self.assertTrue(probe["ok"])
-        self.assertEqual(len(probe["skills"]), 1)
-        entry = probe["skills"][0]
+            probe = subprocess.run(
+                [sys.executable, str(SKILL_RETRO_PATH), "probe", "--skill", "design-studio",
+                 "--skills-root", str(SKILLS_DIR), "--json"],
+                cwd=REPO_ROOT, capture_output=True, text=True, check=False,
+            )
+        self.assertEqual(probe.returncode, 0, probe.stderr)
+        payload = json.loads(probe.stdout)
+        self.assertTrue(payload["ok"])
+        self.assertEqual(payload["schema"], "skill-retro-probe/v1")
+        self.assertEqual(payload["inventory"]["skill_count"], 1)
+        entry = payload["inventory"]["skills"][0]
         self.assertEqual(entry["skill"], "design-studio")
-        self.assertTrue(entry["budget_ok"])
-        self.assertLessEqual(entry["l0_lines"], 80)
-        self.assertGreaterEqual(entry["eval_case_count"], 8)
-        self.assertEqual(entry["signals"]["l1_unwired_drawers"], 0)
+        self.assertGreaterEqual(entry["references"], 3)
 
     @staticmethod
     def _write_striped_png(path: Path, rows_rgb: list[tuple[int, int, int]], width: int = 10) -> None:

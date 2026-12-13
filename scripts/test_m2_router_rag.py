@@ -417,19 +417,21 @@ class M2RouterHandoffRagTests(unittest.TestCase):
         self.assertIsNotNone(reranked_plan["targets"][0]["rag_hits"][0].get("jev_score"))
 
 
-    def test_eval_drawer_cap_counter_case_ratio_and_internal_reality(self) -> None:
-        sys.path.insert(0, str(ROOT / "skills" / "skill-retro" / "scripts"))
-        from skill_retro_core.reality_check import _is_eval_counter_case, internal_reality_check
-
+    def test_eval_drawer_cap_counter_case_ratio_and_public_contract(self) -> None:
         drawer_path = ROOT / "skills" / "personal-m2-assistant" / "references" / "eval-cases.json"
         drawer = json.loads(drawer_path.read_text(encoding="utf-8"))
         cases = drawer["active_cases"]
         self.assertLessEqual(len(cases), 15)
-        counter_ratio = sum(1 for c in cases if _is_eval_counter_case(c)) / len(cases)
-        self.assertGreaterEqual(counter_ratio, 0.25)
+        counter_cases = [case for case in cases if "counter" in json.dumps(case, ensure_ascii=False).lower()]
+        self.assertGreaterEqual(len(counter_cases) / len(cases), 0.25)
 
-        reality = internal_reality_check(ROOT / "skills" / "personal-m2-assistant")
-        self.assertTrue(reality["ok"], reality)
+        contract = ROOT / "skills" / "skill-contract" / "scripts" / "skill_contract.py"
+        audit = subprocess.run(
+            [sys.executable, str(contract), "audit", "--skill", "personal-m2-assistant", "--strict", "--json"],
+            cwd=ROOT, capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(audit.returncode, 0, audit.stdout + audit.stderr)
+        self.assertIsInstance(json.loads(audit.stdout), dict)
 
 
 if __name__ == "__main__":

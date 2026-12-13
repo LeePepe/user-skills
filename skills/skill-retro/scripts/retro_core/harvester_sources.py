@@ -7,8 +7,13 @@ import json
 from pathlib import Path
 import re
 import sqlite3
+import sys
 from typing import Any, Mapping, Sequence
 
+_RSI_PKG_ROOT = Path(__file__).resolve().parents[4] / "packages" / "rsi"
+if _RSI_PKG_ROOT.is_dir() and str(_RSI_PKG_ROOT) not in sys.path:
+    sys.path.insert(0, str(_RSI_PKG_ROOT))
+from rsi_warehouse.collectors.base import open_readonly_sqlite
 from skill_runtime.cli_contract import (
     HERDR_ORIGIN_COMMENT_RE,
     parse_herdr_origin_tag,
@@ -426,7 +431,7 @@ def scan_copilot_sessions(
 
 
 def scan_aidata_prompt_dbs(
-    aidata_dir: Path,
+    aidata_dir: Path | None,
     prev_wm: Mapping[str, str],
     *,
     force: bool,
@@ -438,6 +443,8 @@ def scan_aidata_prompt_dbs(
     bare_out: list[dict[str, Any]] = []
     next_wm = dict(prev_wm)
     stats = {"scanned": 0, "skipped_watermark": 0, "dbs_seen": 0}
+    if aidata_dir is None:
+        return (pos_out, bare_out, next_wm, stats)
     base = aidata_dir.expanduser()
     clean_dir = base / "L2_normalize" / "clean" if (base / "L2_normalize" / "clean").is_dir() else base
     if not clean_dir.is_dir():
@@ -453,7 +460,7 @@ def scan_aidata_prompt_dbs(
             stats["skipped_watermark"] += 1
             continue
         try:
-            with contextlib.closing(sqlite3.connect(f"file:{db_path.resolve()}?mode=ro", uri=True, timeout=1.0)) as conn:
+            with contextlib.closing(open_readonly_sqlite(db_path)) as conn:
                 tables = {str(r[0]) for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
                 if "prompt" not in tables:
                     next_wm[db_name] = sig

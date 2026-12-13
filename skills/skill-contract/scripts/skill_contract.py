@@ -10,8 +10,10 @@ import sys
 from pathlib import Path
 
 _SCRIPT_DIR = Path(__file__).resolve().parent
-if str(_SCRIPT_DIR) not in sys.path:
-    sys.path.insert(0, str(_SCRIPT_DIR))
+_REPO_ROOT = _SCRIPT_DIR.parents[2]
+for _path in (_SCRIPT_DIR, _REPO_ROOT / "packages" / "rsi"):
+    if str(_path) not in sys.path:
+        sys.path.insert(0, str(_path))
 
 from skill_runtime import (  # noqa: E402
     SelfDisclosingArgumentParser,
@@ -30,7 +32,6 @@ from contract_core.core_common import *  # noqa: F401,F403,E402
 from contract_core.core_eval import *  # noqa: F401,F403,E402
 from contract_core.core_hygiene import *  # noqa: F401,F403,E402
 from contract_core.core_swift_theme import *  # noqa: F401,F403,E402
-from contract_core.core_zero_pii import *  # noqa: F401,F403,E402
 from contract_core.core_facts import *  # noqa: F401,F403,E402
 from contract_core.core_routing import *  # noqa: F401,F403,E402
 from contract_core.core_cli import *  # noqa: F401,F403,E402

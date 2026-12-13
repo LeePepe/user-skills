@@ -1,7 +1,6 @@
 """Append-only, version-bound outcome ledger with guarded dual-axis transitions."""
 from __future__ import annotations
 
-import fcntl
 import hashlib
 import hmac
 import json
@@ -12,6 +11,9 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import secrets
 from typing import Any, Mapping
+
+from rsi_evolution.state_store import AtomicFlockFileStoreAdapter
+from rsi_control.privacy_guard import PrivacyGuard
 
 DEFAULT_OUTCOME_PATH = Path.home() / ".local/state/skill-retro/hub-outcomes.jsonl"
 EVALUATION_STATES = ("observed", "confirmed", "intervened", "awaiting_exposure", "preliminary", "verified", "inconclusive", "no_action")
@@ -38,12 +40,7 @@ UNITS = {*(f"ring{i}" for i in range(1, 8)), "info", "ops", "base"}
 FINDING_KINDS = {"escape", "rework", "miss", "false_block", "stale_data", "no_op"}
 INTERVENTION_KINDS = {"hard_gate", "automation", "conditional_guidance", "adr", "preference_sample", "no_action"}
 ROLE_RE = re.compile(r"^(?:ring[1-7]|info|ops|base)$")
-EMAIL_RE = re.compile(r"(?i)\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b")
 PHONE_RE = re.compile(r"(?<!\w)(?:\+?\d[\d ()-]{8,}\d)(?!\w)")
-_PRIVATE_HOME_PREFIX = "/" + "Users/"
-ABSOLUTE_PATH_RE = re.compile(
-    r"(?:^|[\s:'\"(])(?:" + re.escape(_PRIVATE_HOME_PREFIX) + r"|/home/|/private/var/|[A-Za-z]:[\\/])"
-)
 
 
 def _now() -> str:
@@ -64,7 +61,8 @@ def _validate_zero_pii(value: Any, label: str) -> None:
     if label.endswith(".outcome_id") and isinstance(value, str) and re.fullmatch(r"oc-[0-9a-f]{12}", value):
         return
     if isinstance(value, str):
-        if EMAIL_RE.search(value) or PHONE_RE.search(value) or ABSOLUTE_PATH_RE.search(value):
+        pii_violations = PrivacyGuard(allowed_email_domains=("example.com", "example.org", "example.net")).audit_text(value).violations
+        if pii_violations or PHONE_RE.search(value):
             raise ValueError(f"{label} contains restricted identifying data")
         if any(token in value.lower() for token in (".internal", ".intranet", ".corp", ".local")):
             raise ValueError(f"{label} contains a non-public hostname")
@@ -389,8 +387,9 @@ def append_outcome(raw: Mapping[str, Any], path: Path | None = None) -> dict[str
     target = (path or DEFAULT_OUTCOME_PATH).expanduser()
     row = _clean_record(raw)
     fd = _ensure_private_file(target)
+    lock = AtomicFlockFileStoreAdapter.file_lock(target)
+    lock.__enter__()
     try:
-        fcntl.flock(fd, fcntl.LOCK_EX)
         _outcome_isolate_truncated_tail(target, fd)
         _, latest = _read_latest(target)
         source_id = row.get("source_event_id")
@@ -402,6 +401,7 @@ def append_outcome(raw: Mapping[str, Any], path: Path | None = None) -> dict[str
             raise ValueError("outcome_id collision; retry append")
         _write_snapshot(fd, row, target)
     finally:
+        lock.__exit__(None, None, None)
         os.close(fd)
     return row
 
@@ -424,8 +424,9 @@ def advance_outcome(outcome_id: str, target_state: str, *, state_reason: str, pa
     """Advance the evaluation axis; legacy ``retired`` is an explicit disposition update."""
     target = (path or DEFAULT_OUTCOME_PATH).expanduser()
     fd = _ensure_private_file(target)
+    lock = AtomicFlockFileStoreAdapter.file_lock(target)
+    lock.__enter__()
     try:
-        fcntl.flock(fd, fcntl.LOCK_EX)
         _outcome_isolate_truncated_tail(target, fd)
         _, latest = _read_latest(target)
         current = latest.get(outcome_id)
@@ -479,6 +480,7 @@ def advance_outcome(outcome_id: str, target_state: str, *, state_reason: str, pa
         result["state"] = result["evaluation_state"]
         return result
     finally:
+        lock.__exit__(None, None, None)
         os.close(fd)
 
 
@@ -516,8 +518,9 @@ def advance_deployment(outcome_id: str, target_state: str, *, state_reason: str,
         raise ValueError(f"unknown deployment state: {target_state}")
     target = (path or DEFAULT_OUTCOME_PATH).expanduser()
     fd = _ensure_private_file(target)
+    lock = AtomicFlockFileStoreAdapter.file_lock(target)
+    lock.__enter__()
     try:
-        fcntl.flock(fd, fcntl.LOCK_EX)
         _outcome_isolate_truncated_tail(target, fd)
         _, latest = _read_latest(target)
         current = latest.get(outcome_id)
@@ -561,6 +564,7 @@ def advance_deployment(outcome_id: str, target_state: str, *, state_reason: str,
         updated["deployment_state_reason"] = _require_text(state_reason, "state_reason", max_length=300)
         return _append_update(outcome_id, updated, target, fd)
     finally:
+        lock.__exit__(None, None, None)
         os.close(fd)
 
 
@@ -580,8 +584,9 @@ def record_exposure(outcome_id: str, exposure: Mapping[str, Any] | None = None, 
         raise ValueError("exposure.event_at must be an ISO-8601 timestamp")
     target = (path or DEFAULT_OUTCOME_PATH).expanduser()
     fd = _ensure_private_file(target)
+    lock = AtomicFlockFileStoreAdapter.file_lock(target)
+    lock.__enter__()
     try:
-        fcntl.flock(fd, fcntl.LOCK_EX)
         _outcome_isolate_truncated_tail(target, fd)
         _, latest = _read_latest(target)
         current = latest.get(outcome_id)
@@ -627,14 +632,16 @@ def record_exposure(outcome_id: str, exposure: Mapping[str, Any] | None = None, 
             updated["evaluation_state_reason"] = "Registered exposure maturity policy satisfied"
         return _append_update(outcome_id, updated, target, fd)
     finally:
+        lock.__exit__(None, None, None)
         os.close(fd)
 
 
 def attach_evidence(outcome_id: str, evidence: Mapping[str, Any], *, path: Path | None = None) -> dict[str, Any]:
     target = (path or DEFAULT_OUTCOME_PATH).expanduser()
     fd = _ensure_private_file(target)
+    lock = AtomicFlockFileStoreAdapter.file_lock(target)
+    lock.__enter__()
     try:
-        fcntl.flock(fd, fcntl.LOCK_EX)
         _outcome_isolate_truncated_tail(target, fd)
         _, latest = _read_latest(target)
         current = latest.get(outcome_id)
@@ -690,6 +697,7 @@ def attach_evidence(outcome_id: str, evidence: Mapping[str, Any], *, path: Path 
             updated["evaluation_state_reason"] = "Late evidence attached; coverage recomputed"
         return _append_update(outcome_id, updated, target, fd)
     finally:
+        lock.__exit__(None, None, None)
         os.close(fd)
 
 

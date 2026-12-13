@@ -23,6 +23,11 @@ from typing import Any, Mapping
 from skill_runtime.cli_contract import SelfDisclosingArgumentParser
 
 ROOT = Path(__file__).resolve().parents[4]
+_RSI_ROOT = ROOT / "packages" / "rsi"
+if _RSI_ROOT.is_dir() and str(_RSI_ROOT) not in sys.path:
+    sys.path.insert(0, str(_RSI_ROOT))
+from rsi_control.privacy_guard import PrivacyGuard
+
 PRIVATE = re.compile(r"\b(?:progressRail|isUnilateral|DashboardL10n)\b")
 SEMVER_RE = re.compile(r"^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$")
 BUDGET_EXEMPTIONS: set[str] = set()
@@ -231,6 +236,163 @@ def _normalize_repo_path(value: str | Path | None) -> str | None:
     if path.name == "skills" and not (path / "SKILL.md").exists():
         return str(path.parent)
     return str(path)
+
+
+PRIVATE_RELATIONS_DISPLAY_PATH = "~/.local/state/wat-context/private-relations.json"
+PRIVATE_RELATIONS_PATH = PRIVATE_RELATIONS_DISPLAY_PATH
+PRIVATE_RELATIONS_ENV_KEYS = ("SKILL_CONTRACT_PRIVATE_RELATIONS_PATH", "SKILL_CONTRACT_PRIVATE_RELations_PATH")
+TEST_TEXT_SUFFIXES = {".py", ".sh", ".ts", ".md", ".json", ".yaml", ".yml", ".csv", ".txt"}
+_BENIGN_PII_LITERALS = (
+    "/Volumes",
+    "git@github.com",
+    "openvpn@server-udp.service",
+    "openvpn@server-tcp.service",
+    "00000000-0000-0000-0000-000000000000",
+)
+
+
+def resolve_private_relations_path(env: Mapping[str, str] | None = None) -> Path:
+    environ = os.environ if env is None else env
+    for key, value in environ.items():
+        if key.upper() == "SKILL_CONTRACT_PRIVATE_RELATIONS_PATH" and str(value or "").strip():
+            return Path(str(value).strip()).expanduser()
+    return Path.home() / ".local" / "state" / "wat-context" / "private-relations.json"
+
+
+def private_relations_fingerprint(env: Mapping[str, str] | None = None) -> str:
+    path = resolve_private_relations_path(env)
+    try:
+        return hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else "absent"
+    except OSError:
+        return "unreadable"
+
+
+def _collect_relation_leaves(value: Any, out: list[str]) -> None:
+    if isinstance(value, str):
+        if value.strip():
+            out.append(value.strip())
+    elif isinstance(value, Mapping):
+        for child in value.values():
+            _collect_relation_leaves(child, out)
+    elif isinstance(value, (list, tuple, set)):
+        for child in value:
+            _collect_relation_leaves(child, out)
+
+
+def load_private_relation_terms(path: Path | None = None, *, env: Mapping[str, str] | None = None) -> list[str]:
+    target = path or resolve_private_relations_path(env)
+    try:
+        doc = json.loads(target.read_text(encoding="utf-8")) if target.is_file() else {}
+    except (OSError, UnicodeError, json.JSONDecodeError):
+        return []
+    if not isinstance(doc, Mapping):
+        return []
+    raw: list[str] = []
+    current = doc.get("current_user")
+    if isinstance(current, Mapping):
+        for key in ("aliases", "emails", "display_names"):
+            _collect_relation_leaves(current.get(key), raw)
+    _collect_relation_leaves(doc.get("roles"), raw)
+    _collect_relation_leaves(doc.get("sensitive_terms"), raw)
+    seen: set[str] = set()
+    return [item for item in raw if len(item) >= 3 and not (item.casefold() in seen or seen.add(item.casefold()))]
+
+
+def _canonical_violation_line(text: str, violation: str) -> int:
+    """Return the first exact source line that independently reproduces a violation."""
+    target = violation.split(":", 1)[-1]
+    for line_number, line in enumerate(text.splitlines(), 1):
+        line_result = PrivacyGuard(
+            allowed_email_domains=("example.com", "example.org", "example.net", "users.noreply.github.com", "noreply.github.com", "multica.local"),
+        ).audit_text(line)
+        if any(item == violation or item.endswith(target) for item in line_result.violations):
+            return line_number
+    return 1
+
+
+def _canonical_pii_findings(text: str, *, allowed_literals: tuple[str, ...] = ()) -> list[dict[str, Any]]:
+    effective_allowances = tuple(dict.fromkeys((*_BENIGN_PII_LITERALS, *allowed_literals)))
+    result = PrivacyGuard(
+        allowed_literals=effective_allowances,
+        allowed_email_domains=("example.com", "example.org", "example.net", "users.noreply.github.com", "noreply.github.com", "multica.local"),
+    ).audit_text(text)
+    findings_by_code: dict[str, dict[str, Any]] = {}
+    for violation in result.violations:
+        code = "non-example-email" if ":email_domain:" in violation else "private-identifier"
+        if code == "non-example-email":
+            domain = violation.rsplit(":", 1)[-1]
+            if domain.endswith((".example", ".invalid", ".test", ".localhost")):
+                continue
+        line = _canonical_violation_line(text, violation)
+        prior = findings_by_code.get(code)
+        if prior is None or line < int(prior["line"]):
+            findings_by_code[code] = {"code": code, "line": line}
+    return list(findings_by_code.values())
+
+
+def _relation_term_hit(text: str, term: str) -> int | None:
+    folded, needle = text.casefold(), term.casefold()
+    start = folded.find(needle)
+    while start >= 0:
+        before = folded[start - 1] if start else ""
+        after_index = start + len(needle)
+        after = folded[after_index] if after_index < len(folded) else ""
+        if not (before.isalnum() or before == "_") and not (after.isalnum() or after == "_"):
+            return start
+        start = folded.find(needle, start + 1)
+    return None
+
+
+def scan_text_for_pii(text: str, *, sensitive_terms: list[str] | None = None, env: Mapping[str, str] | None = None) -> list[dict[str, Any]]:
+    terms = load_private_relation_terms(env=env) if sensitive_terms is None else sensitive_terms
+    private_findings = [
+        {"code": "private-relation-term", "line": text.count("\n", 0, hit) + 1}
+        for term in terms
+        if term and (hit := _relation_term_hit(text, term)) is not None
+    ]
+    return private_findings + _canonical_pii_findings(text)
+
+
+def assert_zero_pii(text: str, *, sensitive_terms: list[str] | None = None, env: Mapping[str, str] | None = None) -> None:
+    findings = scan_text_for_pii(text, sensitive_terms=sensitive_terms, env=env)
+    if findings:
+        raise ValueError("Zero-PII sink blocked: " + ", ".join(str(item["code"]) for item in findings) + "; replace private values with semantic roles")
+
+
+def _iter_skill_auditable_files(pkg_path: Path) -> list[tuple[Path, str]]:
+    files: list[tuple[Path, str]] = []
+    for base_name in ("SKILL.md", "references", "scripts", "tests"):
+        base = pkg_path / base_name
+        candidates = [base] if base.is_file() else sorted(base.rglob("*")) if base.is_dir() else []
+        for path in candidates:
+            if path.is_symlink() or not path.is_file() or path.suffix not in REFERENCE_SUFFIXES | SCRIPT_SUFFIXES | TEST_TEXT_SUFFIXES:
+                continue
+            files.append((path, str(path.relative_to(pkg_path))))
+    return files
+
+
+def scan_package_zero_pii(pkg_path: Path, *, sensitive_terms: list[str] | None = None, env: Mapping[str, str] | None = None) -> list[dict[str, Any]]:
+    findings: list[dict[str, Any]] = []
+    for path, relative in _iter_skill_auditable_files(pkg_path):
+        try:
+            text = path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        terms = load_private_relation_terms(env=env) if sensitive_terms is None else sensitive_terms
+        raw_findings = [{"code": "private-relation-term", "line": text.count("\n", 0, hit) + 1} for term in terms if term and (hit := _relation_term_hit(text, term)) is not None]
+        raw_findings.extend(item for item in _canonical_pii_findings(text, allowed_literals=("/Volumes", "git@github.com", "ssh://", "openvpn@server-udp.service", "openvpn@server-tcp.service")) if item["code"] == "non-example-email")
+        findings.extend(_enrich_finding({"skill": pkg_path.name, "code": finding["code"], "file": relative, "line": finding["line"], "source": PRIVATE_RELATIONS_DISPLAY_PATH}) for finding in raw_findings)
+    return findings
+
+
+def format_zero_pii_stderr(findings: list[dict[str, Any]], *, valve_reference: str) -> str:
+    hits = [item for item in findings if item.get("code") in {"private-relation-term", "non-example-email", "private-identifier"}]
+    if not hits:
+        return ""
+    first = hits[0]
+    return (f"[skill-contract] {len(hits)} Zero-PII violation(s) detected (first at {first.get('file', '<skill>')}:{first.get('line', 1)}).\n"
+            f"Fix: replace private values with semantic roles backed by {PRIVATE_RELATIONS_DISPLAY_PATH}.\n"
+            f"Reference: {valve_reference}#zero-pii-role-abstraction-contract\n")
 
 
 def _emit_json(payload: Mapping[str, Any], args: argparse.Namespace | None = None) -> None:

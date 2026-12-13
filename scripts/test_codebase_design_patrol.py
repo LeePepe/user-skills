@@ -322,7 +322,7 @@ class CodebaseDesignPatrolTests(unittest.TestCase):
             self.assertEqual(verify_json["reference"], "skills/codebase-design/references/PHASE0-PROPOSAL-CHECKPOINT.md")
             self.assertIn("skills/codebase-design/references/PHASE0-PROPOSAL-CHECKPOINT.md", verify_lock.stderr)
 
-    def test_flow_map_and_skill_retro_probe_report_zero_unwired_drawers(self) -> None:
+    def test_flow_map_and_skill_retro_facade_report_inventory_contract(self) -> None:
         flow_res = subprocess.run(
             [sys.executable, str(PATROL_SCRIPT), "--flow-map"],
             cwd=ROOT,
@@ -337,12 +337,8 @@ class CodebaseDesignPatrolTests(unittest.TestCase):
         self.assertEqual(set(flow_payload["shared_tiers"]["tier_2_reference_drawers"]), set(EXPECTED_DRAWERS))
 
         pkg_dir = ROOT / "skills" / "codebase-design"
-        for ref_md in sorted((pkg_dir / "references").glob("*.md")):
-            rel_ref = f"references/{ref_md.name}"
-            self.assertTrue(
-                skill_retro._drawer_linked_in_scripts(pkg_dir, rel_ref),
-                f"{rel_ref} must be wired in codebase-design/scripts/",
-            )
+        for drawer in EXPECTED_DRAWERS:
+            self.assertTrue((ROOT / drawer).is_file(), drawer)
 
         probe_res = subprocess.run(
             [
@@ -353,7 +349,6 @@ class CodebaseDesignPatrolTests(unittest.TestCase):
                 "codebase-design",
                 "--skills-root",
                 str(ROOT / "skills"),
-                "--fast",
             ],
             cwd=ROOT,
             capture_output=True,
@@ -362,11 +357,11 @@ class CodebaseDesignPatrolTests(unittest.TestCase):
         )
         probe_payload = json.loads(probe_res.stdout)
         self.assertTrue(probe_payload["ok"])
-        self.assertEqual(len(probe_payload["skills"]), 1)
-        entry = probe_payload["skills"][0]
+        self.assertEqual(probe_payload["schema"], "skill-retro-probe/v1")
+        self.assertEqual(probe_payload["inventory"]["skill_count"], 1)
+        entry = probe_payload["inventory"]["skills"][0]
         self.assertEqual(entry["skill"], "codebase-design")
-        self.assertEqual(entry["signals"]["l1_unwired_drawers"], 0)
-        self.assertTrue(entry["budget_ok"])
+        self.assertGreaterEqual(entry["references"], len(EXPECTED_DRAWERS))
 
 
 if __name__ == "__main__":

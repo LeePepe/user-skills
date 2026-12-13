@@ -7,20 +7,9 @@ import math
 from pathlib import Path
 
 VERDICTS = ("VERIFIED_EFFECTIVE", "UPGRADE_TO_SCRIPT", "PRUNE_REDUNDANT_PRIOR", "INCONCLUSIVE_OBSERVE")
-_BASELINE = [
-    {"rule_id": "case-grounding", "skill": "skill-retro", "recurrence_rate_before": 0.4,
-     "recurrence_rate_after": 0.1, "pass_rate_before": 0.6, "pass_rate_after": 0.9, "hit_count_30d": 4},
-    {"rule_id": "static-guard", "skill": "skill-retro", "recurrence_rate_before": 0.2,
-     "recurrence_rate_after": 0.2, "pass_rate_before": 0.8, "pass_rate_after": 0.8, "hit_count_30d": 3},
-    {"rule_id": "generic-prior", "skill": "skill-retro", "recurrence_rate_before": 0.1,
-     "recurrence_rate_after": 0, "pass_rate_before": 0.9, "pass_rate_after": 1,
-     "hit_count_30d": 0, "base_model_blind_pass": True, "is_prose_prior": True},
-]
 
 
-def _load_rules(value: str | None) -> list[dict]:
-    if value is None:
-        return _BASELINE
+def _load_rules(value: str) -> list[dict]:
     raw = value.strip()
     if raw.startswith(("[", "{")):
         payload = json.loads(raw)
@@ -40,6 +29,17 @@ def _rate(rule: dict, key: str) -> float:
 
 
 def effectiveness_audit(watermark_json: str | None = None) -> dict:
+    if watermark_json is None:
+        return {
+            "ok": True,
+            "subcommand": "effectiveness-audit",
+            "status": "incomplete_evidence",
+            "total_rules": 0,
+            "source": "missing_watermark",
+            "verdict_counts": {key: 0 for key in VERDICTS},
+            "results": [],
+        }
+
     results = []
     for rule in _load_rules(watermark_json):
         for key in ("rule_id", "skill"):
@@ -78,5 +78,5 @@ def effectiveness_audit(watermark_json: str | None = None) -> dict:
                         "verdict": verdict, "reason": reason, "recommended_action": action})
     counts = Counter(result["verdict"] for result in results)
     return {"ok": True, "subcommand": "effectiveness-audit", "total_rules": len(results),
-            "source": "representative_baseline" if watermark_json is None else "provided_rules",
-            "verdict_counts": {key: counts[key] for key in VERDICTS}, "results": results}
+            "source": "provided_rules", "verdict_counts": {key: counts[key] for key in VERDICTS},
+            "results": results}

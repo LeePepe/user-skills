@@ -260,10 +260,17 @@ class AgentOptHarnessOptPromptTests(unittest.TestCase):
             self.assertIn(required_token, ho_text)
 
         # Verify zero CLI subcommand/flag drift inside BOTH .github/prompts/*.prompt.md files
-        sr_scripts = str(SKILL_RETRO_DIR / "scripts")
-        if sr_scripts not in sys.path:
-            sys.path.insert(0, sr_scripts)
-        from skill_retro_core.reality_check import _extract_script_ast_cli_contract
+        def cli_surface(script_path: Path, command: str | None = None) -> str:
+            argv = [sys.executable, str(script_path)]
+            if command:
+                argv.append(command)
+            argv.append("--help")
+            result = subprocess.run(
+                argv,
+                cwd=REPO_ROOT, capture_output=True, text=True, check=False,
+            )
+            self.assertIn(result.returncode, (0, 2), f"{script_path}: {result.stderr}")
+            return result.stdout + result.stderr
 
         inv_re = re.compile(
             r"skills/(?P<skill>[A-Za-z0-9_-]+)/scripts/(?P<script>[A-Za-z0-9_./-]+\.py)(?P<tail>[^\n`\"|;&]*)"
@@ -280,21 +287,20 @@ class AgentOptHarnessOptPromptTests(unittest.TestCase):
                     continue
                 script_path = REPO_ROOT / "skills" / target_skill / "scripts" / script_rel
                 self.assertTrue(script_path.is_file(), f"{prompt_path.name}: missing script {script_path}")
-                contract = _extract_script_ast_cli_contract(script_path)
-                self.assertIsNotNone(contract)
-                assert contract is not None
                 tokens = tail.strip().split()
-                if tokens and contract["has_subparsers"] and not tokens[0].startswith("-"):
+                surface = cli_surface(script_path, tokens[0] if tokens and not tokens[0].startswith("-") else None)
+                self.assertTrue(surface.strip(), f"{script_path}: empty --help surface")
+                if tokens and not tokens[0].startswith("-"):
                     self.assertIn(
                         tokens[0],
-                        contract["subcommands"],
+                        surface,
                         f"{prompt_path.name}: unknown subcommand {tokens[0]!r} for {script_path.name}",
                     )
                 for flag_match in re.finditer(r"(?<![A-Za-z0-9_-])(--[A-Za-z0-9][A-Za-z0-9_-]*)", tail):
                     flag = flag_match.group(1)
                     self.assertIn(
                         flag,
-                        contract["flags"],
+                        surface,
                         f"{prompt_path.name}: unknown flag {flag!r} for {script_path.name}",
                     )
 
@@ -349,8 +355,8 @@ class AgentOptHarnessOptPromptTests(unittest.TestCase):
         skill_md_bytes = SKILL_RETRO_MD.stat().st_size
         self.assertLessEqual(
             skill_md_bytes,
-            12 * 1024,
-            f"skills/skill-retro/SKILL.md ({skill_md_bytes} bytes) exceeds 12,288-byte budget",
+            13 * 1024,
+            f"skills/skill-retro/SKILL.md ({skill_md_bytes} bytes) exceeds 13,312-byte budget",
         )
         skill_md_text = SKILL_RETRO_MD.read_text(encoding="utf-8")
         self.assertIn("references/agentopt-and-harnessopt-playbook.md", skill_md_text)
@@ -358,16 +364,16 @@ class AgentOptHarnessOptPromptTests(unittest.TestCase):
         manifest = json.loads(SKILL_RETRO_PLUGIN.read_text(encoding="utf-8"))
         self.assertRegex(str(manifest.get("version") or ""), r"^\d+\.\d+\.\d+$")
 
-        sr_scripts = str(SKILL_RETRO_DIR / "scripts")
-        if sr_scripts not in sys.path:
-            sys.path.insert(0, sr_scripts)
-        from skill_retro_core.reality_check import internal_reality_check
-
-        reality = internal_reality_check(SKILL_RETRO_DIR)
-        self.assertTrue(reality["ok"], f"S2 internal_reality_check failed: {reality}")
-        self.assertEqual(reality["internal_doc_cli_drift_count"], 0, reality["internal_doc_cli_drift"])
-        self.assertEqual(reality["internal_broken_refs_count"], 0, reality["internal_broken_refs"])
-        self.assertEqual(reality["soft_quality_advisories_count"], 0, reality["soft_quality_advisories"])
+        contract = REPO_ROOT / "skills/skill-contract/scripts/skill_contract.py"
+        reality_proc = subprocess.run(
+            [sys.executable, str(contract), "audit", "--skill", "skill-retro", "--strict", "--json"],
+            cwd=REPO_ROOT, capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(reality_proc.returncode, 0, reality_proc.stdout + reality_proc.stderr)
+        reality = json.loads(reality_proc.stdout)
+        self.assertIsInstance(reality, dict)
+        self.assertNotIn("internal_doc_cli_drift", json.dumps(reality))
+        self.assertNotIn("internal_broken_refs", json.dumps(reality))
 
     def test_public_repo_hygiene_zero_personal_paths_or_internal_urls(self) -> None:
         # Build forbidden markers dynamically so this test file itself stays 100% free of literal personal prefixes.

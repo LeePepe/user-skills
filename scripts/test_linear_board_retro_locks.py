@@ -302,7 +302,7 @@ class LinearBoardRetroLocksTests(unittest.TestCase):
         )
 
         four_cards_block = "\n".join(
-            f"- **[inst-{i}] 规则/能力**：规则 {i}\n  - **来源证据**：2 次复现 · sess-{i}\n  - **建议落点**：`AGENTS.md`（批准：`python3 skills/skill-retro/scripts/skill_retro_probe.py instincts approve inst-{i}` ｜ 驳回：`python3 skills/skill-retro/scripts/skill_retro_probe.py instincts reject inst-{i}`）"
+            f"- **[inst-{i}] 规则/能力**：规则 {i}\n  - **来源证据**：2 次复现 · sess-{i}\n  - **建议落点**：`AGENTS.md`（批准：`python3 skills/skill-retro/scripts/skill_retro.py instincts approve inst-{i}` ｜ 驳回：`python3 skills/skill-retro/scripts/skill_retro.py instincts reject inst-{i}`）"
             for i in range(1, 5)
         )
         four_cards_md = base_md.replace(

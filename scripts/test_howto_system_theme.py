@@ -178,36 +178,19 @@ class HowtoSystemThemeAndGraphTests(unittest.TestCase):
                 self.assertNotIn("prefers-color-scheme", guidance)
                 self.assertLess(len(proc.stdout.encode("utf-8")), 12288)
 
-    def test_skill_retro_probes_report_post_fix_contracts(self) -> None:
-        def run_isolated_probe(skill: str) -> subprocess.CompletedProcess[str]:
-            with tempfile.TemporaryDirectory(prefix="howto-probe-") as home_dir:
-                home = Path(home_dir)
-                (home / "Development").mkdir()
-                (home / "Development" / "user-skills").symlink_to(ROOT)
-                env = os.environ.copy()
-                env["HOME"] = home_dir
-                return subprocess.run(
-                    [sys.executable, str(SKILL_RETRO), "probe", "--skill", skill, "--fast", "--json"],
-                    cwd=ROOT,
-                    env=env,
-                    capture_output=True,
-                    text=True,
-                    check=False,
+    def test_skill_retro_facade_reports_post_fix_inventory_contracts(self) -> None:
+        for skill in ("howto", "workflow-hub"):
+            with self.subTest(skill=skill):
+                probe = subprocess.run(
+                    [sys.executable, str(SKILL_RETRO), "probe", "--skill", skill, "--json"],
+                    cwd=ROOT, capture_output=True, text=True, check=False,
                 )
-
-        howto_probe = run_isolated_probe("howto")
-        self.assertEqual(howto_probe.returncode, 0, howto_probe.stderr)
-        howto_signals = json.loads(howto_probe.stdout)["skills"][0]["signals"]
-        self.assertEqual(howto_signals["l1_unwired_drawers"], 0)
-        self.assertEqual(howto_signals["l2_exit2_post_fix"], 0)
-        self.assertEqual(howto_signals["aci_output_bloat_count"], 0)
-        self.assertEqual(howto_signals["internal_doc_cli_drift_count"], 0)
-
-        workflow_probe = run_isolated_probe("workflow-hub")
-        self.assertEqual(workflow_probe.returncode, 0, workflow_probe.stderr)
-        workflow_signals = json.loads(workflow_probe.stdout)["skills"][0]["signals"]
-        self.assertFalse(workflow_signals["eval_escape_gap"])
-        self.assertGreaterEqual(workflow_signals["eval_counter_case_ratio"], 0.25)
+                self.assertEqual(probe.returncode, 0, probe.stderr)
+                payload = json.loads(probe.stdout)
+                self.assertEqual(payload["schema"], "skill-retro-probe/v1")
+                self.assertEqual(payload["inventory"]["skill_count"], 1)
+                self.assertEqual(payload["inventory"]["skills"][0]["skill"], skill)
+                self.assertGreaterEqual(payload["inventory"]["skills"][0]["references"], 1)
 
     def test_validate_recipe_enforces_jev_falcon_redline_without_blocking_normal_http(self) -> None:
         bad_jev = (

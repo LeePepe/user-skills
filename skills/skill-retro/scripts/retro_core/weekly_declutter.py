@@ -45,7 +45,7 @@ def _load_contract_tools() -> dict[str, Any]:
     from contract_core.core_eval import evaluate_case  # type: ignore[import-not-found]
     from contract_core.core_facts import audit_package  # type: ignore[import-not-found]
     from contract_core.core_sink_guard import DRAWER_MAX_LINES, drawer_route, guard_preservation, incremental_add, skill_line_cap, within_budget  # type: ignore[import-not-found]
-    from contract_core.core_zero_pii import assert_zero_pii  # type: ignore[import-not-found]
+    from contract_core.core_common import assert_zero_pii  # type: ignore[import-not-found]
 
     return {
         "audit_package": audit_package, "evaluate_case": evaluate_case, "DRAWER_MAX_LINES": DRAWER_MAX_LINES,

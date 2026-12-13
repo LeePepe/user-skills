@@ -180,11 +180,59 @@ class AtomicFlockFileStoreAdapter:
         if not parent.is_dir():
             raise NotADirectoryError(str(parent))
 
+    @staticmethod
+    def atomic_write_bytes(path: Path, data: bytes, mode: int = 0o600) -> Path:
+        """Atomically replace *path* with private bytes and fsync the parent directory."""
+        target = Path(path).expanduser()
+        parent = target.parent
+        if not parent.exists():
+            parent.mkdir(parents=True, mode=0o700, exist_ok=True)
+            os.chmod(parent, 0o700)
+        if not parent.is_dir() or target.is_symlink():
+            raise ValueError(f"StateStore refuses unsafe path: {target}")
+        tmp = parent / f".{target.name}.{os.getpid()}.{uuid4().hex}.tmp"
+        fd: int | None = None
+        try:
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, mode)
+            os.fchmod(fd, mode)
+            remaining = memoryview(data)
+            while remaining:
+                remaining = remaining[os.write(fd, remaining):]
+            os.fsync(fd)
+            os.close(fd)
+            fd = None
+            os.replace(tmp, target)
+            if os.chmod in os.supports_follow_symlinks:
+                os.chmod(target, mode, follow_symlinks=False)
+            parent_fd = os.open(parent, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                os.fsync(parent_fd)
+            finally:
+                os.close(parent_fd)
+            if stat.S_IMODE(os.stat(target, follow_symlinks=False).st_mode) != mode:
+                raise PermissionError(f"StateStore mode drifted from {mode:o}")
+            return target
+        finally:
+            if fd is not None:
+                os.close(fd)
+            try:
+                tmp.unlink()
+            except FileNotFoundError:
+                pass
+
+    @staticmethod
     @contextmanager
-    def _locked(self) -> Iterator[None]:
-        self._ensure_parent()
-        self._reject_symlinks()
-        fd = os.open(self.lock_path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    def file_lock(path: Path) -> Iterator[None]:
+        """Exclusively lock *path*.lock without locking or rewriting the target."""
+        target = Path(path).expanduser()
+        parent = target.parent
+        if not parent.exists():
+            parent.mkdir(parents=True, mode=0o700, exist_ok=True)
+            os.chmod(parent, 0o700)
+        lock_path = target.with_name(f"{target.name}.lock")
+        if target.is_symlink() or lock_path.is_symlink():
+            raise ValueError(f"StateStore refuses symlink path: {target}")
+        fd = os.open(lock_path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
         try:
             os.fchmod(fd, 0o600)
             fcntl.flock(fd, fcntl.LOCK_EX)
@@ -192,6 +240,13 @@ class AtomicFlockFileStoreAdapter:
         finally:
             fcntl.flock(fd, fcntl.LOCK_UN)
             os.close(fd)
+
+    @contextmanager
+    def _locked(self) -> Iterator[None]:
+        self._ensure_parent()
+        self._reject_symlinks()
+        with self.file_lock(self.state_path):
+            yield
 
     @staticmethod
     def _empty() -> dict[str, dict[str, Any]]:
@@ -213,34 +268,8 @@ class AtomicFlockFileStoreAdapter:
 
     def _atomic_write_unlocked(self, payload: Mapping[str, object]) -> None:
         data = (json.dumps(payload, sort_keys=True, separators=(",", ":")) + "\n").encode()
-        tmp = self.state_path.parent / f".{self.state_path.name}.{os.getpid()}.{uuid4().hex}.tmp"
-        fd: int | None = None
-        try:
-            self._reject_symlinks()
-            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-            os.fchmod(fd, 0o600)
-            remaining = memoryview(data)
-            while remaining:
-                remaining = remaining[os.write(fd, remaining):]
-            os.fsync(fd)
-            os.close(fd)
-            fd = None
-            os.replace(tmp, self.state_path)
-            os.chmod(self.state_path, 0o600, follow_symlinks=False)
-            parent_fd = os.open(self.state_path.parent, os.O_RDONLY | os.O_DIRECTORY)
-            try:
-                os.fsync(parent_fd)
-            finally:
-                os.close(parent_fd)
-            if stat.S_IMODE(os.stat(self.state_path, follow_symlinks=False).st_mode) != 0o600:
-                raise PermissionError("StateStore mode drifted from 0600")
-        finally:
-            if fd is not None:
-                os.close(fd)
-            try:
-                tmp.unlink()
-            except FileNotFoundError:
-                pass
+        self._reject_symlinks()
+        self.atomic_write_bytes(self.state_path, data, mode=0o600)
 
     def save_candidate(self, candidate: CandidateRecord) -> CandidateRecord:
         value = _copy_candidate(candidate)

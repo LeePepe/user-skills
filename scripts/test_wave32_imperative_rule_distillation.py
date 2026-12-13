@@ -4,6 +4,7 @@ from __future__ import annotations
 import contextlib
 import json
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -18,8 +19,6 @@ for _path in (SKILL_CONTRACT_SCRIPTS, SKILL_RETRO_SCRIPTS):
 
 from contract_core import core_sink_guard  # noqa: E402
 from retro_core import harvester_sources, instinct_pool, positive_harvester, rule_distiller  # noqa: E402
-from skill_retro_core import brief_emitter  # noqa: E402
-import skillopt_mine  # noqa: E402
 
 
 class Wave32ImperativeRuleDistillationTests(unittest.TestCase):
@@ -221,67 +220,24 @@ class Wave32ImperativeRuleDistillationTests(unittest.TestCase):
             self.assertEqual(report["harvested_counts"]["total"], 0)
             self.assertEqual(report["pool_upsert"]["created_count"], 0)
 
-    def test_b_brief_emitter_prompt_and_skill_contract_imperative_style_gates(self) -> None:
-        report = {
-            "proposals": [{"skill": "skill-retro", "id": "p-style"}],
-            "inventory_snapshot": {"skill-retro": {"script_entries": ["scripts/skill_retro.py"]}},
-            "layer0_direction_and_triggers": {},
-            "layer1_drawer_metabolism": {},
-            "layer2_script_efficacy_and_speed": {},
-            "layer3_wild_patterns_and_eval": {},
-            "observation_pool": [],
-        }
-        with tempfile.TemporaryDirectory(prefix="wave32-b-briefs-") as tmp:
-            out = brief_emitter.emit_skill_retro_briefs(report, Path(tmp), skill_filter="skill-retro")
-            writer_path = Path(out["briefs"][0]["writer_brief"])
-            reviewer_path = Path(out["briefs"][0]["reviewer_brief"])
-            writer_md = writer_path.read_text(encoding="utf-8")
-            reviewer_md = reviewer_path.read_text(encoding="utf-8")
-
-            self.assertLessEqual(len(writer_md.encode("utf-8")), brief_emitter._EMITTED_BRIEF_MAX_BYTES)
-            self.assertIn("Imperative Specification Style", writer_md)
-            self.assertIn("Imperative Specification Style Gate", reviewer_md)
-            self.assertIn("FAIL", reviewer_md)
-            self.assertIn("Evidence-Backed Single Real Eval (No Mock Pairing)", skillopt_mine.PREFERENCES)
-            for token in (
-                "add 1 real eval case grounded in actual historical evidence",
-                "active_cases <= 15",
-                "One-In-One-Out",
-                "do not fabricate synthetic mock positive/counter pairs or prose-echo tests",
-                "Positive + Counter-Case Replay",
-            ):
-                self.assertIn(token.lower(), writer_md.lower())
-            for token in (
-                "Require 1 real executable eval case grounded in actual historical evidence",
-                "active_cases <= 15",
-                "One-In-One-Out",
-                "do not fabricate synthetic mock positive/counter pairs or prose-echo tests",
-                "Positive + Counter-Case Replay",
-            ):
-                self.assertIn(token.lower(), reviewer_md.lower())
-
-            compact = brief_emitter._build_compact_writer_brief(
-                skill="skill-retro",
-                mode="full",
-                aspects_csv="l0,l1,l2,l3,creative,eval",
-                owned_paths=["skills/skill-retro/**"],
-                emit_dir=Path(tmp),
-                evidence_samples=[],
-            )
-            self.assertIn("Imperative Specification Style", compact)
-            for token in (
-                "add 1 real eval case grounded in actual historical evidence",
-                "active_cases <= 15",
-                "One-In-One-Out",
-                "do not fabricate synthetic mock positive/counter pairs or prose-echo tests",
-                "Positive + Counter-Case Replay",
-            ):
-                self.assertIn(token, compact)
-            self.assertLessEqual(len(compact.encode("utf-8")), brief_emitter._EMITTED_BRIEF_MAX_BYTES)
+    def test_b_legacy_emit_briefs_and_skill_contract_imperative_style_gates(self) -> None:
+        # Brief emission is now a frozen legacy-compatible facade command.  The
+        # test checks the public JSON contract rather than a removed emitter module.
+        proc = subprocess.run(
+            [sys.executable, str(ROOT / "skills/skill-retro/scripts/skill_retro.py"),
+             "emit-briefs", "--skill", "skill-retro", "--skills-root", str(ROOT / "skills"),
+             "--summary", "--json"],
+            cwd=ROOT, capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        payload = json.loads(proc.stdout)
+        self.assertEqual(payload["schema"], "rsi-v2-compat/v1")
+        self.assertEqual(payload["subcommand"], "emit-briefs")
+        self.assertEqual(payload["inventory"]["skills"][0]["skill"], "skill-retro")
+        self.assertEqual(payload["emitted_count"], 0)
 
         prompt_md = (ROOT / ".github" / "prompts" / "skillopt-loop.prompt.md").read_text(encoding="utf-8")
         self.assertIn("Imperative Specification Style", prompt_md)
-
         contract_l0 = (ROOT / "skills" / "skill-contract" / "SKILL.md").read_text(encoding="utf-8")
         self.assertLessEqual(len(contract_l0.splitlines()), 180)
         self.assertLess(len(contract_l0.encode("utf-8")), 12 * 1024)

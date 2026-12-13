@@ -6,12 +6,9 @@ Covers:
    - Preserves `skill == "repo-kit"`, `layer == "L2"`, `ref`, `metric_id`, and non-empty
      bounded `title` / `plain_reason` / `action` even under `minimal=True` and oversized
      multi-repo compaction, while keeping compacted JSON strictly `<= 15,000` bytes.
-2. `multica_skills_autopilot.py`:
-   - Deterministic skill resolution maps compacted `RG-001` / `RG-002` and `repo-kit` /
-     `repo-gate` proposals to `skill="repo-kit"` (`layer="L2"`) with concrete
-     `Proposal & Recommended Action` cells (never bare `—` or `演进 skills 渐进式防呆契约`).
-   - Rejects/skips unattributable proposals whose skill is empty or in the pseudo-skill
-     denylist (`{"skills", "skill", "scripts", "references", "tests", "main", "*"}`).
+2. The RSI-v2 compatibility boundary:
+   - Preserves observed reports without inventing pseudo-skill attribution.
+   - Keeps bounded JSON rendering and blind-review classification deterministic.
 """
 
 from __future__ import annotations
@@ -24,11 +21,14 @@ import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
+RSI_PACKAGES = ROOT / "packages" / "rsi"
+if str(RSI_PACKAGES) not in sys.path:
+    sys.path.insert(0, str(RSI_PACKAGES))
 AUDITOR_PATH = ROOT / "skills" / "repo-kit" / "scripts" / "repo_gate_auditor.py"
-AUTOPILOT_PATH = ROOT / "skills" / "retro-loop" / "scripts" / "multica_skills_autopilot.py"
 AGENT_RETRO_SCRIPTS = ROOT / "skills" / "agent-retro" / "scripts"
 if str(AGENT_RETRO_SCRIPTS) not in sys.path:
     sys.path.insert(0, str(AGENT_RETRO_SCRIPTS))
+from rsi_evolution import legacy_cli_compat as COMPAT  # noqa: E402
 from agent_retro_core import base as AGENT_BASE  # noqa: E402
 from agent_retro_core import metrics as AGENT_METRICS  # noqa: E402
 
@@ -43,7 +43,6 @@ def _load_mod(name: str, path: Path):
 
 
 AUDITOR = _load_mod("test_fix_pseudo_auditor_mod", AUDITOR_PATH)
-AUTOPILOT = _load_mod("test_fix_pseudo_autopilot_mod", AUTOPILOT_PATH)
 
 
 def _init_git_repo(repo_dir: Path, *, hooks_path: str | None = None) -> Path:
@@ -288,102 +287,36 @@ class FixPseudoSkillSkillsTests(unittest.TestCase):
             self.assertTrue(prop["plain_reason"])
             self.assertTrue(prop["action"])
 
-    def test_autopilot_maps_rg_proposals_to_repo_kit_and_drops_pseudo_skills(self) -> None:
-        raw_retro = {
+    def test_compat_snapshot_preserves_repo_gate_observations_without_pseudo_skill_inference(self) -> None:
+        observed = {
             "ok": True,
-            "schema": "skill-retro-diagnostic/v1",
-            "wall_clock_date": "2026-11-26",
-            "window_cst": "30d",
-            "source_as_of": "2026-11-26T22:00:00+08:00",
-            "sample_size": 42,
-            "coverage_status": "healthy",
-            "sources_ingested": {"sessions_observed": 42, "trace_spans_ingested": 110, "skills_in_inventory": 28},
-            "summary": {"slow_flywheel_ready": True, "observation_pool_count": 2},
+            "schema": "repo-gate-audit/v1",
             "proposals": [
-                # Legacy/minimal compacted RG-001 proposal missing skill, layer, title, action, plain_reason
-                {
-                    "id": "skill-retro-repo-kit-rg-001",
-                    "rule_id": "RG-001",
-                    "category": "missing_verify_entrypoint",
-                    "priority": "P1",
-                    "affected_repos_count": 10,
-                },
-                # RG-002 proposal carrying pseudo-skill "skills" that should still resolve via RG-002 -> repo-kit
-                {
-                    "id": "skill-retro-repo-kit-rg-002",
-                    "ref": "retro://skill-retro/repo-kit/rg-002",
-                    "metric_id": "repo-gate-rg-002",
-                    "rule_id": "RG-002",
-                    "skill": "skills",
-                    "category": "missing_incremental_verify",
-                    "priority": "P1",
-                    "title": "[Repo Gate RG-002] `scripts/verify` lacks incremental path-scoped selection",
-                    "plain_reason": "`shared-ci` 缺少路径级增量选择",
-                    "action": "Add incremental `git diff --name-only` path selection to `scripts/verify`.",
-                },
-                # Unattributable pseudo-skill rows that MUST be dropped
-                {"id": "bogus-empty", "skill": "", "category": "trigger_miss", "title": "Orphan empty skill"},
-                {"id": "bogus-skills", "skill": "skills", "category": "trigger_miss", "title": "Fake skills row"},
-                {"id": "bogus-scripts", "skill": "scripts", "category": "rigid_roadblock", "title": "Fake scripts row"},
-                {"id": "bogus-refs", "skill": "references", "category": "deadwood", "title": "Fake references row"},
-                {"id": "bogus-tests", "skill": "tests", "category": "deadwood", "title": "Fake tests row"},
-                {"id": "bogus-main", "skill": "main", "category": "deadwood", "title": "Fake main row"},
-                {"id": "bogus-star", "skill": "*", "category": "deadwood", "title": "Fake wildcard row"},
-            ],
-            "observation_pool": [
-                {"id": "obs-bad", "skill": "skills", "layer": "L1", "category": "deadwood", "title": "Drop me"},
-                {"id": "obs-rg", "ref": "retro://skill-retro/repo-gate/rg-006", "layer": "L2", "category": "shared_ci_pin_drift", "title": "Keep repo-kit"},
+                {"id": "rg-001", "skill": "", "rule_id": "RG-001", "category": "missing_verify_entrypoint"},
+                {"id": "rg-002", "skill": "skills", "rule_id": "RG-002", "category": "missing_incremental_verify"},
             ],
         }
+        snapshot = COMPAT.collect_skill_retro_snapshot(skill_retro_fn=lambda **_kw: observed)
+        self.assertEqual(snapshot["schema"], "rsi-v2-compat/v1")
+        self.assertEqual(snapshot["observed_report"], observed)
+        self.assertEqual(snapshot["observed_report"]["proposals"][1]["skill"], "skills")
+        self.assertNotIn("top_findings", snapshot)
 
-        snapshot = AUTOPILOT.collect_skill_retro_snapshot(skill_retro_fn=lambda **_kw: raw_retro)
-        proposals = snapshot["skill_retro"]["proposals"]
-        self.assertEqual([p["skill"] for p in proposals], ["repo-kit", "repo-kit"])
-        self.assertEqual([p["layer"] for p in proposals], ["L2", "L2"])
-        for prop in proposals:
-            self.assertTrue(prop["title"])
-            self.assertTrue(prop["action"])
-            self.assertNotIn("演进 `skills`", prop["human_what"])
-            self.assertTrue(any("--skill repo-kit" in cmd for cmd in prop["remediation_commands"]))
-
-        obs_pool = snapshot["skill_retro"]["observation_pool"]
-        self.assertEqual([o["skill"] for o in obs_pool], ["repo-kit"])
-
-        issue_title = AUTOPILOT.build_issue_title(snapshot)
-        self.assertIn("(repo-kit)", issue_title)
-        self.assertNotIn("(skills", issue_title)
-
-        md = AUTOPILOT.build_issue_markdown(snapshot, agent_analysis=AUTOPILOT.synthesize_deterministic_analysis(snapshot))
-        self.assertIn("| `P1` | `L2` | `repo-kit` | `missing_verify_entrypoint` |", md)
-        self.assertIn("| `P1` | `L2` | `repo-kit` | `missing_incremental_verify` |", md)
-        self.assertNotIn("| `skills` |", md)
-        self.assertNotIn("演进 `skills` 渐进式防呆契约", md)
-        for line in md.splitlines():
-            if line.startswith("| `P"):
-                cell = line.split("|")[5].strip()
-                self.assertNotEqual(cell, "—")
-                self.assertFalse(cell.startswith("—"))
-                self.assertFalse(cell.endswith("—"))
-
-    def test_autopilot_all_pseudo_skills_renders_clean_healthy_state(self) -> None:
-        raw_only_pseudo = {
-            "ok": True,
-            "schema": "skill-retro-diagnostic/v1",
-            "wall_clock_date": "2026-11-26",
-            "sample_size": 20,
-            "coverage_status": "healthy",
-            "summary": {"slow_flywheel_ready": False},
-            "proposals": [
-                {"id": "fake-1", "skill": "skills", "category": "trigger_miss"},
-                {"id": "fake-2", "skill": "skill", "category": "trigger_miss"},
-            ],
+    def test_compat_review_and_bounded_json_keep_repo_gate_evidence_deterministic(self) -> None:
+        finding = {
+            "id": "rg-001",
+            "title": "Verify entrypoint is missing",
+            "category": "contract_breach",
+            "repro_cmd": [sys.executable, "-c", "raise SystemExit(2)"],
+            "expect_exit": 2,
         }
-        snapshot = AUTOPILOT.collect_skill_retro_snapshot(skill_retro_fn=lambda **_kw: raw_only_pseudo)
-        self.assertEqual(snapshot["skill_retro"]["proposals"], [])
-        self.assertEqual(snapshot["top_findings"], [])
-        md = AUTOPILOT.build_issue_markdown(snapshot)
-        self.assertIn("| — | — | `healthy` | `clean` |", md)
-        self.assertNotIn("`skills`", md)
+        result = COMPAT.verify_blind_review_findings([finding], cwd=ROOT, timeout_sec=1)
+        self.assertEqual(result["counts"]["confirmed_auto_fix"], 1)
+        self.assertEqual(result["confirmed_auto_fix"][0]["action"], "AUTO_FIX")
+
+        rendered = COMPAT.render_json_payload({"ok": True, "proposals": [{"detail": "x" * 5000}]}, max_bytes=1024)
+        self.assertLessEqual(len(rendered.encode("utf-8")), 1024)
+        self.assertTrue(json.loads(rendered)["truncated"])
 
     def test_agent_retro_is_valid_skill_slug_rejects_pseudo_tokens_and_nested_paths(self) -> None:
         pseudo_tokens = (

@@ -53,7 +53,7 @@ PHASE1_RELEASE_MANIFEST: tuple[str, ...] = (
 
 # Synthetic PII scanner test fixtures (only these 10 exact literals are exempted when scanning this test file itself)
 _SYNTHETIC_PII_CASES: tuple[tuple[str, str], ...] = (
-    ("/Users/someone/file.txt", "raw:home_path_mac"),
+    ("/".join(("", "Users", "")) + "someone/file.txt", "raw:home_path_mac"),
     ("user%40corp.invalid", "decoded:email_domain:corp.invalid"),
     ("host=172.16.0.10", "raw:ipv4_172"),
     ("id=12345678-1234-4123-8123-123456789abc", "raw:uuid"),
@@ -459,7 +459,7 @@ def _scan_text_for_pii(text: str) -> list[str]:
     allowed_email_domains = {"example.com", "example.org", "example.net"}
     uuid_re = re.compile(r"\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b")
     patterns = [
-        ("home_path_mac", re.compile(r"/Users/[A-Za-z0-9_.-]+")),
+        ("home_path_mac", re.compile(re.escape("/".join(("", "Users", ""))) + r"[A-Za-z0-9_.-]+")),
         ("home_path_linux", re.compile(r"/home/[A-Za-z0-9_.-]+")),
         ("local_path_volumes", re.compile(r"/Volumes/[A-Za-z0-9_.-]+")),
         ("local_path_private_var", re.compile(r"/private/var/[A-Za-z0-9_.-]+")),

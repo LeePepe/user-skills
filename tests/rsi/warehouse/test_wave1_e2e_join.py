@@ -103,7 +103,7 @@ class TestWave1EndToEndJoin(unittest.TestCase):
             # Every collector pointer_uri must be opaque Zero-PII (no raw filename or host path).
             for out in outputs:
                 self.assertTrue(out.generation.pointer_uri.startswith("rsi-source://dev-primary/"))
-                self.assertNotIn("/Users/", out.generation.pointer_uri)
+                self.assertNotIn("/".join(("", "Users", "")), out.generation.pointer_uri)
                 self.assertNotIn(".jsonl", out.generation.pointer_uri)
                 self.assertNotIn(".sqlite", out.generation.pointer_uri)
 

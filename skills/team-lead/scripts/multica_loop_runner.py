@@ -25,6 +25,7 @@ import contextlib
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 import hashlib
+import importlib
 import http.cookiejar
 import importlib.util
 import json
@@ -96,7 +97,7 @@ CANONICAL_LOOP_SPECS: tuple[LoopSpec, ...] = (
     ),
     LoopSpec(
         loop_id="skills-roi-diagnostic",
-        aliases=("skill-retro-diagnostic", "skill-retro", "skill_retro", "skill_retro_diagnostic", "skills-roi", "skills_roi"),
+        aliases=("skill-retro-diagnostic", "skill-retro", "skill_retro", "skills-roi", "skills_roi"),
         autopilot_title="Daily Skill Progressive Retro Autopilot (Auto-Fix + Daily Brief Digest)",
         cron="20 4 * * *",
         trigger_label="Daily CST 04:20 Skill Progressive Retro Diagnostic",
@@ -267,8 +268,41 @@ def _load_module(name: str, path: Path) -> Any:
     return module
 
 
+def _collect_skill_retro_snapshot(retro_mod: Any, **kwargs: Any) -> dict[str, Any]:
+    """Use the RSI v2 facade, falling back to rsi_evolution.legacy_cli_compat."""
+    collect = getattr(retro_mod, "collect_skill_retro_snapshot", None)
+    if callable(collect):
+        with contextlib.suppress(Exception):
+            result = collect(**kwargs)
+            if isinstance(result, Mapping):
+                return dict(result)
+    with contextlib.suppress(ImportError, ModuleNotFoundError, Exception):
+        compat = importlib.import_module("rsi_evolution.legacy_cli_compat")
+        result = compat.collect_skill_retro_snapshot(**kwargs)
+        if isinstance(result, Mapping):
+            return dict(result)
+    return {"ok": False, "skill_retro": {"proposals": [], "summary": {}}, "summary": {}}
+
+
 def _load_issue_brief() -> Any:
     return _load_module("multica_loop_issue_brief", ISSUE_BRIEF_SCRIPT_PATH)
+
+
+def _render_skill_retro_issue(retro_mod: Any, snap: Mapping[str, Any]) -> str:
+    builder = getattr(retro_mod, "build_issue_markdown", None)
+    if callable(builder):
+        with contextlib.suppress(Exception):
+            return str(builder(snap))
+    with contextlib.suppress(Exception):
+        proposals = list((snap.get("skill_retro") or {}).get("proposals") or [])
+        items = [{"what": str(p.get("human_what") or p.get("title") or p.get("id") or "Review proposal"),
+                  "why": str(p.get("human_why") or p.get("detail") or "RSI v2 signal")}
+                 for p in proposals[:5] if isinstance(p, Mapping)]
+        return _load_issue_brief().render_dual_zone_issue(
+            tldr=f"{(snap.get('summary') or {}).get('proposals', len(proposals))} skill-retro proposal(s)",
+            items=items or [{"what": "Review the RSI v2 skill-retro snapshot", "why": "Compatibility contract"}],
+            cursor=str(snap.get("dedup_key") or "skill-retro"), ai_payload=snap)
+    return ""
 
 
 def _load_jev_client() -> Any:
@@ -1026,7 +1060,7 @@ def build_loop_autopilot_description(spec: LoopSpec) -> str:
             "2. **Stage 3 · `K (1..3)` Parallel M1 TL Deep Reasoning (`1 Skill = 1 Independent M1 TL`)**:\n"
             "   The **single M2** spawns **`K` separate M1 TL agents in parallel** (`herdr-dispatch.sh --new-workspace --role team_lead --name skill-retro-<skill>-goal-tl-r1 --kind claude`) in `~/Development/worktrees/skill-retro-<skill>`. If M1 TL's deep reasoning finds its skill is healthy/benign, **M1 TL writes `HEALTHY_NO_ISSUES` and returns to M2 with `0` Writers/Reviewers spawned**; if a real fix is confirmed, M1 TL runs `Writer -> Reviewer`, Positive + Counter-Case Replay, `./scripts/verify`, merges its PR, and writes its R10 receipt (`FIXED_AND_MERGED` or `CROSS_SKILL_RELAY`).\n"
             "3. **Final Rollup to the Single M2 (`skill_retro.py rollup`)**:\n"
-            f"   All `K` M1 TLs report back to the **same single M2**, which runs `python3 \"{skill_retro_rel}\" rollup --handoff-root \"$HOME/Development/handoff\" --json` and `python3 \"$HOME/Development/user-skills/skills/retro-loop/scripts/multica_skills_autopilot.py\" file-issue` to publish the single Dual-Zone (`issue-brief` verified) `[Skill Retro YYYY-MM-DD]` summary issue assigned to Owner (`lee@multica.local`).\n"
+            f"   All `K` M1 TLs report back to the **same single M2**, which runs `python3 \"{skill_retro_rel}\" rollup --handoff-root \"$HOME/Development/handoff\" --json` and `python3 \"$HOME/Development/user-skills/skills/skill-retro/scripts/skill_retro.py\" rollup --json` to publish the single Dual-Zone (`issue-brief` verified) `[Skill Retro YYYY-MM-DD]` summary issue assigned to Owner (`lee@multica.local`).\n"
         )
     if spec.loop_id == "agent-retro-diagnostic":
         agent_retro_rel = "$HOME/Development/user-skills/skills/agent-retro/scripts/agent_retro.py"
@@ -1539,7 +1573,7 @@ def _default_loop_collector(spec: LoopSpec, *, target_date: date, dry_run: bool 
                         )
                     else:
                         icloud_mod.export_telemetry_shards()
-        retro_mod = _load_module("loop_skill_retro", SKILLS_ROOT / "retro-loop" / "scripts" / "multica_skills_autopilot.py")
+        retro_mod = _load_module("loop_skill_retro", SKILLS_ROOT / "skill-retro" / "scripts" / "skill_retro.py")
         wh_env = os.environ.get("SKILL_RETRO_WAREHOUSE_DB") or os.environ.get("SKILLS_ROI_WAREHOUSE_DB")
         cp_env = os.environ.get("SKILL_RETRO_COPILOT_DB") or os.environ.get("SKILLS_ROI_COPILOT_DB")
         sess_env = os.environ.get("SKILL_RETRO_COPILOT_SESSIONS_DIR") or os.environ.get("SKILLS_ROI_COPILOT_SESSIONS_DIR")
@@ -1551,7 +1585,7 @@ def _default_loop_collector(spec: LoopSpec, *, target_date: date, dry_run: bool 
         wm_env = os.environ.get("MULTICA_SKILL_RETRO_WATERMARK_FILE")
         raw_handoff = Path(handoff_env).expanduser() if handoff_env else None
         safe_handoff = raw_handoff if (raw_handoff is None or _probe_readable_dir(raw_handoff)) else None
-        snap = retro_mod.collect_skill_retro_snapshot(
+        snap = _collect_skill_retro_snapshot(retro_mod,
             warehouse_db=Path(wh_env).expanduser() if wh_env else None,
             copilot_db=Path(cp_env).expanduser() if cp_env else None,
             copilot_sessions_dir=Path(sess_env).expanduser() if sess_env else None,
@@ -1565,7 +1599,7 @@ def _default_loop_collector(spec: LoopSpec, *, target_date: date, dry_run: bool 
             skill_retro_watermark_path=(
                 None
                 if dry_run
-                else (Path(wm_env).expanduser() if wm_env else retro_mod._default_skill_retro_watermark_path())
+                else (Path(wm_env).expanduser() if wm_env else None)
             ),
         )
         skill_retro = dict(snap.get("skill_retro") or {})
@@ -1606,7 +1640,7 @@ def _default_loop_collector(spec: LoopSpec, *, target_date: date, dry_run: bool 
             "watermark": f"skill-retro:cohort:{cohort_sig}",
             "cursor": str(snap.get("dedup_key") or f"skill-retro-{date_str}"),
             "title": str(snap.get("default_issue_title") or spec.issue_title_template.format(date=date_str)),
-            "dual_zone_markdown": retro_mod.build_issue_markdown(snap) if retro_count > 0 else "",
+            "dual_zone_markdown": _render_skill_retro_issue(retro_mod, snap) if retro_count > 0 else "",
             "summary": summary_text,
             "items": items,
             "skill_retro": {

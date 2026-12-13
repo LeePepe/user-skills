@@ -32,7 +32,8 @@ DEFAULT_WATERMARK_PATH = Path("~/.local/state/skill-retro/harvester-watermark.js
 WATERMARK_ENV_VAR = "SKILL_RETRO_HARVESTER_WATERMARK_PATH"
 DEFAULT_PI_SESSIONS_DIR = Path("~/Library/Application Support/CindyGlobal/pi-agent-home/sessions")
 DEFAULT_COPILOT_DIR = Path("~/.copilot/session-state")
-DEFAULT_AIDATA_CLEAN_DIR = Path("~/Development/AIDash/aidata/L2_normalize/clean")
+# Retained as a CLI/API compatibility symbol; aidata is opt-in and has no default source.
+DEFAULT_AIDATA_CLEAN_DIR: Path | None = None
 DEFAULT_HANDOFF_ROOT = Path("~/Development/handoff")
 WATERMARK_SCHEMA_VERSION = 1
 
@@ -223,7 +224,7 @@ def harvest_positive_discussions(
 
     pi_root = Path(sessions_dir).expanduser() if sessions_dir is not None else DEFAULT_PI_SESSIONS_DIR.expanduser()
     cop_root = Path(copilot_dir).expanduser() if copilot_dir is not None else DEFAULT_COPILOT_DIR.expanduser()
-    aid_root = Path(aidata_dir).expanduser() if aidata_dir is not None else DEFAULT_AIDATA_CLEAN_DIR.expanduser()
+    aid_root = Path(aidata_dir).expanduser() if aidata_dir is not None else None
     ho_root = Path(handoff_root).expanduser() if handoff_root is not None else DEFAULT_HANDOFF_ROOT.expanduser()
 
     pi_pos, pi_bare, next_pi_wm, pi_stats = scan_pi_sessions(

@@ -487,9 +487,17 @@ class Tia2HowtoGuardrailTests(unittest.TestCase):
             speckit_pkg = fake_dev / "VoxPocket" / ".agents" / "skills" / "speckit-checklist"
             speckit_pkg.mkdir(parents=True)
             (speckit_pkg / "SKILL.md").write_text("\n".join(["line"] * 300), encoding="utf-8")
-            inv = engine._discover_skill_inventory(ROOT / "skills", fake_dev)
-            self.assertNotIn("speckit-checklist", inv)
-            self.assertTrue(all(v["budget_ok"] for v in inv.values()))
+            packages = ROOT / "packages" / "rsi"
+            if str(packages) not in sys.path:
+                sys.path.insert(0, str(packages))
+            from rsi_evolution import legacy_cli_compat
+
+            snapshot = legacy_cli_compat.collect_skill_retro_snapshot(
+                skills_root=ROOT / "skills", days=1,
+            )
+            inventory_names = {item["skill"] for item in snapshot["inventory"]["skills"]}
+            self.assertNotIn("speckit-checklist", inventory_names)
+            self.assertTrue(all(item["skill_md_bytes"] > 0 for item in snapshot["inventory"]["skills"]))
 
 
 class Tia2KnowledgeDigestGuardrailTests(unittest.TestCase):

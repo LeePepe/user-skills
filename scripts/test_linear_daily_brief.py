@@ -2625,7 +2625,7 @@ class BuddiesSecretaryTests(unittest.TestCase):
                 self.assertTrue(card["lines"][1].startswith("  - **来源证据**："))
                 self.assertIn(f"{card['recurrence_count']} 次复现", card["lines"][1])
                 self.assertTrue(card["lines"][2].startswith("  - **建议落点**：`"))
-                self.assertIn(f"python3 skills/skill-retro/scripts/skill_retro_probe.py instincts approve {card['id']}", card["lines"][2])
+                self.assertIn(f"python3 skills/skill-retro/scripts/skill_retro.py instincts approve {card['id']}", card["lines"][2])
                 self.assertIn(f"instincts reject {card['id']}", card["lines"][2])
                 for line in card["lines"]:
                     self.assertIn(line, plan_a)

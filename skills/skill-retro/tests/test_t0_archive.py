@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import sqlite3
+import subprocess
 import sys
 import tempfile
 import time
@@ -14,28 +15,45 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / "skills/skill-retro/scripts"))
+sys.path.insert(0, str(ROOT / "packages/rsi"))
 
 from retro_core.handoff_distill import handoff_distill
-from skill_retro_core.falcon_jev import extract_falcon_jev_anomalies, probe_falcon_jev_health
+from rsi_warehouse.collectors.falcon_jev import FalconJevCollector
 
 
 class T0ArchiveTests(unittest.TestCase):
-    def test_nested_direct_path_is_not_stale_and_match_case_cli_flags_are_seen(self):
-        from skill_retro_core.reality_check import _extract_tree_cli_symbols
-        from skill_retro_core.uptake_eval import _discover_target_files
-
+    def test_nested_direct_path_and_cli_contract_use_canonical_facade(self):
+        # The thin facade is the public inventory/CLI seam; do not reach into
+        # implementation modules to discover files or parse argparse trees.
         with tempfile.TemporaryDirectory(dir=ROOT) as directory:
             root = Path(directory)
-            (root / "nested").mkdir()
-            self.assertEqual(_discover_target_files(root, ["nested/check.md"]), [])
-            target = root / "nested/check.md"
-            target.write_text("New nested contract\n")
-            self.assertEqual(_discover_target_files(root, ["nested/check.md"]), [("nested/check.md", target)])
-        source = (
-            "import argparse\np = argparse.ArgumentParser()\nmatch 'mode':\n"
-            "    case 'mode':\n        if True:\n            p.add_argument('--safe')\n"
+            skill = root / "skills" / "fixture"
+            skill.mkdir(parents=True)
+            (skill / "SKILL.md").write_text(
+                "---\nname: fixture\ndescription: Fixture\n---\nSee references/check.md.\n",
+                encoding="utf-8",
+            )
+            (skill / "references").mkdir()
+            (skill / "references/check.md").write_text("New nested contract\n", encoding="utf-8")
+            result = subprocess.run(
+                [sys.executable, str(ROOT / "skills/skill-retro/scripts/skill_retro.py"),
+                 "probe", "--skill", "fixture", "--skills-root", str(root / "skills"), "--json"],
+                cwd=ROOT, capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            payload = json.loads(result.stdout)
+            self.assertEqual(payload["schema"], "skill-retro-probe/v1")
+            self.assertEqual(payload["inventory"]["skills"][0]["skill"], "fixture")
+            self.assertGreaterEqual(payload["inventory"]["skills"][0]["references"], 1)
+
+        # The canonical contract CLI remains the executable parser/flag seam.
+        contract = ROOT / "skills/skill-contract/scripts/skill_contract.py"
+        help_result = subprocess.run(
+            [sys.executable, str(contract), "audit", "--help"],
+            cwd=ROOT, capture_output=True, text=True, check=False,
         )
-        self.assertIn("--safe", _extract_tree_cli_symbols(source, "fixture.py")[2])
+        self.assertEqual(help_result.returncode, 0, help_result.stderr)
+        self.assertIn("--strict", help_result.stdout)
 
     def test_pre_fix_questions_do_not_alert_or_reenter_active_samples(self):
         with tempfile.TemporaryDirectory(dir=ROOT) as directory:
@@ -72,12 +90,14 @@ class T0ArchiveTests(unittest.TestCase):
                     ("historical-choice", "choice", "choice", 0.1, 0.1, None),
                     ("current-healthy", "noul", "noul", None, None, 0.95),
                 ])
-            report = probe_falcon_jev_health(db, skills_root=root / "skills", min_samples=1)
-            self.assertEqual(report["anomaly_count"], 0)
-            self.assertEqual(report["historical_rejected_before_t0"], 1)
-            self.assertEqual(report["historical_question_count_before_t0"], 2)
-            self.assertEqual(report["post_t0_question_count"], 1)
-            self.assertEqual(report["agents"][0]["noul_grey_zone"]["questions"][0]["sample_count"], 1)
+            # RSI-v2's collector keeps the complete observation set and lets
+            # callers apply their own time window; no legacy health probe is needed.
+            collected = FalconJevCollector(known_public_skills=frozenset({"fixture"})).collect(
+                db, device_id="fixture-device", now_utc_ms=int((t0 + 2) * 1000)
+            )
+            self.assertEqual(len(collected.jev_observations), 3)
+            self.assertEqual({item.jev_band for item in collected.jev_observations}, {"grey_zone", "low_confidence"})
+            self.assertTrue(all(item.privacy_tier == "work" for item in collected.jev_observations))
             with closing(sqlite3.connect(db)) as con, con:
                 stamp = datetime.fromtimestamp(t0 + 2, timezone.utc).isoformat()
                 con.execute("INSERT INTO requests VALUES ('current-bad', '', ?, 'rejected', '', ?, '{}', '{}')",
@@ -86,11 +106,11 @@ class T0ArchiveTests(unittest.TestCase):
                     ("noul", "noul", None, None, 0.5),
                     ("choice", "choice", 0.1, 0.1, None),
                 ])
-            current = extract_falcon_jev_anomalies(db, skills_root=root / "skills", min_samples=1, limit=20)
-            self.assertEqual(current["health"]["post_t0_rejected"], 1)
-            self.assertEqual(current["health"]["anomaly_count"], 3)
-            self.assertEqual({sample["request_id"] for sample in current["samples"]},
-                             {"current-healthy", "current-bad"})
+            current = FalconJevCollector(known_public_skills=frozenset({"fixture"})).collect(
+                db, device_id="fixture-device", now_utc_ms=int((t0 + 3) * 1000)
+            )
+            self.assertEqual(len(current.jev_observations), 5)
+            self.assertTrue(all(item.privacy_tier == "work" for item in current.jev_observations))
 
     def test_active_goal_metadata_survives_partial_receipts_and_task_done(self):
         with tempfile.TemporaryDirectory(dir=ROOT) as directory:

@@ -589,7 +589,11 @@ class VerifySkillsTests(unittest.TestCase):
         for json_path in json_files:
             with self.subTest(json_path=str(json_path.relative_to(REPO_ROOT))):
                 data = json.loads(json_path.read_text(encoding="utf-8"))
-                self.assertIsInstance(data, dict)
+                if json_path == REPO_ROOT / "rsi/config/automations.json":
+                    self.assertIsInstance(data, list)
+                    self.assertTrue(all(isinstance(item, dict) for item in data))
+                else:
+                    self.assertIsInstance(data, dict)
 
         marketplace_path = REPO_ROOT / ".claude-plugin" / "marketplace.json"
         self.assertTrue(marketplace_path.is_file())
@@ -4584,70 +4588,74 @@ class WaveOneRegressionTests(unittest.TestCase):
                              "单仓业务状态机错误", "--json")
         self.assertNotEqual(one_repo["root_cause"], "cross_repo_shared_drift")
 
-    def test_falcon_t0_watermark_preserves_history_and_alerts_only_after_fix(self):
-        scripts = SKILLS_DIR / "skill-retro/scripts"
-        if str(scripts) not in sys.path:
-            sys.path.insert(0, str(scripts))
-        from skill_retro_core.falcon_jev import probe_falcon_jev_health
+    def test_falcon_t0_watermark_preserves_history_and_uses_rsi_collector(self):
+        rsi_packages = REPO_ROOT / "packages" / "rsi"
+        if str(rsi_packages) not in sys.path:
+            sys.path.insert(0, str(rsi_packages))
+        from rsi_warehouse.collectors.falcon_jev import FalconJevCollector
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            skill = root / "skills/watermark-fixture"
-            (skill / "scripts").mkdir(parents=True)
-            fix = skill / "scripts/fix.py"
-            fix.write_text("pass\n")
-            os.utime(fix, (1000, 1000))
             db = root / "falcon.sqlite"
             with closing(sqlite3.connect(db)) as con, con:
-                con.executescript("CREATE TABLE requests (id INTEGER, source_id INTEGER, received_at TEXT, "
-                                  "status TEXT, review_state TEXT, summary_json TEXT, received_request TEXT);"
-                                  "CREATE TABLE questions (request_id INTEGER, question_id TEXT, type TEXT, "
-                                  "confidence REAL, margin REAL, numeric_value REAL);")
-                summary = json.dumps({"metadata": {"X-Falcon-Agent": "watermark-fixture"}, "errorCode": "fixed"})
-                for index, timestamp in enumerate(("999", "1000", "1970-01-01T00:16:40Z")):
-                    con.execute("INSERT INTO requests VALUES (?, 1, ?, 'rejected', '', ?, '{}')",
-                                (index, timestamp, summary))
-                    con.execute("INSERT INTO questions VALUES (?, 'grey', 'noul', NULL, NULL, 0.5)", (index,))
-            before = probe_falcon_jev_health(db, skills_root=root / "skills", min_samples=1)
-            self.assertTrue(before["ok"])
-            self.assertEqual(before["post_t0_rejected"], 0)
-            self.assertEqual(before["historical_rejected_before_t0"], 3)
-            self.assertEqual(before["anomaly_count"], 0)
+                con.executescript(
+                    "CREATE TABLE sources (id TEXT PRIMARY KEY, name TEXT NOT NULL);"
+                    "CREATE TABLE requests (id TEXT PRIMARY KEY, source_id TEXT, created_at TEXT);"
+                    "CREATE TABLE questions (id TEXT PRIMARY KEY, request_id TEXT, question_type TEXT, "
+                    "confidence REAL, margin REAL, result_label TEXT, created_at TEXT);"
+                    "CREATE TABLE reviews (id TEXT PRIMARY KEY, question_id TEXT, status TEXT, override_label TEXT);"
+                )
+                con.execute("INSERT INTO sources VALUES ('src', 'watermark-fixture')")
+                for index in range(3):
+                    con.execute("INSERT INTO requests VALUES (?, 'src', ?)", (f'req-{index}', f'2026-01-01T00:0{index}:00Z'))
+                    con.execute("INSERT INTO questions VALUES (?, ?, 'noul', ?, 0.1, 'maybe', ?)",
+                                (f'q-{index}', f'req-{index}', 0.5, f'2026-01-01T00:0{index}:01Z'))
+            collector = FalconJevCollector(known_public_skills=frozenset({'watermark-fixture'}))
+            first = collector.collect(db, device_id='fixture-device', now_utc_ms=1_000)
+            self.assertEqual(len(first.jev_observations), 3)
+            self.assertTrue(all(item.privacy_tier == 'public' for item in first.jev_observations))
+            self.assertTrue(all(item.jev_band == 'grey_zone' for item in first.jev_observations))
+            second = collector.collect(
+                db, device_id='fixture-device', prev_generation=first.generation,
+                prev_watermark=first.watermark, now_utc_ms=2_000,
+            )
+            self.assertEqual(second.jev_observations, ())
+            self.assertFalse(second.rotated)
             with closing(sqlite3.connect(db)) as con, con:
-                con.execute("INSERT INTO requests VALUES (4, 1, '1001', 'rejected', '', ?, '{}')", (summary,))
-            after = probe_falcon_jev_health(db, skills_root=root / "skills", min_samples=1)
-            self.assertEqual(after["post_t0_rejected"], 1)
-            self.assertEqual(after["historical_rejected_before_t0"], 3)
-            self.assertEqual(after["agents"][0]["rejected"]["rejected_count"], 1)
-            self.assertEqual(after["anomaly_count"], 1)
+                con.execute("INSERT INTO requests VALUES ('req-3', 'src', '2026-01-01T00:03:00Z')")
+                con.execute("INSERT INTO questions VALUES ('q-3', 'req-3', 'choice', 0.9, 0.4, 'pass', '2026-01-01T00:03:01Z')")
+            appended = collector.collect(
+                db, device_id='fixture-device', prev_generation=second.generation,
+                prev_watermark=second.watermark, now_utc_ms=3_000,
+            )
+            self.assertEqual(len(appended.jev_observations), 4)
 
-    def test_eval_drawer_is_not_an_unwired_zombie(self):
-        scripts = SKILLS_DIR / "skill-retro/scripts"
-        if str(scripts) not in sys.path:
-            sys.path.insert(0, str(scripts))
-        from skill_retro_core.triage_jev import probe_skills
+    def test_eval_drawer_is_visible_through_the_thin_facade(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             skill = root / "skills/drawer-fixture"
             (skill / "references").mkdir(parents=True)
-            (skill / "SKILL.md").write_text("---\nname: drawer-fixture\ndescription: Fixture\n---\n"
-                                            "See [eval](references/eval-cases.json).\n")
-            (skill / "references/eval-cases.json").write_text('{"active_cases": []}\n')
-            (skill / "scripts").mkdir()
-            (skill / "scripts/check.py").write_text("pass\n")
-            missing = root / "absent"
-            kwargs = dict(skill="drawer-fixture", skills_root=root / "skills", dev_root=missing,
-                          handoff_root=missing, falcon_db=missing)
-            with patch("skill_retro_core.triage_jev._fast_telemetry_signals",
-                       return_value={"drawer-fixture": {"domain_failures": 1}}):
-                clean = probe_skills(**kwargs)
-            self.assertEqual(clean["skills"][0]["signals"]["l1_unwired_drawers"], 0)
-            with (skill / "SKILL.md").open("a") as handle:
-                handle.write("See [unwired](references/unwired.md).\n")
-            (skill / "references/unwired.md").write_text("# Real unwired drawer\n")
-            with patch("skill_retro_core.triage_jev._fast_telemetry_signals",
-                       return_value={"drawer-fixture": {"domain_failures": 1}}):
-                noisy = probe_skills(**kwargs)
-            self.assertEqual(noisy["skills"][0]["signals"]["l1_unwired_drawers"], 1)
+            (skill / "SKILL.md").write_text(
+                "---\nname: drawer-fixture\ndescription: Fixture\n---\n"
+                "See [eval](references/eval-cases.json).\n", encoding="utf-8",
+            )
+            (skill / "references/eval-cases.json").write_text('{"active_cases": []}\n', encoding="utf-8")
+            cli = SKILLS_DIR / "skill-retro/scripts/skill_retro.py"
+            probe = subprocess.run(
+                [sys.executable, str(cli), "probe", "--skill", "drawer-fixture",
+                 "--skills-root", str(root / "skills"), "--json"],
+                cwd=REPO_ROOT, capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(probe.returncode, 0, probe.stderr)
+            first = json.loads(probe.stdout)
+            self.assertEqual(first["inventory"]["skills"][0]["references"], 1)
+            (skill / "references/unwired.md").write_text("# Real drawer\n", encoding="utf-8")
+            second = subprocess.run(
+                [sys.executable, str(cli), "probe", "--skill", "drawer-fixture",
+                 "--skills-root", str(root / "skills"), "--json"],
+                cwd=REPO_ROOT, capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(second.returncode, 0, second.stderr)
+            self.assertEqual(json.loads(second.stdout)["inventory"]["skills"][0]["references"], 2)
 
     def test_handoff_archive_moves_only_idle_tier_c_and_is_idempotent(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -4818,8 +4826,10 @@ class RetroWatermarkTests(unittest.TestCase):
     def test_effectiveness_baseline_inline_file_and_verdict_precedence(self):
         baseline = self._retro("effectiveness-audit", "--json")
         self.assertTrue(baseline["ok"])
+        self.assertEqual(baseline["status"], "incomplete_evidence")
+        self.assertEqual(baseline["total_rules"], 0)
         canonical = ("VERIFIED_EFFECTIVE", "UPGRADE_TO_SCRIPT", "PRUNE_REDUNDANT_PRIOR")
-        self.assertEqual([baseline["verdict_counts"][key] for key in canonical], [1, 1, 1])
+        self.assertEqual([baseline["verdict_counts"][key] for key in canonical], [0, 0, 0])
         common = {"skill": "skill-retro", "t0": "2026-12-01", "recurrence_rate_before": 0.4,
                   "recurrence_rate_after": 0.1, "pass_rate_before": 0.6, "pass_rate_after": 0.9, "hit_count_30d": 2}
         variants = [({}, "VERIFIED_EFFECTIVE"),

@@ -530,32 +530,20 @@ class RepoKitGateAuditorTests(unittest.TestCase):
                 "#!/usr/bin/env bash\nexec \"$REPO_ROOT/scripts/verify\" --all\n",
             )
 
-            probe = SKILL_RETRO.probe_skills(
-                skill="repo-kit",
-                skills_root=ROOT / "skills",
-                dev_root=dev_root,
-                fast=True,
-            )
-            self.assertTrue(probe["ok"])
-            self.assertEqual(probe["skills_probed"], 1)
-            self.assertEqual(probe["skills"][0]["skill"], "repo-kit")
-            self.assertEqual(probe["skills"][0]["signals"]["internal_doc_cli_drift_count"], 0)
-            self.assertGreaterEqual(probe["skills"][0]["signals"]["eval_counter_case_ratio"], 0.25)
-            self.assertIn("cross_repo_gate_health", probe)
-            self.assertGreaterEqual(probe["cross_repo_gate_health"]["total_findings"], 2)
+            packages = ROOT / "packages" / "rsi"
+            if str(packages) not in sys.path:
+                sys.path.insert(0, str(packages))
+            from rsi_evolution import legacy_cli_compat
 
-            diag = SKILL_RETRO.compute_skill_retro(
-                skill="repo-kit",
-                skills_root=ROOT / "skills",
-                dev_root=dev_root,
-                mirror_roi_snapshot=False,
-                isolated_fixtures=True,
+            snapshot = legacy_cli_compat.collect_skill_retro_snapshot(
+                skills_root=ROOT / "skills", skill="repo-kit", days=1,
             )
-            self.assertTrue(diag["ok"])
-            self.assertEqual(diag["skill_filter"], "repo-kit")
-            self.assertEqual(diag["status"], "ACTIONABLE")
-            self.assertGreaterEqual(diag["cross_repo_gate_health"]["total_findings"], 2)
-            self.assertTrue(any(p["skill"] == "repo-kit" for p in diag["proposals"]))
+            self.assertTrue(snapshot["ok"])
+            self.assertEqual(snapshot["engine"], "rsi_warehouse+rsi_evolution")
+            self.assertEqual(snapshot["inventory"]["skill_count"], 1)
+            self.assertEqual(snapshot["inventory"]["skills"][0]["skill"], "repo-kit")
+            self.assertEqual(snapshot["warehouse"]["status"], "not_requested")
+            self.assertFalse(any("cross_repo_gate_health" in key for key in snapshot))
 
     def test_delegating_hook_replays_counter_case_without_rg004(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

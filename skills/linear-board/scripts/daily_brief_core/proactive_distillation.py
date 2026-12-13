@@ -333,8 +333,8 @@ def load_proactive_distillation_cards(
         rule_summary = rec["_clean_rule"]
         evidence_summary = _format_evidence_line(rec, recurrence, issue_urls)
         target_display = _resolve_target_display(rec)
-        approve_cmd = f"python3 skills/skill-retro/scripts/skill_retro_probe.py instincts approve {inst_id}"
-        reject_cmd = f"python3 skills/skill-retro/scripts/skill_retro_probe.py instincts reject {inst_id}"
+        approve_cmd = f"python3 skills/skill-retro/scripts/skill_retro.py instincts approve {inst_id}"
+        reject_cmd = f"python3 skills/skill-retro/scripts/skill_retro.py instincts reject {inst_id}"
         line1 = redact_text(f"- **[{inst_id}] 规则/能力**：{rule_summary}")
         line2 = redact_text(f"  - **来源证据**：{evidence_summary}")
         line3 = redact_text(
