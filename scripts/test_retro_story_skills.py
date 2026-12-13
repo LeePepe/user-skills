@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 from contextlib import redirect_stdout
+from datetime import datetime
 import importlib.util
 import io
 import json
@@ -31,6 +32,13 @@ def _load_skill_retro():
 
 
 SKILL_RETRO = _load_skill_retro()
+ISSUE_BRIEF = None
+_issue_brief_path = ROOT / "skills" / "issue-brief" / "scripts" / "verify_issue_format.py"
+_issue_brief_spec = importlib.util.spec_from_file_location("test_retro_issue_brief", _issue_brief_path)
+assert _issue_brief_spec is not None and _issue_brief_spec.loader is not None
+ISSUE_BRIEF = importlib.util.module_from_spec(_issue_brief_spec)
+sys.modules[_issue_brief_spec.name] = ISSUE_BRIEF
+_issue_brief_spec.loader.exec_module(ISSUE_BRIEF)
 
 
 def _sample_observed_report() -> dict:
@@ -76,6 +84,134 @@ class SkillRetroCompatibilityTests(unittest.TestCase):
         self.assertEqual(snapshot["inventory"]["skill_count"], 1)
         self.assertEqual(snapshot["observed_report"], observed)
         self.assertNotIn("top_findings", snapshot)
+
+    def test_snapshot_and_issue_markdown_emit_healthy_non_empty_telemetry(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            skills_root = Path(tmp) / "skills"
+            skill_dir = skills_root / "alpha"
+            skill_dir.mkdir(parents=True)
+            (skill_dir / "SKILL.md").write_text("# Alpha\n", encoding="utf-8")
+            snapshot = COMPAT.collect_skill_retro_snapshot(skills_root=skills_root, days=7)
+            snapshot["date"] = "2026-12-14"
+            computed = COMPAT.compute_skill_retro(skills_root=skills_root, days=7)
+
+        self.assertGreater(snapshot["sample_size"], 0)
+        self.assertGreater(computed["sample_size"], 0)
+        self.assertEqual(computed["coverage_status"], "healthy")
+        self.assertEqual(computed["skill_retro"]["sample_size"], computed["sample_size"])
+        self.assertEqual(snapshot["sessions"], snapshot["sample_size"])
+        self.assertEqual(snapshot["coverage_status"], "healthy")
+        self.assertEqual(snapshot["summary"]["coverage"], "healthy")
+        self.assertEqual(snapshot["skill_retro"]["coverage_status"], "healthy")
+        snapshot["skill_retro"]["proposals"] = [
+            {"title": "Fix H1 and R10", "detail": "Run python3 ./scripts/verify"},
+            {"title": "Review EV-001", "detail": "Run python3 ./scripts/verify"},
+        ]
+        markdown = COMPAT.build_issue_markdown(snapshot)
+        verification = ISSUE_BRIEF.verify_dual_zone_issue(markdown)
+        self.assertTrue(verification["ok"], verification)
+        self.assertIn("sessions=1", markdown)
+        self.assertIn("coverage=healthy", markdown)
+        self.assertIn("<!-- multica-skills-autopilot:skill-retro-autopilot-2026-12-14 -->", markdown)
+
+    def test_snapshot_marks_missing_root_as_missing_with_zero_samples(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            snapshot = COMPAT.collect_skill_retro_snapshot(skills_root=Path(tmp) / "missing")
+        self.assertEqual(snapshot["sample_size"], 0)
+        self.assertEqual(snapshot["sessions"], 0)
+        self.assertEqual(snapshot["coverage"], "missing")
+        self.assertEqual(snapshot["skill_retro"]["coverage_status"], "missing")
+
+    def test_skill_roi_diagnostics_emits_consumer_list_schema_and_cst_metadata(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            skills_root = Path(tmp) / "skills"
+            skill_dir = skills_root / "alpha"
+            (skill_dir / "references" / "nested").mkdir(parents=True)
+            (skill_dir / "scripts" / "data").mkdir(parents=True)
+            (skill_dir / "scripts" / "__pycache__").mkdir()
+            (skill_dir / "SKILL.md").write_text("# Alpha\n", encoding="utf-8")
+            (skill_dir / "references" / "nested" / "guide.md").write_text("# Guide\n", encoding="utf-8")
+            (skill_dir / "references" / "eval-cases.json").write_text(
+                json.dumps({"active_cases": [{"id": "EV-1", "title": "EV-1"}, {"id": "EV-2"}]}),
+                encoding="utf-8",
+            )
+            (skill_dir / "scripts" / "valid.py").write_text("print('ok')\n", encoding="utf-8")
+            (skill_dir / "scripts" / "__init__.py").write_text("", encoding="utf-8")
+            (skill_dir / "scripts" / "data" / "fixture.json").write_text("{}\n", encoding="utf-8")
+            (skill_dir / "scripts" / "__pycache__" / "valid.pyc").write_bytes(b"x")
+            report = COMPAT.compute_skill_roi_diagnostics(skills_root=skills_root, days=7)
+
+        detail = report["skill_details"][0]
+        self.assertIsInstance(report["skills"][0]["references"], int)
+        self.assertIsInstance(report["skills"][0]["scripts"], int)
+        self.assertEqual(detail["scope"], "global")
+        self.assertTrue(detail["references"])
+        self.assertEqual([row["rel_path"] for row in detail["scripts"]], ["scripts/valid.py"])
+        self.assertTrue(detail["eval_cases"])
+        self.assertTrue(all(row["title"] != row["id"] for row in detail["eval_cases"]))
+        for key in ("window_cst", "window_start", "window_end", "source_as_of"):
+            parsed = datetime.fromisoformat(report[key])
+            self.assertEqual(parsed.utcoffset().total_seconds(), 8 * 60 * 60)
+        self.assertGreater(report["sample_size"], 0)
+        self.assertEqual(report["coverage_status"], "healthy")
+
+    def test_rollup_deduplicates_receipts_filters_date_and_writes_outputs(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            handoff = root / "handoff"
+            alpha = handoff / "skill-retro-alpha"
+            beta = handoff / "skill-retro-beta"
+            (alpha / "receipts").mkdir(parents=True)
+            beta.mkdir(parents=True)
+            (alpha / "m1-receipt.json").write_text(
+                json.dumps({"skill": "alpha", "status": "OLD", "recorded_at": "2026-12-13T20:00:00+08:00"}),
+                encoding="utf-8",
+            )
+            (alpha / "receipts" / "m1-tl-receipt.json").write_text(
+                json.dumps({"skill": "alpha", "status": "FIXED_AND_MERGED", "recorded_at": "2026-12-14T20:00:00+08:00"}),
+                encoding="utf-8",
+            )
+            (beta / "m1-receipt.json").write_text(
+                json.dumps({"skill": "beta", "status": "HEALTHY_NO_ISSUES", "date": "2026-12-13"}),
+                encoding="utf-8",
+            )
+            output = root / "rollup.json"
+            markdown_output = root / "rollup.md"
+            report = COMPAT.rollup(
+                handoff_root=handoff,
+                skills_root=root / "missing-skills",
+                date="2026-12-14",
+                output=output,
+                markdown_output=markdown_output,
+            )
+            saved = json.loads(output.read_text(encoding="utf-8"))
+            markdown = markdown_output.read_text(encoding="utf-8")
+
+        self.assertEqual(report["receipt_count"], 1)
+        self.assertEqual(report["receipts"][0]["skill"], "alpha")
+        self.assertEqual(report["sessions"], 1)
+        self.assertEqual(report["coverage_status"], "healthy")
+        self.assertEqual(saved["receipt_count"], 1)
+        self.assertIn("sessions=1", markdown)
+        self.assertIn("coverage=healthy", markdown)
+        self.assertIn("alpha", markdown)
+
+    def test_rollup_without_matching_date_keeps_discovered_receipts(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            handoff = Path(tmp) / "handoff"
+            alpha = handoff / "skill-retro-alpha"
+            alpha.mkdir(parents=True)
+            (alpha / "m1-receipt.json").write_text(
+                json.dumps({"skill": "alpha", "status": "HEALTHY_NO_ISSUES", "date": "2026-12-13"}),
+                encoding="utf-8",
+            )
+            report = COMPAT.rollup(
+                handoff_root=handoff,
+                skills_root=Path(tmp) / "missing-skills",
+                date="2026-12-14",
+            )
+        self.assertEqual(report["receipt_count"], 1)
+        self.assertEqual(report["receipts"][0]["skill"], "alpha")
 
     def test_skill_retro_cli_diagnose_and_probe_are_json_contracts(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

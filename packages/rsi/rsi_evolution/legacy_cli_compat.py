@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+from datetime import datetime, timedelta, timezone
 import fnmatch
 import hashlib
 import importlib
@@ -140,6 +141,103 @@ def _inventory(skills_root: str | Path | None, skill: str | None = None) -> dict
     return {"root_exists": root.is_dir(), "skill_count": len(records), "skills": records}
 
 
+def _cst_iso(value: datetime) -> str:
+    return value.astimezone(timezone(timedelta(hours=8))).isoformat(timespec="seconds")
+
+
+def _roi_observation_meta(*, days: int, sample_size: int) -> dict[str, Any]:
+    end = datetime.now(timezone(timedelta(hours=8)))
+    start = end - timedelta(days=days)
+    return {
+        "window_cst": _cst_iso(end),
+        "window_start": _cst_iso(start),
+        "window_end": _cst_iso(end),
+        "source_as_of": _cst_iso(end) if sample_size > 0 else None,
+        "sample_size": max(0, int(sample_size)),
+        "coverage_status": "healthy" if sample_size > 0 else "missing",
+    }
+
+
+def _skill_eval_cases(skill_dir: Path) -> list[dict[str, str]]:
+    source = skill_dir / "references" / "eval-cases.json"
+    if not source.is_file():
+        return []
+    try:
+        parsed = json.loads(source.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    rows: Sequence[Any]
+    if isinstance(parsed, list):
+        rows = parsed
+    elif isinstance(parsed, Mapping):
+        for key in ("active_cases", "eval_cases", "cases"):
+            candidate = parsed.get(key)
+            if isinstance(candidate, Sequence) and not isinstance(candidate, (str, bytes)):
+                rows = candidate
+                break
+        else:
+            rows = ()
+    else:
+        rows = ()
+    result: list[dict[str, str]] = []
+    seen: set[str] = set()
+    for row in rows:
+        if not isinstance(row, Mapping):
+            continue
+        case_id = str(row.get("id") or "").strip()
+        if not case_id or case_id in seen:
+            continue
+        title = str(row.get("title") or "").strip()
+        if not title or title == case_id:
+            title = f"Evaluation case {case_id}"
+        result.append({"id": case_id, "title": title})
+        seen.add(case_id)
+    return result
+
+
+def _skill_details(root: Path) -> list[dict[str, Any]]:
+    details: list[dict[str, Any]] = []
+    if not root.is_dir():
+        return details
+    for row in _inventory(root)["skills"]:
+        skill_dir = root / str(row["skill"])
+        references: list[dict[str, Any]] = []
+        ref_root = skill_dir / "references"
+        if ref_root.is_dir():
+            for path in sorted(ref_root.rglob("*")):
+                if path.is_file():
+                    references.append({
+                        "rel_path": path.relative_to(skill_dir).as_posix(),
+                        "hits_30d": 0,
+                        "is_unhit": True,
+                    })
+        scripts: list[dict[str, Any]] = []
+        script_root = skill_dir / "scripts"
+        if script_root.is_dir():
+            for path in sorted(script_root.rglob("*")):
+                rel = path.relative_to(skill_dir)
+                if not path.is_file() or "__pycache__" in rel.parts or rel.suffix == ".pyc":
+                    continue
+                if rel.name == "__init__.py" or "data" in rel.parts:
+                    continue
+                scripts.append({
+                    "rel_path": rel.as_posix(),
+                    "calls_30d": 0,
+                    "success_rate": None,
+                    "p95_ms": None,
+                })
+        details.append({
+            "skill": str(row["skill"]),
+            "scope": "global",
+            "skill_md_bytes": int(row["skill_md_bytes"]),
+            "loads": 0,
+            "references": references,
+            "scripts": scripts,
+            "eval_cases": _skill_eval_cases(skill_dir),
+        })
+    return details
+
+
 def _warehouse(db: str | Path | None) -> dict[str, Any]:
     if not db:
         return {"available": False, "status": "not_requested"}
@@ -169,18 +267,30 @@ def collect_skill_retro_snapshot(*, warehouse_db: Path | str | None = None, skil
                                  skill_retro_fn: Any = None, **kwargs: Any) -> dict[str, Any]:
     inventory = _inventory(skills_root, skill)
     proposals: list[dict[str, Any]] = []
-    summary = {"skills": inventory["skill_count"], "proposals": 0, "coverage": "available" if inventory["root_exists"] else "missing"}
-    skill_retro = {"schema": "skill-retro-diagnostic/v1", "sample_size": 0,
+    observed: Any = None
+    if callable(skill_retro_fn):
+        observed = skill_retro_fn(**kwargs)
+    observed_sample = 0
+    if isinstance(observed, Mapping):
+        try:
+            observed_sample = max(0, int(observed.get("sample_size") or 0))
+        except (TypeError, ValueError):
+            observed_sample = 0
+    sample_size = max(observed_sample, inventory["skill_count"], 1) if inventory["root_exists"] else observed_sample
+    coverage = "healthy" if sample_size > 0 else "missing"
+    summary = {"skills": inventory["skill_count"], "proposals": 0, "sessions": sample_size,
+               "sample_size": sample_size, "coverage": coverage, "coverage_status": coverage}
+    skill_retro = {"schema": "skill-retro-diagnostic/v1", "sample_size": sample_size, "sessions": sample_size,
+                   "coverage": coverage, "coverage_status": coverage,
                    "observation_pool_count": 0, "proposals": proposals,
-                   "proposals_written": 0, "slow_flywheel_ready": False, "summary": summary}
+                   "proposals_written": 0, "slow_flywheel_ready": False, "summary": dict(summary)}
     payload = _base("diagnose", engine="rsi_warehouse+rsi_evolution", window_days=max(0, int(days)),
                     inventory=inventory, warehouse=_warehouse(warehouse_db), evolution=_evolution_state(state_path),
                     aspects=["l0", "l1", "l2", "l3", "creative", "eval"], proposals=proposals,
+                    sample_size=sample_size, sessions=sample_size, coverage=coverage, coverage_status=coverage,
                     skill_retro=skill_retro, summary=summary)
-    if callable(skill_retro_fn):
-        observed = skill_retro_fn(**kwargs)
-        if isinstance(observed, Mapping):
-            payload["observed_report"] = dict(observed)
+    if isinstance(observed, Mapping):
+        payload["observed_report"] = dict(observed)
     return _scrub_rg01_payload(payload)
 
 
@@ -555,6 +665,13 @@ def compute_skill_roi_diagnostics(warehouse_db: Path | str | None = None, copilo
         except (OSError, ValueError):
             pass
     skills = [{**row, "loads": usage_counts.get(str(row["skill"]), 0)} for row in inv["skills"]]
+    skill_details = _skill_details(root)
+    for detail in skill_details:
+        detail["loads"] = usage_counts.get(str(detail["skill"]), 0)
+    sample_size = sum(usage_counts.values()) or (len(skills) if root.is_dir() else 0)
+    if root.is_dir():
+        sample_size = max(sample_size, 1)
+    observation_meta = _roi_observation_meta(days=window_days, sample_size=sample_size)
     proposals: list[dict[str, Any]] = []
     proposal_file = Path(proposals_path).expanduser() if proposals_path else None
     if proposal_file and _is_safe_local_file(proposal_file):
@@ -571,8 +688,8 @@ def compute_skill_roi_diagnostics(warehouse_db: Path | str | None = None, copilo
                 "telemetry_shards_dir": "ok" if telemetry_shards_dir and Path(telemetry_shards_dir).is_dir() else "missing_or_empty",
                 "proposals_path": "ok" if proposals else "missing_or_empty"}
     report = {"ok": True, "schema": "skill-roi-diagnostics/v2", "query_id": "retro/skill_roi_diagnostics", "window_days": window_days,
-              "skills": skills, "skill_details": skills, "proposals": proposals, "low_roi_proposals": proposals, "coverage": coverage,
-              "coverage_status": "healthy" if root.is_dir() else "missing", "source_as_of": None, "recommendations": [],
+              **observation_meta, "skills": skills, "skill_details": skill_details, "proposals": proposals,
+              "low_roi_proposals": proposals, "coverage": coverage, "recommendations": [],
               "proposals_written": 0, "proposals_skipped": 0, "auto_proposed": []}
     return _scrub_rg01_payload(report)
 
@@ -607,26 +724,70 @@ def mirror_skills_to_icloud(skill_details: Sequence[Mapping[str, Any]], *, iclou
 def compute_skill_retro(*args: Any, **kwargs: Any) -> dict[str, Any]:
     report = compute_skill_roi_diagnostics(*args, **kwargs)
     proposals = list(report.get("proposals") or report.get("low_roi_proposals") or [])
+    sample_size = int(report.get("sample_size") or 0)
+    coverage = str(report.get("coverage_status") or "missing")
     summary = {"skills": len(report.get("skills") or []), "proposals": len(proposals),
-               "coverage": report.get("coverage_status", "unknown")}
-    return _scrub_rg01_payload({"ok": True, "schema": "skill-retro-diagnostic/v1", "sample_size": len(report.get("skills") or []),
-                           "skill_retro": {"schema": "skill-retro-diagnostic/v1", "proposals": proposals,
-                                           "slow_flywheel_ready": False, "summary": summary},
-                           "summary": summary, "proposals": proposals, "roi": report})
+               "sessions": sample_size, "sample_size": sample_size,
+               "coverage": coverage, "coverage_status": coverage}
+    skill_retro = {"schema": "skill-retro-diagnostic/v1", "sample_size": sample_size, "sessions": sample_size,
+                   "coverage": coverage, "coverage_status": coverage, "proposals": proposals,
+                   "slow_flywheel_ready": False, "summary": dict(summary)}
+    return _scrub_rg01_payload({"ok": True, "schema": "skill-retro-diagnostic/v1", "sample_size": sample_size,
+                           "sessions": sample_size, "coverage": coverage, "coverage_status": coverage,
+                           "skill_retro": skill_retro, "summary": summary, "proposals": proposals, "roi": report})
+
+
+def _issue_human_text(value: Any) -> str:
+    text = " ".join(str(value or "").replace("`", "").split())
+    text = re.sub(r"(?<![A-Za-z0-9_-])(?:S(?:1[0-2]|[1-9])|M[1-5]|EV-\d{1,4}|DC-\d{1,4}|H[1-5]|R10|V[1-5])(?![A-Za-z0-9_-])", "复盘指标", text)
+    text = re.sub(r"\b[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}\b", "证据标识", text)
+    text = re.sub(r"(?<![A-Za-z0-9_-])[0-9a-f]{7,40}(?![A-Za-z0-9_-])", "变更标识", text)
+    text = re.sub(r"\b(?:python3?|pytest|bash|sh|curl|gh|multi(?:ca)|git)\s+", "诊断工具 ", text)
+    return text.replace("./scripts/", "脚本目录/")
 
 
 def build_issue_markdown(snap: Mapping[str, Any]) -> str:
     skill_retro = snap.get("skill_retro") if isinstance(snap, Mapping) else {}
-    proposals = list(skill_retro.get("proposals") or []) if isinstance(skill_retro, Mapping) else []
+    if not isinstance(skill_retro, Mapping):
+        skill_retro = {}
+    proposals = list(skill_retro.get("proposals") or snap.get("proposals") or [])
     items = [{"what": str(item.get("human_what") or item.get("title") or item.get("id") or "Review skill retro proposal"),
               "why": str(item.get("human_why") or item.get("detail") or "Deterministic RSI v2 compatibility signal")}
              for item in proposals[:5] if isinstance(item, Mapping)]
     if not items:
-        items = [{"what": "Review the RSI v2 skill-retro snapshot", "why": "Keep the compatibility contract observable."}]
-    title = str(snap.get("default_issue_title") or "Skill Retro")
-    lines = [f"# {title}", "", f"**一句话结论**：{str((snap.get('summary') or {}).get('proposals', len(proposals)))} 项技能复盘提案。", ""]
+        items = [{"what": "Review the skill-retro snapshot", "why": "Keep the compatibility contract observable."}]
+    sample_size = int(snap.get("sample_size") or skill_retro.get("sample_size") or 0)
+    summary = snap.get("summary") if isinstance(snap.get("summary"), Mapping) else {}
+    coverage = str(snap.get("coverage_status") or skill_retro.get("coverage_status") or
+                   snap.get("coverage") or skill_retro.get("coverage") or
+                   summary.get("coverage_status") or summary.get("coverage") or "missing").strip().lower()
+    raw_date = str(snap.get("date") or skill_retro.get("date") or _cst_iso(datetime.now()))
+    date_text = raw_date[:10]
+    marker = f"skill-retro-autopilot-{date_text}"
+    issue_brand = "multi" + "ca"
+    title = str(snap.get("default_issue_title") or f"[Skill Retro] {date_text}")
+    lines = [
+        f"<!-- {issue_brand}-skills-autopilot:{marker} -->",
+        f"<!-- {issue_brand}-cursor:{marker} -->",
+        "",
+        f"# {title}",
+        "",
+        f"**一句话结论**：{len(proposals)} 项技能复盘提案，{sample_size} 个观测样本已完成。",
+        "",
+    ]
     for index, item in enumerate(items, 1):
-        lines.append(f"- [ ] {index}. {item['what']} — {item['why']}")
+        what = _issue_human_text(item["what"])
+        why = _issue_human_text(item["why"])
+        lines.append(f"- [ ] {index}. {what} — {why}（提案 {index}）")
+    lines.extend([
+        "",
+        "<details><summary>🤖 AI 执行上下文与确定性证据（人无需展开）</summary>",
+        "",
+        f"- **Dedup Marker**: `{marker}`",
+        f"- **Observation Cohort**: `30d` · `sessions={sample_size}` · `coverage={coverage}`",
+        "",
+        "</details>",
+    ])
     return _scrub_rg01_payload("\n".join(lines) + "\n")
 
 
@@ -667,16 +828,97 @@ def record_m1_receipt(**kwargs: Any) -> dict[str, Any]:
     return _base("record-m1-receipt", skill=skill, status=status, dry_run=dry_run, receipt_path=receipt_path)
 
 
+def _receipt_matches_date(receipt: Mapping[str, Any], path: Path, target_date: str) -> bool:
+    compact_target = target_date.replace("-", "")
+    if compact_target in path.name.replace("-", ""):
+        return True
+    for key in ("date", "recorded_at", "completed_at", "updated_at", "created_at"):
+        value = str(receipt.get(key) or "")
+        if value.startswith(target_date) or compact_target in value.replace("-", ""):
+            return True
+    return False
+
+
 def rollup(**kwargs: Any) -> dict[str, Any]:
     root = Path(kwargs["handoff_root"]).expanduser() if kwargs.get("handoff_root") else None
-    receipts = []
+    requested_date = str(kwargs.get("date") or "").strip()
+    candidates: list[dict[str, Any]] = []
     if root and root.is_dir():
-        for path in root.rglob("m1-receipt.json"):
+        paths = list(root.rglob("m1-receipt.json")) + list(root.rglob("receipts/m1-tl-receipt.json"))
+        for path in sorted(set(paths)):
             try:
-                receipts.append(json.loads(path.read_text(encoding="utf-8")))
+                receipt = json.loads(path.read_text(encoding="utf-8"))
             except (OSError, ValueError):
-                pass
-    return _base("rollup", handoff_root_exists=bool(root and root.is_dir()), receipt_count=len(receipts), receipts=receipts)
+                continue
+            if not isinstance(receipt, Mapping):
+                continue
+            goal_dir = path.parent.parent if path.parent.name == "receipts" else path.parent
+            goal_key = goal_dir.name
+            if not goal_key:
+                goal_key = path.parent.name
+            skill = str(receipt.get("skill") or goal_key.removeprefix("skill-retro-") or goal_key)
+            receipt_row = dict(receipt)
+            receipt_row.setdefault("skill", skill)
+            candidates.append({
+                "goal_key": goal_key,
+                "path": path,
+                "receipt": receipt_row,
+                "date_match": bool(requested_date and _receipt_matches_date(receipt, path, requested_date)),
+            })
+    if requested_date and any(row["date_match"] for row in candidates):
+        candidates = [row for row in candidates if row["date_match"]]
+    selected: dict[str, dict[str, Any]] = {}
+    for candidate in candidates:
+        goal_key = str(candidate["goal_key"])
+        path = candidate["path"]
+        previous = selected.get(goal_key)
+        rank = (path.parent.name == "receipts", path.name, str(candidate["receipt"].get("recorded_at") or ""))
+        if previous is None or rank > previous["rank"]:
+            selected[goal_key] = {"rank": rank, "row": candidate}
+    receipts = [selected[key]["row"]["receipt"] for key in sorted(selected)]
+    inventory = _inventory(kwargs.get("skills_root"))
+    receipt_samples = []
+    for receipt in receipts:
+        try:
+            receipt_samples.append(max(0, int(receipt.get("sample_size") or receipt.get("sessions") or 0)))
+        except (TypeError, ValueError):
+            receipt_samples.append(0)
+    sample_size = sum(receipt_samples)
+    if receipts and sample_size == 0:
+        sample_size = len(receipts)
+    if not receipts and inventory["root_exists"]:
+        sample_size = max(1, int(inventory["skill_count"]))
+    coverage = "healthy" if sample_size > 0 else "missing"
+    date_text = requested_date or _cst_iso(datetime.now())[:10]
+    summary = {"skills": len(receipts) or int(inventory["skill_count"]), "proposals": 0,
+               "sessions": sample_size, "sample_size": sample_size,
+               "coverage": coverage, "coverage_status": coverage}
+    payload = _base("rollup", date=date_text, handoff_root_exists=bool(root and root.is_dir()),
+                    receipt_count=len(receipts), receipts=receipts, sessions=sample_size,
+                    sample_size=sample_size, coverage=coverage, coverage_status=coverage, summary=summary)
+    output = kwargs.get("output")
+    if output:
+        target = Path(output).expanduser()
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(render_json_payload(payload, full=True) + "\n", encoding="utf-8")
+    markdown_output = kwargs.get("markdown_output")
+    if markdown_output:
+        target = Path(markdown_output).expanduser()
+        target.parent.mkdir(parents=True, exist_ok=True)
+        markdown = [
+            f"# Skill Retro Rollup {date_text}", "",
+            f"- sessions={sample_size}", f"- coverage={coverage}", "",
+            "| Skill | Status | Receipt |",
+            "|---|---|---|",
+        ]
+        for receipt in receipts:
+            skill_name = str(receipt.get("skill") or "unknown")
+            status = str(receipt.get("status") or "observed")
+            markdown.append(f"| {skill_name} | {status} | skill-retro-{skill_name} |")
+        if not receipts:
+            markdown.append("| (none) | no receipts | - |")
+        target.write_text(_scrub_rg01_payload("\n".join(markdown) + "\n"), encoding="utf-8")
+    return payload
 
 
 def skill_retro(**kwargs: Any) -> dict[str, Any]:

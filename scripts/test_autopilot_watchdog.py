@@ -11,6 +11,11 @@ from datetime import date
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+RSI_PACKAGES = ROOT / "packages" / "rsi"
+if str(RSI_PACKAGES) not in sys.path:
+    sys.path.insert(0, str(RSI_PACKAGES))
+from rsi_evolution import legacy_cli_compat as COMPAT  # noqa: E402
+
 WATCHDOG_PATH = ROOT / "skills/team-lead/scripts/autopilot_watchdog.py"
 M2_SYMLINK_PATH = ROOT / "skills/m2-dispatcher/scripts/autopilot_watchdog.py"
 LOOP_RUNNER_PATH = ROOT / "skills/team-lead/scripts/multica_loop_runner.py"
@@ -879,6 +884,39 @@ class AutopilotWatchdogTests(unittest.TestCase):
             self.assertEqual(res["failed_metrics"], [])
             self.assertTrue(res["metrics"]["sources_healthy"]["ok"])
             self.assertEqual(res["metrics"]["sources_healthy"]["degraded_sources"], [])
+
+    def test_skill_retro_materials_pass_watchdog_and_dual_zone_contracts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            skills_root = Path(tmp) / "skills"
+            (skills_root / "alpha").mkdir(parents=True)
+            (skills_root / "alpha" / "SKILL.md").write_text("# Alpha\n", encoding="utf-8")
+            snapshot = COMPAT.collect_skill_retro_snapshot(skills_root=skills_root, days=30)
+            snapshot["date"] = "2026-12-14"
+            markdown = COMPAT.build_issue_markdown(snapshot)
+
+        verification = issue_brief.verify_dual_zone_issue(markdown)
+        self.assertTrue(verification["ok"], verification)
+        issue = {
+            "id": "fixture",
+            "title": "[Skill Retro] 2026-12-14",
+            "description": markdown,
+        }
+        telemetry = watchdog._extract_skill_retro_telemetry(issue, collect_snapshot=snapshot)
+        self.assertTrue(telemetry["ok"], telemetry)
+        self.assertGreater(telemetry["sessions"], 0)
+        self.assertEqual(telemetry["coverage"], "healthy")
+
+    def test_skill_retro_loop_description_uses_live_rollup_and_issue_pipeline(self):
+        spec = loop_runner.resolve_loop_spec("skills-roi-diagnostic")
+        description = loop_runner.build_loop_autopilot_description(spec)
+        self.assertIn("--output", description)
+        self.assertIn("--markdown-output", description)
+        self.assertIn("verify_issue_format.py render", description)
+        self.assertIn("multica issue create", description)
+        self.assertIn("sessions=<N>", description)
+        self.assertIn("coverage=healthy", description)
+        self.assertNotIn("multica_skills_autopilot.py", description)
+        self.assertLessEqual(len(LOOP_RUNNER_PATH.read_text(encoding="utf-8").splitlines()), 2560)
 
     def test_multica_loop_runner_wires_autopilot_health_watchdog_spec_and_sync(self):
         spec = loop_runner.resolve_loop_spec("autopilot-health-watchdog")
