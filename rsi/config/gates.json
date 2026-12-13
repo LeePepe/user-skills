@@ -1,0 +1,19 @@
+{
+  "schemaVersion": "rsi-spec/v1",
+  "manifestId": "rsi-v2-runtime-gates",
+  "displayName": "RSI v2 Runtime Gate Manifest",
+  "semanticJudgeMinPriority": 100,
+  "trialPolicy": {"trialPeriodDays": 14, "trialStatus": "active", "autoMergeEnabled": false, "enforcedAtStage": "pre_merge"},
+  "deterministicHardGates": [
+    {"id": "RG-01", "displayName": "Zero PII", "category": "zero_pii", "stage": "pre_ingest", "priority": 10, "enforcer": "script", "mandatory": true, "blocking": true, "precedesSemanticJudge": true, "enabled": true},
+    {"id": "RG-02", "displayName": "Evidence Completeness", "category": "evidence_completeness", "stage": "pre_score", "priority": 20, "enforcer": "schema", "mandatory": true, "blocking": true, "precedesSemanticJudge": true, "enabled": true},
+    {"id": "RG-03", "displayName": "Autonomy Redline", "category": "autonomy_redline", "stage": "pre_dispatch", "priority": 30, "enforcer": "schema", "mandatory": true, "blocking": true, "precedesSemanticJudge": true, "enabled": true},
+    {"id": "RG-04", "displayName": "Clean Worktree", "category": "clean_worktree", "stage": "pre_pr_open", "priority": 40, "enforcer": "script", "mandatory": true, "blocking": true, "precedesSemanticJudge": true, "enabled": true},
+    {"id": "RG-05", "displayName": "Trial PR Merge Lock", "category": "trial_pr_merge_lock", "stage": "pre_merge", "priority": 50, "enforcer": "ci_check", "mandatory": true, "blocking": true, "precedesSemanticJudge": true, "enabled": true}
+  ],
+  "humanApprovalGates": [
+    {"id": "RG-06-create", "displayName": "Approve New Skill", "actionScope": "create_new_skill", "stage": "pre_merge", "priority": 110, "enforcer": "owner_approval", "blocking": true, "enabled": true, "requiresHardGateIds": ["RG-01", "RG-02", "RG-03", "RG-04", "RG-05"]},
+    {"id": "RG-06-retire", "displayName": "Approve Skill Retirement", "actionScope": "retire_whole_skill", "stage": "pre_merge", "priority": 120, "enforcer": "owner_approval", "blocking": true, "enabled": true, "requiresHardGateIds": ["RG-01", "RG-02", "RG-03", "RG-04", "RG-05"]},
+    {"id": "RG-06-merge", "displayName": "Approve Trial PR Merge", "actionScope": "trial_pr_merge", "stage": "pre_merge", "priority": 130, "enforcer": "owner_approval", "blocking": true, "enabled": true, "requiresHardGateIds": ["RG-01", "RG-02", "RG-03", "RG-04", "RG-05"]}
+  ]
+}

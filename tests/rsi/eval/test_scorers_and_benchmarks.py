@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 from pathlib import Path
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import Mock, patch
@@ -315,6 +316,14 @@ class TestScorersAndBenchmarks(unittest.TestCase):
     def test_benchmark_dry_run_is_zero_write_and_real_run_stays_clean(self) -> None:
         suite = json.loads((ROOT / "benchmarks" / "rsi-smoke" / "suite.json").read_text())
         task = json.loads((ROOT / "benchmarks" / "rsi-smoke" / "tasks" / "smoke-task.json").read_text())
+        head_sha = subprocess.check_output(
+            ["git", "-C", str(ROOT), "rev-parse", "HEAD"],
+            text=True,
+        ).strip()
+        live_task = dict(task)
+        live_task["startingRepoRefs"] = [
+            f"{entry.split('@', 1)[0]}@{head_sha}" for entry in task["startingRepoRefs"]
+        ]
         runner = GitCleanWorktreeBenchmarkRunner()
         with tempfile.TemporaryDirectory() as tmp:
             target = Path(tmp) / "worktree"
@@ -322,7 +331,7 @@ class TestScorersAndBenchmarks(unittest.TestCase):
             self.assertFalse(target.exists())
             self.assertIsInstance(verdict, BenchmarkVerdict)
             self.assertEqual(verdict.status, "pass")
-            real = runner.run(task, suite, repo_root=ROOT, target_dir=target, dry_run=False)
+            real = runner.run(live_task, suite, repo_root=ROOT, target_dir=target, dry_run=False)
             self.assertEqual(real.status, "pass")
             self.assertFalse(target.exists())
 

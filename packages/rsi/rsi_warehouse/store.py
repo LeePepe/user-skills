@@ -25,6 +25,7 @@ _REQUIRED_WAVE1_COLUMNS: tuple[tuple[str, str], ...] = (
     ("fact_scorer_judgement", "is_revoked"),
     ("fact_shadow_evaluation", "is_revoked"),
     ("fact_jev_observation", "source_question_key"),
+    ("fact_candidate", "wire_payload_json"),
     ("ods_generation_quarantine", "generation_id"),
 )
 _REQUIRED_WAVE1_TRIGGERS: tuple[str, ...] = (

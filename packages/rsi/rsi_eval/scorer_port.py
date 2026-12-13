@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 import ast
 import json
+import math
 import re
 import time
 from typing import Any, Callable, Literal, Mapping, Protocol, Sequence
@@ -220,15 +221,42 @@ class LLMJudgeAdapter:
             return self._citation_error(scorer_spec, "L2 response lacks mandatory evidence citations.")
         if any(type(citation) is not str or not citation.strip() or citation not in _grounded_citations(bundle) for citation in citations):
             return self._citation_error(scorer_spec, "L2 response contains an ungrounded evidence citation.")
-        label = str(payload.get("label", ""))
-        labels = {
-            str(item.get("value")): float(item.get("score"))
-            for item in scorer_spec.get("labels", ())
-            if isinstance(item, Mapping) and "value" in item and "score" in item
-        }
-        score = float(payload.get("score", labels.get(label, float(scorer_spec.get("passingScore", 0.5)))))
+        raw_label = payload.get("label")
+        if type(raw_label) is not str or not raw_label.strip():
+            return self._citation_error(scorer_spec, "L2 response label must be a non-blank string.")
+        label = raw_label
+        labels: dict[str, float] = {}
+        for item in scorer_spec.get("labels", ()):
+            if not isinstance(item, Mapping) or "value" not in item or "score" not in item:
+                continue
+            raw_label_score = item.get("score")
+            if type(raw_label_score) not in (int, float):
+                continue
+            label_score = float(raw_label_score)
+            if math.isfinite(label_score):
+                labels[str(item.get("value"))] = label_score
+        declared_labels = scorer_spec.get("labels", ())
+        if declared_labels and label not in labels:
+            return self._citation_error(scorer_spec, "L2 response label is not recognized by the scorer spec.")
+        raw_score = payload.get("score", labels.get(label))
         passing = float(scorer_spec.get("passingScore", 0.5))
+        if (
+            ("score" not in payload and label not in labels)
+            or type(raw_score) not in (int, float)
+            or isinstance(raw_score, bool)
+            or not math.isfinite(float(raw_score))
+            or not 0.0 <= float(raw_score) <= 1.0
+        ):
+            rationale = (
+                "L2 response has an unrecognized label and no numeric score."
+                if "score" not in payload and label not in labels
+                else "L2 response score must be a finite number in [0, 1]."
+            )
+            return self._citation_error(scorer_spec, rationale)
+        score = float(raw_score)
         passed = score >= passing
+        if "passed" in payload and type(payload["passed"]) is not bool:
+            return self._citation_error(scorer_spec, "L2 response passed flag must be a bool.")
         if "passed" in payload and type(payload["passed"]) is bool and payload["passed"] is not passed:
             return ScorerResult(
                 scorer_slug=_scorer_slug(scorer_spec),
