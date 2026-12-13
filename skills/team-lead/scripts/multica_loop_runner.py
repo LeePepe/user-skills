@@ -1060,7 +1060,8 @@ def build_loop_autopilot_description(spec: LoopSpec) -> str:
             "2. **Stage 3 · `K (1..3)` Parallel M1 TL Deep Reasoning (`1 Skill = 1 Independent M1 TL`)**:\n"
             "   The **single M2** spawns **`K` separate M1 TL agents in parallel** (`herdr-dispatch.sh --new-workspace --role team_lead --name skill-retro-<skill>-goal-tl-r1 --kind claude`) in `~/Development/worktrees/skill-retro-<skill>`. If M1 TL's deep reasoning finds its skill is healthy/benign, **M1 TL writes `HEALTHY_NO_ISSUES` and returns to M2 with `0` Writers/Reviewers spawned**; if a real fix is confirmed, M1 TL runs `Writer -> Reviewer`, Positive + Counter-Case Replay, `./scripts/verify`, merges its PR, and writes its R10 receipt (`FIXED_AND_MERGED` or `CROSS_SKILL_RELAY`).\n"
             "3. **Final Rollup to the Single M2 (`skill_retro.py rollup`)**:\n"
-            f"   All `K` M1 TLs report back to the **same single M2**, which runs `python3 \"{skill_retro_rel}\" rollup --handoff-root \"$HOME/Development/handoff\" --json` and `python3 \"$HOME/Development/user-skills/skills/skill-retro/scripts/skill_retro.py\" rollup --json` to publish the single Dual-Zone (`issue-brief` verified) `[Skill Retro YYYY-MM-DD]` summary issue assigned to Owner (`lee@multica.local`).\n"
+            f'   Run `python3 "{skill_retro_rel}" rollup --handoff-root "$HOME/Development/handoff" --date "YYYY-MM-DD" --output "$HOME/Development/handoff/skill-retro-rollup.json" --markdown-output "$HOME/Development/handoff/skill-retro-rollup.md" --json`.\n'
+            "   Render and verify the saved rollup with `verify_issue_format.py render ... --output ... --verify`, then create the single issue with `multica issue create`; require explicit `sessions=<N>` and `coverage=healthy` telemetry in the AI context.\n"
         )
     if spec.loop_id == "agent-retro-diagnostic":
         agent_retro_rel = "$HOME/Development/user-skills/skills/agent-retro/scripts/agent_retro.py"

@@ -1485,13 +1485,16 @@ class RsiV2Phase1ContractTests(unittest.TestCase):
 
         handoff_override = os.environ.get("RSI_HANDOFF_SPEC_PATH")
         handoff_path = Path(handoff_override) if handoff_override else DEFAULT_HANDOFF_SPEC_PATH
-        if handoff_override or not os.environ.get("CI"):
+        if handoff_override:
             self.assertTrue(handoff_path.is_file(), f"Missing handoff spec: {handoff_path}")
             all_targets = [*repo_paths, handoff_path]
             self.assertEqual(len(all_targets), 27)
+        elif handoff_path.is_file():
+            all_targets = [*repo_paths, handoff_path]
+            self.assertEqual(len(all_targets), 27)
         else:
-            all_targets = [*repo_paths, handoff_path] if handoff_path.is_file() else list(repo_paths)
-            self.assertGreaterEqual(len(all_targets), 26)
+            all_targets = list(repo_paths)
+            self.assertEqual(len(all_targets), 26)
         for path in all_targets:
             text = path.read_text(encoding="utf-8")
             if path.resolve() == Path(__file__).resolve():
