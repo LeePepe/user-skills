@@ -13,22 +13,23 @@ description: "3-stage Skill Progressive Self-Evolution (技能复盘、查看昨
 
 | Trigger | Single L1 drawer | Single L2 CLI |
 |---|---|---|
-| Stage 1 wide or single-skill probe | `references/progressive-evolution-playbook.md` | `python3 skills/skill-retro/scripts/skill_retro.py probe [--skill <name>] --fast --json` |
+| Stage 1 probe | `references/progressive-evolution-playbook.md` | `python3 skills/skill-retro/scripts/skill_retro.py probe [--skill <name>] --fast --json` |
 | Stage 2 Jev triage (`--pick-top 3` / `--pick-one`) | `references/progressive-evolution-playbook.md` | `python3 skills/skill-retro/scripts/skill_retro.py triage [--pick-top 3 \| --pick-one] --use-jev --emit-briefs ~/Development/handoff --json` |
-| Cross-repo gate & slow `verify` self-driven loop (`repo-kit`) | `references/progressive-evolution-playbook.md` | `python3 skills/repo-kit/scripts/repo_gate_auditor.py loop-check --dev-root ~/Development --json` |
+| Cross-repo gate loop (`repo-kit`) | `references/progressive-evolution-playbook.md` | `python3 skills/repo-kit/scripts/repo_gate_auditor.py loop-check --dev-root ~/Development --json` |
 | Stage 3 emit `K` per-skill M1 specs | `references/progressive-evolution-playbook.md` | `python3 skills/skill-retro/scripts/skill_retro.py emit-briefs [--skill <name>] [--pick-top 3 \| --pick-one] --mode full --limit-sessions 60 --emit-briefs ~/Development/handoff --json` |
 | Cross-skill Host->Guest relay | `references/progressive-evolution-playbook.md` | `python3 skills/skill-retro/scripts/skill_retro.py emit-relay --from <host> --to <guest> --requirement "<spec>" --emit-briefs ~/Development/handoff --json` |
 | Blind-review Repro-Filter (`verify-findings`) | `references/progressive-evolution-playbook.md` | `python3 skills/skill-retro/scripts/skill_retro.py verify-findings --findings-json <file_or_inline> --json` |
 | Decoupled Context Uptake check | `references/uptake_map.json` (Script-Only Data Drawer; query via L2 CLI) | `python3 skills/skill-retro/scripts/skill_retro.py uptake-check [--skill <name>] [--target-dir <dir>] --json` |
 | Rollup `K` M1 receipts to single M2 | `references/progressive-evolution-playbook.md` | `python3 skills/skill-retro/scripts/skill_retro.py rollup --handoff-root ~/Development/handoff --json` |
-| 100% handoff watermark / four quadrants | `references/progressive-evolution-playbook.md` | `python3 skills/skill-retro/scripts/skill_retro.py handoff-distill --json` |
-| Positive discussion harvest & 30d instinct pool | `references/progressive-evolution-playbook.md` | `python3 skills/skill-retro/scripts/skill_retro.py harvest-positive --dry-run --json` |
+| Handoff distill (4 quadrants) | `references/progressive-evolution-playbook.md` | `python3 skills/skill-retro/scripts/skill_retro.py handoff-distill --json` |
+| Positive harvest & 30d pool | `references/progressive-evolution-playbook.md` | `python3 skills/skill-retro/scripts/skill_retro.py harvest-positive --dry-run --json` |
 | Weekly declutter | `references/progressive-evolution-playbook.md` | `python3 skills/skill-retro/scripts/skill_retro.py weekly-declutter --dry-run --json` |
-| Post-T0 efficacy / redundant prior ablation | `references/progressive-evolution-playbook.md` | `python3 skills/skill-retro/scripts/skill_retro.py effectiveness-audit --json` |
-| read-only SkillOpt / `/skillopt-loop` / `/harnessopt-loop` | [agentopt-and-harnessopt-playbook.md](references/agentopt-and-harnessopt-playbook.md) | `python3 skills/skill-retro/scripts/skillopt_mine.py run --backend mock --dry-run --json` |
+| Post-T0 efficacy / ablation | `references/progressive-evolution-playbook.md` | `python3 skills/skill-retro/scripts/skill_retro.py effectiveness-audit --watermark-json <file> --json` |
+| 0-token RSI v2 runner | `references/progressive-evolution-playbook.md` | `PYTHONPATH=packages/rsi python3 -B -m rsi_evolution.runner run --mode fast-heal --precheck --json` |
+| SkillOpt / `/skillopt-loop` | [agentopt-and-harnessopt-playbook.md](references/agentopt-and-harnessopt-playbook.md) | `python3 skills/skill-retro/scripts/skillopt_mine.py run --backend mock --dry-run --json` |
 | verification | `references/eval-cases.json` (Script-Only Regression Drawer; never view) | `python3 skills/skill-contract/scripts/skill_contract.py eval --skill skill-retro --strict` |
 
-Falcon `falcon-health`/`jev-health` report anomalies; probe/triage accept --falcon-db
+Falcon `falcon-health`/`jev-health` check Jev; `effectiveness-audit` needs `--watermark-json`.
 
 ## Role-Based Routing (Role-to-Stage Cost Split)
 
