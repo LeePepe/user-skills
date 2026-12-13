@@ -1605,6 +1605,7 @@ class SkillRetroMethodologyV2Tests(unittest.TestCase):
                     "title": "Reproducible contract breach",
                     "category": "contract_breach",
                     "repro_cmd": "python3 -c 'import sys; sys.exit(1)'",
+                    "expect_exit": 1,
                 },
                 {
                     "id": "F-002",
@@ -1617,12 +1618,14 @@ class SkillRetroMethodologyV2Tests(unittest.TestCase):
                     "title": "Subjective architecture smell even with repro",
                     "category": "architecture_smell",
                     "repro_cmd": "python3 -c 'import sys; sys.exit(1)'",
+                    "expect_exit": 1,
                 },
                 {
                     "id": "F-004",
                     "title": "Reproduced product/design tradeoff",
                     "category": "tradeoff",
                     "repro_check": "python3 -c 'import sys; sys.exit(1)'",
+                    "expect_exit": 1,
                 },
                 {
                     "id": "F-005",
@@ -1644,9 +1647,14 @@ class SkillRetroMethodologyV2Tests(unittest.TestCase):
                 },
             ]
         }
-        report = SKILL_RETRO.verify_blind_review_findings(findings_payload, cwd=ROOT, timeout_sec=0.25)
+        with tempfile.TemporaryDirectory() as pool_tmp:
+            pool_path = Path(pool_tmp) / "architecture-smell-pool.jsonl"
+            report = SKILL_RETRO.verify_blind_review_findings(
+                findings_payload, cwd=ROOT, timeout_sec=1.0, architecture_pool_path=pool_path, project_id="methodology-fixture"
+            )
         self.assertTrue(report["ok"])
         self.assertEqual([f["id"] for f in report["confirmed_auto_fix"]], ["F-001"])
+        self.assertEqual(report["confirmed_auto_fix"][0]["classification"], "CLASS_A_CONTRACT_BREACH")
         self.assertEqual(report["confirmed_auto_fix"][0]["action"], "AUTO_FIX")
         self.assertEqual(report["confirmed_auto_fix"][0]["finding_class"], "Class A")
 
@@ -1654,14 +1662,16 @@ class SkillRetroMethodologyV2Tests(unittest.TestCase):
         self.assertEqual(report["owner_tradeoffs"][0]["action"], "OWNER_DECISION_BRIEF")
         self.assertEqual(report["owner_tradeoffs"][0]["finding_class"], "Class C")
 
+        archived_by_id = {f["id"]: f for f in report["architecture_smell_pool"]}
+        self.assertEqual(set(archived_by_id), {"F-003"})
+        self.assertEqual(archived_by_id["F-003"]["classification"], "CLASS_B_ARCHITECTURE_SMELL")
+        self.assertEqual(archived_by_id["F-003"]["action"], "ARCHIVE_ARCHITECTURE_SMELL")
         dropped_by_id = {f["id"]: f for f in report["dropped_findings"]}
-        self.assertEqual(set(dropped_by_id), {"F-002", "F-003", "F-005", "F-006", "F-007"})
+        self.assertEqual(set(dropped_by_id), {"F-002", "F-005", "F-006", "F-007"})
         for fid in ("F-002", "F-005", "F-006", "F-007"):
             self.assertEqual(dropped_by_id[fid]["classification"], "FALSE_POSITIVE_UNREPRODUCED")
             self.assertEqual(dropped_by_id[fid]["action"], "AUTO_DROP")
         self.assertTrue(dropped_by_id["F-007"]["timed_out"])
-        self.assertEqual(dropped_by_id["F-003"]["classification"], "CLASS_B_ARCHITECTURE_SMELL")
-        self.assertEqual(dropped_by_id["F-003"]["action"], "AUTO_DROP")
 
         cli_path = ROOT / "skills/skill-retro/scripts/skill_retro.py"
         with tempfile.TemporaryDirectory() as tmp:
@@ -1677,7 +1687,8 @@ class SkillRetroMethodologyV2Tests(unittest.TestCase):
             self.assertEqual(ok_proc.returncode, 0, ok_proc.stderr)
             cli_out = json.loads(ok_proc.stdout)
             self.assertEqual(cli_out["counts"]["confirmed_auto_fix"], 1)
-            self.assertEqual(cli_out["counts"]["dropped_findings"], 2)
+            self.assertEqual(cli_out["counts"]["dropped_findings"], 1)
+            self.assertEqual(cli_out["counts"]["architecture_smell_pool"], 1)
             self.assertEqual(cli_out["counts"]["owner_tradeoffs"], 1)
 
             bad_proc = subprocess.run(

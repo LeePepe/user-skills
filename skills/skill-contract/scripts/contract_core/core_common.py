@@ -174,7 +174,7 @@ VALVE_FINDING_GUIDANCE: dict[str, tuple[str, str]] = {
     ),
     "fenced-code-lines": (
         f"{VALVE_REFERENCE_BASE}#valve-3--budgets",
-        "Keep fenced code blocks in Markdown <= 25 lines; move longer code to scripts/.",
+        "Advisory: keep fenced code blocks in Markdown <= 25 lines when practical; move longer code to scripts/.",
     ),
     "broken-symlink": (
         f"{VALVE_REFERENCE_BASE}#valve-4--sharing-and-metabolism",
