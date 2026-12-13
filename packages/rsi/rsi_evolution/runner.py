@@ -245,53 +245,96 @@ def _under_root(candidate: Path, root: Path) -> bool:
         return False
 
 
+def _iter_copilot_session_candidates(root: Path) -> list[tuple[int, Path]]:
+    entries: list[tuple[int, Path]] = []
+    try:
+        with os.scandir(root) as it:
+            for entry in it:
+                try:
+                    if entry.is_file(follow_symlinks=False):
+                        entries.append((entry.stat(follow_symlinks=False).st_mtime_ns, Path(entry.path)))
+                    elif entry.is_dir(follow_symlinks=False):
+                        events = Path(entry.path) / "events.jsonl"
+                        try:
+                            st = os.lstat(events)
+                            if not os.path.islink(events):
+                                entries.append((st.st_mtime_ns, events))
+                                continue
+                        except OSError:
+                            pass
+                        with os.scandir(entry.path) as sub_it:
+                            for sub in sub_it:
+                                if sub.is_file(follow_symlinks=False):
+                                    entries.append((sub.stat(follow_symlinks=False).st_mtime_ns, Path(sub.path)))
+                except OSError:
+                    continue
+    except OSError:
+        return []
+    return entries
+
+
 def _resolve_source_files(kind: str, configured_paths: list[str], markers: tuple[str, ...], limit: int) -> list[Path]:
-    found: dict[str, Path] = {}
+    max_limit = max(0, limit)
+    if max_limit == 0:
+        return []
+    raw_candidates: list[tuple[int, Path, Path, bool]] = []
     for raw_root in configured_paths:
         root = Path(raw_root).expanduser()
         if not root.exists():
             continue
         try:
             if root.is_file():
-                candidates = [root]
                 containment_root = root.parent.resolve()
-                explicit_file = True
+                raw_candidates.append((root.stat().st_mtime_ns, root, containment_root, True))
             elif root.is_dir():
+                containment_root = root.resolve()
                 # Cindy's SQLite database is a top-level CindyGlobal source; never recurse
                 # into pi-agent-home, Falcon, or any other nested runtime directory.
                 if kind == "cindy_session":
-                    candidates = [p for p in root.iterdir() if p.is_file()]
+                    for entry in os.scandir(root):
+                        if entry.is_file(follow_symlinks=False):
+                            try:
+                                raw_candidates.append((entry.stat(follow_symlinks=False).st_mtime_ns, Path(entry.path), containment_root, False))
+                            except OSError:
+                                continue
+                elif kind == "copilot_cli_session":
+                    for mtime_ns, p in _iter_copilot_session_candidates(root):
+                        raw_candidates.append((mtime_ns, p, containment_root, False))
                 else:
-                    candidates = [p for p in root.rglob("*") if p.is_file()]
-                containment_root = root.resolve()
-                explicit_file = False
-            else:
-                continue
+                    for p in root.rglob("*"):
+                        if p.is_file():
+                            try:
+                                raw_candidates.append((p.stat().st_mtime_ns, p, containment_root, False))
+                            except OSError:
+                                continue
         except OSError:
             continue
-        for candidate in candidates:
-            if not _file_allowed(kind, candidate, explicit_file) or not _under_root(candidate, containment_root):
-                continue
-            try:
-                resolved = candidate.resolve(strict=True)
-                if not resolved.is_file() or not _under_root(resolved, containment_root):
-                    continue
-                # Shared SQLite databases may contain multiple sessions.  Their bytes
-                # are never scanned for self-origin markers; JSONL gets only its
-                # bounded header/first-user-prompt check.
-                if resolved.suffix.lower() == ".jsonl" and _is_self_origin_jsonl(resolved, markers):
-                    continue
-                found[str(resolved)] = resolved
-            except (OSError, UnicodeError):
-                continue
-    def _sort_key(path: Path) -> tuple[int, str]:
-        try:
-            return (-path.stat().st_mtime_ns, path.as_posix())
-        except OSError:
-            return (0, path.as_posix())
 
-    ordered = sorted(found.values(), key=_sort_key)
-    return ordered[: max(0, limit)]
+    # Sort newest-first BEFORE calling resolve() and bounded header self-origin checks,
+    # stopping once `max_limit` valid files are selected (avoids opening thousands of old files).
+    raw_candidates.sort(key=lambda item: (-item[0], item[1].as_posix()))
+    selected: list[Path] = []
+    seen: set[str] = set()
+    for _, candidate, containment_root, explicit_file in raw_candidates:
+        if len(selected) >= max_limit:
+            break
+        if not _file_allowed(kind, candidate, explicit_file):
+            continue
+        try:
+            resolved = candidate.resolve(strict=True)
+            resolved_str = str(resolved)
+            if resolved_str in seen or not resolved.is_file() or not _under_root(resolved, containment_root):
+                continue
+            # Shared SQLite databases may contain multiple sessions. Their bytes
+            # are never scanned for self-origin markers; JSONL gets only its
+            # bounded header/first-user-prompt check.
+            if resolved.suffix.lower() == ".jsonl" and _is_self_origin_jsonl(resolved, markers):
+                continue
+            seen.add(resolved_str)
+            selected.append(resolved)
+        except (OSError, UnicodeError):
+            continue
+    return selected
 
 
 def _previous_records(store: Any, device_id: str, kind: str, natural_key: str) -> tuple[SourceGenerationRecord | None, IngestWatermarkRecord | None]:
