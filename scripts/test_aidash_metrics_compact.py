@@ -216,6 +216,11 @@ class AidataCompactTests(unittest.TestCase):
                 ("--not-a-real-flag",),
                 ("--aidata-root", str(root / "missing")),
                 ("--aidata-root", str(root), "--metrics", "unknown_metric"),
+                ("--aidata-root", str(root), "--metrics", ""),
+                ("--aidata-root", str(root), "--metrics", "   "),
+                ("--aidata-root", str(root), "--metrics", " , "),
+                ("--aidata-root", str(root), "--metric", ""),
+                ("--aidata-root", str(root), "--metric", "   "),
             )
             for flags in cases:
                 result = self.run_inspector(root, *flags)
@@ -224,12 +229,18 @@ class AidataCompactTests(unittest.TestCase):
                 self.assertIn(LINEAGE_POINTER, result.stderr)
             missing = self.run_inspector(root, "--aidata-root", str(root / "missing"))
             self.assertIn("missing", missing.stderr)
-            unknown = self.run_inspector(root, "--aidata-root", str(root), "--metrics", "unknown_metric")
-            self.assertIn("unknown metric(s)", unknown.stderr)
-            self.assertEqual(len(unknown.stderr.splitlines()), 3, unknown.stderr)
-            self.assertIn("Supported metrics:", unknown.stderr)
-            for metric in ("skills_roi", "reference_hits", "script_latency", "eval_effect", "skill_roi"):
-                self.assertIn(metric, unknown.stderr)
+            for bad_flags in (
+                ("--metrics", "unknown_metric"),
+                ("--metrics", ""),
+                ("--metrics", " , "),
+                ("--metric", ""),
+            ):
+                unknown = self.run_inspector(root, "--aidata-root", str(root), *bad_flags)
+                self.assertIn("unknown metric(s)", unknown.stderr, bad_flags)
+                self.assertEqual(len(unknown.stderr.splitlines()), 3, unknown.stderr)
+                self.assertIn("Supported metrics:", unknown.stderr, bad_flags)
+                for metric in ("skills_roi", "reference_hits", "script_latency", "eval_effect", "skill_roi"):
+                    self.assertIn(metric, unknown.stderr, bad_flags)
 
 
 if __name__ == "__main__":

@@ -410,10 +410,19 @@ def main(argv: list[str] | None = None) -> int:
     root = args.aidata_root.expanduser().resolve()
     if not root.is_dir():
         return lineage_error(f"aidata root is missing or not a directory: {root}")
-    requested = list(args.metrics or [])
-    if args.metrics_csv:
-        requested.extend(args.metrics_csv.split(","))
-    requested = normalize_metrics(requested) or list(METRICS)
+    explicit_metrics = args.metrics is not None or args.metrics_csv is not None
+    raw_tokens = list(args.metrics or [])
+    if args.metrics_csv is not None:
+        raw_tokens.extend(args.metrics_csv.split(","))
+    if explicit_metrics:
+        if not raw_tokens or any(not token.strip() for token in raw_tokens):
+            return lineage_error(
+                "unknown metric(s): <empty>",
+                show_supported_metrics=True,
+            )
+        requested = normalize_metrics(raw_tokens)
+    else:
+        requested = list(METRICS)
     unknown = sorted(set(requested) - set(METRICS))
     if unknown:
         return lineage_error(
