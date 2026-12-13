@@ -894,18 +894,18 @@ class DailyBriefTests(unittest.TestCase):
         pipeline_spec.loader.exec_module(pipeline)
 
         raw_applink = (
-            "https://outlook.office.com/mail/MBX%3A14bf50cb-b422-4ef7-a0ac-c0886461cb6e%40"
-            "72f988bf-86f1-41af-91ab-2d7cd011db47/applink/read/"
+            "https://outlook.office.com/mail/MBX%3A00000000-0000-4000-8000-000000000001%40"
+            "00000000-0000-4000-8000-000000000002/applink/read/"
             "AAkALgAAAAAAHYQDEapmEc2byACqAC-EWg0A6LMpo9Of7EymTgIos9RPlAAPt2c6RAAA/"
-            "?ds=Tianpei.Li%40microsoft.com&ai=OID%3Afbc97a98-90ba-4a99-aa1f-864201feccdb%40"
-            "72f988bf-86f1-41af-91ab-2d7cd011db47&as=Tianpei.Li%40microsoft.com&au=tianpli"
+            "?ds=alice%40example.com&ai=OID%3A00000000-0000-4000-8000-000000000003%40"
+            "00000000-0000-4000-8000-000000000002&as=alice%40example.com&au=alice"
         )
         workiq_payload = {
             "isError": False,
             "response": (
                 "1. **[[EXTERNAL] The uploaded build for 微软必应 has one or more issues.]("
                 + raw_applink
-                + "&EntityRepresentationId=e955e389-8be2-47f4-a86c-c9035419f49c)**\n"
+                + "&EntityRepresentationId=00000000-0000-4000-8000-000000000004)**\n"
                 "   - **Sender:** App Store Connect `<no_reply@email.apple.com>`\n"
                 "   - **Received:** Nov 17, **16:08**\n"
                 "   - **What they want:** Correct **ITMS-90683** in a subsequent build by adding "
@@ -981,32 +981,38 @@ class DailyBriefTests(unittest.TestCase):
             orig_meta = client.team_metadata
             client.team_metadata = lambda key: {**orig_meta(key), "labels": {"nodes": client.labels}}
 
-            first_run = pipeline.ingest_workiq_payload(
-                workiq_payload,
-                plans_dir=plans_dir,
-                client=client,
-                propose_linear=True,
-                runner=fake_router,
-            )
-            self.assertTrue(first_run["ok"])
-            self.assertEqual(first_run["actionable_count"], 1)
-            self.assertEqual(first_run["skipped_count"], 1)
-            item = first_run["actionable"][0]
-            self.assertEqual(item["slug"], "bingchina-itms-90683")
-            self.assertTrue(Path(item["plan_file"]).is_file())
-            self.assertEqual(Path(item["plan_file"]).stat().st_mode & 0o777, 0o600)
-            self.assertFalse(item["linear"]["deduplicated"])
-            self.assertEqual(client.mutations[0][0], "create")
-            self.assertEqual(client.mutations[0][1]["label_ids"], ["lbl-needs"])
-            self.assertEqual(client.mutations[0][1]["assignee_id"], daily_brief.OWNER_ID)
+            synthetic_owner_id = "00000000-0000-4000-8000-000000000099"
+            orig_owner_id = pipeline.OWNER_USER_ID
+            pipeline.OWNER_USER_ID = synthetic_owner_id
+            try:
+                first_run = pipeline.ingest_workiq_payload(
+                    workiq_payload,
+                    plans_dir=plans_dir,
+                    client=client,
+                    propose_linear=True,
+                    runner=fake_router,
+                )
+                self.assertTrue(first_run["ok"])
+                self.assertEqual(first_run["actionable_count"], 1)
+                self.assertEqual(first_run["skipped_count"], 1)
+                item = first_run["actionable"][0]
+                self.assertEqual(item["slug"], "bingchina-itms-90683")
+                self.assertTrue(Path(item["plan_file"]).is_file())
+                self.assertEqual(Path(item["plan_file"]).stat().st_mode & 0o777, 0o600)
+                self.assertFalse(item["linear"]["deduplicated"])
+                self.assertEqual(client.mutations[0][0], "create")
+                self.assertEqual(client.mutations[0][1]["label_ids"], ["lbl-needs"])
+                self.assertEqual(client.mutations[0][1]["assignee_id"], synthetic_owner_id)
 
-            second_run = pipeline.ingest_workiq_payload(
-                workiq_payload,
-                plans_dir=plans_dir,
-                client=client,
-                propose_linear=True,
-                runner=fake_router,
-            )
+                second_run = pipeline.ingest_workiq_payload(
+                    workiq_payload,
+                    plans_dir=plans_dir,
+                    client=client,
+                    propose_linear=True,
+                    runner=fake_router,
+                )
+            finally:
+                pipeline.OWNER_USER_ID = orig_owner_id
             self.assertTrue(second_run["actionable"][0]["linear"]["deduplicated"])
             self.assertEqual([m[0] for m in client.mutations], ["create", "update"])
 

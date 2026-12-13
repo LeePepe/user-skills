@@ -32,7 +32,21 @@ SCRIPT_DIR = Path(__file__).resolve().parent; sys.path.insert(0, str(SCRIPT_DIR)
 from cli_output import bounded_json
 from daily_brief_core.buddies_secretary_text_base import truncate_markdown_safe
 
-OWNER_USER_ID = "0680d5e4-720a-4724-a1d4-b9660c0d1495"
+def _load_owner_user_id() -> str:
+    env_val = str(os.environ.get("LINEAR_OWNER_USER_ID") or "").strip()
+    if env_val:
+        return env_val
+    cred_path = Path(os.environ.get("GTT_LINEAR_CREDENTIALS_FILE", "~/.config/linear/credentials.json")).expanduser()
+    try:
+        data = json.loads(cred_path.read_text(encoding="utf-8"))
+        if isinstance(data, dict):
+            return str(data.get("ownerUserId") or data.get("owner_user_id") or "").strip()
+    except (OSError, ValueError, json.JSONDecodeError):
+        pass
+    return ""
+
+
+OWNER_USER_ID = _load_owner_user_id()
 DEFAULT_PROJECT = "user-skills"
 DEFAULT_MILESTONE = "Skills Workflow"
 DEFAULT_LABEL = "Needs Decision"
@@ -689,7 +703,8 @@ def ensure_email_action_issue(
         }
         if _canceled(existing) and todo_state:
             update_kwargs["state_id"] = str(todo_state["id"])
-            update_kwargs["assignee_id"] = OWNER_USER_ID
+            if OWNER_USER_ID:
+                update_kwargs["assignee_id"] = OWNER_USER_ID
             if needs_label:
                 update_kwargs["label_ids"] = [str(needs_label["id"])]
         updated = client.update_issue(str(existing["id"]), **update_kwargs)
@@ -708,8 +723,9 @@ def ensure_email_action_issue(
         "title": title,
         "description": description,
         "state_id": str(todo_state["id"]),
-        "assignee_id": OWNER_USER_ID,
     }
+    if OWNER_USER_ID:
+        create_kwargs["assignee_id"] = OWNER_USER_ID
     if needs_label:
         create_kwargs["label_ids"] = [str(needs_label["id"])]
     if project:
