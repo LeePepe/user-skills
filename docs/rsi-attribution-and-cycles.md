@@ -33,6 +33,11 @@ Keep the measures separate:
   verified-call denominator. Reports include that denominator and sample size;
   text mentions and unrelated error events are not the denominator.
 
+`failed_execution_count` counts failed verified execution rows/calls, not the
+number of error events. It is therefore bounded by
+`verified_execution_count`; repeated failures in one invocation do not inflate
+the number of failed executions.
+
 Uncertain or incomplete evidence remains unconfirmed and is routed for review.
 It must not be upgraded to a skill failure just to make a metric complete.
 
@@ -73,6 +78,12 @@ verification evidence. Evidence that cannot be proved remains unknown or
 ambiguous; it is not guessed. Keep the pre-rebuild database recoverable and
 retain the audit lineage.
 
+Rebuild from the canonical collector-ingested facts and source-generation
+lineage. Do not repair attribution by rewriting artifact paths or other
+warehouse rows with ad-hoc SQL. Auto-heal stays blocked while legacy
+attribution is untrusted, becomes eligible only after a verified isolated
+version is activated, and returns to the prior trust state on rollback.
+
 ## L1–L4 cycles and handoff
 
 The four run modes are distinct work cycles, not disclosure levels:
@@ -87,10 +98,18 @@ The four run modes are distinct work cycles, not disclosure levels:
 Precheck is a repeatable preview and does not consume candidates. A formal run
 owns and confirms its candidate handoff; retries and repeated scans use stable
 candidate/event identities so the same fix is not emitted once per cycle.
-Evidence bundles and shared collectors can be reused, but each cycle has its
-own artifact and due-work trigger. A genuinely idle cycle can remain silent;
-an empty L1 does not suppress independently due L2–L4 handoffs, verification,
-or audits.
+When local provenance is available, the formal runner persists its promoted
+bundle in `dwd_evidence_bundle` and links the same non-null
+`evidence_bundle_id` to `fact_candidate` before reaching `scored_ready` or
+`pending_eval`. Unprovable or privacy-blocked candidates remain parked with
+explicit evidence gaps/reasons. Evidence bundles and shared collectors can be
+reused, but each cycle has its own artifact and due-work trigger. Weekly and
+monthly audits wake on actual due work or their elapsed schedule, not merely
+because runtime skills were synchronized. Without configured synthesizers,
+daily/weekly artifacts report `deterministic_packet_only`; this is a
+deterministic local packet, not a claim that semantic/SkillOpt adapters ran.
+A genuinely idle cycle can remain silent; an empty L1 does not suppress
+independently due L2–L4 handoffs, verification, or audits.
 
 Both hosts keep independent state and local evidence. In this deployment
 contract the primary has four local source slots and the secondary (the

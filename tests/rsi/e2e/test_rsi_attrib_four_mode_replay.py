@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from contextlib import redirect_stderr, redirect_stdout
 from datetime import datetime, timedelta, timezone
+import hashlib
 import importlib.util
 import io
 import json
@@ -22,13 +23,19 @@ import unittest
 from typing import Any
 from unittest.mock import patch
 
-from rsi_control.host_manifest import SOURCE_KINDS, bootstrap_host_manifest
+from rsi_control.host_manifest import (
+    SOURCE_KINDS,
+    bootstrap_host_manifest,
+    load_host_manifest,
+)
 from rsi_evolution.cross_host_reader import (
     AuxiliarySourcePrivacyGate,
     CrossHostPrivacyDeniedError,
 )
-from rsi_evolution.cycles import build_cycle_plan
+from rsi_evolution.discovery.base import candidate_from_discovery
 from rsi_evolution.discovery.fast_sql import FastSQLDiscoveryAdapter
+from rsi_evolution.state_machine import EvolutionStateMachine
+from rsi_evolution.state_store import SQLiteStateStoreAdapter
 from rsi_evolution.runner import main as runner_main
 from rsi_warehouse import RSIWarehouse
 from rsi_warehouse.cli import main as warehouse_cli_main
@@ -207,6 +214,41 @@ def _workflow_rows() -> list[dict[str, Any]]:
             }
         )
     return rows
+
+
+def _tool_ground_truth_labels() -> dict[tuple[str, str], bool]:
+    labels = {
+        ("counterexample-session", f"depth-limit-{index:02d}"): True
+        for index in range(14)
+    }
+    labels.update(
+        {
+            ("counterexample-session", f"missing-path-{index:02d}"): False
+            for index in range(5)
+        }
+    )
+    labels.update(
+        {
+            ("counterexample-session", f"unrelated-error-{index:02d}"): False
+            for index in range(45)
+        }
+    )
+    labels.update(
+        {
+            ("verified-execution-session", "verified-script-call"): True,
+            ("verified-execution-session", "adjacent-unrelated-call"): False,
+        }
+    )
+    return labels
+
+
+def _exposure_ground_truth_labels() -> dict[tuple[str, str, str], bool]:
+    return {
+        ("counterexample-session", "codebase-design", "skill_invocation"): False,
+        ("counterexample-session", "skill-contract", "text_mention"): False,
+        ("verified-execution-session", "replay-skill", "skill_invocation"): False,
+        ("verified-execution-session", "replay-skill", "script_execution"): True,
+    }
 
 
 def _source_config(
@@ -418,6 +460,315 @@ def _legacy_fixture_database(database: Path) -> None:
         warehouse.close()
 
 
+def _exercise_formal_evidence_bundle(root: Path) -> dict[str, Any]:
+    trace = root / "traces" / "evidence-session.jsonl"
+    session_id = "formal-evidence-session"
+    _write_jsonl(
+        trace,
+        [
+            {
+                "type": "session",
+                "session_id": session_id,
+                "timestamp": "2026-12-01T01:00:00Z",
+                **_scope_fields("public", "global_public"),
+            },
+            {
+                "type": "message",
+                "session_id": session_id,
+                "role": "user",
+                "content": "Please improve validation failures with clear actionable guidance.",
+                "timestamp": "2026-12-01T01:00:01Z",
+                **_scope_fields("public", "global_public"),
+            },
+            {
+                "type": "tool_call",
+                "session_id": session_id,
+                "tool_call_id": "read-demo-skill",
+                "tool_name": "read",
+                "arguments": {"path": "skills/demo-skill/SKILL.md"},
+                "timestamp": "2026-12-01T01:00:02Z",
+                **_scope_fields("public", "global_public"),
+            },
+        ],
+    )
+    manifest, manifest_path = _manifest(
+        root,
+        host_role="primary",
+        enabled_kinds={"pi_session"},
+        path_by_kind={"pi_session": trace},
+        runtime_skills=("demo-skill",),
+    )
+    with RSIWarehouse(manifest.warehouse_path) as warehouse:
+        # Ingest only through the configured collector; the formal runner below owns evidence.
+        from rsi_evolution.runner import _harvest
+
+        _harvest(manifest, warehouse, None, int(REPLAY_TIME.timestamp() * 1000))
+        _, sessions = warehouse.store.query_readonly(
+            "SELECT session_sk FROM fact_session WHERE external_session_id = ?",
+            (session_id,),
+        )
+    if len(sessions) != 1:
+        raise AssertionError("collector did not create the formal evidence session")
+    event_ref = "event-" + hashlib.sha256(
+        f"obs-session-{sessions[0]['session_sk']}".encode("utf-8")
+    ).hexdigest()[:16]
+    candidate = candidate_from_discovery(
+        origin_source="fast_sql",
+        discovery_method="deterministic_sql",
+        privacy_tier="public",
+        scope_id="global_public",
+        target_ref="skills/demo-skill/SKILL.md",
+        imperative_rule="Review the confirmed local validation failure.",
+        natural_key={"event": "formal-evidence-bundle"},
+        attribution_status="confirmed",
+        confidence="high",
+        owner_cycle="fast_heal",
+        evidence_summary={
+            "sampleSize": 1,
+            "denominator": 1,
+            "errorEventCount": 1,
+            "eventRefs": [event_ref],
+        },
+    )
+    with patch.object(FastSQLDiscoveryAdapter, "discover", return_value=(candidate,)):
+        exit_code, packet, _ = _invoke_runner(manifest_path, "fast-heal", precheck=False)
+    if exit_code != 0:
+        raise AssertionError(f"formal evidence runner failed: {packet!r}")
+    result = next(
+        item for item in packet["candidate_evidence"]
+        if item["candidate_id"] == candidate.candidate_id
+    )
+    if result["status"] not in {"scored_ready", "pending_eval"}:
+        raise AssertionError(f"formal evidence did not reach a scorable state: {result!r}")
+    bundle_id = result["evidence_bundle_id"]
+    if not bundle_id:
+        raise AssertionError("formal evidence runner did not return an evidence bundle")
+    bundle_rows = _query_rows(
+        manifest.warehouse_path,
+        """SELECT evidence_bundle_id, zero_pii_verified, evidence_complete, scorable
+           FROM dwd_evidence_bundle WHERE evidence_bundle_id = ?""",
+        (bundle_id,),
+    )
+    candidate_rows = _query_rows(
+        manifest.warehouse_path,
+        """SELECT evidence_bundle_id, status FROM fact_candidate
+           WHERE candidate_id = ?""",
+        (candidate.candidate_id,),
+    )
+    if bundle_rows != [
+        {
+            "evidence_bundle_id": bundle_id,
+            "zero_pii_verified": 1,
+            "evidence_complete": 1,
+            "scorable": 1,
+        }
+    ]:
+        raise AssertionError(f"formal evidence bundle was not persisted/scorable: {bundle_rows!r}")
+    if candidate_rows != [{"evidence_bundle_id": bundle_id, "status": result["status"]}]:
+        raise AssertionError(f"candidate did not persist its evidence bundle/state: {candidate_rows!r}")
+    return {
+        "candidate_id": candidate.candidate_id,
+        "status": result["status"],
+        "evidence_bundle_id": bundle_id,
+        "persisted_in_dwd_evidence_bundle": True,
+        "persisted_in_fact_candidate": True,
+        "zero_pii_verified": True,
+    }
+
+
+def _exercise_cycle_entrypoints(root: Path) -> dict[str, Any]:
+    trace = root / "traces" / "benign-recurrence.jsonl"
+    cycle_rows: list[dict[str, Any]] = []
+    for index in range(2):
+        session_id = f"cycle-session-{index}"
+        started = REPLAY_TIME + timedelta(hours=index)
+        cycle_rows.extend(
+            [
+                {
+                    "type": "session",
+                    "session_id": session_id,
+                    "timestamp": _stamp(started),
+                    **_scope_fields("public", "global_public"),
+                },
+                {
+                    "type": "message",
+                    "session_id": session_id,
+                    "role": "user",
+                    "content": f"Review the validation guidance in cycle {index}.",
+                    "timestamp": _stamp(started + timedelta(seconds=1)),
+                    **_scope_fields("public", "global_public"),
+                },
+                {
+                    "type": "tool_call",
+                    "session_id": session_id,
+                    "tool_call_id": f"read-cycle-skill-{index}",
+                    "tool_name": "read",
+                    "arguments": {"path": "skills/demo-skill/SKILL.md"},
+                    "timestamp": _stamp(started + timedelta(seconds=2)),
+                    **_scope_fields("public", "global_public"),
+                },
+            ]
+        )
+    _write_jsonl(trace, cycle_rows)
+    manifest, manifest_path = _manifest(
+        root,
+        host_role="primary",
+        enabled_kinds={"pi_session"},
+        path_by_kind={"pi_session": trace},
+        runtime_skills=("demo-skill",),
+    )
+
+    with RSIWarehouse(manifest.warehouse_path) as warehouse:
+        state = SQLiteStateStoreAdapter(warehouse.store)
+        machine = EvolutionStateMachine(state)
+        escalated = machine.register_discovered(
+            candidate_from_discovery(
+                origin_source="fast_sql",
+                discovery_method="deterministic_sql",
+                privacy_tier="public",
+                scope_id="global_public",
+                target_ref="skills/demo-skill/SKILL.md",
+                imperative_rule="Collect proof for the unverified local finding.",
+                natural_key={"event": "e2e-l1-to-l2-escalation"},
+                attribution_status="confirmed",
+                confidence="high",
+                owner_cycle="fast_heal",
+            )
+        )
+        escalated = machine.park_incomplete_evidence(
+            escalated.candidate_id,
+            ("source_observation_missing",),
+        )
+        if escalated.owner_cycle != "daily":
+            raise AssertionError("incomplete L1 evidence did not escalate to L2")
+        weekly_candidate = machine.register_discovered(
+            candidate_from_discovery(
+                origin_source="skillopt_mine",
+                discovery_method="skillopt_readonly",
+                privacy_tier="public",
+                scope_id="global_public",
+                target_ref="skills/demo-skill/SKILL.md",
+                imperative_rule="Review the repeated local skill signal.",
+                natural_key={"recurrence": "repeated-demo-skill"},
+                attribution_status="pending_verification",
+                confidence="low",
+                owner_cycle="weekly",
+            )
+        )
+
+    # The previous weekly/monthly packets represent completed audit timestamps, not work rows.
+    stale_ms = int(time.time() * 1000) - 31 * 24 * 60 * 60 * 1000
+    packet_root = manifest.state_root / "work-packets"
+    packet_root.mkdir(parents=True, exist_ok=True)
+    (packet_root / "latest-weekly.json").write_text(
+        json.dumps({"as_of_utc_ms": stale_ms}),
+        encoding="utf-8",
+    )
+    (packet_root / "latest-monthly.json").write_text(
+        json.dumps({"as_of_utc_ms": stale_ms}),
+        encoding="utf-8",
+    )
+
+    idle_rc, idle_fast_heal, _ = _invoke_runner(
+        manifest_path, "fast-heal", precheck=False
+    )
+    if idle_rc != 0:
+        raise AssertionError("empty L1 formal runner failed")
+    if idle_fast_heal["handoff"]["processed_candidate_ids"]:
+        raise AssertionError("L1 consumed a candidate owned by a higher cycle")
+    if idle_fast_heal["cycle_plan"]["candidate_count"] != 0:
+        raise AssertionError("benign collector events unexpectedly produced L1 work")
+    if idle_fast_heal["recommended_action"] != "skip_idle":
+        raise AssertionError(f"empty L1 did not remain idle: {idle_fast_heal!r}")
+
+    weekly_rc, weekly, _ = _invoke_runner(manifest_path, "weekly", precheck=False)
+    daily_rc, daily, _ = _invoke_runner(manifest_path, "daily", precheck=False)
+    monthly_rc, monthly, _ = _invoke_runner(manifest_path, "monthly", precheck=False)
+    if any(code != 0 for code in (weekly_rc, daily_rc, monthly_rc)):
+        raise AssertionError("a due L2-L4 formal runner invocation failed")
+    if weekly["handoff"]["processed_candidate_ids"] != [weekly_candidate.candidate_id]:
+        raise AssertionError("weekly recurrence candidate was not consumed by L3")
+    if weekly["cycle_plan"]["recommended_action"] != "wake_agent":
+        raise AssertionError("real weekly due work did not wake L3")
+    if not weekly["cycle_artifact"]["metrics"]["stratified_sampled_dossier_ids"]:
+        raise AssertionError("weekly recurrence audit had no collector-backed dossiers")
+    if weekly["cycle_artifact"]["adapter_mode"] != "deterministic_packet_only":
+        raise AssertionError("unconfigured weekly synthesizer was reported as invoked")
+    if escalated.candidate_id not in daily["handoff"]["processed_candidate_ids"]:
+        raise AssertionError("L1-to-L2 escalation was not consumed by daily formal run")
+    daily_escalated_evidence = next(
+        item for item in daily["candidate_evidence"]
+        if item["candidate_id"] == escalated.candidate_id
+    )
+    if (
+        daily_escalated_evidence["status"] != "incomplete_evidence"
+        or "source_observation_missing" not in daily_escalated_evidence["evidence_gaps"]
+        or daily_escalated_evidence["blocked_reason"] != "source_observation_missing"
+    ):
+        raise AssertionError(
+            f"unprovable L2 handoff was not parked with its evidence gap: {daily_escalated_evidence!r}"
+        )
+    if daily["cycle_plan"]["recommended_action"] != "wake_agent":
+        raise AssertionError("real daily handoff did not wake L2")
+    if monthly["cycle_plan"]["recommended_action"] != "wake_agent":
+        raise AssertionError("due monthly audit did not wake L4")
+    for packet in (weekly, daily):
+        for item in packet["candidate_evidence"]:
+            if item["status"] in {"incomplete_evidence", "privacy_blocked"}:
+                if not item["evidence_gaps"] or not item["blocked_reason"]:
+                    raise AssertionError(f"parked candidate omitted its reason: {item!r}")
+
+    idle_manifest, idle_manifest_path = _manifest(
+        root / "idle-synced-skills",
+        host_role="primary",
+        enabled_kinds=set(),
+        runtime_skills=("synced-skill",),
+    )
+    idle_weekly_rc, idle_weekly, _ = _invoke_runner(
+        idle_manifest_path, "weekly", precheck=False
+    )
+    idle_monthly_rc, idle_monthly, _ = _invoke_runner(
+        idle_manifest_path, "monthly", precheck=False
+    )
+    if idle_weekly_rc != 0 or idle_monthly_rc != 0:
+        raise AssertionError("true-idle higher-cycle formal run failed")
+    if any(
+        packet["recommended_action"] != "skip_idle"
+        or packet["cycle_plan"]["recommended_action"] != "skip_idle"
+        for packet in (idle_weekly, idle_monthly)
+    ):
+        raise AssertionError("synced skills alone incorrectly woke an idle higher cycle")
+    synced_versions = _query_rows(
+        idle_manifest.warehouse_path,
+        "SELECT COUNT(*) AS n FROM dim_skill_version WHERE skill_slug = ?",
+        ("synced-skill",),
+    )[0]["n"]
+    if synced_versions < 1:
+        raise AssertionError("idle-cycle fixture did not sync its runtime skill")
+    return {
+        "empty_l1_action": idle_fast_heal["recommended_action"],
+        "daily_action": daily["cycle_plan"]["recommended_action"],
+        "weekly_action": weekly["cycle_plan"]["recommended_action"],
+        "monthly_action": monthly["cycle_plan"]["recommended_action"],
+        "l2_escalated_candidate_id": escalated.candidate_id,
+        "l3_recurrence_candidate_id": weekly_candidate.candidate_id,
+        "weekly_sampled_dossiers": len(
+            weekly["cycle_artifact"]["metrics"]["stratified_sampled_dossier_ids"]
+        ),
+        "idle_weekly_action": idle_weekly["cycle_plan"]["recommended_action"],
+        "idle_monthly_action": idle_monthly["cycle_plan"]["recommended_action"],
+        "idle_synced_skill_versions": synced_versions,
+        "entrypoints_invoked": [
+            "runner.main fast-heal formal (L1 empty)",
+            "runner.main weekly formal (recurrence/due audit)",
+            "runner.main daily formal (L1-to-L2 handoff)",
+            "runner.main monthly formal (due audit)",
+            "runner.main weekly formal (synced skills, true idle)",
+            "runner.main monthly formal (synced skills, true idle)",
+        ],
+    }
+
+
 class TestRSIAttributionFourModeReplay(unittest.TestCase):
     def test_isolated_four_mode_replay_and_historical_rollback(self) -> None:
         with tempfile.TemporaryDirectory(prefix="rsi-attrib-replay-") as raw:
@@ -515,6 +866,10 @@ class TestRSIAttributionFourModeReplay(unittest.TestCase):
                     self.assertEqual(formal_rc, 0, formal)
                     self.assertEqual(formal["mode"], mode)
                     self.assertEqual(formal["cycle_artifact"]["name"], preview["cycle_artifact"]["name"])
+                    for evidence in formal["candidate_evidence"]:
+                        if evidence["status"] in {"incomplete_evidence", "privacy_blocked"}:
+                            self.assertTrue(evidence["evidence_gaps"], evidence)
+                            self.assertTrue(evidence["blocked_reason"], evidence)
                     mode_packets[mode] = {
                         "precheck_action": preview["recommended_action"],
                         "formal_action": formal["recommended_action"],
@@ -564,9 +919,12 @@ class TestRSIAttributionFourModeReplay(unittest.TestCase):
 
                 exposure_rows = _query_rows(
                     primary_manifest.warehouse_path,
-                    """SELECT skill_slug, exposure_evidence_kind, attribution_status,
-                              attributable_error_count, unconfirmed_error_count
-                       FROM fact_skill_exposure""",
+                    """SELECT session.external_session_id, exposure.exposure_natural_id,
+                              exposure.skill_slug, exposure.exposure_evidence_kind,
+                              exposure.attribution_status, exposure.attributable_error_count,
+                              exposure.unconfirmed_error_count
+                       FROM fact_skill_exposure AS exposure
+                       JOIN fact_session AS session USING (session_sk)""",
                 )
                 contract_mentions = [
                     row for row in exposure_rows if row["skill_slug"] == "skill-contract"
@@ -585,7 +943,8 @@ class TestRSIAttributionFourModeReplay(unittest.TestCase):
 
                 tool_rows = _query_rows(
                     primary_manifest.warehouse_path,
-                    """SELECT session.external_session_id, tool.tool_name, tool.failure_category,
+                    """SELECT session.external_session_id, tool.tool_call_natural_id,
+                              tool.tool_name, tool.failure_category,
                               tool.attribution_relation, tool.attributed_skill_slug, tool.is_error
                        FROM fact_tool_event AS tool
                        JOIN fact_session AS session USING (session_sk)""",
@@ -675,15 +1034,23 @@ class TestRSIAttributionFourModeReplay(unittest.TestCase):
                 self.assertEqual(idle_run_rc, 0)
                 self.assertEqual(idle_run["recommended_action"], "skip_idle")
 
-                higher_due = {
-                    "daily": build_cycle_plan("daily", pending_handoffs=1),
-                    "weekly": build_cycle_plan("weekly", audit_due=True),
-                    "monthly": build_cycle_plan("monthly", host_role="primary", audit_due=True),
+                cycle_entrypoint_metrics = _exercise_cycle_entrypoints(
+                    root / "cycle-entrypoints"
+                )
+                entrypoints.extend(cycle_entrypoint_metrics["entrypoints_invoked"])
+                higher_due_actions = {
+                    "daily": cycle_entrypoint_metrics["daily_action"],
+                    "weekly": cycle_entrypoint_metrics["weekly_action"],
+                    "monthly": cycle_entrypoint_metrics["monthly_action"],
                 }
-                self.assertTrue(all(plan["recommended_action"] == "wake_agent" for plan in higher_due.values()))
-                self.assertEqual(
-                    build_cycle_plan("fast-heal", candidate_count=0)["recommended_action"],
-                    "skip_idle",
+                self.assertTrue(
+                    all(action == "wake_agent" for action in higher_due_actions.values())
+                )
+                entrypoints.append(
+                    "rsi_evolution.runner run --mode fast-heal --formal (scorable evidence bundle)"
+                )
+                formal_evidence_metrics = _exercise_formal_evidence_bundle(
+                    root / "formal-evidence"
                 )
 
                 # The secondary host owns three local sources, but may expose public L0/L1 aggregates only.
@@ -774,9 +1141,64 @@ class TestRSIAttributionFourModeReplay(unittest.TestCase):
                 with RSIWarehouse.open_readonly(cold_db) as cold:
                     self.assertFalse(is_attribution_trusted_for_auto_heal(cold.store))
 
-                legacy_db = root / "legacy" / "warehouse.db"
-                legacy_db.parent.mkdir(parents=True)
+                legacy_root = root / "legacy"
+                legacy_trace = legacy_root / "traces" / "collector-ingested.jsonl"
+                legacy_rows = [
+                    {
+                        **row,
+                        **_scope_fields("public", "global_public"),
+                    }
+                    for row in _genuine_and_adjacent_rows()
+                ]
+                _write_jsonl(
+                    legacy_trace,
+                    legacy_rows,
+                )
+                legacy_manifest, legacy_manifest_path = _manifest(
+                    legacy_root,
+                    host_role="primary",
+                    enabled_kinds={"copilot_cli_session"},
+                    path_by_kind={"copilot_cli_session": legacy_trace},
+                    runtime_skills=("replay-skill",),
+                )
+                legacy_db = legacy_manifest.warehouse_path
                 _legacy_fixture_database(legacy_db)
+                legacy_manifest = load_host_manifest(legacy_manifest_path)
+                with RSIWarehouse.open_readonly(legacy_db) as legacy:
+                    self.assertFalse(is_attribution_trusted_for_auto_heal(legacy.store))
+                    self.assertIsNone(trusted_attribution_version(legacy.store))
+                    self.assertIsNone(get_trusted_attribution_dws(legacy.store))
+
+                entrypoints.append(
+                    "FastSQLDiscoveryAdapter.discover (fast-heal blocked by legacy attribution)"
+                )
+                from rsi_evolution.runner import _harvest
+
+                with RSIWarehouse(legacy_db) as legacy:
+                    legacy_coverage, _ = _harvest(
+                        legacy_manifest,
+                        legacy,
+                        None,
+                        int(time.time() * 1000),
+                    )
+                self.assertGreater(
+                    legacy_coverage["copilot_cli_session"]["new_records"],
+                    0,
+                    "legacy rebuild fixture must receive real collector-ingested rows",
+                )
+                with RSIWarehouse.open_readonly(legacy_db) as legacy:
+                    blocked_candidates = FastSQLDiscoveryAdapter(legacy).discover(
+                        host_role="primary"
+                    )
+                self.assertFalse(
+                    any(
+                        candidate.target_ref == "skills/replay-skill/SKILL.md"
+                        and candidate.attribution_status == "confirmed"
+                        for candidate in blocked_candidates
+                    ),
+                    "untrusted legacy DWS must not promote the collector's skill failure",
+                )
+
                 before_tables = _snapshot_tables(legacy_db)
                 self.assertGreater(len(before_tables["fact_scorer_judgement"]), 0)
                 self.assertGreater(len(before_tables["fact_evolution_outcome"]), 0)
@@ -797,19 +1219,117 @@ class TestRSIAttributionFourModeReplay(unittest.TestCase):
                         for row in before_judgements
                     },
                 )
+
+                collector_rows_before_rebuild = _query_rows(
+                    legacy_db,
+                    """SELECT session.external_session_id, tool.tool_call_natural_id,
+                              tool.tool_name, tool.failure_category, tool.target_artifact,
+                              tool.attribution_relation, tool.attributed_skill_slug
+                       FROM fact_tool_event AS tool
+                       JOIN fact_session AS session USING (session_sk)
+                       WHERE session.external_session_id = ?
+                         AND tool.is_error = 1""",
+                    ("verified-execution-session",),
+                )
+                collector_script_rows = [
+                    row for row in collector_rows_before_rebuild
+                    if row["target_artifact"]
+                    and row["target_artifact"].endswith("scripts/check.py")
+                ]
+                self.assertEqual(len(collector_script_rows), 1)
+                self.assertEqual(
+                    collector_script_rows[0]["attributed_skill_slug"],
+                    "replay-skill",
+                )
+                self.assertTrue(
+                    collector_script_rows[0]["target_artifact"].startswith("skills/replay-skill/")
+                )
+
+                rebuild_target = "replay-legacy-v1"
+                rebuild_run_id = "run-replay-legacy"
+                _run_rebuild_cli(
+                    "--db", str(legacy_db), "--verify-only",
+                    "--target-version", rebuild_target,
+                )
+                fixed_time = str(int(time.time() * 1000))
+                legacy_apply = _run_rebuild_cli(
+                    "--db", str(legacy_db), "--apply",
+                    "--target-version", rebuild_target,
+                    "--run-id", rebuild_run_id,
+                    "--now-utc-ms", fixed_time,
+                )
+                self.assertEqual(legacy_apply["status"], "verified")
+                legacy_verify = _run_rebuild_cli(
+                    "--db", str(legacy_db), "--verify-only",
+                    "--run-id", rebuild_run_id,
+                )
+                self.assertEqual(legacy_verify["status"], "verified")
+                with RSIWarehouse.open_readonly(legacy_db) as legacy:
+                    self.assertTrue(is_attribution_trusted_for_auto_heal(legacy.store))
+                    self.assertEqual(
+                        trusted_attribution_version(legacy.store),
+                        rebuild_target,
+                    )
+                    rebuilt_rows = legacy.store.query_readonly(
+                        """SELECT tool.attribution_relation, tool.attributed_skill_slug,
+                                  tool.target_artifact
+                           FROM fact_tool_event AS tool
+                           JOIN fact_session AS session USING (session_sk)
+                           WHERE session.external_session_id = ?
+                             AND tool.is_error = 1""",
+                        ("verified-execution-session",),
+                    )[1]
+                    rebuilt_script_rows = [
+                        row for row in rebuilt_rows
+                        if row["target_artifact"]
+                        and row["target_artifact"].endswith("scripts/check.py")
+                    ]
+                    self.assertEqual(
+                        rebuilt_script_rows,
+                        [{
+                            "attribution_relation": "direct_execution",
+                            "attributed_skill_slug": "replay-skill",
+                            "target_artifact": collector_script_rows[0]["target_artifact"],
+                        }],
+                    )
+                    rebuilt_candidates = FastSQLDiscoveryAdapter(legacy).discover(
+                        host_role="primary"
+                    )
+                    self.assertTrue(
+                        any(
+                            candidate.target_ref == "skills/replay-skill/SKILL.md"
+                            and candidate.attribution_status == "confirmed"
+                            for candidate in rebuilt_candidates
+                        ),
+                        "collector-ingested failure must be discoverable only after verified rebuild",
+                    )
+                legacy_repeat = _run_rebuild_cli(
+                    "--db", str(legacy_db), "--apply",
+                    "--target-version", rebuild_target,
+                    "--run-id", rebuild_run_id,
+                    "--now-utc-ms", fixed_time,
+                )
+                self.assertEqual(legacy_apply, legacy_repeat)
+                _run_rebuild_cli(
+                    "--db", str(legacy_db), "--rollback",
+                    "--run-id", rebuild_run_id,
+                )
+                self.assertEqual(_snapshot_tables(legacy_db), before_tables)
                 with RSIWarehouse.open_readonly(legacy_db) as legacy:
                     self.assertFalse(is_attribution_trusted_for_auto_heal(legacy.store))
                     self.assertIsNone(trusted_attribution_version(legacy.store))
                     self.assertIsNone(get_trusted_attribution_dws(legacy.store))
-                legacy_rebuild = _exercise_rebuild(
-                    legacy_db,
-                    target="replay-legacy-v1",
-                    run_id="run-replay-legacy",
+                    rolled_back_candidates = FastSQLDiscoveryAdapter(legacy).discover(
+                        host_role="primary"
+                    )
+                self.assertFalse(
+                    any(
+                        candidate.target_ref == "skills/replay-skill/SKILL.md"
+                        and candidate.attribution_status == "confirmed"
+                        for candidate in rolled_back_candidates
+                    ),
+                    "rollback must restore the pre-rebuild fast-heal block",
                 )
-                self.assertEqual(legacy_rebuild["apply"], legacy_rebuild["repeat"])
-                self.assertEqual(_snapshot_tables(legacy_db), before_tables)
-                with RSIWarehouse.open_readonly(legacy_db) as legacy:
-                    self.assertFalse(is_attribution_trusted_for_auto_heal(legacy.store))
 
             _, python_peak_bytes = tracemalloc.get_traced_memory()
             tracemalloc.stop()
@@ -877,15 +1397,75 @@ class TestRSIAttributionFourModeReplay(unittest.TestCase):
             self.assertEqual(sum(row["attributable_error_count"] for row in replay_after), 1)
             self.assertEqual(len(after_skill_failures), 1)
 
-            expected_positive = 15
-            sample_size = 66
-            confusion = {
-                "TP": expected_positive,
-                "FN": 0,
-                "FP": 0,
-                "TN": sample_size - expected_positive,
+            expected_labels: dict[tuple[str, ...], bool] = {
+                ("tool", session_id, call_id): label
+                for (session_id, call_id), label in _tool_ground_truth_labels().items()
             }
+            expected_labels.update(
+                {
+                    ("exposure", session_id, skill_slug, evidence_kind): label
+                    for (
+                        session_id,
+                        skill_slug,
+                        evidence_kind,
+                    ), label in _exposure_ground_truth_labels().items()
+                }
+            )
+            actual_labels: dict[tuple[str, ...], bool] = {}
+            for row in tool_rows:
+                event_key = (
+                    "tool",
+                    str(row["external_session_id"]),
+                    str(row["tool_call_natural_id"]).rsplit(":", 1)[-1],
+                )
+                self.assertNotIn(event_key, actual_labels)
+                actual_labels[event_key] = bool(
+                    row["is_error"]
+                    and (
+                        row["attributed_skill_slug"] is not None
+                        or row["attribution_relation"] == "dispatch_runtime_anomaly"
+                    )
+                )
+            for row in exposure_rows:
+                event_key = (
+                    "exposure",
+                    str(row["external_session_id"]),
+                    str(row["skill_slug"]),
+                    str(row["exposure_evidence_kind"]),
+                )
+                self.assertNotIn(event_key, actual_labels)
+                actual_labels[event_key] = int(row["attributable_error_count"]) > 0
+            self.assertEqual(
+                set(actual_labels),
+                set(expected_labels),
+                "every replayed warehouse tool and exposure row needs one ground-truth label",
+            )
+            confusion = {"TP": 0, "FP": 0, "TN": 0, "FN": 0}
+            for event_key, expected_positive in expected_labels.items():
+                actual_positive = actual_labels[event_key]
+                if expected_positive and actual_positive:
+                    confusion["TP"] += 1
+                elif expected_positive:
+                    confusion["FN"] += 1
+                elif actual_positive:
+                    confusion["FP"] += 1
+                else:
+                    confusion["TN"] += 1
+            sample_size = len(expected_labels)
+            expected_positive = sum(expected_labels.values())
+            self.assertEqual(sample_size, 70)
+            self.assertEqual(expected_positive, 16)
             self.assertEqual(sum(confusion.values()), sample_size)
+            self.assertEqual(
+                confusion,
+                {"TP": 16, "FP": 0, "TN": 54, "FN": 0},
+            )
+            false_negative_percent = 100.0 * confusion["FN"] / expected_positive
+            false_positive_percent = (
+                100.0 * confusion["FP"] / (sample_size - expected_positive)
+            )
+            self.assertEqual(false_negative_percent, 0.0)
+            self.assertEqual(false_positive_percent, 0.0)
             prior_formal_ids: set[str] = set()
             by_mode: dict[str, dict[str, Any]] = {}
             for mode in MODES:
@@ -901,8 +1481,8 @@ class TestRSIAttributionFourModeReplay(unittest.TestCase):
                 by_mode[mode] = {
                     "sample_size": sample_size,
                     "confusion": dict(confusion),
-                    "false_negative_percent": 100.0 * confusion["FN"] / sample_size,
-                    "false_positive_percent": 100.0 * confusion["FP"] / sample_size,
+                    "false_negative_percent": false_negative_percent,
+                    "false_positive_percent": false_positive_percent,
                     "cross_cycle_dedup_percent": mode_dedup_rate,
                     "rescanned_prior_candidates": len(rescanned),
                     "duplicate_formal_handoffs": len(repeated_handoffs),
@@ -930,12 +1510,14 @@ class TestRSIAttributionFourModeReplay(unittest.TestCase):
                 "sample_sizes": {
                     "counterexample_errors": 64,
                     "genuine_and_adjacent_errors": 2,
-                    "total_errors": sample_size,
-                    "evaluated_calls": sample_size,
+                    "total_tool_errors": len(tool_rows),
+                    "total_exposure_rows": len(exposure_rows),
+                    "evaluated_rows": sample_size,
+                    "expected_positive_rows": expected_positive,
                 },
                 "rates": {
-                    "false_negative_percent": 0.0,
-                    "false_positive_percent": 0.0,
+                    "false_negative_percent": false_negative_percent,
+                    "false_positive_percent": false_positive_percent,
                     "cross_cycle_dedup_percent": dedup_rate,
                     "duplicate_formal_handoffs": duplicate_deliveries,
                     "discovery_scan_occurrences": scan_occurrences,
@@ -943,13 +1525,13 @@ class TestRSIAttributionFourModeReplay(unittest.TestCase):
                     "by_mode": by_mode,
                 },
                 "confusion_measurement_scope": (
-                    "shared isolated warehouse sample checked after each actual mode invocation"
+                    "every tool/exposure row in the shared isolated warehouse, labeled per event"
                 ),
                 "cycles": mode_packets,
                 "idle_action": idle_run["recommended_action"],
-                "higher_due_actions": {
-                    mode: plan["recommended_action"] for mode, plan in higher_due.items()
-                },
+                "higher_due_actions": higher_due_actions,
+                "cycle_entrypoints": cycle_entrypoint_metrics,
+                "formal_evidence": formal_evidence_metrics,
                 "entrypoints_invoked": entrypoints,
                 "runtime_ms": {
                     "repaired_replay": runtime_ms,
