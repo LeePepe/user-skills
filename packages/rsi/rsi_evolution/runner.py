@@ -10,6 +10,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import sqlite3
 import sys
 import time
 from typing import Any, Iterator, Mapping
@@ -41,7 +42,16 @@ def _now_ms() -> int:
 
 
 def _safe_error(exc: BaseException) -> str:
-    """Return an exception class only; paths and source text never enter CLI output."""
+    """Return a stable, redacted error code; paths and source text never enter output."""
+    mapping = {
+        FileNotFoundError: "source_missing",
+        PermissionError: "source_permission_denied",
+        sqlite3.DatabaseError: "source_database_error",
+        ValueError: "invalid_configuration",
+    }
+    for error_type, code in mapping.items():
+        if isinstance(exc, error_type):
+            return code
     return type(exc).__name__
 
 
@@ -229,11 +239,13 @@ def _file_allowed(kind: str, path: Path, explicit_file: bool) -> bool:
             return False
         if suffix in _SQLITE_SUFFIXES:
             return _is_cindy_sqlite_name(name)
-        return explicit_file and suffix == ".jsonl"
+        return suffix == ".jsonl"
     if kind == "copilot_cli_session":
         return suffix in _SQLITE_SUFFIXES or suffix == ".jsonl"
     if kind == "falcon_jev":
         return suffix in _SQLITE_SUFFIXES
+    if kind == "info_flow_event":
+        return suffix == ".jsonl" or name == "ledger.md"
     return suffix == ".jsonl"
 
 
@@ -280,7 +292,7 @@ def _resolve_source_files(kind: str, configured_paths: list[str], markers: tuple
     raw_candidates: list[tuple[int, Path, Path, bool]] = []
     for raw_root in configured_paths:
         root = Path(raw_root).expanduser()
-        if not root.exists():
+        if root.is_symlink() or not root.exists():
             continue
         try:
             if root.is_file():
@@ -288,13 +300,21 @@ def _resolve_source_files(kind: str, configured_paths: list[str], markers: tuple
                 raw_candidates.append((root.stat().st_mtime_ns, root, containment_root, True))
             elif root.is_dir():
                 containment_root = root.resolve()
-                # Cindy's SQLite database is a top-level CindyGlobal source; never recurse
-                # into pi-agent-home, Falcon, or any other nested runtime directory.
                 if kind == "cindy_session":
-                    for entry in os.scandir(root):
-                        if entry.is_file(follow_symlinks=False):
+                    for directory, dirs, names in os.walk(root, followlinks=False):
+                        dirs[:] = [
+                            name for name in dirs
+                            if name.lower() not in {"pi-agent-home", "falcon", "backup", "backups"}
+                            and ".bak" not in name.lower()
+                            and not name.lower().startswith(("backup-", "backup_", ".backup"))
+                            and not (Path(directory) / name).is_symlink()
+                        ]
+                        for name in names:
+                            p = Path(directory) / name
+                            if p.is_symlink() or not _file_allowed(kind, p, False):
+                                continue
                             try:
-                                raw_candidates.append((entry.stat(follow_symlinks=False).st_mtime_ns, Path(entry.path), containment_root, False))
+                                raw_candidates.append((p.stat().st_mtime_ns, p, containment_root, False))
                             except OSError:
                                 continue
                 elif kind == "copilot_cli_session":
@@ -417,6 +437,7 @@ def _record_source_coverage(
         "enabled": "complete",
         "stale": "stale",
         "error": "partial",
+        "partial": "partial",
         "unavailable": "missing",
         "disabled": "missing",
     }.get(status, "missing")
@@ -442,6 +463,10 @@ def _harvest(manifest: HostRuntimeManifest, wh: RSIWarehouse, max_override: int 
     wh.store.sync_tuning_config(json.loads(tuning_path.read_text(encoding="utf-8")), updated_at_utc_ms=now_ms)
     _sync_public_skill_versions(manifest, wh, now_ms)
     known_skills = _known_public_skills(manifest.runtime_root)
+    _, before_exposures = wh.store.query_readonly(
+        "SELECT COALESCE(MAX(skill_exposure_sk), 0) AS last_sk FROM fact_skill_exposure"
+    )
+    last_exposure_sk = int(before_exposures[0]["last_sk"])
     public_repos = frozenset({"user-skills", "rsi-v2-runtime"}) | frozenset(
         alias for alias, repo in manifest.allowed_delivery_repos.items()
         if repo["privacy_tier"] == "public"
@@ -454,6 +479,7 @@ def _harvest(manifest: HostRuntimeManifest, wh: RSIWarehouse, max_override: int 
             coverage[kind] = {
                 "status": "disabled", "files_discovered": 0, "files_processed": 0,
                 "new_records": 0, "sessions_ingested": 0, "exposures_ingested": 0, "errors": [],
+                "error_codes": [], "coverage_attention": False,
             }
             _record_source_coverage(manifest, wh, kind, "disabled", 0, 0, now_ms, today_cst)
             continue
@@ -467,7 +493,8 @@ def _harvest(manifest: HostRuntimeManifest, wh: RSIWarehouse, max_override: int 
             limit = min(limit, max_override)
         errors: list[str] = []
         files = _resolve_source_files(kind, list(cfg["paths"]), manifest.excluded_session_markers, limit)
-        processed = sessions = exposures = new_records = up_to_date = 0
+        processed = sessions = exposures = turns = tool_events = new_records = up_to_date = 0
+        partial = False
         adapter = _collector(
             kind, known_skills,
             trusted_public_repos=public_repos,
@@ -521,9 +548,12 @@ def _harvest(manifest: HostRuntimeManifest, wh: RSIWarehouse, max_override: int 
                 )
                 if not output_is_noop:
                     pending_outputs.append(output)
+                partial = partial or output.watermark.collection_status not in {"ok", "rotated"}
                 processed += 1
                 sessions += len(output.sessions)
                 exposures += len(output.skill_exposures)
+                turns += sum(session.turn_count for session in output.sessions)
+                tool_events += len(output.tool_events)
             except Exception as exc:
                 # A single malformed, rotated, or unreadable source never aborts the seven-source run.
                 errors.append(_safe_error(exc))
@@ -541,6 +571,8 @@ def _harvest(manifest: HostRuntimeManifest, wh: RSIWarehouse, max_override: int 
         new_records_total += new_records
         if errors:
             status = "error" if processed else "unavailable"
+        elif partial:
+            status = "partial"
         elif not files:
             status = "unavailable"
         elif new_records or sessions or exposures or up_to_date == len(files):
@@ -554,11 +586,47 @@ def _harvest(manifest: HostRuntimeManifest, wh: RSIWarehouse, max_override: int 
             "new_records": new_records,
             "sessions_ingested": sessions,
             "exposures_ingested": exposures,
+            "turns_ingested": turns,
+            "tool_events_ingested": tool_events,
             "errors": sorted(errors),
+            "error_codes": sorted(errors),
+            "coverage_attention": bool(
+                errors
+                or status in {"stale", "partial"}
+                or (sessions > 0 and turns == 0 and tool_events == 0)
+            ),
         }
         _record_source_coverage(manifest, wh, kind, status, len(files), processed, now_ms, today_cst)
-    # The store owns DWS materialization; no alternate SQL writer is introduced here.
-    wh.store.refresh_dws_skill_daily()
+    # Resolve newly observed local exposures, then materialize only touched dates.
+    _, observed = wh.store.query_readonly(
+        "SELECT DISTINCT skill_slug, privacy_tier, scope_id FROM fact_skill_exposure WHERE skill_version_sk IS NULL AND version_resolution_status = 'unknown_historical'"
+    )
+    affected_dates: set[str] = set()
+    for row in observed:
+        slug, tier, scope = str(row.get("skill_slug") or ""), str(row.get("privacy_tier") or ""), str(row.get("scope_id") or "")
+        if slug not in known_skills or tier not in {"work", "single_repo"} or not scope:
+            continue
+        digest = hashlib.sha256(
+            (manifest.runtime_root / "skills" / slug / "SKILL.md").read_bytes()
+        ).hexdigest()
+        _, versions = wh.store.query_readonly(
+            """SELECT skill_version_sk FROM dim_skill_version
+               WHERE skill_slug = ? AND privacy_tier = ? AND scope_id = ? AND is_current = 1""",
+            (slug, tier, scope),
+        )
+        wh.store.upsert_skill_version_scd2(
+            slug, tier, scope, digest, now_ms if versions else 0, now_utc_ms=now_ms,
+        )
+        affected_dates.update(wh.store.backfill_unknown_skill_exposures(slug, tier, scope))
+    _, exposure_rows = wh.store.query_readonly(
+        "SELECT DISTINCT event_date_cst FROM fact_skill_exposure WHERE skill_exposure_sk > ?",
+        (last_exposure_sk,),
+    )
+    affected_dates.update(str(row["event_date_cst"]) for row in exposure_rows)
+    if affected_dates:
+        wh.store.refresh_dws_skill_daily(
+            event_dates=sorted(affected_dates), refreshed_at_utc_ms=now_ms,
+        )
     return coverage, new_records_total
 
 
@@ -569,9 +637,12 @@ def _discover(
     state_store: SQLiteStateStoreAdapter,
     max_items: int = 5,
 ) -> tuple[list[dict[str, Any]], int]:
-    existing_ids = {candidate.candidate_id for candidate in state_store.list_candidates()}
+    existing = {candidate.candidate_id: candidate for candidate in state_store.list_candidates()}
     discovered = FastSQLDiscoveryAdapter(wh).discover(host_role=host_role)
-    new_candidates = [candidate for candidate in discovered if candidate.candidate_id not in existing_ids]
+    new_candidates = [
+        candidate for candidate in discovered
+        if candidate.candidate_id not in existing
+    ]
     new_candidates.sort(key=lambda candidate: candidate.candidate_id)
     machine = EvolutionStateMachine(state_store)
     actionable_candidates = new_candidates[:max(0, max_items)]
@@ -602,21 +673,33 @@ def _grey_zone_summary(wh: RSIWarehouse) -> dict[str, Any]:
 def _ledger_reconciliation(state_store: SQLiteStateStoreAdapter, now_ms: int) -> dict[str, Any]:
     outcomes = state_store.list_outcomes()
     states = Counter(str(entry.evaluation_state) for entry in outcomes)
-    pending = sum(max(0, int(entry.min_verification_samples) - int(entry.observed_samples)) for entry in outcomes)
+    terminal = {"verified", "inconclusive", "no_action"}
+    active = [entry for entry in outcomes if str(entry.evaluation_state) not in terminal]
+    pending = sum(
+        max(0, int(entry.min_verification_samples) - int(entry.observed_samples))
+        for entry in active
+    )
     expired_trials = 0
-    for entry in outcomes:
+    ready_for_verification = 0
+    for entry in active:
+        if (
+            entry.deployment_state == "deployed"
+            and entry.evaluation_state == "awaiting_exposure"
+            and int(entry.observed_samples) >= int(entry.min_verification_samples)
+        ):
+            ready_for_verification += 1
         try:
             deadline = entry.trial_deadline.replace("Z", "+00:00")
-            from datetime import datetime
             if datetime.fromisoformat(deadline).timestamp() * 1000 <= now_ms:
                 expired_trials += 1
         except (AttributeError, TypeError, ValueError, OverflowError):
             continue
     return {
-        "open_count": len(outcomes),
+        "open_count": len(active),
         "evaluation_states": dict(sorted(states.items())),
         "pending_verification_exposures": pending,
         "trial_deadlines_reached": expired_trials,
+        "ready_for_verification": ready_for_verification,
     }
 
 
@@ -638,7 +721,8 @@ def _run(manifest: HostRuntimeManifest, mode: str, max_files: int | None, max_it
             max_items=max_items,
         )
         ledger = _ledger_reconciliation(state_store, now_ms) if mode in {"daily", "weekly", "monthly"} else {
-            "open_count": 0, "evaluation_states": {}, "pending_verification_exposures": 0, "trial_deadlines_reached": 0,
+            "open_count": 0, "evaluation_states": {}, "pending_verification_exposures": 0,
+            "trial_deadlines_reached": 0, "ready_for_verification": 0,
         }
         run_seed = f"{manifest.warehouse_identity_sha256}:{manifest.host_role}:{mode}:{now_ms}"
         run_id = "run-" + hashlib.sha256(run_seed.encode("utf-8")).hexdigest()[:24]
@@ -654,7 +738,13 @@ def _run(manifest: HostRuntimeManifest, mode: str, max_files: int | None, max_it
             "actionable_count": len(actionable),
             "grey_zone_summary": _grey_zone_summary(wh),
             "ledger_reconciliation": ledger,
-            "recommended_action": "wake_agent" if actionable else "skip_idle",
+            "coverage_attention": any(item.get("coverage_attention") for item in coverage.values()),
+            "recommended_action": (
+                "wake_agent" if actionable or ledger["ready_for_verification"] > 0
+                or ledger["trial_deadlines_reached"] > 0
+                else "coverage_attention" if any(item.get("coverage_attention") for item in coverage.values())
+                else "skip_idle"
+            ),
         }
         if not guard.audit_payload(packet).ok:
             raise ValueError("RG-01 work packet audit failed")
@@ -670,7 +760,8 @@ def _coalesced_receipt(manifest: HostRuntimeManifest, mode: str) -> dict[str, An
         "host_role": manifest.host_role,
         "warehouse_identity_sha256": manifest.warehouse_identity_sha256,
         "actionable_count": 0,
-        "recommended_action": "skip_idle",
+        "recommended_action": "lease_busy",
+        "error_code": "lease_busy",
     }
     _write_private_json(manifest.state_root / "receipts" / "latest-run.json", payload)
     return payload
@@ -689,13 +780,18 @@ def _run_cli(manifest: HostRuntimeManifest, mode: str, *, precheck: bool, max_fi
     print(_json_line(payload))
     if precheck:
         print("CINDY_PRECHECK_OK")
-        return 0 if int(payload["actionable_count"]) > 0 else 2
+        return 0 if payload.get("recommended_action") == "wake_agent" else 2
     return 0
 
 
 def _build_parser() -> Any:
     import argparse
-    parser = argparse.ArgumentParser(prog="rsi_evolution.runner")
+
+    class PrivateArgumentParser(argparse.ArgumentParser):
+        def error(self, message: str) -> None:
+            raise ValueError("invalid_arguments")
+
+    parser = PrivateArgumentParser(prog="rsi_evolution.runner")
     sub = parser.add_subparsers(dest="command", required=True)
     bootstrap = sub.add_parser("bootstrap")
     bootstrap.add_argument("--host-role", choices=("primary", "auxiliary"), required=True)
@@ -716,7 +812,11 @@ def _build_parser() -> Any:
 
 
 def main(argv: list[str] | None = None) -> int:
-    args = _build_parser().parse_args(argv)
+    try:
+        args = _build_parser().parse_args(argv)
+    except ValueError:
+        print(_json_line({"status": "error", "error_code": "invalid_arguments"}))
+        return 1
     try:
         if args.command == "bootstrap":
             bootstrap_device_id = args.device_id or f"rsi-{args.host_role}-host"

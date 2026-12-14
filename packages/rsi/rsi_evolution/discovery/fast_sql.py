@@ -89,6 +89,37 @@ class FastSQLDiscoveryAdapter:
                     imperative_rule="Reduce deterministic tool retry and error-loop friction before the next run.",
                     natural_key={
                         "device_id": str(row.get("device_id") or ""),
+                        "agent_host": str(row.get("agent_host") or ""),
+                        "event_date_cst": str(row.get("event_date_cst") or ""),
+                        "privacy_tier": privacy_tier,
+                        "scope_id": scope_id,
+                    },
+                )
+            )
+        for row in self._rows("v_ads_workflow_incidents"):
+            anomaly = str(row.get("anomaly_kind") or "")
+            if anomaly not in {
+                "authorization_overrun", "review_fail_storm", "goal_reopen_after_done",
+                "simple_request_missing_intent", "ci_startup_failure", "full_review_fallback",
+            }:
+                continue
+            privacy_tier = str(row.get("privacy_tier") or "work")
+            scope_id = str(row.get("scope_id") or "work_quarantine")
+            occurrence = str(row.get("flow_event_natural_id") or row.get("event_date_cst") or "window")
+            candidates.append(
+                candidate_from_discovery(
+                    origin_source="fast_sql",
+                    discovery_method="deterministic_sql",
+                    privacy_tier=privacy_tier,
+                    scope_id=scope_id,
+                    target_ref="AGENTS.md",
+                    imperative_rule=f"Review deterministic workflow incident: {anomaly}.",
+                    natural_key={
+                        "incident_kind": anomaly,
+                        "occurrence": occurrence,
+                        "device_id": str(row.get("device_id") or ""),
+                        "channel_name": str(row.get("channel_name") or ""),
+                        "event_date_cst": str(row.get("event_date_cst") or ""),
                         "privacy_tier": privacy_tier,
                         "scope_id": scope_id,
                     },

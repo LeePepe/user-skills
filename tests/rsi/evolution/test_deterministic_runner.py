@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 import fcntl
 import json
 import os
@@ -11,12 +12,14 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from rsi_control.host_manifest import SOURCE_KINDS, bootstrap_host_manifest, default_source_config, load_host_manifest
 from rsi_control.privacy_guard import PrivacyGuard
 from rsi_evolution.models import CandidateRecord
-from rsi_evolution.runner import _discover, _grey_zone_summary, _harvest, _resolve_source_files
+from rsi_evolution.runner import _discover, _grey_zone_summary, _harvest, _resolve_source_files, _run as run_packet
+from rsi_evolution.discovery.fast_sql import FastSQLDiscoveryAdapter
 from rsi_evolution.state_store import InMemoryStateStoreAdapter
 from rsi_warehouse import RSIWarehouse
 
@@ -87,6 +90,188 @@ def _manifest(tmp: Path, *, with_fixtures: bool, host_role: str = "primary") -> 
 
 
 class TestDeterministicRunner(unittest.TestCase):
+    def test_scoped_real_skill_versions_backfill_and_idle_partition_preservation(self) -> None:
+        from rsi_warehouse.collectors import PiCollectorAdapter
+
+        for historical, tier, scope in (
+            (False, "work", "work_quarantine"), (True, "work", "work_quarantine"),
+            (False, "single_repo", "repo-local"), (True, "single_repo", "repo-local"),
+        ):
+            with self.subTest(historical=historical, tier=tier), tempfile.TemporaryDirectory() as raw:
+                root = Path(raw)
+                manifest_path = _manifest(root, with_fixtures=False)
+                manifest = load_host_manifest(manifest_path)
+                trace = root / "traces" / "work.jsonl"
+                rows = [
+                    {"type": "session", "session_id": "work-session", "timestamp": "2026-12-13T01:00:00Z"},
+                    {"type": "tool_call", "session_id": "work-session", "tool_call_id": "read-known",
+                     "tool_name": "read", "arguments": {"path": "skills/demo-skill/SKILL.md"}, "timestamp": "2026-12-13T01:00:01Z"},
+                    {"type": "tool_call", "session_id": "work-session", "tool_call_id": "read-unknown",
+                     "tool_name": "read", "arguments": {"path": "skills/unregistered-skill/SKILL.md"}, "timestamp": "2026-12-13T01:00:02Z"},
+                    {"type": "tool_call", "session_id": "work-session", "tool_call_id": "error",
+                     "tool_name": "bash", "is_error": True, "exit_code": 1, "timestamp": "2026-12-13T01:00:03Z"},
+                ]
+                for row in rows:
+                    row.update(privacy_tier=tier, scope_id=scope)
+                trace.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+                if not historical:
+                    data = json.loads(manifest_path.read_text(encoding="utf-8"))
+                    data["sources"]["pi_session"] = {"enabled": True, "paths": [str(trace)], "max_files_per_run": 20}
+                    manifest_path.write_text(json.dumps(data), encoding="utf-8")
+                    manifest = load_host_manifest(manifest_path)
+                with RSIWarehouse(manifest.warehouse_path) as wh:
+                    if historical:
+                        wh.ingest([PiCollectorAdapter(known_public_skills=frozenset({"demo-skill"})).collect(
+                            trace, device_id=manifest.device_id, now_utc_ms=1_800_000_000_000,
+                        )])
+                    _harvest(manifest, wh, None, 1_800_000_001_000)
+                    _, daily = wh.store.query_readonly("SELECT * FROM dws_skill_daily")
+                    self.assertTrue(daily)
+                    self.assertTrue(all((row["privacy_tier"], row["scope_id"]) == (tier, scope) for row in daily))
+                    self.assertGreaterEqual(daily[0]["error_count"] / daily[0]["exposure_count"], 0.1)
+                    candidates = FastSQLDiscoveryAdapter(wh).discover()
+                    self.assertTrue(any("skill-exposure" in item.imperative_rule for item in candidates))
+                    _, versions = wh.store.query_readonly(
+                        "SELECT * FROM dim_skill_version WHERE privacy_tier=?", (tier,),
+                    )
+                    import hashlib
+                    digest = hashlib.sha256((manifest.runtime_root / "skills/demo-skill/SKILL.md").read_bytes()).hexdigest()
+                    self.assertEqual([(row["skill_slug"], row["content_sha256"]) for row in versions], [("demo-skill", digest)])
+                    _, unresolved = wh.store.query_readonly(
+                        "SELECT skill_slug FROM fact_skill_exposure WHERE skill_version_sk IS NULL"
+                    )
+                    self.assertEqual([row["skill_slug"] for row in unresolved], ["unregistered-skill"])
+                    with patch.object(wh.store, "refresh_dws_skill_daily", wraps=wh.store.refresh_dws_skill_daily) as refresh:
+                        _harvest(manifest, wh, None, 1_800_000_002_000)
+                    refresh.assert_not_called()
+                    self.assertEqual(wh.store.query_readonly("SELECT * FROM dws_skill_daily")[1], daily)
+                    self.assertEqual(wh.store.refresh_dws_skill_daily(event_dates=[], refreshed_at_utc_ms=1_800_000_003_000), 0)
+                    self.assertEqual(wh.store.query_readonly("SELECT * FROM dws_skill_daily")[1], daily)
+                    if not historical:
+                        with trace.open("a", encoding="utf-8") as stream:
+                            stream.write(json.dumps({
+                                "type": "message", "session_id": "work-session", "role": "assistant",
+                                "content": "sanitized completion", "privacy_tier": tier, "scope_id": scope,
+                                "timestamp": "2026-12-13T01:00:04Z",
+                            }) + "\n")
+                        with patch.object(wh.store, "refresh_dws_skill_daily", wraps=wh.store.refresh_dws_skill_daily) as refresh:
+                            _harvest(manifest, wh, None, 1_800_000_004_000)
+                        refresh.assert_not_called()
+                        self.assertEqual(wh.store.query_readonly("SELECT * FROM dws_skill_daily")[1], daily)
+
+    def test_daily_wake_matrix_respects_deployment_samples_deadlines_and_terminal_states(self) -> None:
+        cases = [
+            ("deployed", "awaiting_exposure", 0, "2099-01-01T00:00:00Z", False, 1, 0),
+            ("deployed", "preliminary", 5, "2099-01-01T00:00:00Z", False, 1, 0),
+            ("not_deployed", "awaiting_exposure", 5, "2099-01-01T00:00:00Z", False, 1, 0),
+            ("deployed", "awaiting_exposure", 5, "2099-01-01T00:00:00Z", True, 1, 1),
+            ("deployed", "preliminary", 5, "2020-01-01T00:00:00Z", True, 1, 0),
+            *[("deployed", state, 5, "2020-01-01T00:00:00Z", False, 0, 0)
+              for state in ("verified", "inconclusive", "no_action")],
+        ]
+        with tempfile.TemporaryDirectory() as raw:
+            manifest = load_host_manifest(_manifest(Path(raw), with_fixtures=False))
+            for deployment, evaluation, samples, deadline, wake, open_count, ready in cases:
+                entry = SimpleNamespace(
+                    deployment_state=deployment, evaluation_state=evaluation, observed_samples=samples,
+                    min_verification_samples=5, trial_deadline=deadline,
+                )
+                with self.subTest(state=(deployment, evaluation, samples)), patch(
+                    "rsi_evolution.runner.SQLiteStateStoreAdapter.list_outcomes", return_value=[entry],
+                ):
+                    packet = run_packet(manifest, "daily", None)
+                self.assertEqual(packet["recommended_action"], "wake_agent" if wake else "skip_idle")
+                self.assertEqual(packet["ledger_reconciliation"]["open_count"], open_count)
+                self.assertEqual(packet["ledger_reconciliation"]["ready_for_verification"], ready)
+                for coverage in packet["source_coverage"].values():
+                    self.assertEqual(coverage["error_codes"], [])
+                    self.assertIs(coverage["coverage_attention"], False)
+
+    def test_coverage_distinguishes_normal_no_skill_chat_shell_and_partial_source(self) -> None:
+        for kind in ("chat", "shell", "partial"):
+            with self.subTest(kind=kind), tempfile.TemporaryDirectory() as raw:
+                root = Path(raw)
+                manifest_path = _manifest(root, with_fixtures=False)
+                trace = root / "traces" / ("cindy-main.db" if kind == "partial" else "pi.jsonl")
+                if kind == "partial":
+                    trace.write_bytes(b"not sqlite")
+                else:
+                    rows = [{"type": "session", "session_id": "normal", "timestamp": "2026-12-13T01:00:00Z"}]
+                    if kind == "chat":
+                        rows.append({"type": "message", "session_id": "normal", "role": "user", "content": "sanitized question"})
+                    trace.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+                source_kind = "cindy_session" if kind == "partial" else "pi_session"
+                data = json.loads(manifest_path.read_text(encoding="utf-8"))
+                data["sources"][source_kind] = {"enabled": True, "paths": [str(trace)], "max_files_per_run": 20}
+                manifest_path.write_text(json.dumps(data), encoding="utf-8")
+                packet = run_packet(load_host_manifest(manifest_path), "fast-heal", None)
+                self.assertEqual(packet["source_coverage"][source_kind]["coverage_attention"], kind != "chat")
+                self.assertEqual(packet["recommended_action"], "skip_idle" if kind == "chat" else "coverage_attention")
+
+    def test_argument_errors_are_private_json_exit_one_without_stderr(self) -> None:
+        for args in (
+            ("run", "--mode", "private-argument-marker"),
+            ("run", "--mode", "daily", "--private-argument-marker"),
+            ("run", "--mode", "daily", "--max-files-per-source", "private-argument-marker"),
+            ("private-argument-marker",),
+        ):
+            result = _run(*args)
+            self.assertEqual(result.returncode, 1)
+            self.assertEqual(result.stderr, "")
+            self.assertEqual(json.loads(result.stdout), {"status": "error", "error_code": "invalid_arguments"})
+            self.assertNotIn("private-argument-marker", result.stdout)
+
+    def test_new_date_and_host_have_new_occurrences_but_terminal_same_window_is_idle(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            manifest = load_host_manifest(_manifest(Path(raw), with_fixtures=False))
+            with RSIWarehouse(manifest.warehouse_path) as wh:
+                def ingest(index: int, day: int, host: str = "pi") -> None:
+                    from rsi_warehouse.collectors import CindyCollectorAdapter, PiCollectorAdapter
+                    at = 1_797_120_000_000 + day * 86_400_000
+                    trace = Path(raw) / f"window-{index}.jsonl"
+                    rows = [
+                        {"type": "session", "session_id": f"session-{index}", "timestamp": at},
+                        {"type": "tool_call", "session_id": f"session-{index}", "tool_call_id": f"call-{index}",
+                         "tool_name": "bash", "is_error": True, "timestamp": at},
+                    ]
+                    if index == 1:
+                        rows.append({
+                            "type": "message", "session_id": f"session-{index}", "role": "assistant",
+                            "content": "sanitized completion after an idle date", "timestamp": at + 2 * 86_400_000,
+                        })
+                    trace.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+                    adapter = PiCollectorAdapter() if host == "pi" else CindyCollectorAdapter()
+                    wh.ingest([adapter.collect(trace, device_id=manifest.device_id, now_utc_ms=at)])
+
+                ingest(1, 0)
+                windows = wh.run_query("session_grain_summary", level="L1")["rows"]
+                self.assertEqual(len(windows), 3)
+                self.assertEqual(sum(row["session_days"] for row in windows), 3)
+                self.assertEqual(sum(row["tool_events"] for row in windows), 1)
+                first = FastSQLDiscoveryAdapter(wh).discover()
+                self.assertEqual(len(first), 1)
+                for status in ("rejected", "expired", "promoted_to_outcome"):
+                    state = InMemoryStateStoreAdapter()
+                    terminal = replace(
+                        first[0], status=status,
+                        evidence_bundle_id="bundle" if status == "promoted_to_outcome" else None,
+                        scorer_result={
+                            "scorerSlug": "test", "verdict": "scored", "score": 1.0,
+                            "passingScore": 0.5, "passed": True, "label": "pass",
+                        } if status == "promoted_to_outcome" else None,
+                    )
+                    state.save_candidate(terminal)
+                    self.assertEqual(_discover(wh, host_role="primary", state_store=state), ([], 0))
+                state = InMemoryStateStoreAdapter()
+                state.save_candidate(replace(first[0], status="rejected"))
+                ingest(2, 1)
+                next_window, count = _discover(wh, host_role="primary", state_store=state)
+                self.assertEqual(count, 1)
+                self.assertNotEqual(next_window[0]["candidateId"], first[0].candidate_id)
+                self.assertEqual(_discover(wh, host_role="primary", state_store=state), ([], 0))
+                ingest(3, 1, "cindy")
+                self.assertEqual(_discover(wh, host_role="primary", state_store=state)[1], 1)
+
     def test_missing_production_db_fails_closed_without_creating_a_db(self) -> None:
         with tempfile.TemporaryDirectory() as raw:
             tmp = Path(raw)

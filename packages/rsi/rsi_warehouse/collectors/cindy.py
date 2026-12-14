@@ -149,25 +149,32 @@ class CindyCollectorAdapter:
                         str(r[0])
                         for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'").fetchall()
                     }
+                    session_table = next(
+                        (name for name in ("sessions", "session", "session_records") if name in tables), None
+                    )
+                    tool_table = next(
+                        (name for name in ("tool_events", "events", "tool_calls") if name in tables), None
+                    )
+                    message_table = next(
+                        (name for name in ("turns", "messages") if name in tables), None
+                    )
                     all_sess_rows = (
-                        [
-                            dict(r)
-                            for r in conn.execute(
-                                "SELECT rowid AS _rowid, * FROM sessions ORDER BY rowid ASC"
-                            ).fetchall()
-                        ]
-                        if "sessions" in tables
-                        else []
+                        [dict(r) for r in conn.execute(
+                            f"SELECT rowid AS _rowid, * FROM {session_table} ORDER BY rowid ASC"
+                        ).fetchall()]
+                        if session_table else []
                     )
                     all_tool_rows = (
-                        [
-                            dict(r)
-                            for r in conn.execute(
-                                "SELECT rowid AS _rowid, * FROM tool_events ORDER BY rowid ASC"
-                            ).fetchall()
-                        ]
-                        if "tool_events" in tables
-                        else []
+                        [dict(r) for r in conn.execute(
+                            f"SELECT rowid AS _rowid, * FROM {tool_table} ORDER BY rowid ASC"
+                        ).fetchall()]
+                        if tool_table else []
+                    )
+                    all_message_rows = (
+                        [dict(r) for r in conn.execute(
+                            f"SELECT rowid AS _rowid, * FROM {message_table} ORDER BY rowid ASC"
+                        ).fetchall()]
+                        if message_table else []
                     )
                 finally:
                     if conn.in_transaction:
@@ -215,21 +222,27 @@ class CindyCollectorAdapter:
                 ingested_at=ingested_at,
             )
 
+        def _session_id(row: dict[str, Any], cursor: int) -> str:
+            value = (row.get("session_id") or row.get("sessionId") or row.get("id")
+                     or row.get("session_uuid") or row.get("conversation_id"))
+            return str(value) if value is not None and str(value).strip() else f"cindy-sess-{cursor}"
+
         first_sig = (
-            sha256_text(f"cindy-sqlite:{all_sess_rows[0]['_rowid']}:{all_sess_rows[0].get('session_id')}")
+            sha256_text(f"cindy-sqlite:{all_sess_rows[0]['_rowid']}:{_session_id(all_sess_rows[0], int(all_sess_rows[0]['_rowid']))}")
             if all_sess_rows
             else EMPTY_SHA256
         )
         max_sess_cursor = int(all_sess_rows[-1]["_rowid"]) if all_sess_rows else 0
         max_tool_cursor = int(all_tool_rows[-1]["_rowid"]) if all_tool_rows else 0
-        max_cursor = max_sess_cursor + max_tool_cursor
+        max_message_cursor = int(all_message_rows[-1]["_rowid"]) if all_message_rows else 0
+        max_cursor = max_sess_cursor + max_tool_cursor + max_message_cursor
         snapshot_sha256 = (
             sha256_bytes(
                 canonical_sqlite_json_bytes(
-                    {"sessions": all_sess_rows, "tool_events": all_tool_rows}
+                    {"sessions": all_sess_rows, "tool_events": all_tool_rows, "messages": all_message_rows}
                 )
             )
-            if (all_sess_rows or all_tool_rows)
+            if (all_sess_rows or all_tool_rows or all_message_rows)
             else None
         )
 
@@ -308,12 +321,18 @@ class CindyCollectorAdapter:
         skill_exposures: list[SkillExposureRecord] = []
 
         # Pre-pass: classify every session row AND every tool row per session_id.
+        message_counts: dict[str, int] = {}
+        for td in all_message_rows:
+            sid = str(td.get("session_id") or td.get("sessionId") or td.get("session_uuid") or td.get("conversation_id") or "")
+            if sid:
+                message_counts[sid] = message_counts.get(sid, 0) + 1
         # Any conflict across duplicate session rows or child tool rows quarantines
         # the entire session and all of its tool events & skill exposures fail-closed.
         seen_scopes_by_session: dict[str, set[tuple[str, str]]] = {}
+
         for row_dict in all_sess_rows:
             cursor_val = int(row_dict["_rowid"])
-            sess_id = str(row_dict.get("session_id") or f"cindy-sess-{cursor_val}")
+            sess_id = _session_id(row_dict, cursor_val)
             row_scopes = extract_row_explicit_scopes(
                 row_dict,
                 known_public_skills=self._known_public_skills,
@@ -323,8 +342,8 @@ class CindyCollectorAdapter:
             )
             seen_scopes_by_session.setdefault(sess_id, set()).update(row_scopes)
 
-        for td in all_tool_rows:
-            sess_id = str(td.get("session_id") or "")
+        for td in [*all_tool_rows, *all_message_rows]:
+            sess_id = str(td.get("session_id") or td.get("sessionId") or td.get("session_uuid") or td.get("conversation_id") or "")
             if sess_id not in seen_scopes_by_session:
                 continue
             tool_scopes = extract_row_explicit_scopes(
@@ -344,11 +363,11 @@ class CindyCollectorAdapter:
 
         for row_dict in all_sess_rows:
             cursor_val = int(row_dict["_rowid"])
-            sess_id = str(row_dict.get("session_id") or f"cindy-sess-{cursor_val}")
+            sess_id = _session_id(row_dict, cursor_val)
             repo_id_val = str(row_dict["repo_id"]) if row_dict.get("repo_id") else None
             tier, scope = sess_scope_map[sess_id]
             started_ms = parse_timestamp_utc_ms(
-                row_dict.get("started_at_utc_ms") or row_dict.get("started_at"),
+                row_dict.get("started_at_utc_ms") or row_dict.get("started_at") or row_dict.get("created_at") or row_dict.get("timestamp"),
                 fallback_utc_ms=ingested_at,
             )
             ended_raw = row_dict.get("ended_at_utc_ms") or row_dict.get("ended_at")
@@ -378,7 +397,7 @@ class CindyCollectorAdapter:
                     event_date_cst=utc_ms_to_cst_date(started_ms),
                     is_bare_chat=0,
                     topic_cluster=row_dict.get("topic_cluster"),
-                    turn_count=max(0, int(row_dict.get("turn_count") or 0)),
+                    turn_count=max(0, int(row_dict.get("turn_count") or row_dict.get("turns") or row_dict.get("message_count") or message_counts.get(sess_id, 0))),
                     total_input_tokens=max(0, int(row_dict.get("input_tokens") or 0)),
                     total_output_tokens=max(0, int(row_dict.get("output_tokens") or 0)),
                     byte_offset_start=0,
@@ -389,16 +408,16 @@ class CindyCollectorAdapter:
 
         exp_seq = 0
         for td in all_tool_rows:
-            sess_id = str(td.get("session_id") or "")
+            sess_id = str(td.get("session_id") or td.get("sessionId") or td.get("session_uuid") or td.get("conversation_id") or "")
             if sess_id not in sess_scope_map:
                 continue
             tier, scope = sess_scope_map[sess_id]
             t_cursor = int(td["_rowid"])
             ts_ms = parse_timestamp_utc_ms(
-                td.get("occurred_at_utc_ms") or td.get("occurred_at"),
+                td.get("occurred_at_utc_ms") or td.get("occurred_at") or td.get("created_at") or td.get("timestamp") or td.get("ts"),
                 fallback_utc_ms=ingested_at,
             )
-            tool_name = str(td.get("tool_name") or "unknown")
+            tool_name = str(td.get("tool_name") or td.get("name") or td.get("tool") or "unknown")
             args_text = str(td.get("arguments_json") or td.get("arguments") or "")
             row_bytes = canonical_sqlite_json_bytes(td)
             excerpt_sha = sha256_bytes(row_bytes)

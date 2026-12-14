@@ -73,6 +73,18 @@ def _candidate(candidate_id: str = "candidate-1", *, status: str = "discovered")
 
 
 class DiscoveryContractTests(unittest.TestCase):
+    def test_workflow_incident_identity_includes_device_and_channel(self) -> None:
+        warehouse = _QueryWarehouse()
+        warehouse.rows["v_ads_unobserved_rule_refs_30d"] = []
+        base = {
+            "anomaly_kind": "ci_startup_failure", "flow_event_natural_id": "same-event",
+            "device_id": "device-a", "channel_name": "pr_review", "event_date_cst": "2026-12-13",
+        }
+        warehouse.rows["v_ads_workflow_incidents"] = [
+            base, dict(base, device_id="device-b"), dict(base, channel_name="other"),
+        ]
+        self.assertEqual(len(FastSQLDiscoveryAdapter(warehouse).discover()), 3)
+
     def test_all_tracks_emit_stable_unscored_discoveries(self) -> None:
         fast = FastSQLDiscoveryAdapter(_QueryWarehouse())
         slow = SlowSemanticDiscoveryAdapter(lambda dossier, context: "Constrain retry loops", stratified_target_rate=1.0, random_baseline_rate=0.0)

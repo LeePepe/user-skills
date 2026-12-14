@@ -9,6 +9,11 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import Any
+
+from .workflow_ledger import (
+    aggregate_workflow_events, event_timestamp, flag, integer, parse_ledger_line, workflow_identity,
+)
 
 from .base import (
     QUARANTINE_SCOPE,
@@ -20,7 +25,6 @@ from .base import (
     build_generation_and_watermark,
     extract_row_explicit_scopes,
     now_epoch_utc_ms,
-    parse_timestamp_utc_ms,
     read_incremental_file,
     sha256_bytes,
     utc_ms_to_cst_date,
@@ -32,9 +36,35 @@ _INFO_FLOW_CHANNEL_KEYS = frozenset(
 
 VALID_CHANNEL_NAMES = frozenset({"email_digest", "teams", "pr_review", "daily_brief", "issue_sync", "other"})
 VALID_ANOMALY_KINDS = frozenset(
-    {"missed_reply", "duplicate_push", "summary_mismatch", "ring5_escape", "routing_miss", "stale_feed"}
+    {
+        "missed_reply", "duplicate_push", "summary_mismatch", "ring5_escape",
+        "routing_miss", "stale_feed",
+        # Sanitized workflow/CI evidence. These are facts, not free-form text.
+        "authorization_overrun", "review_fail_storm", "goal_reopen_after_done",
+        "simple_request_missing_intent", "ci_startup_failure", "full_review_fallback",
+    }
 )
 VALID_SEVERITIES = frozenset({"p0", "p1", "p2", "info"})
+
+
+def classify_workflow_record(obj: dict[str, object]) -> str:
+    """Classify sanitized ledger/CI facts without trusting a pre-labelled anomaly."""
+    explicit = str(obj.get("anomaly_kind") or obj.get("anomaly") or "").strip().lower()
+    if explicit in VALID_ANOMALY_KINDS:
+        return explicit
+    status = str(obj.get("status") or obj.get("event") or "").lower()
+    fallbacks, total = integer(obj.get("fallbacks")), integer(obj.get("total"))
+    if fallbacks >= 3 and total >= fallbacks and fallbacks / total >= 0.7:
+        return "full_review_fallback"
+    if status == "goal_done" and flag(obj.get("reopened")) and flag(obj.get("blocked")):
+        return "goal_reopen_after_done"
+    if status in {"simple_request", "request"} and flag(obj.get("intent_truncated")):
+        return "simple_request_missing_intent"
+    if status in {"review_fail", "review_failed"} and integer(obj.get("review_fail_count") or obj.get("count")) >= 20:
+        return "review_fail_storm"
+    if integer(obj.get("conclusions")) > integer(obj.get("authorization_limit")) > 0 and not flag(obj.get("new_authorization")):
+        return "authorization_overrun"
+    return explicit
 
 # Canonical current names + legacy alias mapping -> schema.sql `channel_name` enum.
 CHANNEL_ALIAS_MAP: dict[str, str] = {
@@ -164,7 +194,9 @@ class InfoFlowCollectorAdapter:
         logical_source_key: str | None = None,
     ) -> CollectorOutput:
         ingested_at = now_utc_ms if now_utc_ms is not None else now_epoch_utc_ms()
-        read_res = read_incremental_file(source_path, prev_generation, prev_watermark)
+        read_res = read_incremental_file(
+            source_path, prev_generation, prev_watermark, include_full_lines_on_delta=True,
+        )
         generation, watermark = build_generation_and_watermark(
             device_id=device_id,
             source_kind=self.source_kind,
@@ -185,31 +217,24 @@ class InfoFlowCollectorAdapter:
                 rotation_reason=read_res.rotation_reason,
             )
 
-        events: list[InfoFlowEventRecord] = []
-        seq = 0
-        for start_off, end_off, raw_line in read_res.chunks:
+        records: list[dict[str, Any]] = []
+        explicit_records: list[dict[str, Any]] = []
+        for start_off, end_off, raw_line in (read_res.all_chunks or read_res.chunks):
             stripped = raw_line.strip()
             if not stripped:
                 continue
             try:
-                obj = json.loads(stripped.decode("utf-8"))
-            except (UnicodeDecodeError, json.JSONDecodeError):
+                text = stripped.decode("utf-8")
+                obj = parse_ledger_line(text) if source_path.suffix == ".md" else json.loads(text)
+            except (UnicodeDecodeError, json.JSONDecodeError, RecursionError):
                 continue
             if not isinstance(obj, dict):
                 continue
 
+            routing_json = json.dumps(obj).encode("utf-8") if source_path.suffix == ".md" else stripped
             channel_name, source_alias, has_channel_conflict = inspect_info_flow_channels(
-                stripped
+                routing_json
             )
-
-            anomaly = str(obj.get("anomaly_kind") or obj.get("anomaly") or "").strip().lower()
-            if anomaly not in VALID_ANOMALY_KINDS:
-                continue
-
-            severity = str(obj.get("severity") or "p2").strip().lower()
-            if severity not in VALID_SEVERITIES:
-                severity = "p2"
-
             row_scopes = extract_row_explicit_scopes(
                 obj,
                 known_public_skills=self._known_public_skills,
@@ -217,7 +242,7 @@ class InfoFlowCollectorAdapter:
                 trusted_public_channels=self._trusted_public_channels,
                 channel_name=channel_name,
                 always_classify_top_level=True,
-                raw_json=stripped,
+                raw_json=routing_json,
             )
             if (
                 has_channel_conflict
@@ -227,36 +252,47 @@ class InfoFlowCollectorAdapter:
                 tier, scope = QUARANTINE_SCOPE
             else:
                 tier, scope = next(iter(row_scopes))
-
-            ts_ms = parse_timestamp_utc_ms(
-                obj.get("occurred_at_utc_ms") or obj.get("timestamp") or obj.get("occurred_at"),
-                fallback_utc_ms=ingested_at,
+            obj.update(
+                channel_name=channel_name, privacy_tier=tier, scope_id=scope,
+                _source_alias=source_alias, _start=start_off, _end=end_off,
+                _excerpt_sha256=sha256_bytes(raw_line),
             )
-            seq += 1
-            natural_id = str(
-                obj.get("flow_event_natural_id")
-                or obj.get("event_id")
-                or obj.get("id")
-                or f"infoflow-{start_off}"
-            ).strip()
+            records.append(obj)
+            if classify_workflow_record(obj) in VALID_ANOMALY_KINDS:
+                explicit_records.append(obj)
+
+        events: list[InfoFlowEventRecord] = []
+        for obj in [*explicit_records, *aggregate_workflow_events(records)]:
+            anomaly = classify_workflow_record(obj)
+            severity = str(obj.get("severity") or "p2").strip().lower()
+            if severity not in VALID_SEVERITIES:
+                severity = "p2"
+            ts_ms = event_timestamp(obj, ingested_at)
+            explicit_id = obj.get("flow_event_natural_id")
+            if not explicit_id and (obj.get("anomaly_kind") or obj.get("anomaly")):
+                explicit_id = obj.get("event_id") or obj.get("id")
+            if explicit_id is not None and str(explicit_id).strip():
+                natural_id = str(explicit_id).strip()
+            else:
+                natural_id = workflow_identity(obj, anomaly)
 
             events.append(
                 InfoFlowEventRecord(
                     device_id=device_id,
-                    channel_name=channel_name,
+                    channel_name=str(obj["channel_name"]),
                     flow_event_natural_id=natural_id,
                     anomaly_kind=anomaly,
                     severity=severity,
-                    privacy_tier=tier,
-                    scope_id=scope,
+                    privacy_tier=str(obj["privacy_tier"]),
+                    scope_id=str(obj["scope_id"]),
                     rule_id=str(obj["rule_id"]) if obj.get("rule_id") else None,
                     occurred_at_utc_ms=ts_ms,
                     ingested_at_utc_ms=ingested_at,
                     event_date_cst=utc_ms_to_cst_date(ts_ms),
-                    byte_offset_start=start_off,
-                    byte_offset_end=end_off,
-                    excerpt_sha256=sha256_bytes(raw_line),
-                    source_alias=source_alias,
+                    byte_offset_start=int(obj["_start"]),
+                    byte_offset_end=int(obj["_end"]),
+                    excerpt_sha256=str(obj["_excerpt_sha256"]),
+                    source_alias=obj["_source_alias"],
                 )
             )
 

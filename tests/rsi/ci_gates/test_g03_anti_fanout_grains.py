@@ -163,10 +163,15 @@ class TestG03AntiFanoutGrains(unittest.TestCase):
             wh.ingest(batch)
 
             grain_res = wh.run_query("session_grain_summary", level="L1")
-            self.assertEqual(grain_res["row_count"], 1)
-            row = grain_res["rows"][0]
+            self.assertEqual(grain_res["row_count"], 2)
+            self.assertEqual({row["event_date_cst"] for row in grain_res["rows"]}, {"2026-04-01", "2026-04-02"})
             for metric, exp_val in expected.items():
-                actual = int(row[metric])
+                # Session identity is distinct within each date window, not additive across dates.
+                actual = (
+                    max(int(row[metric]) for row in grain_res["rows"])
+                    if metric == "distinct_session_count"
+                    else sum(int(row[metric]) for row in grain_res["rows"])
+                )
                 self.assertEqual(
                     actual - exp_val,
                     0,
