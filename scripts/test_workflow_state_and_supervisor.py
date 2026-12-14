@@ -469,6 +469,67 @@ class ReplayWatchTests(ReplayHarness):
 
 
 class CloseoutRegressionTests(ReplayHarness):
+    def test_same_frozen_spec_reopen_rejects_task_callback_until_redispatched(self):
+        for redispatched in (False, True):
+            with self.subTest(redispatched=redispatched):
+                rows = [
+                    f"- 2026-12-14T00:00:00Z | EVT=DISPATCHED | task=T1 | actor=writer-old | execution_epoch=0 | spec_sha={SPEC_OLD}",
+                    f"- 2026-12-14T00:01:00Z | EVT=GOAL_REOPENED | spec_sha={SPEC_OLD}",
+                ]
+                if redispatched:
+                    rows.append(f"- 2026-12-14T00:02:00Z | EVT=DISPATCHED | task=T1 | actor=writer-current | spec_sha={SPEC_OLD}")
+                rows.extend([
+                    "- 2026-12-14T00:03:00Z | EVT=DONE | task=T1",
+                    "- 2026-12-14T00:04:00Z | EVT=GOAL_DONE",
+                ])
+                goal = self.goal(f"same-spec-task-{redispatched}", rows)
+                result = self.s(goal, "status", "--check", code=0 if redispatched else 1)
+                self.assertEqual(result["healthy"], redispatched)
+                state = result["states"][0]
+                self.assertEqual((state["epoch"], state["spec_sha"]), (1, SPEC_OLD))
+                self.assertEqual((state["healthy"], state["goal_is_done"]), (redispatched, redispatched))
+                self.assertEqual(state["status"], "done" if redispatched else "needs_verification")
+                self.assertEqual(
+                    [(item["event"], item["task_id"]) for item in state["stale_callbacks"]],
+                    [] if redispatched else [("DONE", "T1")],
+                )
+
+    def test_ledgerless_queue_blockers_and_spec_only_health_agree_at_every_cli(self):
+        for blocked in (True, False):
+            goal = self.handoff / ("queue-only-blocked" if blocked else "spec-only-healthy")
+            goal.mkdir()
+            (goal / "spec.md").write_text("# Goal\nWaiting for TL.\n", encoding="utf-8")
+            if blocked:
+                (goal / "queue.json").write_text(json.dumps({
+                    "tasks": [{"task_id": "T1", "status": "blocked"}],
+                }), encoding="utf-8")
+            for command in ("status", "scan", "observe", "watch"):
+                with self.subTest(blocked=blocked, command=command):
+                    self.assertFalse((goal / "ledger.md").exists())
+                    flags = ["--check"] if command == "status" else []
+                    if command == "watch":
+                        flags.extend(["--interval", "1", "--max-wait", "1"])
+                    result = self.s(goal, command, *flags, code=1 if blocked and command == "status" else 0)
+                    self.assertEqual(result["healthy"], not blocked)
+                    self.assertEqual(result["status"], "blocked" if blocked else "active")
+                    if command == "status":
+                        state = result["states"][0]
+                    elif command == "scan":
+                        state = result["goals"][0]
+                    else:
+                        state = result
+                    self.assertEqual(state["goal_id"], goal.name)
+                    if blocked:
+                        self.assertTrue(any(
+                            item["event"] == "TASK_BLOCKED" and item["task_id"] == "T1" and item["ref"] == "queue.json"
+                            for item in state["unresolved_events"]
+                        ))
+                    elif command == "watch":
+                        self.assertEqual((state["reason"], state["events"]), ("WATCH_SLICE_TIMEOUT", 0))
+                    else:
+                        self.assertEqual(state["unresolved_events"], [])
+                    self.assertFalse((goal / "ledger.md").exists())
+
     def test_same_frozen_spec_reopen_allows_new_epoch_done_without_stale_callbacks(self):
         spec = "f" * 64
         rows = [
