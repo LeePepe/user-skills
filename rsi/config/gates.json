@@ -15,5 +15,27 @@
     {"id": "RG-06-create", "displayName": "Approve New Skill", "actionScope": "create_new_skill", "stage": "pre_merge", "priority": 110, "enforcer": "owner_approval", "blocking": true, "enabled": true, "requiresHardGateIds": ["RG-01", "RG-02", "RG-03", "RG-04", "RG-05"]},
     {"id": "RG-06-retire", "displayName": "Approve Skill Retirement", "actionScope": "retire_whole_skill", "stage": "pre_merge", "priority": 120, "enforcer": "owner_approval", "blocking": true, "enabled": true, "requiresHardGateIds": ["RG-01", "RG-02", "RG-03", "RG-04", "RG-05"]},
     {"id": "RG-06-merge", "displayName": "Approve Trial PR Merge", "actionScope": "trial_pr_merge", "stage": "pre_merge", "priority": 130, "enforcer": "owner_approval", "blocking": true, "enabled": true, "requiresHardGateIds": ["RG-01", "RG-02", "RG-03", "RG-04", "RG-05"]}
-  ]
+  ],
+  "x-cycleEvidencePolicy": {
+    "candidateEvidence": {
+      "promoteOnlyAfter": ["RG-01", "RG-02"],
+      "privacyFailureAction": "park_privacy_blocked",
+      "incompleteEvidenceAction": "escalate_l2_daily",
+      "unconfirmedAttributionAction": "escalate_l2_daily",
+      "neverFabricate": ["raw evidence", "user intent", "success", "score"]
+    },
+    "scopeIsolation": {
+      "work": "work-only",
+      "single_repo": "repository-only",
+      "public": "global_public-only",
+      "crossScopePromotion": "deny"
+    },
+    "dualHostAllocation": {"primary": 4, "auxiliary": 3},
+    "cycleHandoffs": {
+      "fast_heal": "daily",
+      "daily": "weekly",
+      "weekly": "monthly",
+      "monthly": "owner_decision"
+    }
+  }
 }

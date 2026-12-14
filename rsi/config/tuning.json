@@ -57,5 +57,34 @@
       "timeoutSeconds": 120,
       "fallbackTier": "L2_fast_semantic"
     }
+  },
+  "x-cycleOwnership": {
+    "fast_heal": {
+      "intervalHours": 2,
+      "dueWhen": ["high-signal observation", "dispatch or authorization anomaly", "source coverage gap"],
+      "outputs": ["sanitized event basis", "counts and denominator", "confidence and gaps"],
+      "handoffTarget": "daily"
+    },
+    "daily": {
+      "intervalHours": 24,
+      "dueWhen": ["unresolved attribution", "pending evaluation", "evidence gap", "outcome verification due"],
+      "outputs": ["causal review", "evidence completion", "grey-zone disposition"],
+      "handoffTarget": "weekly"
+    },
+    "weekly": {
+      "intervalDays": 7,
+      "dueWhen": ["recurrence threshold met", "SkillOpt mining due", "benchmark regression due"],
+      "outputs": ["recurrence trend", "rule simplification proposal", "before-after benchmark"],
+      "handoffTarget": "monthly"
+    },
+    "monthly": {
+      "intervalDays": 30,
+      "dueWhen": ["whole-skill lifecycle review due", "long-term version audit due"],
+      "outputs": ["lifecycle recommendation", "net-benefit and coverage-cost audit"],
+      "handoffTarget": "owner_decision"
+    },
+    "dualHostAllocation": {"primary": 4, "auxiliary": 3},
+    "deduplicateBy": "handoffDedupKey",
+    "emptyCyclePolicy": "run_cycle_specific_due_check_before_silent_idle"
   }
 }

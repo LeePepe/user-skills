@@ -34,7 +34,7 @@ from rsi_warehouse.store import SQLiteWALStore
 
 def _candidate(index: object = 1, *, status: str = "discovered") -> CandidateRecord:
     evidence_id = None if status not in {
-        "incomplete_evidence", "scored_ready", "needs_owner_decision", "promoted_to_outcome"
+        "incomplete_evidence", "pending_eval", "scored_ready", "needs_owner_decision", "promoted_to_outcome"
     } else f"bundle-{index}"
     scorer = None
     if status == "incomplete_evidence":
@@ -55,6 +55,17 @@ def _candidate(index: object = 1, *, status: str = "discovered") -> CandidateRec
             "passed": True,
             "label": "pass",
         }
+    evaluation_input = (
+        {
+            "inputKind": "evidence_bundle",
+            "evidenceBundleId": evidence_id,
+            "requestedTier": "L1_deterministic",
+            "scorerConfiguration": "pending",
+        }
+        if status == "pending_eval"
+        else None
+    )
+    evidence_gaps = ("privacy_guard_rejected",) if status == "privacy_blocked" else ()
     owner = status == "needs_owner_decision"
     return CandidateRecord(
         candidate_id=f"candidate-{index}",
@@ -70,6 +81,9 @@ def _candidate(index: object = 1, *, status: str = "discovered") -> CandidateRec
         status=status,
         evidence_bundle_id=evidence_id,
         scorer_result=scorer,
+        evidence_gaps=evidence_gaps,
+        next_action="park_privacy_blocked" if status == "privacy_blocked" else "escalate_l2_daily",
+        evaluation_input=evaluation_input,
         created_at_utc_ms=1000,
         updated_at_utc_ms=1000,
     )
@@ -127,7 +141,7 @@ class StateStoreContractMixin:
             self.assertTrue(result.ok, [issue.message for issue in result.issues])
             self.assertEqual(self._save_candidate(store, candidate), candidate)
             self.assertEqual(store.get_candidate(candidate.candidate_id), candidate)
-        self.assertEqual(len(store.list_candidates()), 8)
+        self.assertEqual(len(store.list_candidates()), len(CANDIDATE_STATUSES))
         self.assertEqual(store.list_candidates(status="discovered"), (store.get_candidate("candidate-1"),))
 
     def test_outcome_axes_are_wire_aligned_and_round_trip(self) -> None:

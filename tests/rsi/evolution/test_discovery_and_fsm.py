@@ -150,7 +150,8 @@ class CandidateAndOutcomeFSMTests(unittest.TestCase):
         self.assertEqual(machine.store.get_outcome("outcome-1").fixed_commit_sha, "a" * 40)
 
     def test_candidate_status_space_and_illegal_transition(self) -> None:
-        self.assertEqual(len(CANDIDATE_STATUSES), 8)
+        self.assertIn("pending_eval", CANDIDATE_STATUSES)
+        self.assertIn("privacy_blocked", CANDIDATE_STATUSES)
         store = InMemoryStateStoreAdapter()
         machine = EvolutionStateMachine(store)
         store.save_candidate(_candidate())

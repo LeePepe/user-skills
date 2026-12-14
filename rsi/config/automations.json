@@ -1,6 +1,150 @@
 [
-  {"schemaVersion": "rsi-spec/v1", "id": "fast-heal-2h", "displayName": "Fast Heal Every Two Hours", "cadence": {"kind": "cron", "cron": "20 */2 * * *"}, "hostScope": "dual_host", "buddyBindings": {"primary": "primary_rsi_buddy", "auxiliary": "auxiliary_rsi_buddy"}, "staggerMinutes": 20, "timezone": "Asia/Shanghai", "executionMode": "agent", "agentHost": "cindy", "preRunHook": {"enabled": true, "command": "python3 -B -m rsi_evolution.runner run --mode fast-heal --precheck --json", "timeoutSeconds": 300, "onFailure": "skip_run", "expectedExitCodes": [0]}, "silentWhenIdle": true, "budgetCap": {"maxTokensPerRun": 200000, "maxDispatchesPerRun": 3, "maxWallClockSeconds": 1800}, "cleanWorktreeRequired": true, "enabled": true},
-  {"schemaVersion": "rsi-spec/v1", "id": "daily-dw-and-slow-track", "displayName": "Daily Warehouse and Slow Track", "cadence": {"kind": "cron", "cron": "50 3 * * *"}, "hostScope": "dual_host", "buddyBindings": {"primary": "primary_rsi_buddy", "auxiliary": "auxiliary_rsi_buddy"}, "staggerMinutes": 20, "timezone": "Asia/Shanghai", "executionMode": "agent", "agentHost": "cindy", "preRunHook": {"enabled": true, "command": "python3 -B -m rsi_evolution.runner run --mode daily --precheck --json", "timeoutSeconds": 300, "onFailure": "skip_run", "expectedExitCodes": [0]}, "silentWhenIdle": true, "budgetCap": {"maxTokensPerRun": 300000, "maxDispatchesPerRun": 5, "maxWallClockSeconds": 3600}, "cleanWorktreeRequired": true, "enabled": true},
-  {"schemaVersion": "rsi-spec/v1", "id": "weekly-mine-prune-bench", "displayName": "Weekly Mine Prune and Benchmark", "cadence": {"kind": "cron", "cron": "30 4 * * 0"}, "hostScope": "dual_host", "buddyBindings": {"primary": "primary_rsi_buddy", "auxiliary": "auxiliary_rsi_buddy"}, "staggerMinutes": 20, "timezone": "Asia/Shanghai", "executionMode": "agent", "agentHost": "cindy", "preRunHook": {"enabled": true, "command": "python3 -B -m rsi_evolution.runner run --mode weekly --precheck --json", "timeoutSeconds": 300, "onFailure": "skip_run", "expectedExitCodes": [0]}, "silentWhenIdle": true, "budgetCap": {"maxTokensPerRun": 500000, "maxDispatchesPerRun": 10, "maxWallClockSeconds": 7200}, "cleanWorktreeRequired": true, "enabled": true},
-  {"schemaVersion": "rsi-spec/v1", "id": "monthly-whole-skill-gate", "displayName": "Monthly Whole Skill Gate", "cadence": {"kind": "cron", "cron": "0 9 1 * *"}, "hostScope": "primary_only", "buddyBindings": {"primary": "primary_rsi_buddy"}, "staggerMinutes": 0, "timezone": "Asia/Shanghai", "executionMode": "agent", "agentHost": "cindy", "preRunHook": {"enabled": true, "command": "python3 -B -m rsi_evolution.runner run --mode monthly --precheck --json", "timeoutSeconds": 300, "onFailure": "skip_run", "expectedExitCodes": [0]}, "silentWhenIdle": true, "budgetCap": {"maxTokensPerRun": 400000, "maxDispatchesPerRun": 5, "maxWallClockSeconds": 3600}, "cleanWorktreeRequired": true, "enabled": true}
+  {
+    "schemaVersion": "rsi-spec/v1",
+    "id": "fast-heal-2h",
+    "displayName": "Fast Heal Every Two Hours",
+    "cadence": {"kind": "cron", "cron": "20 */2 * * *"},
+    "hostScope": "dual_host",
+    "buddyBindings": {"primary": "primary_rsi_buddy", "auxiliary": "auxiliary_rsi_buddy"},
+    "staggerMinutes": 20,
+    "timezone": "Asia/Shanghai",
+    "executionMode": "agent",
+    "agentHost": "cindy",
+    "preRunHook": {
+      "enabled": true,
+      "command": "python3 -B -m rsi_evolution.runner run --mode fast-heal --precheck --json",
+      "timeoutSeconds": 300,
+      "onFailure": "skip_run",
+      "expectedExitCodes": [0]
+    },
+    "silentWhenIdle": true,
+    "budgetCap": {"maxTokensPerRun": 200000, "maxDispatchesPerRun": 3, "maxWallClockSeconds": 1800},
+    "cleanWorktreeRequired": true,
+    "enabled": true,
+    "x-cycleContract": {
+      "cycle": "fast_heal",
+      "responsibilities": [
+        "incremental high-signal tool failures and loops",
+        "dispatch and authorization anomalies",
+        "review storms and post-completion reopenings",
+        "CI failures and confirmed skill regressions",
+        "source coverage gaps"
+      ],
+      "triggers": ["new high-signal observation", "confirmed incident", "coverage status change"],
+      "dueConditions": ["every 2 hours", "unresolved high-confidence candidate"],
+      "handoffTargets": ["daily"],
+      "requiresEvidenceRefs": true,
+      "dualHostAllocation": {"primary": 4, "auxiliary": 3}
+    }
+  },
+  {
+    "schemaVersion": "rsi-spec/v1",
+    "id": "daily-dw-and-slow-track",
+    "displayName": "Daily Warehouse and Slow Track",
+    "cadence": {"kind": "cron", "cron": "50 3 * * *"},
+    "hostScope": "dual_host",
+    "buddyBindings": {"primary": "primary_rsi_buddy", "auxiliary": "auxiliary_rsi_buddy"},
+    "staggerMinutes": 20,
+    "timezone": "Asia/Shanghai",
+    "executionMode": "agent",
+    "agentHost": "cindy",
+    "preRunHook": {
+      "enabled": true,
+      "command": "python3 -B -m rsi_evolution.runner run --mode daily --precheck --json",
+      "timeoutSeconds": 300,
+      "onFailure": "skip_run",
+      "expectedExitCodes": [0]
+    },
+    "silentWhenIdle": true,
+    "budgetCap": {"maxTokensPerRun": 300000, "maxDispatchesPerRun": 5, "maxWallClockSeconds": 3600},
+    "cleanWorktreeRequired": true,
+    "enabled": true,
+    "x-cycleContract": {
+      "cycle": "daily",
+      "responsibilities": [
+        "cross-event causal review",
+        "low-confidence and unresolved candidate disposition",
+        "slow semantic analysis and evidence completion",
+        "grey-zone deduplication and due outcome verification"
+      ],
+      "triggers": ["daily schedule", "fast_heal handoff", "candidate evidence due"],
+      "dueConditions": ["once per day", "unresolved evidence gap or pending_eval"],
+      "handoffTargets": ["weekly"],
+      "requiresEvidenceRefs": true,
+      "dualHostAllocation": {"primary": 4, "auxiliary": 3}
+    }
+  },
+  {
+    "schemaVersion": "rsi-spec/v1",
+    "id": "weekly-mine-prune-bench",
+    "displayName": "Weekly Mine Prune and Benchmark",
+    "cadence": {"kind": "cron", "cron": "30 4 * * 0"},
+    "hostScope": "dual_host",
+    "buddyBindings": {"primary": "primary_rsi_buddy", "auxiliary": "auxiliary_rsi_buddy"},
+    "staggerMinutes": 20,
+    "timezone": "Asia/Shanghai",
+    "executionMode": "agent",
+    "agentHost": "cindy",
+    "preRunHook": {
+      "enabled": true,
+      "command": "python3 -B -m rsi_evolution.runner run --mode weekly --precheck --json",
+      "timeoutSeconds": 300,
+      "onFailure": "skip_run",
+      "expectedExitCodes": [0]
+    },
+    "silentWhenIdle": true,
+    "budgetCap": {"maxTokensPerRun": 500000, "maxDispatchesPerRun": 10, "maxWallClockSeconds": 7200},
+    "cleanWorktreeRequired": true,
+    "enabled": true,
+    "x-cycleContract": {
+      "cycle": "weekly",
+      "responsibilities": [
+        "group recurring incidents and compare historical trends",
+        "mine SkillOpt opportunities",
+        "recommend rule simplification",
+        "run benchmark regressions and before-after comparisons"
+      ],
+      "triggers": ["weekly schedule", "daily recurrence handoff", "benchmark regression"],
+      "dueConditions": ["once per week", "recurrence threshold met or benchmark due"],
+      "handoffTargets": ["monthly"],
+      "requiresEvidenceRefs": true,
+      "dualHostAllocation": {"primary": 4, "auxiliary": 3}
+    }
+  },
+  {
+    "schemaVersion": "rsi-spec/v1",
+    "id": "monthly-whole-skill-gate",
+    "displayName": "Monthly Whole Skill Gate",
+    "cadence": {"kind": "cron", "cron": "0 9 1 * *"},
+    "hostScope": "primary_only",
+    "buddyBindings": {"primary": "primary_rsi_buddy"},
+    "staggerMinutes": 0,
+    "timezone": "Asia/Shanghai",
+    "executionMode": "agent",
+    "agentHost": "cindy",
+    "preRunHook": {
+      "enabled": true,
+      "command": "python3 -B -m rsi_evolution.runner run --mode monthly --precheck --json",
+      "timeoutSeconds": 300,
+      "onFailure": "skip_run",
+      "expectedExitCodes": [0]
+    },
+    "silentWhenIdle": true,
+    "budgetCap": {"maxTokensPerRun": 400000, "maxDispatchesPerRun": 5, "maxWallClockSeconds": 3600},
+    "cleanWorktreeRequired": true,
+    "enabled": true,
+    "x-cycleContract": {
+      "cycle": "monthly",
+      "responsibilities": [
+        "review whole-skill lifecycle recommendations with the Owner",
+        "measure long-term version net benefit",
+        "audit RSI misses, false positives, coverage, and cost"
+      ],
+      "triggers": ["monthly schedule", "weekly lifecycle recommendation", "owner review due"],
+      "dueConditions": ["once per month", "whole-skill decision or long-term audit due"],
+      "handoffTargets": ["owner_decision"],
+      "requiresEvidenceRefs": true,
+      "dualHostAllocation": {"primary": 4, "auxiliary": 3, "participation": "primary_only"}
+    }
+  }
 ]

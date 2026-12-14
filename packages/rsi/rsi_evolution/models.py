@@ -19,7 +19,28 @@ CANDIDATE_STATUSES: tuple[str, ...] = (
     "promoted_to_outcome",
     "rejected",
     "expired",
+    "pending_eval",
+    "privacy_blocked",
 )
+OWNER_CYCLES: tuple[str, ...] = ("fast_heal", "daily", "weekly", "monthly")
+NEXT_ACTIONS: tuple[str, ...] = (
+    "auto_route",
+    "escalate_l2_daily",
+    "park_incomplete_evidence",
+    "park_privacy_blocked",
+    "owner_decision",
+    "close_unprovable",
+)
+ATTRIBUTION_STATUSES: tuple[str, ...] = (
+    "confirmed",
+    "pending_verification",
+    "legacy_unverified",
+    "dispatch_runtime_anomaly",
+    "unattributed",
+)
+_ANON_EVENT_REF_RE = re.compile(r"^event-[0-9a-f]{16,64}$")
+_HANDOFF_KEY_RE = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")
+_EVIDENCE_GAP_RE = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")
 EVALUATION_STATES: tuple[str, ...] = (
     "observed",
     "confirmed",
@@ -243,6 +264,14 @@ class CandidateRecord:
     taste_scope: str | None = None
     constraint_tier: str | None = None
     jev_precheck: Mapping[str, Any] | None = None
+    confidence: float | str = "unverified"
+    evidence_gaps: tuple[str, ...] = ()
+    next_action: str = "escalate_l2_daily"
+    owner_cycle: str = "fast_heal"
+    attribution_status: str = "legacy_unverified"
+    evidence_summary: Mapping[str, Any] | None = None
+    evaluation_input: Mapping[str, Any] | None = None
+    handoff_dedup_key: str | None = None
 
     def __post_init__(self) -> None:
         _nonempty(self.candidate_id, "candidate_id")
@@ -256,14 +285,97 @@ class CandidateRecord:
         _validate_target_action(
             self.target_kind, self.action_scope, self.requires_owner, self.privacy_tier
         )
+        if isinstance(self.confidence, str):
+            _enum(self.confidence, ("high", "medium", "low", "unverified"), "confidence")
+        elif type(self.confidence) in (int, float):
+            if not math.isfinite(self.confidence) or not 0 <= self.confidence <= 1:
+                raise ValueError("confidence must be a finite number in [0, 1]")
+        else:
+            raise TypeError("confidence must be a grade or finite number")
+        _enum(self.next_action, NEXT_ACTIONS, "next_action")
+        _enum(self.owner_cycle, OWNER_CYCLES, "owner_cycle")
+        _enum(self.attribution_status, ATTRIBUTION_STATUSES, "attribution_status")
+        gaps = tuple(self.evidence_gaps)
+        if any(type(gap) is not str or not _EVIDENCE_GAP_RE.fullmatch(gap) for gap in gaps):
+            raise ValueError("evidence_gaps must contain short reason codes without excerpts or PII")
+        object.__setattr__(self, "evidence_gaps", tuple(dict.fromkeys(gaps)))
+        if self.handoff_dedup_key is not None:
+            _exact_str(self.handoff_dedup_key, "handoff_dedup_key")
+            if not _HANDOFF_KEY_RE.fullmatch(self.handoff_dedup_key):
+                raise ValueError("handoff_dedup_key must be a short logical key without PII")
+        summary = self.evidence_summary or {}
+        if not isinstance(summary, Mapping):
+            raise TypeError("evidence_summary must be a mapping")
+        allowed_summary_keys = {
+            "observationCount", "errorEventCount", "sampleSize", "denominator", "eventRefs"
+        }
+        unknown_summary_keys = set(summary) - allowed_summary_keys
+        if unknown_summary_keys:
+            raise ValueError(f"evidence_summary has unsupported fields: {sorted(unknown_summary_keys)}")
+        frozen_summary = _wire_mapping(summary, "evidence_summary")
+        for key in ("observationCount", "errorEventCount", "sampleSize", "denominator"):
+            if key in frozen_summary and (
+                type(frozen_summary[key]) is not int or frozen_summary[key] < 0
+            ):
+                raise ValueError(f"evidence_summary.{key} must be a non-negative integer")
+        if (
+            frozen_summary.get("sampleSize", 0) > frozen_summary.get("denominator", 0)
+            or frozen_summary.get("errorEventCount", 0) > frozen_summary.get("sampleSize", 0)
+        ):
+            raise ValueError("evidence_summary counts exceed their denominator")
+        event_refs = frozen_summary.get("eventRefs", ())
+        if type(event_refs) not in (tuple, list) or any(
+            type(ref) is not str or not _ANON_EVENT_REF_RE.fullmatch(ref)
+            for ref in event_refs
+        ):
+            raise ValueError("evidence_summary.eventRefs must be anonymized event hash references")
+        object.__setattr__(self, "evidence_summary", frozen_summary)
+        if self.evaluation_input is not None:
+            evaluation_input = _wire_mapping(self.evaluation_input, "evaluation_input")
+            required_evaluation_fields = {
+                "inputKind", "evidenceBundleId", "requestedTier", "scorerConfiguration"
+            }
+            if set(evaluation_input) != required_evaluation_fields:
+                raise ValueError("evaluation_input must match the closed scoring request contract")
+            if evaluation_input.get("inputKind") != "evidence_bundle":
+                raise ValueError("evaluation_input inputKind must be 'evidence_bundle'")
+            _nonempty(evaluation_input.get("evidenceBundleId"), "evaluation_input.evidenceBundleId")
+            _enum(
+                evaluation_input.get("requestedTier"),
+                ("L1_deterministic", "L15_jev", "L2_fast_semantic", "L3_frontier_review"),
+                "evaluation_input.requestedTier",
+            )
+            _enum(
+                evaluation_input.get("scorerConfiguration"),
+                ("pending", "retry_after_scorer_error"),
+                "evaluation_input.scorerConfiguration",
+            )
+            object.__setattr__(self, "evaluation_input", evaluation_input)
         if self.scorer_result is not None:
             if not isinstance(self.scorer_result, Mapping):
                 raise TypeError("scorer_result must be a mapping or null")
             _validate_scorer_result(self.scorer_result)
         if self.status == "discovered" and self.scorer_result is not None:
             raise ValueError("discovered candidates must not fabricate scorer_result")
-        if self.status in ("incomplete_evidence", "scored_ready", "needs_owner_decision", "promoted_to_outcome"):
+        if self.status in ("scored_ready", "needs_owner_decision", "promoted_to_outcome", "pending_eval"):
             _nonempty(self.evidence_bundle_id, "evidence_bundle_id")
+        if self.status == "pending_eval":
+            if self.scorer_result is not None:
+                raise ValueError("pending_eval must not contain a scorer result")
+            if self.evaluation_input is None:
+                raise ValueError("pending_eval requires concrete evaluation_input")
+            if self.evaluation_input.get("evidenceBundleId") != self.evidence_bundle_id:
+                raise ValueError("pending_eval evaluation_input must reference its EvidenceBundle")
+        if self.status == "privacy_blocked":
+            if self.evidence_bundle_id is not None:
+                raise ValueError("privacy_blocked candidates must not attach an EvidenceBundle")
+            if not self.evidence_gaps or self.next_action != "park_privacy_blocked":
+                raise ValueError("privacy_blocked requires an explicit privacy gap and park action")
+        if self.status == "incomplete_evidence" and self.evidence_bundle_id is None:
+            if not self.evidence_gaps or self.next_action not in (
+                "escalate_l2_daily", "park_incomplete_evidence", "close_unprovable"
+            ):
+                raise ValueError("unbundled incomplete_evidence must be explicitly parked with evidence gaps")
         if self.status in ("scored_ready", "promoted_to_outcome"):
             if not isinstance(self.scorer_result, Mapping) or self.scorer_result.get("verdict") != "scored":
                 raise ValueError(f"{self.status} requires a scored scorer_result")
@@ -309,7 +421,17 @@ class CandidateRecord:
             "status": self.status,
             "evidenceBundleId": self.evidence_bundle_id,
             "scorerResult": _thaw_json(self.scorer_result),
+            "confidence": self.confidence,
+            "evidenceGaps": list(self.evidence_gaps),
+            "nextAction": self.next_action,
+            "ownerCycle": self.owner_cycle,
+            "attributionStatus": self.attribution_status,
+            "evidenceSummary": _thaw_json(self.evidence_summary),
         }
+        if self.evaluation_input is not None:
+            wire["evaluationInput"] = _thaw_json(self.evaluation_input)
+        if self.handoff_dedup_key is not None:
+            wire["handoffDedupKey"] = self.handoff_dedup_key
         optional = (
             ("ttlExpiresAt", self.ttl_expires_at),
             ("ttlExpiresAtUtcMs", self.ttl_expires_at_utc_ms),
@@ -368,6 +490,14 @@ class CandidateRecord:
             taste_scope=_optional_exact_str(data.get("tasteScope"), "tasteScope"),
             constraint_tier=_optional_exact_str(data.get("constraintTier"), "constraintTier"),
             jev_precheck=data.get("jevPrecheck"),
+            confidence=data.get("confidence", "unverified"),
+            evidence_gaps=tuple(data.get("evidenceGaps", ())),
+            next_action=data.get("nextAction", "escalate_l2_daily"),
+            owner_cycle=data.get("ownerCycle", "fast_heal"),
+            attribution_status=data.get("attributionStatus", "legacy_unverified"),
+            evidence_summary=data.get("evidenceSummary", {}),
+            evaluation_input=data.get("evaluationInput"),
+            handoff_dedup_key=_optional_exact_str(data.get("handoffDedupKey"), "handoffDedupKey"),
         )
 
 
@@ -645,11 +775,14 @@ def detached_wire(value: CandidateRecord | OutcomeLedgerEntry) -> dict[str, Any]
 
 __all__ = [
     "ACTION_SCOPES",
+    "ATTRIBUTION_STATUSES",
     "CANDIDATE_STATUSES",
     "Candidate",
     "CandidateRecord",
     "DEPLOYMENT_STATES",
     "EVALUATION_STATES",
+    "NEXT_ACTIONS",
+    "OWNER_CYCLES",
     "Outcome",
     "OutcomeLedger",
     "OutcomeEvent",
