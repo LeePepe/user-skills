@@ -240,6 +240,7 @@ class EvolutionStateMachine:
                 evaluation_input=evaluation_input,
                 evidence_gaps=(),
                 next_action="escalate_l2_daily",
+                owner_cycle="daily",
             )
         )
 
@@ -295,6 +296,7 @@ class EvolutionStateMachine:
                     scorer_result=wire_result,
                     evidence_gaps=_safe_gap_codes(tuple(bundle.missing_artifacts)) or ("bundle_not_scorable",),
                     next_action="escalate_l2_daily",
+                    owner_cycle="daily",
                     evaluation_input=None,
                 )
             )

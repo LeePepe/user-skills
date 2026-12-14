@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from contextlib import redirect_stderr, redirect_stdout
 from datetime import datetime, timedelta, timezone
-import hashlib
 import importlib.util
 import io
 import json
@@ -463,6 +462,7 @@ def _legacy_fixture_database(database: Path) -> None:
 def _exercise_formal_evidence_bundle(root: Path) -> dict[str, Any]:
     trace = root / "traces" / "evidence-session.jsonl"
     session_id = "formal-evidence-session"
+    intent = "Please improve validation failures with clear actionable guidance."
     _write_jsonl(
         trace,
         [
@@ -476,16 +476,17 @@ def _exercise_formal_evidence_bundle(root: Path) -> dict[str, Any]:
                 "type": "message",
                 "session_id": session_id,
                 "role": "user",
-                "content": "Please improve validation failures with clear actionable guidance.",
+                "content": intent,
                 "timestamp": "2026-12-01T01:00:01Z",
                 **_scope_fields("public", "global_public"),
             },
             {
-                "type": "tool_call",
+                "type": "tool_result",
                 "session_id": session_id,
-                "tool_call_id": "read-demo-skill",
-                "tool_name": "read",
-                "arguments": {"path": "skills/demo-skill/SKILL.md"},
+                "tool_call_id": "run-demo-skill-check",
+                "tool_name": "bash",
+                "arguments": {"command": "python3 skills/demo-skill/scripts/check.py"},
+                "exit_code": 1,
                 "timestamp": "2026-12-01T01:00:02Z",
                 **_scope_fields("public", "global_public"),
             },
@@ -498,54 +499,27 @@ def _exercise_formal_evidence_bundle(root: Path) -> dict[str, Any]:
         path_by_kind={"pi_session": trace},
         runtime_skills=("demo-skill",),
     )
-    with RSIWarehouse(manifest.warehouse_path) as warehouse:
-        # Ingest only through the configured collector; the formal runner below owns evidence.
-        from rsi_evolution.runner import _harvest
-
-        _harvest(manifest, warehouse, None, int(REPLAY_TIME.timestamp() * 1000))
-        _, sessions = warehouse.store.query_readonly(
-            "SELECT session_sk FROM fact_session WHERE external_session_id = ?",
-            (session_id,),
-        )
-    if len(sessions) != 1:
-        raise AssertionError("collector did not create the formal evidence session")
-    event_ref = "event-" + hashlib.sha256(
-        f"obs-session-{sessions[0]['session_sk']}".encode("utf-8")
-    ).hexdigest()[:16]
-    candidate = candidate_from_discovery(
-        origin_source="fast_sql",
-        discovery_method="deterministic_sql",
-        privacy_tier="public",
-        scope_id="global_public",
-        target_ref="skills/demo-skill/SKILL.md",
-        imperative_rule="Review the confirmed local validation failure.",
-        natural_key={"event": "formal-evidence-bundle"},
-        attribution_status="confirmed",
-        confidence="high",
-        owner_cycle="fast_heal",
-        evidence_summary={
-            "sampleSize": 1,
-            "denominator": 1,
-            "errorEventCount": 1,
-            "eventRefs": [event_ref],
-        },
+    exit_code, packet, _ = _invoke_runner(manifest_path, "fast-heal", precheck=False)
+    assert exit_code == 0, packet
+    candidate = next(
+        item for item in packet["actionable_candidates"]
+        if item["targetRef"] == "skills/demo-skill/SKILL.md"
     )
-    with patch.object(FastSQLDiscoveryAdapter, "discover", return_value=(candidate,)):
-        exit_code, packet, _ = _invoke_runner(manifest_path, "fast-heal", precheck=False)
-    if exit_code != 0:
-        raise AssertionError(f"formal evidence runner failed: {packet!r}")
+    assert candidate["attributionStatus"] == "confirmed", candidate
+    candidate_id = candidate["candidateId"]
     result = next(
         item for item in packet["candidate_evidence"]
-        if item["candidate_id"] == candidate.candidate_id
+        if item["candidate_id"] == candidate_id
     )
-    if result["status"] not in {"scored_ready", "pending_eval"}:
-        raise AssertionError(f"formal evidence did not reach a scorable state: {result!r}")
+    assert result["status"] == "scored_ready", result
     bundle_id = result["evidence_bundle_id"]
     if not bundle_id:
         raise AssertionError("formal evidence runner did not return an evidence bundle")
     bundle_rows = _query_rows(
         manifest.warehouse_path,
-        """SELECT evidence_bundle_id, zero_pii_verified, evidence_complete, scorable
+        """SELECT evidence_bundle_id, zero_pii_verified, evidence_complete, scorable,
+                  json_extract(bundle_json, '$.userIntent') AS user_intent,
+                  json_array_length(bundle_json, '$.artifacts.rawPointers') AS raw_pointers
            FROM dwd_evidence_bundle WHERE evidence_bundle_id = ?""",
         (bundle_id,),
     )
@@ -553,7 +527,7 @@ def _exercise_formal_evidence_bundle(root: Path) -> dict[str, Any]:
         manifest.warehouse_path,
         """SELECT evidence_bundle_id, status FROM fact_candidate
            WHERE candidate_id = ?""",
-        (candidate.candidate_id,),
+        (candidate_id,),
     )
     if bundle_rows != [
         {
@@ -561,13 +535,15 @@ def _exercise_formal_evidence_bundle(root: Path) -> dict[str, Any]:
             "zero_pii_verified": 1,
             "evidence_complete": 1,
             "scorable": 1,
+            "user_intent": intent,
+            "raw_pointers": 1,
         }
     ]:
         raise AssertionError(f"formal evidence bundle was not persisted/scorable: {bundle_rows!r}")
     if candidate_rows != [{"evidence_bundle_id": bundle_id, "status": result["status"]}]:
         raise AssertionError(f"candidate did not persist its evidence bundle/state: {candidate_rows!r}")
     return {
-        "candidate_id": candidate.candidate_id,
+        "candidate_id": candidate_id,
         "status": result["status"],
         "evidence_bundle_id": bundle_id,
         "persisted_in_dwd_evidence_bundle": True,
@@ -618,9 +594,67 @@ def _exercise_cycle_entrypoints(root: Path) -> dict[str, Any]:
         runtime_skills=("demo-skill",),
     )
 
+    # Recent completed packets make ingestion, not the elapsed schedule, the wake trigger.
+    recent_ms = int(time.time() * 1000) - 1_000
+    packet_root = manifest.state_root / "work-packets"
+    packet_root.mkdir(parents=True, exist_ok=True)
+    formal_baseline = json.dumps({"as_of_utc_ms": recent_ms})
+    for mode in ("daily", "weekly", "monthly"):
+        (packet_root / f"latest-{mode}.json").write_text(formal_baseline, encoding="utf-8")
+
+    cycle_actions: dict[str, list[str]] = {}
+    entrypoints: list[str] = []
+    for mode in ("daily", "weekly", "monthly"):
+        actions = []
+        for label in ("precheck", "repeat precheck"):
+            rc, preview, _ = _invoke_runner(manifest_path, mode, precheck=True)
+            assert rc == 0 and preview["recommended_action"] == "wake_agent", preview
+            assert preview["actionable_count"] == 0, preview
+            assert preview["last_formal_audit_utc_ms"] == recent_ms
+            assert (packet_root / f"latest-{mode}.json").read_text() == formal_baseline
+            preview_file = json.loads((packet_root / f"latest-{mode}-precheck.json").read_text())
+            assert preview_file == preview
+            actions.append(preview["recommended_action"])
+            entrypoints.append(f"runner.main {mode} ({label}, unreviewed ingest)")
+        assert preview["new_records_total"] == 0, preview
+        cycle_actions[mode] = actions
+
+    for mode in ("daily", "weekly", "monthly"):
+        rc, formal, _ = _invoke_runner(manifest_path, mode, precheck=False)
+        assert rc == 0 and formal["recommended_action"] == "wake_agent", formal
+        assert formal["actionable_count"] == 0 and formal["new_records_total"] == 0, formal
+        formal_file = json.loads((packet_root / f"latest-{mode}.json").read_text())
+        audit_ms = formal_file["last_formal_audit_utc_ms"]
+        assert audit_ms == formal_file["as_of_utc_ms"] > recent_ms
+        cycle_actions[mode].append(formal["recommended_action"])
+        entrypoints.append(f"runner.main {mode} (formal, unreviewed ingest)")
+        for is_preview, expected_rc in ((True, 2), (False, 0)):
+            rc, idle, _ = _invoke_runner(manifest_path, mode, precheck=is_preview)
+            assert rc == expected_rc and idle["recommended_action"] == "skip_idle", idle
+            assert idle["last_formal_audit_utc_ms"] == audit_ms, idle
+            cycle_actions[mode].append(idle["recommended_action"])
+            entrypoints.append(f"runner.main {mode} ({'precheck' if is_preview else 'formal'}, true idle)")
+
+    tool_activity_sql = "SELECT COUNT(*) AS n, MAX(ingested_at_utc_ms) AS latest FROM fact_tool_event"
+    original_tool_activity = _query_rows(manifest.warehouse_path, tool_activity_sql)
+    with trace.open("a", encoding="utf-8") as stream:
+        stream.write(json.dumps({
+            "type": "message",
+            "session_id": "cycle-session-1",
+            "role": "user",
+            "content": "Please review the revised validation guidance.",
+            "timestamp": _stamp(REPLAY_TIME + timedelta(hours=1, seconds=3)),
+            **_scope_fields("public", "global_public"),
+        }) + "\n")
+    for precheck in (True, True, False):
+        rc, updated_session, _ = _invoke_runner(manifest_path, "daily", precheck=precheck)
+        assert rc == 0 and updated_session["recommended_action"] == "wake_agent", updated_session
+        assert updated_session["actionable_count"] == 0, updated_session
+        assert _query_rows(manifest.warehouse_path, tool_activity_sql) == original_tool_activity
+        entrypoints.append(f"runner.main daily ({'precheck' if precheck else 'formal'}, new turn only)")
+
     with RSIWarehouse(manifest.warehouse_path) as warehouse:
-        state = SQLiteStateStoreAdapter(warehouse.store)
-        machine = EvolutionStateMachine(state)
+        machine = EvolutionStateMachine(SQLiteStateStoreAdapter(warehouse.store))
         escalated = machine.register_discovered(
             candidate_from_discovery(
                 origin_source="fast_sql",
@@ -639,8 +673,7 @@ def _exercise_cycle_entrypoints(root: Path) -> dict[str, Any]:
             escalated.candidate_id,
             ("source_observation_missing",),
         )
-        if escalated.owner_cycle != "daily":
-            raise AssertionError("incomplete L1 evidence did not escalate to L2")
+        assert escalated.owner_cycle == "daily"
         weekly_candidate = machine.register_discovered(
             candidate_from_discovery(
                 origin_source="skillopt_mine",
@@ -656,19 +689,6 @@ def _exercise_cycle_entrypoints(root: Path) -> dict[str, Any]:
             )
         )
 
-    # The previous weekly/monthly packets represent completed audit timestamps, not work rows.
-    stale_ms = int(time.time() * 1000) - 31 * 24 * 60 * 60 * 1000
-    packet_root = manifest.state_root / "work-packets"
-    packet_root.mkdir(parents=True, exist_ok=True)
-    (packet_root / "latest-weekly.json").write_text(
-        json.dumps({"as_of_utc_ms": stale_ms}),
-        encoding="utf-8",
-    )
-    (packet_root / "latest-monthly.json").write_text(
-        json.dumps({"as_of_utc_ms": stale_ms}),
-        encoding="utf-8",
-    )
-
     idle_rc, idle_fast_heal, _ = _invoke_runner(
         manifest_path, "fast-heal", precheck=False
     )
@@ -683,9 +703,8 @@ def _exercise_cycle_entrypoints(root: Path) -> dict[str, Any]:
 
     weekly_rc, weekly, _ = _invoke_runner(manifest_path, "weekly", precheck=False)
     daily_rc, daily, _ = _invoke_runner(manifest_path, "daily", precheck=False)
-    monthly_rc, monthly, _ = _invoke_runner(manifest_path, "monthly", precheck=False)
-    if any(code != 0 for code in (weekly_rc, daily_rc, monthly_rc)):
-        raise AssertionError("a due L2-L4 formal runner invocation failed")
+    if weekly_rc or daily_rc:
+        raise AssertionError("a due L2 or L3 handoff runner invocation failed")
     if weekly["handoff"]["processed_candidate_ids"] != [weekly_candidate.candidate_id]:
         raise AssertionError("weekly recurrence candidate was not consumed by L3")
     if weekly["cycle_plan"]["recommended_action"] != "wake_agent":
@@ -710,8 +729,6 @@ def _exercise_cycle_entrypoints(root: Path) -> dict[str, Any]:
         )
     if daily["cycle_plan"]["recommended_action"] != "wake_agent":
         raise AssertionError("real daily handoff did not wake L2")
-    if monthly["cycle_plan"]["recommended_action"] != "wake_agent":
-        raise AssertionError("due monthly audit did not wake L4")
     for packet in (weekly, daily):
         for item in packet["candidate_evidence"]:
             if item["status"] in {"incomplete_evidence", "privacy_blocked"}:
@@ -749,7 +766,7 @@ def _exercise_cycle_entrypoints(root: Path) -> dict[str, Any]:
         "empty_l1_action": idle_fast_heal["recommended_action"],
         "daily_action": daily["cycle_plan"]["recommended_action"],
         "weekly_action": weekly["cycle_plan"]["recommended_action"],
-        "monthly_action": monthly["cycle_plan"]["recommended_action"],
+        "monthly_action": cycle_actions["monthly"][2],
         "l2_escalated_candidate_id": escalated.candidate_id,
         "l3_recurrence_candidate_id": weekly_candidate.candidate_id,
         "weekly_sampled_dossiers": len(
@@ -758,11 +775,12 @@ def _exercise_cycle_entrypoints(root: Path) -> dict[str, Any]:
         "idle_weekly_action": idle_weekly["cycle_plan"]["recommended_action"],
         "idle_monthly_action": idle_monthly["cycle_plan"]["recommended_action"],
         "idle_synced_skill_versions": synced_versions,
+        "repeated_precheck_formal_idle_actions": cycle_actions,
         "entrypoints_invoked": [
+            *entrypoints,
             "runner.main fast-heal formal (L1 empty)",
-            "runner.main weekly formal (recurrence/due audit)",
-            "runner.main daily formal (L1-to-L2 handoff)",
-            "runner.main monthly formal (due audit)",
+            "runner.main weekly formal (L3 handoff)",
+            "runner.main daily formal (L2 handoff)",
             "runner.main weekly formal (synced skills, true idle)",
             "runner.main monthly formal (synced skills, true idle)",
         ],
@@ -811,15 +829,6 @@ class TestRSIAttributionFourModeReplay(unittest.TestCase):
             entrypoints: list[str] = []
             mode_packets: dict[str, dict[str, Any]] = {}
             discovery_scans: dict[str, list[str]] = {mode: [] for mode in MODES}
-            current_mode = {"value": ""}
-            original_discover = FastSQLDiscoveryAdapter.discover
-
-            def record_discovery(adapter: FastSQLDiscoveryAdapter, **kwargs: Any):
-                result = original_discover(adapter, **kwargs)
-                discovery_scans[current_mode["value"]].extend(
-                    candidate.candidate_id for candidate in result
-                )
-                return result
 
             before_rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
             started = time.perf_counter()
@@ -829,11 +838,9 @@ class TestRSIAttributionFourModeReplay(unittest.TestCase):
                 patch.object(socket, "create_connection", side_effect=AssertionError("network forbidden")),
                 patch.object(Path, "home", side_effect=AssertionError("home access forbidden")),
                 patch.dict(os.environ, {"HOME": str(root / "isolated-home")}),
-                patch.object(FastSQLDiscoveryAdapter, "discover", record_discovery),
             ):
                 first_preview: dict[str, Any] | None = None
                 for mode in MODES:
-                    current_mode["value"] = mode
                     entrypoints.append(f"rsi_evolution.runner run --mode {mode} --precheck")
                     preview_rc, preview, output = _invoke_runner(
                         primary_manifest_path, mode, precheck=True
@@ -845,6 +852,12 @@ class TestRSIAttributionFourModeReplay(unittest.TestCase):
                     self.assertIn(preview["recommended_action"], {"wake_agent", "skip_idle", "coverage_attention"})
                     if mode == "fast-heal":
                         first_preview = preview
+                        replay_skill = next(
+                            row for row in preview["actionable_candidates"]
+                            if row["targetRef"] == "skills/replay-skill/SKILL.md"
+                        )
+                        self.assertEqual(replay_skill["attributionStatus"], "confirmed")
+                        self.assertTrue(replay_skill["evidenceSummary"]["eventRefs"])
                         rows = _query_rows(
                             primary_manifest.warehouse_path,
                             "SELECT COUNT(*) AS n FROM fact_candidate",
@@ -866,6 +879,11 @@ class TestRSIAttributionFourModeReplay(unittest.TestCase):
                     self.assertEqual(formal_rc, 0, formal)
                     self.assertEqual(formal["mode"], mode)
                     self.assertEqual(formal["cycle_artifact"]["name"], preview["cycle_artifact"]["name"])
+                    with RSIWarehouse.open_readonly(primary_manifest.warehouse_path) as warehouse:
+                        discovery_scans[mode].extend(
+                            candidate.candidate_id
+                            for candidate in FastSQLDiscoveryAdapter(warehouse).discover()
+                        )
                     for evidence in formal["candidate_evidence"]:
                         if evidence["status"] in {"incomplete_evidence", "privacy_blocked"}:
                             self.assertTrue(evidence["evidence_gaps"], evidence)

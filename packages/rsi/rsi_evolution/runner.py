@@ -26,7 +26,7 @@ from rsi_control.host_manifest import (
 from rsi_control.evidence_models import EvidenceRef
 from rsi_control.privacy_guard import PrivacyGuard, ResolvedEvidenceSlice
 from rsi_evolution.cycles import build_cycle_plan, source_coverage_diagnostics
-from rsi_evolution.discovery.fast_sql import FastSQLDiscoveryAdapter
+from rsi_evolution.discovery.fast_sql import FastSQLDiscoveryAdapter, is_workflow_incident_candidate
 from rsi_evolution.evidence_bridge import EvidenceBridge
 from rsi_evolution.state_machine import EvolutionStateMachine
 from rsi_evolution.state_store import AtomicFlockFileStoreAdapter, SQLiteStateStoreAdapter
@@ -644,6 +644,41 @@ def _harvest(manifest: HostRuntimeManifest, wh: RSIWarehouse, max_override: int 
     return coverage, new_records_total
 
 
+def _read_handoff_packet(path: Path, status: str) -> tuple[int, Mapping[str, Any]] | None:
+    try:
+        packet = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, json.JSONDecodeError):
+        return None
+    if not isinstance(packet, Mapping):
+        return None
+    as_of_ms, handoff = packet.get("as_of_utc_ms"), packet.get("handoff")
+    if (
+        type(as_of_ms) is int
+        and isinstance(handoff, Mapping)
+        and handoff.get("owner_cycle") == "fast_heal"
+        and handoff.get("status") == status
+    ):
+        return as_of_ms, handoff
+    return None
+
+
+def _pending_fast_heal_ids(state_root: Path) -> set[str]:
+    packet_dir = state_root / "work-packets"
+    preview = _read_handoff_packet(packet_dir / "latest-fast-heal-precheck.json", "preview")
+    if preview is None:
+        return set()
+    preview_ms, preview_handoff = preview
+    ids = preview_handoff.get("candidate_ids")
+    pending = {item for item in ids if isinstance(item, str)} if isinstance(ids, list) else set()
+    if pending:
+        formal = _read_handoff_packet(packet_dir / "latest-fast-heal.json", "confirmed")
+        if formal is not None and formal[0] > preview_ms:
+            confirmed_ids = formal[1].get("claimed_candidate_ids")
+            if isinstance(confirmed_ids, list):
+                pending.difference_update(item for item in confirmed_ids if isinstance(item, str))
+    return pending
+
+
 def _discover(
     wh: RSIWarehouse,
     *,
@@ -652,24 +687,26 @@ def _discover(
     max_items: int = 5,
     precheck: bool = False,
     owner_cycle: str | None = None,
+    state_root: Path | None = None,
 ) -> tuple[list[dict[str, Any]], int]:
     owner_cycle = owner_cycle or "fast_heal"
     existing = {candidate.candidate_id: candidate for candidate in state_store.list_candidates()}
-    discovered = list(FastSQLDiscoveryAdapter(wh).discover(host_role=host_role))
-    if owner_cycle == "daily":
-        discovered = [
-            replace(candidate, owner_cycle="daily")
-            if (
-                candidate.candidate_id not in existing
-                and candidate.attribution_status == "dispatch_runtime_anomaly"
-            )
-            else candidate
-            for candidate in discovered
-        ]
     new_candidates = [
-        candidate for candidate in discovered
+        candidate for candidate in FastSQLDiscoveryAdapter(wh).discover(host_role=host_role)
         if candidate.candidate_id not in existing
     ]
+    if owner_cycle == "daily":
+        pending = _pending_fast_heal_ids(state_root) if state_root is not None else set()
+        new_candidates = [
+            replace(candidate, owner_cycle="daily")
+            if (
+                candidate.candidate_id not in pending
+                and candidate.owner_cycle == "fast_heal"
+                and is_workflow_incident_candidate(candidate)
+            )
+            else candidate
+            for candidate in new_candidates
+        ]
     if not precheck:
         machine = EvolutionStateMachine(state_store)
         for candidate in new_candidates:
@@ -1236,19 +1273,38 @@ def _stratified_dossiers(dossiers: tuple[Any, ...]) -> list[str]:
         return []
 
 
-def _audit_schedule_due(manifest: HostRuntimeManifest, mode: str, now_ms: int) -> bool:
-    path = manifest.state_root / "work-packets" / f"latest-{mode}.json"
-    interval_ms = 7 * 24 * 60 * 60 * 1000 if mode == "weekly" else 30 * 24 * 60 * 60 * 1000
+def _last_formal_audit_ms(path: Path) -> int | None:
     try:
         previous = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, UnicodeError, json.JSONDecodeError):
-        return False
-    previous_ms = previous.get("as_of_utc_ms") if isinstance(previous, Mapping) else None
-    return (
-        type(previous_ms) is int
-        and previous_ms >= 0
-        and now_ms - previous_ms >= interval_ms
+        return None
+    if not isinstance(previous, Mapping):
+        return None
+    handoff = previous.get("handoff")
+    if isinstance(handoff, Mapping) and handoff.get("status") in {"preview", "claimed"}:
+        return None
+    previous_ms = previous.get("last_formal_audit_utc_ms", previous.get("as_of_utc_ms"))
+    return previous_ms if type(previous_ms) is int and previous_ms >= 0 else None
+
+
+def _has_unreviewed_ingest(wh: RSIWarehouse, mode: str, last_audit_ms: int | None) -> bool:
+    # A session can receive new turns without producing any new tool/exposure rows.
+    facts = [
+        ("fact_session", "updated_at_utc_ms"),
+        ("fact_tool_event", "ingested_at_utc_ms"),
+        ("fact_skill_exposure", "ingested_at_utc_ms"),
+    ]
+    if mode in {"weekly", "monthly"}:
+        facts.extend((
+            ("fact_info_flow_event", "ingested_at_utc_ms"),
+            ("fact_jev_observation", "ingested_at_utc_ms"),
+        ))
+    clauses = " OR ".join(
+        f"EXISTS (SELECT 1 FROM {table} WHERE {column} > ?)" for table, column in facts
     )
+    after_ms = -1 if last_audit_ms is None else last_audit_ms
+    _, rows = wh.store.query_readonly(f"SELECT {clauses} AS has_activity", (after_ms,) * len(facts))
+    return bool(rows[0]["has_activity"])
 
 
 def _cycle_artifact(
@@ -1477,6 +1533,9 @@ def _run(
     if mode not in _MODES:
         raise ValueError("unsupported run mode")
     now_ms = _now_ms()
+    packet_dir = manifest.state_root / "work-packets"
+    formal_packet = packet_dir / f"latest-{mode}.json"
+    packet_path = packet_dir / f"latest-{mode}-precheck.json" if precheck else formal_packet
     # Read-only preflight prevents an existing zero-byte or non-RSI file from being initialized implicitly.
     with RSIWarehouse.open_readonly(manifest.warehouse_path) as probe:
         probe.run_query("dws_skill_daily", level="L0", limit=1)
@@ -1491,6 +1550,7 @@ def _run(
             max_items=max_items,
             precheck=precheck,
             owner_cycle=mode.replace("-", "_"),
+            state_root=manifest.state_root,
         )
         claimed_ids = tuple(str(candidate["candidateId"]) for candidate in actionable)
         batch_id = (
@@ -1566,14 +1626,16 @@ def _run(
             due_grey_zone_items = (
                 grey_zone_summary["count"] if mode == "daily" else 0
             )
-            audit_due = False
+            last_audit_ms = _last_formal_audit_ms(formal_packet) if mode != "fast-heal" else None
+            audit_due = mode != "fast-heal" and _has_unreviewed_ingest(wh, mode, last_audit_ms)
             if mode in {"weekly", "monthly"}:
+                interval_ms = (7 if mode == "weekly" else 30) * 24 * 60 * 60 * 1000
                 audit_due = bool(
-                    new_records > 0
+                    audit_due
                     or ledger["ready_for_verification"] > 0
                     or ledger["trial_deadlines_reached"] > 0
                     or candidate_ids
-                    or _audit_schedule_due(manifest, mode, now_ms)
+                    or (last_audit_ms is not None and now_ms - last_audit_ms >= interval_ms)
                 )
             cycle_plan = build_cycle_plan(
                 mode,
@@ -1596,9 +1658,9 @@ def _run(
                 evidence_results=evidence_results,
                 ledger=ledger,
                 source_diagnostics=diagnostics,
-                state_store=state_store,
-                semantic_synthesizer=semantic_synthesizer,
-                skillopt_refiner=skillopt_refiner,
+                state_store=None if precheck else state_store,
+                semantic_synthesizer=None if precheck else semantic_synthesizer,
+                skillopt_refiner=None if precheck else skillopt_refiner,
             )
             run_seed = f"{manifest.warehouse_identity_sha256}:{manifest.host_role}:{mode}:{now_ms}"
             run_id = "run-" + hashlib.sha256(run_seed.encode("utf-8")).hexdigest()[:24]
@@ -1637,9 +1699,17 @@ def _run(
                     else "skip_idle"
                 ),
             }
+            if mode != "fast-heal":
+                packet["last_formal_audit_utc_ms"] = (
+                    now_ms
+                    if not precheck and (
+                        last_audit_ms is None
+                        or (cycle_plan["status"] == "ready" and packet["recommended_action"] == "wake_agent")
+                    )
+                    else last_audit_ms
+                )
             if not guard.audit_payload(packet).ok:
                 raise ValueError("RG-01 work packet audit failed")
-            packet_path = manifest.state_root / "work-packets" / f"latest-{mode}.json"
             _write_private_json(packet_path, packet)
             if batch_id is not None:
                 state_store.confirm_candidate_handoff_batch(batch_id, now_utc_ms=now_ms)

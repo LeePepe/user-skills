@@ -386,31 +386,21 @@ class TestHistoricalAttributionRebuild(unittest.TestCase):
         self.assertEqual(unowned_snapshots[0]["failed_execution_count"], 1)
         self.assertEqual(unowned_snapshots[0]["error_count"], 1)
 
-    def test_collector_ingested_rebuild_canonicalizes_script_artifact_paths(self) -> None:
+    def test_collector_ingested_rebuild_resolves_raw_parent_and_canonical_script_path(self) -> None:
         with tempfile.TemporaryDirectory() as workdir:
             source = Path(workdir) / "copilot.jsonl"
-            source.write_text(
-                json.dumps(
-                    {
-                        "type": "tool.execution_complete",
-                        "timestamp_utc_ms": _T0,
-                        "privacy_tier": "work",
-                        "scope_id": "repo",
-                        "data": {
-                            "sessionId": "collector-rebuild",
-                            "toolName": "bash",
-                            "toolCallId": "collector-script-call",
-                            "arguments": {
-                                "command": "python skills/smoke-skill/scripts/check.py"
-                            },
-                            "success": False,
-                            "exitCode": 2,
-                        },
-                    }
-                )
-                + "\n",
-                encoding="utf-8",
-            )
+            parent_id = "collector:script:call"
+            rows = [
+                {"toolName": "bash", "toolCallId": parent_id, "success": True, "exitCode": 0,
+                 "arguments": {"command": "python skills/smoke-skill/scripts/check.py"}},
+                {"toolName": "subagent", "toolCallId": "collector-child", "parentCallId": parent_id,
+                 "success": False, "exitCode": 2, "error": {"type": "runtime_error"}},
+            ]
+            source.write_text("".join(json.dumps({
+                "type": "tool.execution_complete", "timestamp_utc_ms": _T0 + idx,
+                "privacy_tier": "work", "scope_id": "repo",
+                "data": {"sessionId": "collector-rebuild", **row},
+            }) + "\n" for idx, row in enumerate(rows)), encoding="utf-8")
             output = CopilotCLICollectorAdapter().collect(
                 source, device_id="dev-rebuild", now_utc_ms=_T0 + 1_000
             )
@@ -430,20 +420,24 @@ class TestHistoricalAttributionRebuild(unittest.TestCase):
             source_paths = store._conn.execute(
                 """
                 SELECT e.artifact_rel_path, t.target_artifact, t.attribution_relation,
-                       e.attributable_error_count
+                       e.attributable_error_count, t.parent_call_id, t.is_error
                 FROM fact_skill_exposure AS e
                 JOIN fact_tool_event AS t USING (session_sk)
                 WHERE e.skill_slug = 'smoke-skill'
+                ORDER BY t.is_error
                 """
-            ).fetchone()
-            self.assertIsNotNone(source_paths)
-            self.assertEqual(source_paths["artifact_rel_path"], "scripts/check.py")
+            ).fetchall()
+            parent, child = source_paths
+            self.assertEqual(parent["artifact_rel_path"], "scripts/check.py")
             self.assertEqual(
-                source_paths["target_artifact"],
+                parent["target_artifact"],
                 "skills/smoke-skill/scripts/check.py",
             )
-            self.assertEqual(source_paths["attribution_relation"], "direct_execution")
-            self.assertEqual(source_paths["attributable_error_count"], 1)
+            self.assertEqual(parent["attribution_relation"], "direct_execution")
+            self.assertEqual(parent["is_error"], 0)
+            self.assertEqual(child["parent_call_id"], parent_id)
+            self.assertEqual(child["attribution_relation"], "parent_child_task")
+            self.assertEqual(child["attributable_error_count"], 1)
 
             result = execute_isolated_rebuild(
                 store,

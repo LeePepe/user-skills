@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import hashlib
+import json
+from dataclasses import replace
 import tempfile
 from pathlib import Path
 from unittest.mock import patch
@@ -12,6 +14,8 @@ from rsi_control.privacy_guard import InMemoryEvidenceResolver
 from rsi_control.host_manifest import SOURCE_KINDS, bootstrap_host_manifest
 from rsi_evolution.cycles import build_cycle_plan, classify_source_status, source_coverage_diagnostics
 from rsi_evolution.discovery.base import candidate_from_discovery
+from rsi_evolution.discovery.fast_sql import FastSQLDiscoveryAdapter
+from rsi_evolution.evidence_bridge import EvidenceBridge
 from rsi_evolution.runner import _cycle_artifact, _discover, _process_candidate_evidence, _run
 from rsi_evolution.state_machine import EvolutionStateMachine
 from rsi_evolution.state_store import InMemoryStateStoreAdapter, SQLiteStateStoreAdapter
@@ -218,6 +222,96 @@ def test_daily_does_not_hijack_fast_heal_but_picks_up_l1_escalations():
             owner_cycle="daily",
         )
     assert [item["candidateId"] for item in actionable] == [candidate.candidate_id]
+
+
+@pytest.mark.parametrize("preview_first", [True, False], ids=["pending-preview", "daily-first"])
+def test_daily_only_claims_unreserved_workflow_incidents(tmp_path, preview_first):
+    source = tmp_path / "workflow.jsonl"
+    source.write_text("".join(json.dumps({
+        "event": "STARTUP_FAILURE", "event_id": f"test-ci-startup-{index}", "channel": "pr_review",
+        "timestamp": f"2026-12-13T01:00:0{index}Z", "goal_id": "test-goal",
+        "task_id": "test-task", "pr_id": "test-pr", "head_sha": "a" * 40,
+        "conclusion": "startup_failure", "jobs": 0, "privacy_tier": "work",
+        "scope_id": "work_quarantine",
+    }) + "\n" for index in range(2)), encoding="utf-8")
+    runtime = tmp_path / "runtime"
+    runtime.mkdir()
+    sources = {
+        kind: {"enabled": False, "paths": [], "max_files_per_run": 10}
+        for kind in SOURCE_KINDS
+    }
+    sources["info_flow_event"] = {"enabled": True, "paths": [str(source)], "max_files_per_run": 10}
+
+    def initialize(path):
+        with RSIWarehouse(path):
+            pass
+
+    manifest = bootstrap_host_manifest(
+        "primary", device_id="test-primary", runtime_root=runtime,
+        state_root=tmp_path / "state", sources=sources, warehouse_initializer=initialize,
+    )
+    depth = replace(
+        _candidate(63, confidence="high", anomaly=True),
+        imperative_rule="Review deterministic runtime anomaly: subagent_depth_exceeded.",
+    )
+    discover = FastSQLDiscoveryAdapter.discover
+
+    def discover_with_depth(adapter, **kwargs):
+        return (*discover(adapter, **kwargs), depth)
+
+    with patch.object(FastSQLDiscoveryAdapter, "discover", discover_with_depth):
+        preview = _run(manifest, "fast-heal", None, precheck=True) if preview_first else None
+        daily = _run(manifest, "daily", None)
+        with RSIWarehouse.open_readonly(manifest.warehouse_path) as warehouse:
+            _, rows = warehouse.store.query_readonly("SELECT candidate_id FROM fact_candidate")
+        assert {row["candidate_id"] for row in rows} == set(daily["handoff"]["claimed_candidate_ids"])
+        formal = _run(manifest, "fast-heal", None)
+
+    assert formal["handoff"]["status"] == "confirmed"
+    if preview is not None:
+        preview_ids = preview["handoff"]["candidate_ids"]
+        assert len(preview_ids) == 2 and depth.candidate_id in preview_ids
+        assert daily["handoff"]["claimed_candidate_ids"] == []
+        assert formal["handoff"]["candidate_ids"] == preview_ids
+        assert formal["handoff"]["batch_id"] == preview["handoff"]["batch_id"]
+    else:
+        incident, = daily["actionable_candidates"]
+        assert incident["imperativeRule"] == "Review deterministic workflow incident: ci_startup_failure."
+        assert incident["ownerCycle"] == "daily"
+        assert daily["handoff"]["candidate_ids"] == [incident["candidateId"]]
+        assert formal["handoff"]["candidate_ids"] == [depth.candidate_id]
+
+
+def test_daily_picks_up_l1_pending_evaluation_and_incomplete_bundle():
+    state = InMemoryStateStoreAdapter()
+    machine = EvolutionStateMachine(state)
+    bridge = EvidenceBridge(
+        machine,
+        evidence_resolver=InMemoryEvidenceResolver(
+            {"pointer-1": _TRACE}, device_id="device-1", privacy_tier="work", scope_id="work_quarantine",
+        ),
+    )
+    expected = {}
+    for index, status in enumerate(("pending_eval", "incomplete_evidence")):
+        candidate = machine.register_discovered(replace(
+            _candidate(index), attribution_status="confirmed",
+        ))
+        observation = _observation()
+        if status == "incomplete_evidence":
+            observation["raw_pointers"] = []
+        result = bridge.process(candidate.candidate_id, observation)
+        assert result.bundle is not None
+        assert result.candidate.status == status
+        assert result.candidate.evidence_bundle_id == result.bundle.bundle_id
+        assert result.candidate.next_action == "escalate_l2_daily"
+        assert result.candidate.owner_cycle == "daily"
+        expected[candidate.candidate_id] = status
+
+    with RSIWarehouse(":memory:") as warehouse:
+        picked_up, _ = _discover(warehouse, host_role="primary", state_store=state, owner_cycle="daily")
+        l1, _ = _discover(warehouse, host_role="primary", state_store=state, owner_cycle="fast_heal")
+    assert {item["candidateId"]: item["status"] for item in picked_up} == expected
+    assert not l1
 
 
 def test_handoff_claim_is_released_when_packet_write_fails():

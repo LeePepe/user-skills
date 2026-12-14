@@ -82,7 +82,13 @@ Rebuild from the canonical collector-ingested facts and source-generation
 lineage. Do not repair attribution by rewriting artifact paths or other
 warehouse rows with ad-hoc SQL. Auto-heal stays blocked while legacy
 attribution is untrusted, becomes eligible only after a verified isolated
-version is activated, and returns to the prior trust state on rollback.
+version is activated, and returns to the prior trust state on rollback. A
+warehouse containing only current collector attribution (`v1`) does not
+need a rebuild. Once a rebuild is active, discovery combines its verified
+snapshot with partitions containing newly ingested exposures only when those
+partitions and their contributing sessions have clean `v1` attribution.
+An overlapping clean live partition replaces its snapshot aggregate; mixed
+partitions remain snapshot-only.
 
 ## L1–L4 cycles and handoff
 
@@ -95,17 +101,28 @@ The four run modes are distinct work cycles, not disclosure levels:
 | `weekly` (L3) | Weekly | Recurrence clusters and trends, SkillOpt mining, rule-slimming suggestions, and benchmark comparisons. | Send trend-backed lifecycle questions to monthly; do not make package-wide changes. |
 | `monthly` (L4) | Monthly | Primary-side package lifecycle and long-term net-benefit review, plus RSI false-positive/negative, coverage, and cost audit. | Package-wide add/remove decisions require the Owner. |
 
-Precheck is a repeatable preview and does not consume candidates. A formal run
-owns and confirms its candidate handoff; retries and repeated scans use stable
-candidate/event identities so the same fix is not emitted once per cycle.
+Precheck is a repeatable preview and does not consume candidates. It writes
+`work-packets/latest-{mode}-precheck.json`, leaving the formal
+`work-packets/latest-{mode}.json` untouched. The fast-heal preview reserves its
+candidate IDs for L1 until a newer formal fast-heal packet confirms those IDs.
+As an explicit L1/L2 overlap, daily may claim new, unreserved deterministic
+incidents from `v_ads_workflow_incidents` before fast-heal does. It does not
+reassign existing candidates or claim L1-only signals such as
+`subagent_depth_exceeded`, tool error loops, or confirmed skill regressions.
+Explicit L1 escalations still go to daily. A formal run owns and confirms its
+handoff; stable candidate identities prevent fast-heal from duplicating a
+workflow incident already claimed by daily.
+
 When local provenance is available, the formal runner persists its promoted
 bundle in `dwd_evidence_bundle` and links the same non-null
 `evidence_bundle_id` to `fact_candidate` before reaching `scored_ready` or
 `pending_eval`. Unprovable or privacy-blocked candidates remain parked with
 explicit evidence gaps/reasons. Evidence bundles and shared collectors can be
-reused, but each cycle has its own artifact and due-work trigger. Weekly and
-monthly audits wake on actual due work or their elapsed schedule, not merely
-because runtime skills were synchronized. Without configured synthesizers,
+reused, but each cycle has its own artifact and due-work trigger. Daily,
+weekly, and monthly evaluate warehouse ingest against their last formal
+audit, so harvesting during precheck does not consume due work. Weekly and
+monthly also wake on their elapsed schedule, not merely because runtime
+skills were synchronized. Without configured synthesizers,
 daily/weekly artifacts report `deterministic_packet_only`; this is a
 deterministic local packet, not a claim that semantic/SkillOpt adapters ran.
 A genuinely idle cycle can remain silent; an empty L1 does not suppress

@@ -410,6 +410,23 @@ def encode_tool_call_natural_id(
     return f"raw:{framed}"
 
 
+def _decode_scoped_tool_call_id(call_id: str) -> tuple[tuple[str, str], str] | None:
+    namespace, _, rest = call_id.partition(":")
+    if namespace not in {"raw", "gen"}:
+        return None
+    fields = []
+    for _ in range(2):
+        size, sep, rest = rest.partition(":")
+        if not sep or not size.isascii() or not size.isdecimal() or len(size) > len(str(len(rest))):
+            return None
+        end = int(size)
+        if rest[end:end + 1] != ":":
+            return None
+        fields.append(rest[:end])
+        rest = rest[end + 1:]
+    return ((fields[0], fields[1]), rest) if rest else None
+
+
 def extract_row_explicit_scopes(
     row: dict[str, Any],
     *,
@@ -2402,15 +2419,23 @@ def finalize_session_artifacts(
             return None, None, None
         return slug, index, relation
 
-    parent_events: dict[tuple[str, str], list[ToolEventRecord]] = {}
-    for event in merged_events:
-        parent_events.setdefault(
-            (event.external_session_id, event.tool_call_natural_id), []
-        ).append(event)
+    def parent_key(event: ToolEventRecord, scope: tuple[str, str], call_id: str) -> tuple[str, ...]:
+        return (event.device_id, event.agent_host, event.external_session_id, *scope, call_id)
+
+    parent_events: dict[tuple[str, ...], list[int]] = {}
+    for idx, event in enumerate(merged_events):
+        if not event.tool_call_natural_id.startswith("raw:"):
+            continue
+        decoded = _decode_scoped_tool_call_id(event.tool_call_natural_id)
+        if decoded is not None:
+            scope, raw_id = decoded
+            for alias in (event.tool_call_natural_id, raw_id):
+                parent_events.setdefault(parent_key(event, scope, alias), []).append(idx)
 
     error_counts: dict[tuple[str, int], int] = {}
     pending_counts: dict[tuple[str, int], int] = {}
     final_tool_events: list[ToolEventRecord] = []
+    successful_parents: dict[int, tuple[str, str]] = {}
     retry_counts: dict[tuple[str, str], int] = {}
     for event in merged_events:
         key = (event.external_session_id, f"{event.tool_name}:{event.command_category or ''}")
@@ -2460,15 +2485,19 @@ def finalize_session_artifacts(
             continue
 
         parent_owner: tuple[str | None, int | None, str | None] = (None, None, None)
-        if event.parent_call_id:
+        decoded_child = _decode_scoped_tool_call_id(event.tool_call_natural_id)
+        if event.parent_call_id and decoded_child is not None:
             parent_candidates = parent_events.get(
-                (event.external_session_id, event.parent_call_id), ()
+                parent_key(event, decoded_child[0], event.parent_call_id), ()
             )
-            for parent in parent_candidates:
-                parent_slug, parent_idx, _ = owner_for(parent)
-                if parent_idx is not None and parent_slug is not None:
+            if len(parent_candidates) == 1:
+                parent_index = parent_candidates[0]
+                parent = merged_events[parent_index]
+                parent_slug, parent_idx, parent_relation = owner_for(parent)
+                if parent_idx is not None and parent_slug is not None and parent_relation is not None:
                     parent_owner = (parent_slug, parent_idx, "parent_child_task")
-                    break
+                    if not parent.is_error:
+                        successful_parents[parent_index] = (parent_slug, parent_relation)
         parent_slug, parent_idx, parent_relation = parent_owner
         if parent_idx is not None and parent_slug is not None:
             owner_key = (event.external_session_id, parent_idx)
@@ -2531,6 +2560,15 @@ def finalize_session_artifacts(
                 attribution_reason=reason,
                 attribution_version="v1",
             )
+        )
+
+    # Rebuilds need the successful parent's provenance to reconstruct child failures.
+    for idx, (slug, relation) in successful_parents.items():
+        final_tool_events[idx] = replace(
+            final_tool_events[idx],
+            attributed_skill_slug=slug,
+            attribution_relation=relation,
+            attribution_reason="explicit execution owns an attributed child failure",
         )
 
     final_exposures: list[SkillExposureRecord] = []

@@ -314,7 +314,7 @@ class TestDeterministicRunner(unittest.TestCase):
     def test_incremental_harvest_discovery_packet_and_idempotent_second_precheck(self) -> None:
         with tempfile.TemporaryDirectory() as raw:
             manifest_path = _manifest(Path(raw), with_fixtures=True)
-            first = _run("run", "--mode", "daily", "--manifest", str(manifest_path), "--precheck", "--json")
+            first = _run("run", "--mode", "fast-heal", "--manifest", str(manifest_path), "--precheck", "--json")
             self.assertEqual(first.returncode, 0, first.stderr)
             payload = json.loads(first.stdout.splitlines()[0])
             self.assertGreaterEqual(payload["actionable_count"], 1)
@@ -324,15 +324,48 @@ class TestDeterministicRunner(unittest.TestCase):
             self.assertTrue(PrivacyGuard().audit_payload(payload).ok)
             self.assertEqual(payload["handoff"]["status"], "preview")
             self.assertTrue(payload["handoff"]["batch_id"])
-            packet = Path(raw) / "state" / "work-packets" / "latest-daily.json"
+            packet = Path(raw) / "state" / "work-packets" / "latest-fast-heal-precheck.json"
             self.assertEqual(packet.stat().st_mode & 0o777, 0o600)
 
-            second = _run("run", "--mode", "daily", "--manifest", str(manifest_path), "--precheck", "--json")
+            second = _run("run", "--mode", "fast-heal", "--manifest", str(manifest_path), "--precheck", "--json")
             self.assertEqual(second.returncode, 0, second.stderr)
             second_payload = json.loads(second.stdout.splitlines()[0])
             self.assertEqual(second_payload["actionable_candidates"], payload["actionable_candidates"])
             self.assertEqual(second_payload["handoff"], payload["handoff"])
             self.assertEqual(second.stdout.splitlines()[-1], "CINDY_PRECHECK_OK")
+
+    def test_daily_first_claims_unreserved_workflow_incident_once(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            manifest_path = _manifest(root, with_fixtures=False)
+            source = root / "traces" / "workflow.jsonl"
+            source.write_text("".join(json.dumps({
+                "event": "STARTUP_FAILURE", "event_id": f"test-ci-startup-{index}", "channel": "pr_review",
+                "timestamp": f"2026-12-13T01:00:0{index}Z", "goal_id": "test-goal",
+                "task_id": "test-task", "pr_id": "test-pr", "head_sha": "a" * 40,
+                "conclusion": "startup_failure", "jobs": 0, "privacy_tier": "work",
+                "scope_id": "work_quarantine",
+            }) + "\n" for index in range(2)), encoding="utf-8")
+            config = json.loads(manifest_path.read_text(encoding="utf-8"))
+            config["sources"]["info_flow_event"] = {
+                "enabled": True, "paths": [str(source)], "max_files_per_run": 10,
+            }
+            manifest_path.write_text(json.dumps(config), encoding="utf-8")
+            manifest = load_host_manifest(manifest_path)
+
+            daily = run_packet(manifest, "daily", None)
+            self.assertEqual(len(daily["actionable_candidates"]), 1)
+            candidate = daily["actionable_candidates"][0]
+            self.assertEqual(candidate["attributionStatus"], "dispatch_runtime_anomaly")
+            self.assertEqual(candidate["ownerCycle"], "daily")
+            self.assertEqual(daily["handoff"]["candidate_ids"], [candidate["candidateId"]])
+
+            fast_heal = run_packet(manifest, "fast-heal", None)
+            self.assertEqual(fast_heal["handoff"]["claimed_candidate_ids"], [])
+            with RSIWarehouse(manifest.warehouse_path) as warehouse:
+                state = SQLiteStateStoreAdapter(warehouse.store)
+                self.assertEqual([item.candidate_id for item in state.list_candidates()], [candidate["candidateId"]])
+                self.assertEqual(state.candidate_handoff_cycles(candidate["candidateId"]), ("daily",))
 
     def test_real_cli_promotes_and_persists_candidate_evidence_bundle(self) -> None:
         with tempfile.TemporaryDirectory() as raw:

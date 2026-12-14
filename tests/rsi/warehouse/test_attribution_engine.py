@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import copy
+from dataclasses import replace
 import hashlib
 import json
 from pathlib import Path
@@ -13,6 +14,7 @@ from rsi_warehouse.collectors.base import (
     SkillExposureRecord,
     ToolEventRecord,
     classify_exposure_evidence,
+    encode_tool_call_natural_id,
     finalize_session_artifacts,
     extract_structured_skill_invocation,
 )
@@ -340,6 +342,7 @@ class TestAttributionEngine(unittest.TestCase):
         self.assertEqual(root_call.is_error, 1)
 
     def test_parent_child_failure_is_owned_by_only_the_explicit_parent_skill(self) -> None:
+        scope = ("work", "repo:one")
         exposure = _exposure(
             "parent-skill-run",
             "workflow-skill",
@@ -348,27 +351,72 @@ class TestAttributionEngine(unittest.TestCase):
             path="skills/workflow-skill/scripts/run.py",
         )
         parent = _tool(
-            "parent-call",
+            encode_tool_call_natural_id("parent:call", scope),
             occurred_at=1_000,
             is_error=0,
             target="skills/workflow-skill/scripts/run.py",
             exit_code=0,
         )
         child = _tool(
-            "child-call",
+            encode_tool_call_natural_id("child-call", scope),
             occurred_at=1_500,
             category="runtime_error",
             tool="subagent",
-            parent="parent-call",
+            parent="parent:call",
             target=None,
         )
-        _, events, exposures = finalize_session_artifacts(
-            sessions=[], tool_events=[parent, child], skill_exposures=[exposure]
-        )
-        failed = next(event for event in events if event.tool_call_natural_id == "child-call")
-        self.assertEqual(failed.attribution_relation, "parent_child_task")
-        self.assertEqual(failed.attributed_skill_slug, "workflow-skill")
-        self.assertEqual(exposures[0].attributable_error_count, 1)
+        for parent_id, parent_session, expected in (
+            (parent.tool_call_natural_id, "session", True),
+            (encode_tool_call_natural_id("parent:call", scope, is_generated=True), "session", False),
+            (encode_tool_call_natural_id("parent:call", scope, cross_scope_line=1), "session", False),
+            (encode_tool_call_natural_id("parent:call", ("work", "repo:other")), "session", False),
+            (parent.tool_call_natural_id, "other-session", False),
+        ):
+            with self.subTest(parent_id=parent_id, parent_session=parent_session):
+                _, events, exposures = finalize_session_artifacts(
+                    sessions=[],
+                    tool_events=[replace(
+                        parent, tool_call_natural_id=parent_id, external_session_id=parent_session
+                    ), child],
+                    skill_exposures=[exposure, replace(exposure, external_session_id="other-session")],
+                )
+                failed = next(event for event in events if event.is_error)
+                self.assertEqual(
+                    failed.attribution_relation,
+                    "parent_child_task" if expected else "session_correlated_unconfirmed",
+                )
+                self.assertEqual(sum(item.attributable_error_count for item in exposures), int(expected))
+
+    def test_collector_ingests_child_failure_linked_by_raw_call_id(self) -> None:
+        t0 = 1_800_000_000_000
+        with tempfile.TemporaryDirectory() as workdir, RSIWarehouse(":memory:") as warehouse:
+            source = Path(workdir) / "copilot.jsonl"
+            rows = [
+                {"toolCallId": "parent:call", "toolName": "bash", "success": True, "exitCode": 0,
+                 "arguments": {"command": "python skills/workflow-skill/scripts/run.py"}},
+                {"toolCallId": "child-call", "parentToolCallId": "parent:call", "toolName": "subagent",
+                 "success": False, "exitCode": 1, "error": {"type": "runtime_error"}},
+            ]
+            source.write_text("".join(json.dumps({
+                "type": "tool.execution_complete", "timestamp_utc_ms": t0 + idx,
+                "privacy_tier": "work", "scope_id": "repo:one",
+                "data": {"sessionId": "collector-session", **row},
+            }) + "\n" for idx, row in enumerate(rows)), encoding="utf-8")
+            warehouse.ingest(CopilotCLICollectorAdapter().collect(
+                source, device_id="device", now_utc_ms=t0 + 1_000,
+            ))
+            _, failed = warehouse.store.query_readonly("""
+                SELECT attribution_relation, attributed_skill_slug FROM fact_tool_event WHERE is_error
+            """)
+            self.assertEqual(failed, [{
+                "attribution_relation": "parent_child_task", "attributed_skill_slug": "workflow-skill",
+            }])
+            _, exposures = warehouse.store.query_readonly(
+                "SELECT exposure_evidence_kind, attributable_error_count FROM fact_skill_exposure"
+            )
+            self.assertEqual(exposures, [{
+                "exposure_evidence_kind": "script_execution", "attributable_error_count": 1,
+            }])
 
     def test_dws_separates_verified_executions_failed_calls_mentions_and_error_events(self) -> None:
         batch = build_smoke_fixture_batch()

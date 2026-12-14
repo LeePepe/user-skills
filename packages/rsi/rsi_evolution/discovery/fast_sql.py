@@ -7,13 +7,32 @@ import hashlib
 from typing import Any
 
 from rsi_warehouse import RSIWarehouse
-from rsi_warehouse.rebuild import (
-    get_trusted_attribution_dws,
-    is_attribution_trusted_for_auto_heal,
-)
+from rsi_warehouse.rebuild import get_trusted_attribution_dws
 
 from ..models import CandidateRecord
 from .base import candidate_from_discovery, skill_target_ref
+
+
+_SKILL_DAILY_GRAIN = (
+    "event_date_cst", "device_id", "skill_version_sk", "model_harness_sk",
+    "privacy_tier", "scope_id",
+)
+_WORKFLOW_INCIDENT_RULES = {
+    kind: f"Review deterministic workflow incident: {kind}."
+    for kind in (
+        "authorization_overrun", "review_fail_storm", "goal_reopen_after_done",
+        "simple_request_missing_intent", "ci_startup_failure", "full_review_fallback",
+        "dispatch_runtime_anomaly",
+    )
+}
+
+
+def is_workflow_incident_candidate(candidate: CandidateRecord) -> bool:
+    return (
+        candidate.origin_source == "fast_sql"
+        and candidate.target_ref == "AGENTS.md"
+        and candidate.imperative_rule in _WORKFLOW_INCIDENT_RULES.values()
+    )
 
 
 def _handoff_dedup_key(*parts: object) -> str:
@@ -64,13 +83,11 @@ class FastSQLDiscoveryAdapter:
                 SELECT
                     EXISTS(
                         SELECT 1 FROM fact_skill_exposure
-                        WHERE COALESCE(attribution_version, 'legacy_unknown')
-                              IN ('legacy', 'legacy_unknown')
+                        WHERE attribution_version IS NOT 'v1'
                     )
                     OR EXISTS(
                         SELECT 1 FROM fact_tool_event
-                        WHERE COALESCE(attribution_version, 'legacy_unknown')
-                              IN ('legacy', 'legacy_unknown')
+                        WHERE attribution_version IS NOT 'v1'
                     ) AS has_legacy,
                     EXISTS(SELECT 1 FROM rsi_attribution_rebuild_run) AS has_rebuild
                 """
@@ -82,27 +99,91 @@ class FastSQLDiscoveryAdapter:
         if not rows:
             return True
         active = self._warehouse.store.get_active_attribution_version()
-        return bool(rows[0].get("has_legacy") or rows[0].get("has_rebuild") or active)
+        has_active = bool(active and (active.get("active_attribution_version") or active.get("active_run_id")))
+        return bool(rows[0].get("has_legacy") or rows[0].get("has_rebuild") or has_active)
 
-    def _event_refs(self, row: Mapping[str, Any]) -> list[str]:
-        required = (
-            row.get("event_date_cst"),
-            row.get("device_id"),
-            row.get("skill_version_sk"),
-            row.get("model_harness_sk"),
-            row.get("privacy_tier"),
-            row.get("scope_id"),
+    def _live_skill_rows_after_rebuild(self) -> list[dict[str, Any]]:
+        # Snapshot membership identifies post-rebuild arrivals even when their
+        # event date is historical. A mixed partition stays snapshot-only.
+        _, rows = self._warehouse.store.query_readonly(
+            """
+            SELECT d.*
+            FROM dws_skill_daily AS d, rsi_attribution_active_version AS active
+            WHERE active.active_run_id IS NOT NULL AND active.active_attribution_version IS NOT NULL
+              AND EXISTS (
+                  SELECT 1 FROM fact_skill_exposure AS e
+                  WHERE (e.event_date_cst, e.device_id, e.skill_version_sk, e.model_harness_sk,
+                         e.privacy_tier, e.scope_id) =
+                        (d.event_date_cst, d.device_id, d.skill_version_sk, d.model_harness_sk,
+                         d.privacy_tier, d.scope_id)
+                    AND e.version_resolution_status = 'resolved'
+                    AND NOT EXISTS (
+                        SELECT 1 FROM rsi_attribution_rebuild_snapshot AS s
+                        WHERE s.target_attribution_version = active.active_attribution_version
+                          AND s.skill_exposure_sk = e.skill_exposure_sk
+                    )
+              )
+              AND NOT EXISTS (
+                  SELECT 1 FROM fact_skill_exposure AS e
+                  WHERE (e.event_date_cst, e.device_id, e.skill_version_sk, e.model_harness_sk,
+                         e.privacy_tier, e.scope_id) =
+                        (d.event_date_cst, d.device_id, d.skill_version_sk, d.model_harness_sk,
+                         d.privacy_tier, d.scope_id)
+                    AND (
+                        e.attribution_version IS NOT 'v1'
+                        OR EXISTS (
+                            SELECT 1 FROM ods_generation_quarantine AS q
+                            WHERE q.generation_id = e.source_generation_id
+                        )
+                        OR EXISTS (
+                            SELECT 1 FROM fact_tool_event AS t
+                            WHERE t.session_sk = e.session_sk
+                              AND (t.attribution_version IS NOT 'v1' OR EXISTS (
+                                  SELECT 1 FROM ods_generation_quarantine AS q
+                                  WHERE q.generation_id = t.source_generation_id
+                              ))
+                        )
+                    )
+              )
+            ORDER BY d.refreshed_at_utc_ms DESC, d.event_date_cst DESC, d.device_id,
+                     d.skill_version_sk, d.model_harness_sk, d.privacy_tier, d.scope_id
+            LIMIT ?
+            """,
+            (self._query_limit,),
         )
+        return rows
+
+    def _event_refs(self, row: Mapping[str, Any], *, confirmed: bool) -> list[str]:
+        required = tuple(row.get(column) for column in _SKILL_DAILY_GRAIN)
         if any(value is None for value in required):
             return []
-        _, sessions = self._warehouse.store.query_readonly(
+        version = row.get("target_attribution_version")
+        if confirmed and version is not None:
+            failures = """
+              AND EXISTS (
+                  SELECT 1 FROM rsi_attribution_rebuild_snapshot AS snapshot
+                  WHERE snapshot.skill_exposure_sk = e.skill_exposure_sk
+                    AND snapshot.target_attribution_version = ?
+                    AND snapshot.failed_execution_count > 0
+              )
             """
+            required += (version,)
+        elif confirmed:
+            failures = """
+              AND e.exposure_evidence_kind IN ('skill_invocation', 'script_execution')
+              AND e.attributable_error_count > 0
+            """
+        else:
+            failures = ""
+        _, sessions = self._warehouse.store.query_readonly(
+            f"""
             SELECT DISTINCT s.session_sk
             FROM fact_skill_exposure AS e
             INNER JOIN fact_session AS s ON s.session_sk = e.session_sk
             WHERE e.event_date_cst = ? AND e.device_id = ?
               AND e.skill_version_sk = ? AND e.model_harness_sk = ?
               AND e.privacy_tier = ? AND e.scope_id = ?
+              {failures}
             ORDER BY s.session_sk
             """,
             required,
@@ -189,11 +270,8 @@ class FastSQLDiscoveryAdapter:
             )
         for row in self._rows("v_ads_workflow_incidents"):
             anomaly = str(row.get("anomaly_kind") or "")
-            if anomaly not in {
-                "authorization_overrun", "review_fail_storm", "goal_reopen_after_done",
-                "simple_request_missing_intent", "ci_startup_failure", "full_review_fallback",
-                "dispatch_runtime_anomaly",
-            }:
+            imperative = _WORKFLOW_INCIDENT_RULES.get(anomaly)
+            if imperative is None:
                 continue
             privacy_tier = str(row.get("privacy_tier") or "work")
             scope_id = str(row.get("scope_id") or "work_quarantine")
@@ -205,7 +283,7 @@ class FastSQLDiscoveryAdapter:
                     privacy_tier=privacy_tier,
                     scope_id=scope_id,
                     target_ref="AGENTS.md",
-                    imperative_rule=f"Review deterministic workflow incident: {anomaly}.",
+                    imperative_rule=imperative,
                     natural_key={
                         "incident_kind": anomaly,
                         "occurrence": occurrence,
@@ -229,22 +307,23 @@ class FastSQLDiscoveryAdapter:
                     ),
                 )
             )
-        skill_rows = self._rows("dws_skill_daily")
         require_trust = (
             self._attribution_requires_trust()
             if hasattr(self._warehouse, "store")
             else False
         )
-        attribution_trusted = True
-        if require_trust:
-            attribution_trusted = is_attribution_trusted_for_auto_heal(self._warehouse.store)
-            trusted_rows = get_trusted_attribution_dws(self._warehouse.store)
-            if attribution_trusted and trusted_rows is not None:
-                skill_rows = tuple(
-                    item for item in trusted_rows if isinstance(item, Mapping)
-                )[: self._query_limit]
-            else:
-                attribution_trusted = False
+        trusted_rows = get_trusted_attribution_dws(self._warehouse.store) if require_trust else None
+        attribution_trusted = not require_trust or trusted_rows is not None
+        if trusted_rows is None:
+            skill_rows = self._rows("dws_skill_daily")
+        else:
+            # Prefer clean live rows over matching snapshots and give them room
+            # in the bounded result even when rebuild history fills the limit.
+            merged = {}
+            for item in (*self._live_skill_rows_after_rebuild(), *trusted_rows):
+                key = tuple(item.get(column) for column in _SKILL_DAILY_GRAIN)
+                merged.setdefault(key, item)
+            skill_rows = tuple(merged.values())[: self._query_limit]
 
         for row in skill_rows:
             verified_calls = int(row.get("verified_execution_count", 0) or 0)
@@ -310,7 +389,7 @@ class FastSQLDiscoveryAdapter:
                         "sampleSize": sample_size,
                         "denominator": sample_size,
                         "errorEventCount": error_count,
-                        "eventRefs": self._event_refs(row),
+                        "eventRefs": self._event_refs(row, confirmed=confirmed_failure),
                     } if confirmed_failure or unconfirmed_errors > 0 else {},
                     handoff_dedup_key=_handoff_dedup_key(
                         "skill-execution",
@@ -327,4 +406,4 @@ class FastSQLDiscoveryAdapter:
         return tuple(deduped[key] for key in sorted(deduped))
 
 
-__all__ = ["FastSQLDiscoveryAdapter"]
+__all__ = ["FastSQLDiscoveryAdapter", "is_workflow_incident_candidate"]

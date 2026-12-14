@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 from dataclasses import replace
+import json
+from pathlib import Path
+import tempfile
 import unittest
-from unittest.mock import patch
 
 from rsi_control.evidence_models import ScorerResult
 from rsi_control.privacy_guard import PrivacyGuard
@@ -17,7 +19,9 @@ from rsi_evolution.models import CANDIDATE_STATUSES, CandidateRecord
 from rsi_evolution.state_machine import EvolutionStateMachine
 from rsi_evolution.state_store import InMemoryStateStoreAdapter
 from rsi_warehouse import RSIWarehouse
+from rsi_warehouse.collectors.copilot_cli import CopilotCLICollectorAdapter
 from rsi_warehouse.models import SessionDossierDraft, SessionKey, ToolSummary
+from rsi_warehouse.rebuild import activate_attribution_version, execute_isolated_rebuild
 
 
 class _QueryWarehouse(RSIWarehouse):
@@ -74,70 +78,86 @@ def _candidate(candidate_id: str = "candidate-1", *, status: str = "discovered")
 
 
 class DiscoveryContractTests(unittest.TestCase):
-    @staticmethod
-    def _skill_daily_row(*, verified: int, failed: int) -> dict[str, object]:
-        return {
-            "event_date_cst": "2026-12-13",
-            "device_id": "device-1",
-            "skill_slug": "skill-a",
-            "skill_version_sk": 1,
-            "model_harness_sk": 1,
-            "privacy_tier": "public",
-            "scope_id": "global_public",
-            "verified_execution_count": verified,
-            "failed_execution_count": failed,
-            "unconfirmed_error_count": 0,
-            "error_count": failed,
-        }
+    def test_verified_rebuild_keeps_clean_live_partitions_but_blocks_mixed_versions(self) -> None:
+        t0 = 1_800_000_000_000
+        day = 86_400_000
+        with tempfile.TemporaryDirectory() as raw, RSIWarehouse(":memory:") as warehouse:
+            store = warehouse.store
+            adapter = FastSQLDiscoveryAdapter(warehouse)
 
-    def test_legacy_stats_are_downgraded_and_verified_rebuild_uses_its_snapshot(self) -> None:
-        raw = self._skill_daily_row(verified=10, failed=9)
-        views = {
-            "v_ads_unobserved_rule_refs_30d": [],
-            "session_grain_summary": [],
-            "v_ads_workflow_incidents": [],
-            "dws_skill_daily": [raw],
-        }
-        with RSIWarehouse(":memory:") as warehouse, patch.object(
-            warehouse, "run_query",
-            side_effect=lambda view, **_kwargs: {"rows": views.get(view, [])},
-        ), patch.object(
-            FastSQLDiscoveryAdapter, "_attribution_requires_trust", return_value=True,
-        ), patch(
-            "rsi_evolution.discovery.fast_sql.is_attribution_trusted_for_auto_heal",
-            return_value=False,
-        ) as trust, patch(
-            "rsi_evolution.discovery.fast_sql.get_trusted_attribution_dws",
-            return_value=None,
-        ) as trusted_dws:
-            contaminated = FastSQLDiscoveryAdapter(warehouse).discover()
+            def ingest(session, slug, occurred_at, ingested_at):
+                source = Path(raw) / f"{session}.jsonl"
+                source.write_text(json.dumps({
+                    "type": "tool.execution_complete",
+                    "timestamp_utc_ms": occurred_at,
+                    "privacy_tier": "work",
+                    "scope_id": "repo",
+                    "data": {
+                        "sessionId": session,
+                        "toolName": "bash",
+                        "toolCallId": "script-call",
+                        "arguments": {"command": f"python skills/{slug}/scripts/check.py"},
+                        "success": False,
+                        "exitCode": 1,
+                    },
+                }) + "\n", encoding="utf-8")
+                if not store.query_readonly(
+                    "SELECT 1 FROM dim_skill_version WHERE skill_slug = ?", (slug,),
+                )[1]:
+                    store.upsert_skill_version_scd2(slug, "work", "repo", "a" * 64, 0)
+                warehouse.ingest(CopilotCLICollectorAdapter().collect(
+                    source, device_id="device-1", now_utc_ms=ingested_at,
+                ))
 
-        self.assertEqual(len(contaminated), 1)
-        self.assertEqual(contaminated[0].attribution_status, "legacy_unverified")
-        self.assertEqual(contaminated[0].owner_cycle, "daily")
-        self.assertEqual(contaminated[0].evidence_summary, {})
-        trust.assert_called_once_with(warehouse.store)
-        trusted_dws.assert_called_once_with(warehouse.store)
+            def skills():
+                return {
+                    item.target_ref: item for item in adapter.discover()
+                    if item.target_ref.startswith("skills/")
+                }
 
-        clean = self._skill_daily_row(verified=10, failed=1)
-        views["dws_skill_daily"] = [raw]
-        with RSIWarehouse(":memory:") as warehouse, patch.object(
-            warehouse, "run_query",
-            side_effect=lambda view, **_kwargs: {"rows": views.get(view, [])},
-        ), patch.object(
-            FastSQLDiscoveryAdapter, "_attribution_requires_trust", return_value=True,
-        ), patch(
-            "rsi_evolution.discovery.fast_sql.is_attribution_trusted_for_auto_heal",
-            return_value=True,
-        ), patch(
-            "rsi_evolution.discovery.fast_sql.get_trusted_attribution_dws",
-            return_value=[clean],
-        ):
-            rebuilt = FastSQLDiscoveryAdapter(warehouse).discover()
+            historical = "skills/historical-skill/SKILL.md"
+            live = "skills/live-skill/SKILL.md"
+            ingest("historic", "historical-skill", t0, t0)
+            clean = skills()[historical]
+            self.assertEqual((clean.owner_cycle, clean.attribution_status), ("fast_heal", "confirmed"))
+            self.assertEqual(clean.evidence_summary["errorEventCount"], 1)
+            self.assertTrue(clean.evidence_summary["eventRefs"])
 
-        self.assertEqual(len(rebuilt), 1)
-        self.assertEqual(rebuilt[0].attribution_status, "confirmed")
-        self.assertEqual(rebuilt[0].evidence_summary["errorEventCount"], 1)
+            # Model contaminated attribution metadata without touching stored DWS counts.
+            with store.transaction() as conn:
+                conn.execute("UPDATE fact_skill_exposure SET attribution_version = 'legacy_bad'")
+            blocked = skills()[historical]
+            self.assertEqual((blocked.owner_cycle, blocked.attribution_status), ("daily", "legacy_unverified"))
+            self.assertFalse(blocked.evidence_summary)
+
+            execute_isolated_rebuild(store, target_version="rebuilt", run_id="run-rebuilt", now_utc_ms=t0 + 1)
+            activate_attribution_version(store, target_version="rebuilt", run_id="run-rebuilt")
+            ingest("historical-recurrence", "historical-skill", t0 + 1, t0 + day)
+            ingest("after-rebuild", "live-skill", t0 + day, t0 + day)
+            ingest("late-same-partition", "live-skill", t0 + day + 1, t0 + day + 1)
+            ingest("untrusted-after-rebuild", "mixed-skill", t0 + day, t0 + day)
+            with store.transaction() as conn:
+                conn.execute("""
+                    UPDATE fact_tool_event SET attribution_version = 'legacy_unknown'
+                    WHERE session_sk IN (
+                        SELECT session_sk FROM fact_session
+                        WHERE external_session_id = 'untrusted-after-rebuild'
+                    )
+                """)
+
+            found = skills()
+            self.assertEqual(set(found), {historical, live})
+            self.assertTrue(all(
+                item.owner_cycle == "fast_heal" and item.attribution_status == "confirmed"
+                for item in found.values()
+            ))
+            self.assertEqual(found[historical].evidence_summary["errorEventCount"], 1)
+            self.assertEqual(found[historical].evidence_summary["eventRefs"], clean.evidence_summary["eventRefs"])
+            self.assertEqual(found[live].evidence_summary["errorEventCount"], 2)
+            self.assertEqual(len(found[live].evidence_summary["eventRefs"]), 2)
+            self.assertIn(live, {
+                item.target_ref for item in FastSQLDiscoveryAdapter(warehouse, query_limit=1).discover()
+            })
 
     def test_workflow_incident_identity_includes_device_and_channel(self) -> None:
         warehouse = _QueryWarehouse()
