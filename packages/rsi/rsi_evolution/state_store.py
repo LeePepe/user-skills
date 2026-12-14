@@ -32,6 +32,7 @@ class StateStore(Protocol):
     def confirm_candidate_handoff_batch(self, batch_id: str, *, now_utc_ms: int | None = None) -> Mapping[str, Any]: ...
     def release_candidate_handoff_batch(self, batch_id: str) -> Mapping[str, Any]: ...
     def recover_candidate_handoff_claims(self, *, now_utc_ms: int) -> tuple[str, ...]: ...
+    def candidate_handoff_cycles(self, candidate_id: str) -> tuple[str, ...]: ...
     def save_outcome(self, entry: OutcomeLedgerEntry) -> OutcomeLedgerEntry: ...
     def get_outcome(self, outcome_id: str) -> OutcomeLedgerEntry | None: ...
     def list_outcomes(self, *, evaluation_state: str | None = None, deployment_state: str | None = None) -> tuple[OutcomeLedgerEntry, ...]: ...
@@ -436,6 +437,14 @@ class InMemoryStateStoreAdapter:
         with self._lock:
             return _expire_handoff_claims(self._handoff_state, now_utc_ms)
 
+    def candidate_handoff_cycles(self, candidate_id: str) -> tuple[str, ...]:
+        with self._lock:
+            return tuple(sorted({
+                str(entry["ownerCycle"])
+                for entry in self._handoff_state["confirmed"]
+                if isinstance(entry, Mapping) and entry.get("candidateId") == candidate_id
+            }))
+
     def save_outcome(self, entry: OutcomeLedgerEntry) -> OutcomeLedgerEntry:
         with self._lock:
             value = _copy_outcome(entry)
@@ -699,6 +708,15 @@ class AtomicFlockFileStoreAdapter:
                 self._atomic_write_unlocked(state)
             return recovered
 
+    def candidate_handoff_cycles(self, candidate_id: str) -> tuple[str, ...]:
+        with self._locked():
+            state = self._load_unlocked()["handoffState"]
+            return tuple(sorted({
+                str(entry["ownerCycle"])
+                for entry in state["confirmed"]
+                if isinstance(entry, Mapping) and entry.get("candidateId") == candidate_id
+            }))
+
     def save_outcome(self, entry: OutcomeLedgerEntry) -> OutcomeLedgerEntry:
         value = _copy_outcome(entry)
         with self._locked():
@@ -835,6 +853,13 @@ class SQLiteStateStoreAdapter:
                 ).fetchone()
                 if bundle_row is not None:
                     projected_bundle_id = value.evidence_bundle_id
+            if value.status in {
+                "pending_eval", "scored_ready", "needs_owner_decision", "promoted_to_outcome",
+            } and projected_bundle_id is None:
+                raise ValueError(
+                    f"{value.status} candidate requires a registered EvidenceBundle "
+                    "with matching privacy scope"
+                )
             warehouse_status = {
                 "pending_eval": "draft_evidence",
                 "privacy_blocked": "discovered",
@@ -891,6 +916,99 @@ class SQLiteStateStoreAdapter:
                     utc_ms_to_cst_date(effective_discovered), self._BATCH_ID, wire_json,
                 ))
         return _copy_candidate(value)
+
+    def register_evidence_bundle(self, bundle_json: str, promotion_proof: object) -> str:
+        """Persist a guard-promoted bundle using its authoritative local source batch."""
+        if type(bundle_json) is not str:
+            raise TypeError("bundle_json must be an exact string")
+        try:
+            payload = json.loads(bundle_json)
+        except (json.JSONDecodeError, TypeError) as exc:
+            raise ValueError("bundle_json must be valid JSON") from exc
+        if not isinstance(payload, Mapping):
+            raise ValueError("bundle_json must contain an object")
+
+        bundle_id = payload.get("bundleId")
+        _, existing = self.warehouse_store.query_readonly(
+            """
+            SELECT evidence_bundle_id, privacy_tier, scope_id, bundle_json, is_revoked
+            FROM dwd_evidence_bundle
+            WHERE evidence_bundle_id = ?
+            """,
+            (bundle_id,),
+        )
+        if existing:
+            row = existing[0]
+            if (
+                row.get("bundle_json") == bundle_json
+                and row.get("privacy_tier") == payload.get("privacyTier")
+                and row.get("scope_id") == payload.get("scopeId")
+                and int(row.get("is_revoked", 0) or 0) == 0
+            ):
+                return str(row["evidence_bundle_id"])
+            raise ValueError("EvidenceBundle registration conflicts with an existing bundle")
+
+        dossier = payload.get("dossier")
+        session_key = dossier.get("sessionKey") if isinstance(dossier, Mapping) else None
+        session_sk: int | None = None
+        batch_id: str | None = None
+        if isinstance(session_key, Mapping):
+            _, sessions = self.warehouse_store.query_readonly(
+                """
+                SELECT s.session_sk, g.first_batch_id
+                FROM fact_session AS s
+                INNER JOIN ods_source_generation AS g
+                    ON g.generation_id = s.source_generation_id
+                WHERE s.device_id = ? AND s.agent_host = ?
+                  AND s.external_session_id = ?
+                """,
+                (
+                    session_key.get("deviceId"),
+                    session_key.get("agentHost"),
+                    session_key.get("externalSessionId"),
+                ),
+            )
+            if not sessions:
+                raise ValueError("EvidenceBundle source session is not present in the warehouse")
+            session_sk = int(sessions[0]["session_sk"])
+            batch_id = str(sessions[0]["first_batch_id"])
+        if batch_id is None:
+            artifacts = payload.get("artifacts")
+            pointers = artifacts.get("rawPointers") if isinstance(artifacts, Mapping) else None
+            if isinstance(pointers, list):
+                for pointer in pointers:
+                    if not isinstance(pointer, Mapping):
+                        continue
+                    raw_generation_id = pointer.get("sourceGenerationId")
+                    try:
+                        generation_id = int(raw_generation_id)
+                    except (TypeError, ValueError):
+                        continue
+                    _, generations = self.warehouse_store.query_readonly(
+                        "SELECT first_batch_id FROM ods_source_generation WHERE generation_id = ?",
+                        (generation_id,),
+                    )
+                    if generations:
+                        batch_id = str(generations[0]["first_batch_id"])
+                        break
+        if batch_id is None:
+            raise ValueError("EvidenceBundle has no registered source ingest batch")
+        register = getattr(self.warehouse_store, "register_evidence_bundle", None)
+        if callable(register):
+            return str(
+                register(
+                    bundle_json,
+                    batch_id,
+                    promotion_proof=promotion_proof,
+                    source_session_sk=session_sk,
+                )
+            )
+        return self.warehouse_store.record_evidence_bundle(
+            bundle_json,
+            batch_id,
+            promotion_proof=promotion_proof,
+            source_session_sk=session_sk,
+        )
 
     @staticmethod
     def _candidate_from_row(row: Any) -> CandidateRecord:
@@ -1026,6 +1144,9 @@ class SQLiteStateStoreAdapter:
 
     def recover_candidate_handoff_claims(self, *, now_utc_ms: int) -> tuple[str, ...]:
         return self._handoff_store.recover_candidate_handoff_claims(now_utc_ms=now_utc_ms)
+
+    def candidate_handoff_cycles(self, candidate_id: str) -> tuple[str, ...]:
+        return self._handoff_store.candidate_handoff_cycles(candidate_id)
 
     def _sync_events(self, conn: Any, entry: OutcomeLedgerEntry) -> None:
         for event in entry.events:

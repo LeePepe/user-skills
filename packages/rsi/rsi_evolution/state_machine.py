@@ -126,6 +126,7 @@ class EvolutionStateMachine:
                 scorer_result=None,
                 evidence_gaps=(),
                 next_action="escalate_l2_daily",
+                owner_cycle="daily",
                 evaluation_input=None,
             )
         )
@@ -167,6 +168,11 @@ class EvolutionStateMachine:
                 scorer_result=None,
                 evidence_gaps=gaps,
                 next_action=next_action,
+                owner_cycle=(
+                    "daily"
+                    if next_action == "escalate_l2_daily"
+                    else candidate.owner_cycle
+                ),
                 evaluation_input=None,
             )
         )

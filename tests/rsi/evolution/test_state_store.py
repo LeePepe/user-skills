@@ -360,7 +360,7 @@ class SQLiteStateStoreContractTests(StateStoreContractMixin, unittest.TestCase):
 
     def _seed_real_evidence_and_exposures(self) -> None:
         self.make_store()
-        for index in range(1, 9):
+        for index in range(1, len(CANDIDATE_STATUSES) + 1):
             if index == 5:
                 self._seed_bundle(f"bundle-{index}", privacy_tier="work", scope_id="work-scope")
             else:
@@ -395,6 +395,15 @@ class SQLiteStateStoreContractTests(StateStoreContractMixin, unittest.TestCase):
         if store.get_candidate(entry.candidate_id) is None:
             store.save_candidate(replace(_candidate(), candidate_id=entry.candidate_id))
         return store.save_outcome(entry)
+
+    def test_scored_candidate_requires_bundle_row_before_projection(self) -> None:
+        store = self.make_store()
+        candidate = replace(
+            _candidate(987, status="scored_ready"),
+            evidence_bundle_id="bundle-not-registered",
+        )
+        with self.assertRaisesRegex(ValueError, "requires a registered EvidenceBundle"):
+            store.save_candidate(candidate)
 
     def test_outcome_queue_and_event_sql_projection(self) -> None:
         store = self.make_store()

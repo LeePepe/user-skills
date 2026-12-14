@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from contextlib import redirect_stderr, redirect_stdout
 import fcntl
+import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -17,10 +20,12 @@ from unittest.mock import patch
 
 from rsi_control.host_manifest import SOURCE_KINDS, bootstrap_host_manifest, default_source_config, load_host_manifest
 from rsi_control.privacy_guard import PrivacyGuard
+from rsi_evolution.discovery.base import candidate_from_discovery
 from rsi_evolution.models import CandidateRecord
-from rsi_evolution.runner import _discover, _grey_zone_summary, _harvest, _resolve_source_files, _run as run_packet
+from rsi_evolution.runner import _discover, _grey_zone_summary, _harvest, _resolve_source_files, _run as run_packet, main as runner_main
 from rsi_evolution.discovery.fast_sql import FastSQLDiscoveryAdapter
-from rsi_evolution.state_store import InMemoryStateStoreAdapter
+from rsi_evolution.state_machine import EvolutionStateMachine
+from rsi_evolution.state_store import InMemoryStateStoreAdapter, SQLiteStateStoreAdapter
 from rsi_warehouse import RSIWarehouse
 
 
@@ -328,6 +333,127 @@ class TestDeterministicRunner(unittest.TestCase):
             self.assertEqual(second_payload["actionable_candidates"], payload["actionable_candidates"])
             self.assertEqual(second_payload["handoff"], payload["handoff"])
             self.assertEqual(second.stdout.splitlines()[-1], "CINDY_PRECHECK_OK")
+
+    def test_real_cli_promotes_and_persists_candidate_evidence_bundle(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            manifest_path = _manifest(root, with_fixtures=False)
+            manifest = load_host_manifest(manifest_path)
+            trace = root / "traces" / "confirmed.jsonl"
+            rows = [
+                {
+                    "type": "session",
+                    "session_id": "real-evidence-session",
+                    "timestamp": "2026-12-13T01:00:00Z",
+                    "privacy_tier": "public",
+                    "scope_id": "global_public",
+                },
+                {
+                    "type": "message",
+                    "session_id": "real-evidence-session",
+                    "role": "user",
+                    "content": "Please improve validation failures with clear actionable guidance.",
+                    "timestamp": "2026-12-13T01:00:01Z",
+                    "privacy_tier": "public",
+                    "scope_id": "global_public",
+                },
+                {
+                    "type": "tool_call",
+                    "session_id": "real-evidence-session",
+                    "tool_call_id": "read-demo-skill",
+                    "tool_name": "read",
+                    "arguments": {"path": "skills/demo-skill/SKILL.md"},
+                    "timestamp": "2026-12-13T01:00:02Z",
+                    "privacy_tier": "public",
+                    "scope_id": "global_public",
+                },
+            ]
+            trace.write_text(
+                "".join(json.dumps(row) + "\n" for row in rows),
+                encoding="utf-8",
+            )
+            config = json.loads(manifest_path.read_text(encoding="utf-8"))
+            config["sources"]["pi_session"] = {
+                "enabled": True,
+                "paths": [str(trace)],
+                "max_files_per_run": 10,
+            }
+            manifest_path.write_text(json.dumps(config), encoding="utf-8")
+            manifest = load_host_manifest(manifest_path)
+            with RSIWarehouse(manifest.warehouse_path) as warehouse:
+                _harvest(manifest, warehouse, None, 1_800_000_001_000)
+                _, session_rows = warehouse.store.query_readonly(
+                    "SELECT session_sk FROM fact_session WHERE external_session_id = ?",
+                    ("real-evidence-session",),
+                )
+            self.assertEqual(len(session_rows), 1)
+            event_ref = "event-" + hashlib.sha256(
+                f"obs-session-{session_rows[0]['session_sk']}".encode("utf-8")
+            ).hexdigest()[:16]
+            candidate = candidate_from_discovery(
+                origin_source="fast_sql",
+                discovery_method="deterministic_sql",
+                privacy_tier="public",
+                scope_id="global_public",
+                target_ref="skills/demo-skill/SKILL.md",
+                imperative_rule="Review the confirmed local validation failure.",
+                natural_key={"event": "real-cli-evidence"},
+                attribution_status="confirmed",
+                confidence="high",
+                owner_cycle="fast_heal",
+                evidence_summary={
+                    "sampleSize": 1,
+                    "denominator": 1,
+                    "errorEventCount": 1,
+                    "eventRefs": [event_ref],
+                },
+            )
+
+            stdout = io.StringIO()
+            stderr = io.StringIO()
+            with patch(
+                "rsi_evolution.runner.FastSQLDiscoveryAdapter.discover",
+                return_value=(candidate,),
+            ), redirect_stdout(stdout), redirect_stderr(stderr):
+                exit_code = runner_main([
+                    "run",
+                    "--mode",
+                    "fast-heal",
+                    "--manifest",
+                    str(manifest_path),
+                    "--json",
+                ])
+            self.assertEqual(exit_code, 0, stderr.getvalue())
+            packet = json.loads(stdout.getvalue().splitlines()[0])
+            self.assertEqual(packet["candidate_evidence"][0]["status"], "scored_ready")
+            bundle_id = packet["candidate_evidence"][0]["evidence_bundle_id"]
+            self.assertTrue(bundle_id)
+            self.assertEqual(packet["handoff"]["status"], "confirmed")
+
+            with RSIWarehouse(manifest.warehouse_path) as warehouse:
+                state = SQLiteStateStoreAdapter(warehouse.store)
+                stored = state.get_candidate(candidate.candidate_id)
+                self.assertEqual(stored.status, "scored_ready")
+                self.assertEqual(stored.evidence_bundle_id, bundle_id)
+                _, bundles = warehouse.store.query_readonly(
+                    "SELECT evidence_bundle_id, scorable FROM dwd_evidence_bundle WHERE evidence_bundle_id = ?",
+                    (bundle_id,),
+                )
+                _, fact_candidates = warehouse.store.query_readonly(
+                    "SELECT evidence_bundle_id FROM fact_candidate WHERE candidate_id = ?",
+                    (candidate.candidate_id,),
+                )
+                self.assertEqual(bundles, [{"evidence_bundle_id": bundle_id, "scorable": 1}])
+                self.assertEqual(
+                    fact_candidates,
+                    [{"evidence_bundle_id": bundle_id}],
+                )
+                outcome = EvolutionStateMachine(state).create_outcome(
+                    candidate.candidate_id,
+                    "outcome-real-cli-evidence",
+                    occurred_at_utc_ms=1_800_000_002_000,
+                )
+                self.assertEqual(outcome.evidence_bundle_id, bundle_id)
 
     def test_self_generated_session_is_excluded(self) -> None:
         with tempfile.TemporaryDirectory() as raw:

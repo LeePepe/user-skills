@@ -143,6 +143,7 @@ def build_cycle_plan(
     candidate_count: int = 0,
     pending_handoffs: int = 0,
     due_verifications: int = 0,
+    due_grey_zone_items: int = 0,
     audit_due: bool = False,
     coverage_gaps: int = 0,
     deduplicated_event_count: int | None = None,
@@ -152,7 +153,13 @@ def build_cycle_plan(
         raise ValueError("unsupported cycle")
     if host_role not in {"primary", "auxiliary"}:
         raise ValueError("unsupported host role")
-    values = (candidate_count, pending_handoffs, due_verifications, coverage_gaps)
+    values = (
+        candidate_count,
+        pending_handoffs,
+        due_verifications,
+        due_grey_zone_items,
+        coverage_gaps,
+    )
     if any(type(value) is not int or value < 0 for value in values):
         raise ValueError("cycle counts must be non-negative integers")
     if type(audit_due) is not bool:
@@ -181,6 +188,7 @@ def build_cycle_plan(
         candidate_count > 0
         or pending_handoffs > 0
         or due_verifications > 0
+        or due_grey_zone_items > 0
         or audit_due
     )
     return {
@@ -190,6 +198,7 @@ def build_cycle_plan(
         "candidate_count": candidate_count,
         "pending_handoffs": pending_handoffs,
         "due_verifications": due_verifications,
+        "due_grey_zone_items": due_grey_zone_items,
         "coverage_gaps": coverage_gaps,
         "deduplicated_event_count": unique_events,
         "fix_count": fix_count,

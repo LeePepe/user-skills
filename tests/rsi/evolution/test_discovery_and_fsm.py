@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 import unittest
+from unittest.mock import patch
 
 from rsi_control.evidence_models import ScorerResult
 from rsi_control.privacy_guard import PrivacyGuard
@@ -73,6 +74,71 @@ def _candidate(candidate_id: str = "candidate-1", *, status: str = "discovered")
 
 
 class DiscoveryContractTests(unittest.TestCase):
+    @staticmethod
+    def _skill_daily_row(*, verified: int, failed: int) -> dict[str, object]:
+        return {
+            "event_date_cst": "2026-12-13",
+            "device_id": "device-1",
+            "skill_slug": "skill-a",
+            "skill_version_sk": 1,
+            "model_harness_sk": 1,
+            "privacy_tier": "public",
+            "scope_id": "global_public",
+            "verified_execution_count": verified,
+            "failed_execution_count": failed,
+            "unconfirmed_error_count": 0,
+            "error_count": failed,
+        }
+
+    def test_legacy_stats_are_downgraded_and_verified_rebuild_uses_its_snapshot(self) -> None:
+        raw = self._skill_daily_row(verified=10, failed=9)
+        views = {
+            "v_ads_unobserved_rule_refs_30d": [],
+            "session_grain_summary": [],
+            "v_ads_workflow_incidents": [],
+            "dws_skill_daily": [raw],
+        }
+        with RSIWarehouse(":memory:") as warehouse, patch.object(
+            warehouse, "run_query",
+            side_effect=lambda view, **_kwargs: {"rows": views.get(view, [])},
+        ), patch.object(
+            FastSQLDiscoveryAdapter, "_attribution_requires_trust", return_value=True,
+        ), patch(
+            "rsi_evolution.discovery.fast_sql.is_attribution_trusted_for_auto_heal",
+            return_value=False,
+        ) as trust, patch(
+            "rsi_evolution.discovery.fast_sql.get_trusted_attribution_dws",
+            return_value=None,
+        ) as trusted_dws:
+            contaminated = FastSQLDiscoveryAdapter(warehouse).discover()
+
+        self.assertEqual(len(contaminated), 1)
+        self.assertEqual(contaminated[0].attribution_status, "legacy_unverified")
+        self.assertEqual(contaminated[0].owner_cycle, "daily")
+        self.assertEqual(contaminated[0].evidence_summary, {})
+        trust.assert_called_once_with(warehouse.store)
+        trusted_dws.assert_called_once_with(warehouse.store)
+
+        clean = self._skill_daily_row(verified=10, failed=1)
+        views["dws_skill_daily"] = [raw]
+        with RSIWarehouse(":memory:") as warehouse, patch.object(
+            warehouse, "run_query",
+            side_effect=lambda view, **_kwargs: {"rows": views.get(view, [])},
+        ), patch.object(
+            FastSQLDiscoveryAdapter, "_attribution_requires_trust", return_value=True,
+        ), patch(
+            "rsi_evolution.discovery.fast_sql.is_attribution_trusted_for_auto_heal",
+            return_value=True,
+        ), patch(
+            "rsi_evolution.discovery.fast_sql.get_trusted_attribution_dws",
+            return_value=[clean],
+        ):
+            rebuilt = FastSQLDiscoveryAdapter(warehouse).discover()
+
+        self.assertEqual(len(rebuilt), 1)
+        self.assertEqual(rebuilt[0].attribution_status, "confirmed")
+        self.assertEqual(rebuilt[0].evidence_summary["errorEventCount"], 1)
+
     def test_workflow_incident_identity_includes_device_and_channel(self) -> None:
         warehouse = _QueryWarehouse()
         warehouse.rows["v_ads_unobserved_rule_refs_30d"] = []

@@ -7,14 +7,16 @@ import tempfile
 from pathlib import Path
 from unittest.mock import patch
 
+import pytest
 from rsi_control.privacy_guard import InMemoryEvidenceResolver
 from rsi_control.host_manifest import SOURCE_KINDS, bootstrap_host_manifest
 from rsi_evolution.cycles import build_cycle_plan, classify_source_status, source_coverage_diagnostics
 from rsi_evolution.discovery.base import candidate_from_discovery
-from rsi_evolution.runner import _discover, _process_candidate_evidence, _run
+from rsi_evolution.runner import _cycle_artifact, _discover, _process_candidate_evidence, _run
 from rsi_evolution.state_machine import EvolutionStateMachine
-from rsi_evolution.state_store import InMemoryStateStoreAdapter
+from rsi_evolution.state_store import InMemoryStateStoreAdapter, SQLiteStateStoreAdapter
 from rsi_warehouse import RSIWarehouse
+from rsi_warehouse.models import SessionDossierDraft, SessionKey, ToolSummary
 
 
 _TRACE = b'{"event":"tool_call","tool":"read","status":"ok"}\n'
@@ -124,6 +126,8 @@ def test_cycle_plans_are_distinct_and_higher_tiers_wake_independently():
     assert plans["monthly"]["owner_gate"] is True
     idle = build_cycle_plan("weekly", host_role="primary")
     assert idle["recommended_action"] == "skip_idle"
+    grey_zone = build_cycle_plan("daily", due_grey_zone_items=1)
+    assert grey_zone["recommended_action"] == "wake_agent"
 
 
 def test_cycle_plans_deduplicate_cross_cycle_fixes_and_respect_auxiliary_boundary():
@@ -145,6 +149,9 @@ def test_formal_runner_writes_a_distinct_artifact_for_each_cycle():
         root = Path(raw)
         runtime = root / "runtime"
         runtime.mkdir()
+        skill = runtime / "skills" / "synced-skill"
+        skill.mkdir(parents=True)
+        (skill / "SKILL.md").write_text("# Synced skill\n", encoding="utf-8")
         sources = {
             kind: {"enabled": False, "paths": [], "max_files_per_run": 10}
             for kind in SOURCE_KINDS
@@ -170,8 +177,188 @@ def test_formal_runner_writes_a_distinct_artifact_for_each_cycle():
         assert all(packet["cycle_plan"]["owner_cycle"] == packet["mode"].replace("-", "_") for packet in packets)
         assert all(packet["recommended_action"] == "skip_idle" for packet in packets)
         assert packets[0]["cycle_artifact"]["metrics"]["shared_telemetry"]["priority"] == "low"
-        assert packets[1]["cycle_artifact"]["metrics"]["semantic_adapter_status"] == "offline_no_model"
-        assert packets[2]["cycle_artifact"]["metrics"]["skillopt_adapter_status"] == "offline_no_model"
+        assert packets[1]["cycle_artifact"]["metrics"]["semantic_adapter_status"] == "deterministic_packet_only"
+        assert packets[1]["cycle_artifact"]["metrics"]["semantic_adapter_invoked"] is False
+        assert packets[1]["cycle_artifact"]["metrics"]["semantic_adapter_mode"] == "deterministic_packet_only"
+        assert packets[1]["cycle_artifact"]["adapter_mode"] == "deterministic_packet_only"
+        assert packets[2]["cycle_artifact"]["metrics"]["skillopt_adapter_status"] == "deterministic_packet_only"
+        assert packets[2]["cycle_artifact"]["metrics"]["skillopt_adapter_invoked"] is False
+        assert packets[2]["cycle_artifact"]["metrics"]["skillopt_adapter_mode"] == "deterministic_packet_only"
+        assert packets[2]["cycle_artifact"]["adapter_mode"] == "deterministic_packet_only"
+        assert packets[2]["cycle_plan"]["recommended_action"] == "skip_idle"
+        assert packets[3]["cycle_plan"]["recommended_action"] == "skip_idle"
+
+
+def test_daily_does_not_hijack_fast_heal_but_picks_up_l1_escalations():
+    candidate = _candidate(61)
+    state = InMemoryStateStoreAdapter()
+    with RSIWarehouse(":memory:") as warehouse, patch(
+        "rsi_evolution.runner.FastSQLDiscoveryAdapter.discover",
+        return_value=(candidate,),
+    ):
+        actionable, _ = _discover(
+            warehouse, host_role="primary", state_store=state,
+            owner_cycle="daily",
+        )
+    assert actionable == []
+    assert state.list_candidates() == ()
+
+    machine = EvolutionStateMachine(state)
+    discovered = machine.register_discovered(candidate)
+    escalated = machine.park_incomplete_evidence(
+        discovered.candidate_id, ("source_observation_missing",),
+    )
+    assert escalated.owner_cycle == "daily"
+    with RSIWarehouse(":memory:") as warehouse, patch(
+        "rsi_evolution.runner.FastSQLDiscoveryAdapter.discover",
+        return_value=(candidate,),
+    ):
+        actionable, _ = _discover(
+            warehouse, host_role="primary", state_store=state,
+            owner_cycle="daily",
+        )
+    assert [item["candidateId"] for item in actionable] == [candidate.candidate_id]
+
+
+def test_handoff_claim_is_released_when_packet_write_fails():
+    with tempfile.TemporaryDirectory() as raw:
+        root = Path(raw)
+        runtime = root / "runtime"
+        runtime.mkdir()
+        sources = {
+            kind: {"enabled": False, "paths": [], "max_files_per_run": 10}
+            for kind in SOURCE_KINDS
+        }
+
+        def initialize(path):
+            with RSIWarehouse(path):
+                pass
+
+        manifest = bootstrap_host_manifest(
+            "primary",
+            device_id="test-primary",
+            runtime_root=runtime,
+            state_root=root / "state",
+            sources=sources,
+            warehouse_initializer=initialize,
+        )
+        candidate = _candidate(62, confidence="high")
+        with patch(
+            "rsi_evolution.runner.FastSQLDiscoveryAdapter.discover",
+            return_value=(candidate,),
+        ), patch(
+            "rsi_evolution.runner._process_candidate_evidence",
+            return_value=[],
+        ), patch(
+            "rsi_evolution.runner._write_private_json",
+            side_effect=OSError("simulated atomic write failure"),
+        ), patch.object(
+            SQLiteStateStoreAdapter, "confirm_candidate_handoff_batch",
+        ) as confirm:
+            with pytest.raises(OSError, match="simulated atomic write failure"):
+                _run(manifest, "fast-heal", None)
+            confirm.assert_not_called()
+
+        with RSIWarehouse(manifest.warehouse_path) as warehouse:
+            state = SQLiteStateStoreAdapter(warehouse.store)
+            preview = state.preview_pending_candidates(
+                owner_cycle="fast_heal", now_utc_ms=2_000_000_000_000,
+            )
+        assert [item.candidate_id for item in preview] == [candidate.candidate_id]
+
+
+def test_due_grey_zone_item_wakes_daily_cycle():
+    with tempfile.TemporaryDirectory() as raw:
+        root = Path(raw)
+        runtime = root / "runtime"
+        runtime.mkdir()
+        sources = {
+            kind: {"enabled": False, "paths": [], "max_files_per_run": 10}
+            for kind in SOURCE_KINDS
+        }
+
+        def initialize(path):
+            with RSIWarehouse(path):
+                pass
+
+        manifest = bootstrap_host_manifest(
+            "primary",
+            device_id="test-primary",
+            runtime_root=runtime,
+            state_root=root / "state",
+            sources=sources,
+            warehouse_initializer=initialize,
+        )
+        with patch(
+            "rsi_evolution.runner._grey_zone_summary",
+            return_value={"count": 1, "top": [{"jev_band": "grey_zone", "count": 2}]},
+        ):
+            packet = _run(manifest, "daily", None)
+        assert packet["cycle_plan"]["due_grey_zone_items"] == 1
+        assert packet["recommended_action"] == "wake_agent"
+
+
+def test_configured_cycle_synthesizers_are_invoked_and_candidates_persisted():
+    dossier = SessionDossierDraft(
+        dossier_id="dossier-synthesizer-test",
+        session_key=SessionKey("device-1", "pi", "session-1"),
+        privacy_tier="work",
+        scope_id="work_quarantine",
+        user_intent="Reduce repeated validation failures.",
+        tool_summary=ToolSummary(total_calls=2, error_calls=1),
+        skill_exposures=(),
+        raw_pointers=(),
+    )
+
+    class FakeStore:
+        def query_readonly(self, *_args, **_kwargs):
+            return [], [{"session_sk": 1}]
+
+    class FakeWarehouse:
+        store = FakeStore()
+
+        def build_dossier_draft(self, _session_sk):
+            return dossier
+
+        def run_query(self, _view, **_kwargs):
+            return {"rows": []}
+
+    plan = {
+        "artifact": "test-cycle",
+        "status": "ready",
+        "responsibility": "test",
+        "outputs": (),
+    }
+    ledger = {"open_count": 0, "ready_for_verification": 0}
+    state = InMemoryStateStoreAdapter()
+    daily = _cycle_artifact(
+        FakeWarehouse(),
+        "daily",
+        plan=plan,
+        candidates=[],
+        evidence_results=[],
+        ledger=ledger,
+        source_diagnostics={},
+        state_store=state,
+        semantic_synthesizer=lambda _dossier, _context: "Constrain validation retry loops.",
+    )
+    weekly = _cycle_artifact(
+        FakeWarehouse(),
+        "weekly",
+        plan=plan,
+        candidates=[],
+        evidence_results=[],
+        ledger=ledger,
+        source_diagnostics={},
+        state_store=state,
+        skillopt_refiner=lambda _dossier, _exposure, _context: "Clarify the validation contract.",
+    )
+
+    assert daily["metrics"]["semantic_adapter_invoked"] is True
+    assert weekly["metrics"]["skillopt_adapter_invoked"] is True
+    assert daily["adapter_mode"] == "configured_synthesizer"
+    assert weekly["adapter_mode"] == "configured_synthesizer"
+    assert {candidate.owner_cycle for candidate in state.list_candidates()} == {"daily", "weekly"}
 
 
 def test_source_diagnostics_use_all_five_explicit_states():
@@ -317,10 +504,9 @@ def test_formal_run_routes_verified_candidate_through_canonical_evidence_and_sco
             "sample_size": 10,
             "attributable_failed_call_rate": 0.2,
         }
-        evidence = packet["candidate_evidence"][0]
-        assert evidence["status"] == "scored_ready"
-        assert evidence["evidence_bundle_id"]
-        assert packet["actionable_count"] == 1
+        assert candidate.evidence_summary["eventRefs"] == ("event-0123456789abcdef",)
+        assert packet["candidate_evidence"][0]["status"] == "incomplete_evidence"
+        assert packet["candidate_evidence"][0]["blocked_reason"] == "source_observation_missing"
 
 
 def test_missing_handoff_and_ci_sources_include_sanitized_local_guidance():

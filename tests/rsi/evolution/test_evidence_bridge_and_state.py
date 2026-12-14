@@ -200,7 +200,8 @@ class EvidenceBridgeTests(unittest.TestCase):
         ).process(candidate.candidate_id, _observation())
         self.assertEqual(result.candidate.status, "incomplete_evidence")
         self.assertEqual(result.candidate.attribution_status, "dispatch_runtime_anomaly")
-        self.assertEqual(result.candidate.next_action, "escalate_l2_daily")
+        self.assertEqual(result.candidate.next_action, "park_incomplete_evidence")
+        self.assertEqual(result.candidate.owner_cycle, "fast_heal")
         self.assertIn("attribution_not_confirmed", result.candidate.evidence_gaps)
 
     def test_missing_evidence_is_parked_with_concrete_gaps(self) -> None:
@@ -485,7 +486,7 @@ class CandidateHandoffTests(unittest.TestCase):
             scored_candidate = EvolutionStateMachine(store).register_discovered(
                 _candidate("candidate-sqlite-scored")
             )
-            scored = EvidenceBridge(
+            incomplete = EvidenceBridge(
                 EvolutionStateMachine(store),
                 privacy_guard=PrivacyGuard(),
                 evidence_resolver=_resolver(),
@@ -504,14 +505,14 @@ class CandidateHandoffTests(unittest.TestCase):
                     },
                 ),
             ).process(scored_candidate.candidate_id, _observation())
-            self.assertEqual(scored.candidate.status, "scored_ready")
-            self.assertEqual(store.get_candidate(scored_candidate.candidate_id), scored.candidate)
+            self.assertEqual(incomplete.candidate.status, "incomplete_evidence")
+            self.assertIn("source_observation_missing", incomplete.candidate.evidence_gaps)
             with warehouse.transaction() as connection:
                 row = connection.execute(
                     "SELECT status, evidence_bundle_id FROM fact_candidate WHERE candidate_id = ?",
                     (scored_candidate.candidate_id,),
                 ).fetchone()
-            self.assertEqual(tuple(row), ("draft_evidence", None))
+            self.assertEqual(tuple(row), ("incomplete_evidence", None))
         finally:
             warehouse.close()
 

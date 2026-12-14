@@ -74,7 +74,10 @@ class EvidenceBridge:
         if eval_engine is None:
             guard = privacy_guard or PrivacyGuard()
             eval_engine = RSIEvalEngine(privacy_guard=guard)
+        else:
+            guard = privacy_guard or PrivacyGuard()
         self.eval_engine = eval_engine
+        self.privacy_guard = guard
         self.evidence_resolver = evidence_resolver
         self.scorer_specs = tuple(scorer_specs)
         if any(not isinstance(spec, Mapping) for spec in self.scorer_specs):
@@ -198,11 +201,15 @@ class EvidenceBridge:
                 return EvidenceBridgeResult(candidate, None, "attribution_not_confirmed")
             candidate = self.state_machine.resume_evidence_collection(candidate_id)
         if candidate.attribution_status != "confirmed":
-            action = (
-                "close_unprovable"
-                if candidate.attribution_status == "unattributed"
-                else "escalate_l2_daily"
-            )
+            if candidate.attribution_status == "unattributed":
+                action = "close_unprovable"
+            elif (
+                candidate.attribution_status == "dispatch_runtime_anomaly"
+                and candidate.owner_cycle == "fast_heal"
+            ):
+                action = "park_incomplete_evidence"
+            else:
+                action = "escalate_l2_daily"
             parked = self.state_machine.park_incomplete_evidence(
                 candidate_id,
                 ("attribution_not_confirmed",),
@@ -266,6 +273,20 @@ class EvidenceBridge:
         if not (bundle.zero_pii_verified and bundle.evidence_complete and bundle.scorable):
             parked = self.state_machine.attach_evidence_and_score(candidate_id, bundle, None)
             return EvidenceBridgeResult(parked, bundle, "evidence_incomplete")
+
+        register_bundle = getattr(self.state_machine.store, "register_evidence_bundle", None)
+        if callable(register_bundle):
+            bundle_json, promotion_proof = self.privacy_guard.issue_promotion_proof(bundle)
+            try:
+                register_bundle(bundle_json, promotion_proof)
+            except ValueError as exc:
+                gap = (
+                    "source_observation_missing"
+                    if "source session" in str(exc) or "source ingest batch" in str(exc)
+                    else "evidence_bundle_persistence_failed"
+                )
+                parked = self.state_machine.park_incomplete_evidence(candidate_id, (gap,))
+                return EvidenceBridgeResult(parked, bundle, gap)
 
         if not self.scorer_specs:
             scoring_input = {
