@@ -192,12 +192,13 @@ case "$ROLE" in
   fresh-eyes|design_reviewer|designer_cross_reviewer) ROLE="fresh_eyes" ;;
   tl|team-lead|steering|m1_tl|m1-tl|m2|m2-dispatcher|m2_dispatcher) ROLE="team_lead" ;;
   pr-monitor|prmon) ROLE="pr_monitor" ;;
-  writer-escalated|coding-escalated) ROLE="writer_escalated" ;;
+  writer_escalated|writer-escalated|coding-escalated|coding_escalated)
+    die_usage "unsupported --role '$RAW_ROLE'; use --role writer" ;;
 esac
 ORIGINAL_NAME="$NAME"
 case "$ROLE" in
   team_lead|arbitration) [[ -n "$KIND" ]] || KIND="claude" ;;
-  writer_escalated|planner|fresh_eyes) [[ -n "$KIND" ]] || KIND="codex" ;;
+  planner|fresh_eyes) [[ -n "$KIND" ]] || KIND="codex" ;;
   writer|explorer|pr_monitor|mechanical|code_reviewer|planner_reviewer|designer|research_primary) [[ -n "$KIND" ]] || KIND="copilot" ;;
   research_co) [[ -n "$KIND" ]] || KIND="codex" ;;
 esac
@@ -236,7 +237,7 @@ if [[ "$ROLE" == "team_lead" && "$ORIGINAL_NAME" =~ ^([a-z0-9][a-z0-9_-]*)-goal-
   fi
 fi
 # Engineering writes are TL-owned; fail closed before any Writer process starts.
-if [[ "$ROLE" == "writer" || "$ROLE" == "writer_escalated" ]]; then
+if [[ "$ROLE" == "writer" ]]; then
   case "$CALLER_AGENT_ROLE" in ""|m1|team_lead|team-lead|tl|steering|m1_tl|m1-tl) ;; *) die_usage "writer dispatch must originate from team_lead, not $CALLER_AGENT_ROLE" ;; esac
   python3 "$(dirname "${BASH_SOURCE[0]}")/workflow_state.py" writer-guard "$HANDOFF_DIR" "${HERDR_HANDOFF_ROOT:-$HOME/Development/handoff}" "$ORIGIN_GOAL" "$NAME" "$PROMPT" "$CWD"
 fi
@@ -325,7 +326,6 @@ case "$ROLE" in
     [[ "$EXCLUDE_VENDOR" == "google" ]] && LOGICAL_GROUP="group/reviewing-openai"
     ;;
   writer|explorer|pr_monitor|mechanical) LOGICAL_GROUP="group/coding" ;;
-  writer_escalated) LOGICAL_GROUP="group/coding-escalated" ;;
   designer) LOGICAL_GROUP="group/designer" ;;
   fresh_eyes)
     DETECTED_MACHINE="${HERDR_MACHINE_PROFILE:-$(sysctl -n hw.model 2>/dev/null || hostname 2>/dev/null || true)}"
@@ -338,10 +338,8 @@ case "$ROLE" in
     ;;
   *) die_usage "unsupported --role '$ROLE'" ;;
 esac
-if [[ "$ROLE" == "writer_escalated" || "$REQUESTED_MODEL" == "group/coding-escalated" || "$REQUESTED_MODEL" == "magpie/group/coding-escalated" ]]; then
-  if [[ "$NAME" =~ -r1$ || "$ORIGINAL_NAME" =~ -r1$ ]]; then
-    die_usage "writer_escalated is strictly reserved for V3 Round 2+ fix escalation and cannot be dispatched on Round 1 ($ORIGINAL_NAME)"
-  fi
+if [[ "$REQUESTED_MODEL" == "group/coding-escalated" || "$REQUESTED_MODEL" == "magpie/group/coding-escalated" ]]; then
+  die_usage "unsupported --model '$REQUESTED_MODEL'; use group/coding"
 fi
 if [[ "$REQUESTED_MODEL" == group/* || "$REQUESTED_MODEL" == magpie/group/* ]]; then
   LOGICAL_GROUP="${REQUESTED_MODEL#magpie/}"
@@ -584,7 +582,6 @@ if [[ -n "$LOGICAL_GROUP" ]]; then
     group/reviewing-openai) case "$KIND" in copilot|codex) FALLBACK_MODEL="gpt-6.1-sol" ;; esac ;;
     group/reviewing) case "$KIND" in copilot) FALLBACK_MODEL="gemini-4-argon" ;; codex) FALLBACK_MODEL="gpt-6.1-sol" ;; esac ;;
     group/coding) if [[ "$ROLE" == "pr_monitor" ]]; then [[ "$KIND" == "copilot" ]] && FALLBACK_MODEL="mai-code-2-flash"; else case "$KIND" in copilot|codex) FALLBACK_MODEL="gpt-5.6-luna" ;; esac; fi ;;
-    group/coding-escalated) [[ "$KIND" == "codex" ]] && FALLBACK_MODEL="gpt-6.1-sol" ;;
     group/design-reviewing) FALLBACK_MODEL="$REVIEW_MODEL" ;;
     group/designer) case "$KIND" in copilot) FALLBACK_MODEL="gemini-4-argon" ;; codex) FALLBACK_MODEL="gpt-6.1-sol" ;; esac ;;
   esac

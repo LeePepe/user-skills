@@ -620,8 +620,8 @@ class ReplayHostCliTests(ReplayHarness):
         self.assertEqual(self.queue(goal)["authorization_budget"]["remaining_repair_rounds"], 0)
 
     def test_role_guard_rejects_recursive_writer_and_m2_before_any_host_call(self):
-        for role in ("writer", "writer_escalated", "m2", "m2_dispatcher", "reviewer", "explorer", "designer", "pr_monitor"):
-            for target in ("writer", "writer_escalated"):
+        for role in ("writer", "m2", "m2_dispatcher", "reviewer", "explorer", "designer", "pr_monitor"):
+            for target in ("writer",):
                 denied = self.cli(DISPATCH, "--role", target, "--name", "isolated-writer-r1",
                                   "--cwd", self.root, "--prompt", "must not dispatch",
                                   env={**self.env, "HERDR_AGENT_ROLE": role}, code=2)
@@ -637,7 +637,7 @@ class ReplayHostCliTests(ReplayHarness):
             ([], {"HERDR_ORIGIN_GOAL": goal.name}),
             ([], {}),
         ):
-            denied = self.cli(DISPATCH, "--role", "writer_escalated", "--name", "host-goal-t1-writer-r2",
+            denied = self.cli(DISPATCH, "--role", "writer", "--name", "host-goal-t1-writer-r2",
                               "--cwd", self.root, "--prompt", "must not dispatch", *extra,
                               env={**self.env, "HERDR_AGENT_ROLE": "m1", "HERDR_HANDOFF_ROOT": str(self.handoff), **environment}, code=1)
             self.assertIn("AWAITING_AUTHORIZATION", denied.stderr)

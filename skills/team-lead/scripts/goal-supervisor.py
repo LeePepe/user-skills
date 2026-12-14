@@ -112,7 +112,7 @@ def receipt_exists(goal: Path, name: str) -> bool:
         try:
             summary = _receipt_summary(path)
             recorded = str(summary.get("role") or "").removeprefix("magpie/").removeprefix("group/")
-            recorded = {"coding": "writer", "writer_escalated": "writer", "reviewing": "reviewer", "code_reviewer": "reviewer", "steering": "team_lead", "team-lead": "team_lead", "m1_tl": "team_lead"}.get(recorded, recorded)
+            recorded = {"coding": "writer", "reviewing": "reviewer", "code_reviewer": "reviewer", "steering": "team_lead", "team-lead": "team_lead", "m1_tl": "team_lead"}.get(recorded, recorded)
             if summary.get("valid") is True and recorded == role:
                 return True
         except (OSError, UnicodeError, ValueError):

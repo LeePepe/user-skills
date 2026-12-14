@@ -105,7 +105,7 @@ def _m1_sync_blocking_dispatches(sid: str, tools: list[dict[str, Any]]) -> list[
                 hits.append(f"{sid}: synchronous subagent dispatch ({tool} mode={mode or 'sync'}) blocked M1 turn")
             elif dur >= 15_000 and mode != "background" and bg is not True:
                 hits.append(f"{sid}: subagent dispatch ({tool}) blocked M1 turn for {dur // 1000}s")
-        elif "herdr-dispatch.sh" in cmd and re.search(r"--role(?:=|\s+)(?:writer|writer_escalated|reviewer|code_reviewer)\b", cmd, re.I):
+        elif "herdr-dispatch.sh" in cmd and re.search(r"--role(?:=|\s+)(?:writer|reviewer|code_reviewer)\b", cmd, re.I):
             if "--wait" in cmd and dur >= 15_000:
                 hits.append(f"{sid}: synchronous herdr-dispatch.sh --wait blocked M1 turn for {dur // 1000}s")
     return hits

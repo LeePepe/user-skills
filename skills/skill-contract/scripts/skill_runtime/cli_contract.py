@@ -30,7 +30,7 @@ def normalize_herdr_agent_role(role: str, name: str = "") -> str:
         return "m1"
     if raw_role in {"reviewer", "code-reviewer", "code_reviewer", "rev", "planner_reviewer"} or "-reviewer-" in raw_name:
         return "reviewer"
-    if raw_role in {"writer", "writer_escalated", "writer-escalated", "coding-escalated", "mechanical"} or "-writer-" in raw_name:
+    if raw_role in {"writer", "mechanical"} or "-writer-" in raw_name:
         return "writer"
     if raw_role in {"explorer", "research_primary", "research_co", "research_arbiter"} or "-explorer-" in raw_name:
         return "explorer"

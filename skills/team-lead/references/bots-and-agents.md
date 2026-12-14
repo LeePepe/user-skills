@@ -73,7 +73,7 @@ R10 标识 `Astra` / `Fresh Eyes` 及实际模型；Phase 1 仍需 PNG/ImageRend
 | Steering / Team lead (`team_lead`) | `group/steering` (`strong`: `gemini-4-carbon`/`gemini-4-neon`；Mac mini 首选 `claude/opus`)；`planner`: `gemini-4-neon` high | Owner / 协调者 bot | 整个 Goal（探查、规划、Spec/Design、`≤3` 文件收尾、冲突判定与 `EVT=RULING`） |
 | Primary Designer (`designer`) | `group/designer` (`mid`: `gemini-4-neon`/`grok-4.7`) | Steering | 仅 UI Demo 阶段产出 10 个原型 Prompt；不改 Spec/Design 或代码 |
 | Fresh Eyes Design Cross-Reviewer (`fresh_eyes`) | Astra `gpt-6-astra`；`gemini-4-carbon` 回退 | Steering | Phase 0 Spec / Phase 1 Visual Traceback；仅审查、写 R10 |
-| 写者（`writer`） / 升档写者（`writer_escalated`） | `group/coding` (`worker`: `mai-code-2`/`gpt-5.6-luna`/`gpt-6-luna`/`mai-code-2-flash`) / `group/coding-escalated` (`mid`: `gpt-6.1-sol`/`gpt-6.2-sol`) | Steering | 按 Designer Prompt 实现 HTML 原型与生产代码（`writer_escalated` 仅 V3 第 2 轮） |
+| 写者（`writer`） | `group/coding` (`worker`: `mai-code-2`/`gpt-5.6-luna`/`gpt-6-luna`/`mai-code-2-flash`) | Steering | 按 Designer Prompt 实现 HTML 原型与生产代码（两轮均为普通 writer，最多 2 轮） |
 | 代码 Reviewer (`code_reviewer`) | `group/reviewing` (`mid`: `gemini-4-carbon`/`gemini-4-neon`/`gpt-6.1-sol`，**与写者不同家**） | Steering | Goal 收口单次审查（若仓库 CI 已有 `codex-review-target` 则复用） |
 | Explorer（可选） | `group/coding` (`worker`) | Steering | 仅 `>8` 文件探查时按需启动 |
 | CI / 发布监控（`ci-monitor.py` / `pr_monitor`） | 默认 Layer 0 `ci-monitor.py`（0 Token）；失败回退 `worker.pr_monitor` | Steering | 异步监控 PR CI、auto-merge 与发布流水线（Job 级 Fail-Fast） |

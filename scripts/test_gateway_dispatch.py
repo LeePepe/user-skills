@@ -81,7 +81,7 @@ elif args[:2] == ["agent", "prompt"]:
 
     def test_gateway_groups_and_cross_vendor_mapping(self):
         text = PROFILES.read_text(encoding="utf-8")
-        for group in ("group/steering", "group/reviewing", "group/coding", "group/coding-escalated", "group/designer"):
+        for group in ("group/steering", "group/reviewing", "group/coding", "group/designer"):
             self.assertIn(group, text)
         self.assertIn('primary_models: [gemini-4-carbon, gemini-4-neon]', text)
         self.assertIn('fallback_models: {claude: "opus", copilot: "gemini-4-carbon"}', text)
@@ -439,12 +439,11 @@ elif args[:2] == ["agent", "prompt"]:
         self.assertIn('"--reasoning-effort", "high"', openai.mock_log)
         self.assertIn('"--context", "long_context"', openai.mock_log)
 
-    def test_round_one_escalation_is_rejected(self):
-        result = self.run_dispatch("writer_escalated", name="goal-tk1-writer-r1")
-        self.assertEqual(result.returncode, 2)
-        self.assertIn("strictly reserved", result.stderr)
-        result = self.run_dispatch("writer_escalated")
-        self.assertEqual(result.returncode, 0, result.stderr)
+    def test_removed_writer_escalation_roles_are_rejected(self):
+        for role in ("writer_escalated", "writer-escalated", "coding-escalated", "coding_escalated"):
+            result = self.run_dispatch(role)
+            self.assertEqual(result.returncode, 2)
+            self.assertIn("use --role writer", result.stderr)
 
     def test_caller_allow_tool_is_preserved(self):
         result = self.run_dispatch("writer", agent_args=("--allow-tool=url",))

@@ -20,7 +20,7 @@ Reviewer 必须跨模型厂商；Writer 严禁 `gh run watch` 或 `sleep >= 30` 
 
 ## Step 5 — 执行中裁决与失败升档
 
-同 Goal 顺带缺口且不触四红线时记 `EVT=RULING`；第 1 轮 V5 `FAIL` 原 Writer 修复，第 2 轮升档 `writer_escalated`，仍 `FAIL` 转 `blocked`。
+同 Goal 顺带缺口且不触四红线时记 `EVT=RULING`；第 1–2 轮 V5 `FAIL` 均由普通 Writer（`group/coding`）修复，最多 2 轮，仍 `FAIL` 转 `blocked`。
 
 ## Step 6 — 安全读取与 R10 对账
 

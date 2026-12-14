@@ -67,7 +67,7 @@ description: "Goal/Task 多智能体编排、独立 Worktree 修 Bug、pre-revie
 | Primary Designer（`designer`/`group/designer`） | Gemini 4 `gemini-4-argon`/`gemini-4-neon`；10 个 UI Demo Prompt（`v01..v10`/`app01..app04`），不改 Spec/代码 |
 | Fresh Eyes（`fresh_eyes`） | Astra（`gpt-6-astra`）；异厂商 Phase 0 Spec/Phase 1 Visual Traceback，不自审、不改实现；细节见 `bots-and-agents.md` |
 | 探查者（Explorer，可选） | `>8` 文件只读核实（附 `file:line`）并写 R10（R11） |
-| Task 写者（Writer / `writer_escalated`） | 实现、验证与 commit（同分支或子 Worktree `keep` 合回）；守 **5s Foreground-to-Background Rule**（`>5s` 异步，禁 `gh run watch`/`sleep >= 30`）；超界 `set-status --status handback`；首轮 `group/coding`，V3 第 2 轮 `writer_escalated` |
+| Task 写者（Writer / `writer`） | 实现、验证与 commit（同分支或子 Worktree `keep` 合回）；守 **5s Background Rule**（`>5s` 异步，禁 `gh run watch`/`sleep >= 30`）；超界 `set-status --status handback`；两轮均使用 `group/coding`，最多 2 轮，仍败转 `blocked` |
 | 独立验收（Reviewer） | Goal 收口执行 **1 次** V1–V5 双轴跨厂商审查（PR CI 已跑 `codex-review-target` 则复用） |
 | CI/发布监控（`ci-monitor.py`/`pr_monitor`） | 后台跑 `skills/team-lead/scripts/ci-monitor.py`（Layer 0、0 Token），不为纯状态轮询启动 LLM；仅失败回退 `pr_monitor` |
 
@@ -85,7 +85,7 @@ description: "Goal/Task 多智能体编排、独立 Worktree 修 Bug、pre-revie
 
 - **Spec-First Requirement Change Rule**：需求或 UI 变更以 `spec.md`／`design.md` 为上游；`Steering`／`Explorer` 产 **Obsolete Test Manifest** 并记 **Deprecated Test Clauses to Remove/Rewrite**；`Code Writer` 先迁断言再实现，`Code/UI Reviewer` 护非废弃回归测试。
 - **V1 双轴 & V2 来源阻塞**：Axis 1 核范围规格，Axis 2 核测试真实性、质量与安全红线；本 diff 问题、验收失败、安全红线阻塞。UI 须过 `design_contract.py` 与 `my-designer` 门禁（含 `sips -g pixelWidth`、zero numeric truncation `…`、无 raw keys，禁以 “followed the brief verbatim” 降级 V2 P1 `FAIL`）。`Reviewer` 做 **Visual Traceback** 判 `[IMPL_BUG]`（退 Writer）或 `[SPEC_GAP]`（`Steering` 修订 `design.md` 重签 `spec_sha`；通用规则经 `skill_contract.py sink-rule` 入库）。
-- **V3–V5 复审、CI 与结论**：第 1 轮 FAIL 原写者修，第 2 轮用 `writer_escalated`，仍败转 `blocked`；改 CI 门禁须 Owner 批准；结论 `PASS`、`CONCERNS`、`WAIVED`、`FAIL`。
+- **V3–V5 复审、CI 与结论**：第 1–2 轮 FAIL 均由普通 writer（`group/coding`）修复，最多 2 轮，仍败转 `blocked`；改 CI 门禁须 Owner 批准；结论 `PASS`、`CONCERNS`、`WAIVED`、`FAIL`。
 
 ## Herdr origin contract
 
