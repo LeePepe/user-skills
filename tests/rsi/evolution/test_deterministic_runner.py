@@ -317,13 +317,16 @@ class TestDeterministicRunner(unittest.TestCase):
             self.assertGreater(payload["source_coverage"]["pi_session"]["sessions_ingested"], 0)
             self.assertGreater(payload["source_coverage"]["pi_session"]["exposures_ingested"], 0)
             self.assertTrue(PrivacyGuard().audit_payload(payload).ok)
+            self.assertEqual(payload["handoff"]["status"], "preview")
+            self.assertTrue(payload["handoff"]["batch_id"])
             packet = Path(raw) / "state" / "work-packets" / "latest-daily.json"
             self.assertEqual(packet.stat().st_mode & 0o777, 0o600)
 
             second = _run("run", "--mode", "daily", "--manifest", str(manifest_path), "--precheck", "--json")
-            self.assertEqual(second.returncode, 2, second.stderr)
+            self.assertEqual(second.returncode, 0, second.stderr)
             second_payload = json.loads(second.stdout.splitlines()[0])
-            self.assertEqual(second_payload["actionable_count"], 0)
+            self.assertEqual(second_payload["actionable_candidates"], payload["actionable_candidates"])
+            self.assertEqual(second_payload["handoff"], payload["handoff"])
             self.assertEqual(second.stdout.splitlines()[-1], "CINDY_PRECHECK_OK")
 
     def test_self_generated_session_is_excluded(self) -> None:
@@ -493,8 +496,14 @@ class TestDeterministicRunner(unittest.TestCase):
             )
         self.assertEqual(count, 6)
         self.assertEqual(len(actionable), 5)
-        self.assertEqual(len(state_store.list_candidates()), 5)
-        self.assertIsNone(state_store.get_candidate("candidate-6"))
+        self.assertEqual(len(state_store.list_candidates()), 6)
+        self.assertIsNotNone(state_store.get_candidate("candidate-6"))
+        with patch("rsi_evolution.runner.FastSQLDiscoveryAdapter") as adapter_type:
+            adapter_type.return_value.discover.return_value = candidates
+            next_batch, _ = _discover(
+                object(), host_role="primary", state_store=state_store, max_items=5
+            )
+        self.assertEqual([item["candidateId"] for item in next_batch], ["candidate-6"])
 
     def test_grey_zone_summary_reads_recurrence_count_and_fixed_band(self) -> None:
         class FakeWarehouse:
@@ -518,6 +527,13 @@ class TestDeterministicRunner(unittest.TestCase):
         with tempfile.TemporaryDirectory() as raw:
             tmp = Path(raw)
             manifest_path = _manifest(tmp, with_fixtures=False)
+            manifest_data = json.loads(manifest_path.read_text(encoding="utf-8"))
+            manifest_data["sources"]["pi_session"] = {
+                "enabled": True,
+                "paths": [str(tmp / "not-present.jsonl")],
+                "max_files_per_run": 1,
+            }
+            manifest_path.write_text(json.dumps(manifest_data), encoding="utf-8")
             manifest = load_host_manifest(manifest_path)
             lock_path = manifest.state_root / "runner.lock"
             fd = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o600)
@@ -530,6 +546,9 @@ class TestDeterministicRunner(unittest.TestCase):
             self.assertEqual(result.returncode, 2)
             payload = json.loads(result.stdout.splitlines()[0])
             self.assertEqual(payload["status"], "coalesced_lease_busy")
+            self.assertEqual(payload["source_diagnostics"]["sources"]["handoff"]["status"], "not_configured")
+            self.assertEqual(payload["source_diagnostics"]["sources"]["ci"]["status"], "not_configured")
+            self.assertEqual(payload["source_diagnostics"]["sources"]["pi_session"]["status"], "busy_lock")
             self.assertIn("CINDY_PRECHECK_OK", result.stdout)
 
 

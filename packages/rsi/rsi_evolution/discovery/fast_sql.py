@@ -3,12 +3,18 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+import hashlib
 from typing import Any
 
 from rsi_warehouse import RSIWarehouse
 
 from ..models import CandidateRecord
 from .base import candidate_from_discovery, skill_target_ref
+
+
+def _handoff_dedup_key(*parts: object) -> str:
+    payload = "\x1f".join(str(part) for part in parts)
+    return "event-" + hashlib.sha256(payload.encode("utf-8")).hexdigest()[:32]
 
 
 class FastSQLDiscoveryAdapter:
@@ -67,6 +73,15 @@ class FastSQLDiscoveryAdapter:
                         "privacy_tier": privacy_tier,
                         "scope_id": scope_id,
                     },
+                    owner_cycle="weekly",
+                    confidence="low",
+                    attribution_status="legacy_unverified",
+                    handoff_dedup_key=_handoff_dedup_key(
+                        "rule",
+                        row.get("rule_id"),
+                        privacy_tier,
+                        scope_id,
+                    ),
                 )
             )
         for row in self._rows("session_grain_summary"):
@@ -94,6 +109,22 @@ class FastSQLDiscoveryAdapter:
                         "privacy_tier": privacy_tier,
                         "scope_id": scope_id,
                     },
+                    owner_cycle="fast_heal",
+                    confidence="low",
+                    attribution_status="pending_verification",
+                    evidence_summary={
+                        "sampleSize": tool_events,
+                        "denominator": tool_events,
+                        "errorEventCount": error_events,
+                    },
+                    handoff_dedup_key=_handoff_dedup_key(
+                        "tool-loop",
+                        row.get("device_id"),
+                        row.get("agent_host"),
+                        row.get("event_date_cst"),
+                        privacy_tier,
+                        scope_id,
+                    ),
                 )
             )
         for row in self._rows("v_ads_workflow_incidents"):
@@ -101,6 +132,7 @@ class FastSQLDiscoveryAdapter:
             if anomaly not in {
                 "authorization_overrun", "review_fail_storm", "goal_reopen_after_done",
                 "simple_request_missing_intent", "ci_startup_failure", "full_review_fallback",
+                "dispatch_runtime_anomaly",
             }:
                 continue
             privacy_tier = str(row.get("privacy_tier") or "work")
@@ -123,18 +155,51 @@ class FastSQLDiscoveryAdapter:
                         "privacy_tier": privacy_tier,
                         "scope_id": scope_id,
                     },
+                    owner_cycle="fast_heal",
+                    confidence="high",
+                    attribution_status="dispatch_runtime_anomaly",
+                    handoff_dedup_key=_handoff_dedup_key(
+                        "workflow",
+                        anomaly,
+                        occurrence,
+                        row.get("device_id"),
+                        row.get("channel_name"),
+                        privacy_tier,
+                        scope_id,
+                    ),
                 )
             )
         for row in self._rows("dws_skill_daily"):
-            exposure_count = int(row.get("exposure_count", 0) or 0)
-            error_count = int(row.get("error_count", 0) or 0)
-            if error_count <= 0 or exposure_count <= 0 or error_count / exposure_count < 0.10:
+            verified_calls = int(row.get("verified_execution_count", 0) or 0)
+            failed_calls = int(row.get("failed_execution_count", 0) or 0)
+            unconfirmed_errors = int(row.get("unconfirmed_error_count", 0) or 0)
+            legacy_errors = int(row.get("error_count", 0) or 0)
+            if verified_calls <= 0 and unconfirmed_errors <= 0 and legacy_errors <= 0:
+                continue
+            confirmed_failure = (
+                verified_calls > 0
+                and failed_calls > 0
+                and failed_calls / verified_calls >= 0.10
+            )
+            if not confirmed_failure and unconfirmed_errors <= 0 and legacy_errors <= 0:
                 continue
             privacy_tier = str(row.get("privacy_tier") or "work")
             scope_id = str(row.get("scope_id") or "work_quarantine")
             skill_slug = self._skill_slug(row)
             skill_version = row.get("skill_version_sk")
             event_date = str(row.get("event_date_cst") or row.get("metric_date_cst") or "")
+            attribution_status = (
+                "confirmed" if confirmed_failure
+                else "pending_verification" if unconfirmed_errors > 0
+                else "legacy_unverified"
+            )
+            sample_size = verified_calls if confirmed_failure else max(unconfirmed_errors, 1)
+            error_count = failed_calls if confirmed_failure else unconfirmed_errors
+            imperative = (
+                "Add a scoped guard for the verified attributable skill-exposure execution failure pattern."
+                if confirmed_failure
+                else "Review the unverified skill-exposure signal only after direct attribution evidence is available."
+            )
             candidates.append(
                 candidate_from_discovery(
                     origin_source="fast_sql",
@@ -142,7 +207,7 @@ class FastSQLDiscoveryAdapter:
                     privacy_tier=privacy_tier,
                     scope_id=scope_id,
                     target_ref=skill_target_ref(privacy_tier, skill_slug),
-                    imperative_rule="Add a scoped guard for the observed repeated skill-exposure error pattern.",
+                    imperative_rule=imperative,
                     natural_key={
                         "event_date_cst": event_date,
                         "device_id": str(row.get("device_id") or ""),
@@ -151,6 +216,27 @@ class FastSQLDiscoveryAdapter:
                         "privacy_tier": privacy_tier,
                         "scope_id": scope_id,
                     },
+                    owner_cycle="fast_heal" if confirmed_failure else "daily",
+                    confidence=(
+                        "high" if confirmed_failure and verified_calls >= 5
+                        else "medium" if confirmed_failure
+                        else "low"
+                    ),
+                    attribution_status=attribution_status,
+                    evidence_summary={
+                        "sampleSize": sample_size,
+                        "denominator": sample_size,
+                        "errorEventCount": error_count,
+                    } if confirmed_failure or unconfirmed_errors > 0 else {},
+                    handoff_dedup_key=_handoff_dedup_key(
+                        "skill-execution",
+                        event_date,
+                        row.get("device_id"),
+                        skill_version if skill_version is not None else skill_slug,
+                        row.get("model_harness_sk"),
+                        privacy_tier,
+                        scope_id,
+                    ),
                 )
             )
         deduped = {candidate.candidate_id: candidate for candidate in candidates}

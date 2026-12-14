@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections import Counter
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
+from dataclasses import replace
 import fcntl
 import hashlib
 import json
@@ -22,7 +23,9 @@ from rsi_control.host_manifest import (
     load_host_manifest,
 )
 from rsi_control.privacy_guard import PrivacyGuard
+from rsi_evolution.cycles import build_cycle_plan, source_coverage_diagnostics
 from rsi_evolution.discovery.fast_sql import FastSQLDiscoveryAdapter
+from rsi_evolution.evidence_bridge import EvidenceBridge
 from rsi_evolution.state_machine import EvolutionStateMachine
 from rsi_evolution.state_store import AtomicFlockFileStoreAdapter, SQLiteStateStoreAdapter
 from rsi_warehouse import RSIWarehouse
@@ -636,19 +639,109 @@ def _discover(
     host_role: str,
     state_store: SQLiteStateStoreAdapter,
     max_items: int = 5,
+    precheck: bool = False,
+    owner_cycle: str | None = None,
 ) -> tuple[list[dict[str, Any]], int]:
+    implicit_cycle = owner_cycle is None
+    owner_cycle = owner_cycle or "fast_heal"
     existing = {candidate.candidate_id: candidate for candidate in state_store.list_candidates()}
-    discovered = FastSQLDiscoveryAdapter(wh).discover(host_role=host_role)
+    discovered = list(FastSQLDiscoveryAdapter(wh).discover(host_role=host_role))
+    if implicit_cycle or owner_cycle == "daily":
+        routed: list[Any] = []
+        for candidate in discovered:
+            if candidate.owner_cycle == "fast_heal":
+                routed.append(replace(candidate, owner_cycle=owner_cycle))
+            else:
+                routed.append(candidate)
+        discovered = routed
     new_candidates = [
         candidate for candidate in discovered
         if candidate.candidate_id not in existing
     ]
-    new_candidates.sort(key=lambda candidate: candidate.candidate_id)
-    machine = EvolutionStateMachine(state_store)
-    actionable_candidates = new_candidates[:max(0, max_items)]
-    for candidate in actionable_candidates:
-        machine.register_discovered(candidate)
+    if not precheck:
+        machine = EvolutionStateMachine(state_store)
+        for candidate in new_candidates:
+            if candidate.owner_cycle != owner_cycle:
+                continue
+            machine.register_discovered(candidate)
+
+    now_ms = _now_ms()
+    if precheck:
+        current = state_store.preview_pending_candidates(
+            owner_cycle=owner_cycle, limit=5000, now_utc_ms=now_ms
+        )
+        current_ids = {candidate.candidate_id for candidate in current}
+        eligible_new = [
+            candidate for candidate in new_candidates
+            if candidate.owner_cycle == owner_cycle and candidate.candidate_id not in current_ids
+        ]
+        candidates = tuple(current) + tuple(eligible_new)
+        from rsi_evolution.state_store import _handoff_order
+
+        actionable_candidates = sorted(
+            candidates, key=lambda candidate: _handoff_order(candidate, now_ms)
+        )[:max(0, max_items)]
+    else:
+        state_store.recover_candidate_handoff_claims(now_utc_ms=now_ms)
+        actionable_candidates = list(
+            state_store.preview_pending_candidates(
+                owner_cycle=owner_cycle,
+                limit=max(0, max_items),
+                now_utc_ms=now_ms,
+            )
+        )
+        if actionable_candidates:
+            candidate_ids = tuple(candidate.candidate_id for candidate in actionable_candidates)
+            batch_id = _handoff_batch_id(owner_cycle, candidate_ids)
+            state_store.claim_candidate_handoff_batch(
+                batch_id,
+                owner_cycle,
+                candidate_ids,
+                now_utc_ms=now_ms,
+            )
+            state_store.confirm_candidate_handoff_batch(batch_id, now_utc_ms=now_ms)
     return [candidate.to_wire_dict() for candidate in actionable_candidates], len(new_candidates)
+
+
+def _handoff_batch_id(owner_cycle: str, candidate_ids: tuple[str, ...] | list[str]) -> str:
+    digest = hashlib.sha256(
+        (owner_cycle + "\x1f" + "\x1f".join(candidate_ids)).encode("utf-8")
+    ).hexdigest()[:24]
+    return f"handoff-{owner_cycle}-{digest}"
+
+
+def _process_candidate_evidence(
+    state_store: SQLiteStateStoreAdapter,
+    candidate_ids: list[str] | tuple[str, ...],
+    *,
+    observations: Mapping[str, Mapping[str, Any]] | None = None,
+    evidence_resolver: Any = None,
+    scorer_specs: tuple[Mapping[str, Any], ...] = (),
+) -> list[dict[str, Any]]:
+    """Run only resolver-backed evidence through the canonical privacy/scoring bridge."""
+    machine = EvolutionStateMachine(state_store)
+    bridge = EvidenceBridge(
+        machine,
+        privacy_guard=PrivacyGuard(),
+        evidence_resolver=evidence_resolver,
+        scorer_specs=scorer_specs,
+    )
+    results: list[dict[str, Any]] = []
+    for candidate_id in candidate_ids:
+        observation = None if observations is None else observations.get(candidate_id)
+        result = bridge.process(candidate_id, observation)
+        candidate = result.candidate
+        results.append(
+            {
+                "candidate_id": candidate.candidate_id,
+                "status": candidate.status,
+                "evidence_bundle_id": candidate.evidence_bundle_id,
+                "blocked_reason": result.blocked_reason,
+                "next_action": candidate.next_action,
+                "evidence_gaps": list(candidate.evidence_gaps),
+            }
+        )
+    return results
 
 
 def _grey_zone_summary(wh: RSIWarehouse) -> dict[str, Any]:
@@ -703,7 +796,194 @@ def _ledger_reconciliation(state_store: SQLiteStateStoreAdapter, now_ms: int) ->
     }
 
 
-def _run(manifest: HostRuntimeManifest, mode: str, max_files: int | None, max_items: int = 5) -> dict[str, Any]:
+def _bounded_dossiers(wh: RSIWarehouse, *, limit: int = 50) -> tuple[Any, ...]:
+    _, rows = wh.store.query_readonly(
+        "SELECT session_sk FROM fact_session ORDER BY session_sk DESC LIMIT ?",
+        (limit,),
+    )
+    dossiers: list[Any] = []
+    for row in rows:
+        try:
+            dossiers.append(wh.build_dossier_draft(int(row["session_sk"])))
+        except (KeyError, TypeError, ValueError, RuntimeError):
+            continue
+    return tuple(dossiers)
+
+
+def _view_rows(wh: RSIWarehouse, view: str, *, level: str = "L1", limit: int = 100) -> tuple[Mapping[str, Any], ...]:
+    try:
+        result = wh.run_query(view, level=level, limit=limit)
+    except (ValueError, RuntimeError, KeyError):
+        return ()
+    rows = result.get("rows", ()) if isinstance(result, Mapping) else ()
+    return tuple(row for row in rows if isinstance(row, Mapping))
+
+
+def _cycle_artifact(
+    wh: RSIWarehouse,
+    mode: str,
+    *,
+    plan: Mapping[str, Any],
+    candidates: list[dict[str, Any]],
+    evidence_results: list[dict[str, Any]],
+    ledger: Mapping[str, Any],
+    source_diagnostics: Mapping[str, Any],
+) -> dict[str, Any]:
+    """Run bounded, local cycle-specific analyses and emit a sanitized artifact."""
+    artifact: dict[str, Any] = {
+        "name": plan["artifact"],
+        "status": plan["status"],
+        "responsibility": plan["responsibility"],
+        "outputs": list(plan["outputs"]),
+    }
+    if plan["status"] == "not_owner_host":
+        return artifact
+
+    if mode == "fast-heal":
+        unreferenced = _view_rows(wh, "v_ads_unobserved_rule_refs_30d", limit=1000)
+        attributable_metrics: list[dict[str, int | float]] = []
+        for item in candidates:
+            if item.get("attributionStatus") != "confirmed":
+                continue
+            summary = item.get("evidenceSummary")
+            if not isinstance(summary, Mapping):
+                continue
+            denominator = summary.get("denominator")
+            sample_size = summary.get("sampleSize")
+            failed_calls = summary.get("errorEventCount")
+            if (
+                type(denominator) is not int
+                or type(sample_size) is not int
+                or type(failed_calls) is not int
+                or denominator <= 0
+                or sample_size <= 0
+                or failed_calls > sample_size
+            ):
+                continue
+            attributable_metrics.append(
+                {
+                    "failed_call_count": failed_calls,
+                    "denominator": denominator,
+                    "sample_size": sample_size,
+                    "attributable_failed_call_rate": failed_calls / denominator,
+                }
+            )
+        artifact["metrics"] = {
+            "candidate_count": len(candidates),
+            "dispatch_runtime_anomalies": sum(
+                item.get("attributionStatus") == "dispatch_runtime_anomaly"
+                for item in candidates
+            ),
+            "confirmed_skill_regressions": sum(
+                item.get("attributionStatus") == "confirmed"
+                for item in candidates
+            ),
+            "parked_for_evidence": sum(
+                item.get("status") in {"incomplete_evidence", "privacy_blocked"}
+                for item in evidence_results
+            ),
+            "coverage_gaps": sum(
+                item.get("status") in {"missing_coverage", "failed"}
+                for item in source_diagnostics.get("sources", {}).values()
+            ),
+            "attributable_failure_metrics": attributable_metrics,
+            "shared_telemetry": {
+                "unreferenced_rule_count": sum(
+                    int(row.get("unobserved_confirmed", 0) or 0) == 1
+                    for row in unreferenced
+                ),
+                "priority": "low",
+                "governance_cycle": "weekly",
+            },
+        }
+        artifact["next_step"] = (
+            "Review only confirmed, complete candidates; route unresolved evidence to L2."
+        )
+        return artifact
+
+    if mode == "daily":
+        dossiers = _bounded_dossiers(wh)
+        semantic_status = "offline_no_model"
+        semantic_count = 0
+        try:
+            from rsi_evolution.discovery.slow_semantic import SlowSemanticDiscoveryAdapter
+
+            semantic = SlowSemanticDiscoveryAdapter(lambda *_args, **_kwargs: ())
+            semantic_count = len(semantic.discover(dossiers, cycle="daily"))
+            semantic_status = "offline_no_model"
+        except (OSError, PermissionError, RuntimeError, ValueError):
+            pass
+        artifact["metrics"] = {
+            "dossiers_examined": len(dossiers),
+            "semantic_candidate_count": semantic_count,
+            "semantic_adapter_status": semantic_status,
+            "semantic_adapter_invoked": True,
+            "causal_reconstruction_status": "not_configured_without_cross_event_evidence",
+            "pending_outcomes": int(ledger.get("open_count", 0)),
+            "ready_for_verification": int(ledger.get("ready_for_verification", 0)),
+            "grey_zone_groups": _grey_zone_summary(wh)["count"],
+        }
+        artifact["next_step"] = (
+            "Resolve evidence gaps and causal links; retain explicit gaps when local evidence is insufficient."
+        )
+        return artifact
+
+    if mode == "weekly":
+        dossiers = _bounded_dossiers(wh)
+        skillopt_status = "offline_no_model"
+        mined_count = 0
+        try:
+            from rsi_evolution.discovery.skillopt import SkillOptDiscoveryAdapter
+
+            skillopt = SkillOptDiscoveryAdapter(lambda *_args, **_kwargs: ())
+            mined_count = len(skillopt.discover(dossiers, cycle="weekly"))
+            skillopt_status = "offline_no_model"
+        except (OSError, PermissionError, RuntimeError, ValueError):
+            pass
+        incidents = _view_rows(wh, "v_ads_workflow_incidents", limit=500)
+        clusters: Counter[str] = Counter(
+            str(row.get("anomaly_kind") or "unknown") for row in incidents
+        )
+        comparisons = _view_rows(wh, "v_ads_skill_version_comparison", limit=500)
+        artifact["metrics"] = {
+            "recurring_incident_groups": len(clusters),
+            "recurrence_counts": dict(sorted(clusters.items())),
+            "skillopt_candidate_count": mined_count,
+            "skillopt_adapter_status": skillopt_status,
+            "skillopt_adapter_invoked": True,
+            "version_comparisons_available": len(comparisons),
+            "benchmark_status": "not_configured",
+        }
+        artifact["next_step"] = (
+            "Escalate recurrence and benchmark findings to L4 only when trend evidence is complete."
+        )
+        return artifact
+
+    comparisons = _view_rows(wh, "v_ads_skill_version_comparison", limit=500)
+    health = _view_rows(wh, "v_ads_rsi_meta_health", limit=100)
+    artifact["metrics"] = {
+        "version_comparisons_available": len(comparisons),
+        "self_audit_rows_available": len(health),
+        "lifecycle_recommendations": "not_computed_without_version_baseline",
+        "requires_owner_decision_for_package_change": True,
+    }
+    artifact["next_step"] = (
+        "Provide evidence-backed lifecycle recommendations to the Owner; do not change packages automatically."
+    )
+    return artifact
+
+
+def _run(
+    manifest: HostRuntimeManifest,
+    mode: str,
+    max_files: int | None,
+    max_items: int = 5,
+    *,
+    precheck: bool = False,
+    evidence_observations: Mapping[str, Mapping[str, Any]] | None = None,
+    evidence_resolver: Any = None,
+    scorer_specs: tuple[Mapping[str, Any], ...] = (),
+) -> dict[str, Any]:
     if mode not in _MODES:
         raise ValueError("unsupported run mode")
     now_ms = _now_ms()
@@ -719,11 +999,66 @@ def _run(manifest: HostRuntimeManifest, mode: str, max_files: int | None, max_it
             host_role=manifest.host_role,
             state_store=state_store,
             max_items=max_items,
+            precheck=precheck,
+            owner_cycle=mode.replace("-", "_"),
         )
+        evidence_results = [] if precheck else _process_candidate_evidence(
+            state_store,
+            [str(candidate["candidateId"]) for candidate in actionable],
+            observations=evidence_observations,
+            evidence_resolver=evidence_resolver,
+            scorer_specs=scorer_specs,
+        )
+        if evidence_results:
+            actionable = [
+                candidate.to_wire_dict()
+                for candidate_id in (str(item["candidate_id"]) for item in evidence_results)
+                if (candidate := state_store.get_candidate(candidate_id)) is not None
+            ]
         ledger = _ledger_reconciliation(state_store, now_ms) if mode in {"daily", "weekly", "monthly"} else {
             "open_count": 0, "evaluation_states": {}, "pending_verification_exposures": 0,
             "trial_deadlines_reached": 0, "ready_for_verification": 0,
         }
+        diagnostics = source_coverage_diagnostics(coverage, manifest.sources)
+        candidate_ids = tuple(str(candidate["candidateId"]) for candidate in actionable)
+        handoff = {
+            "status": "preview" if precheck else "confirmed" if candidate_ids else "empty",
+            "owner_cycle": mode.replace("-", "_"),
+            "batch_id": _handoff_batch_id(mode.replace("-", "_"), candidate_ids) if candidate_ids else None,
+            "candidate_ids": list(candidate_ids),
+        }
+        audit_due = False
+        if mode == "weekly":
+            audit_due = bool(
+                _view_rows(wh, "v_ads_workflow_incidents", limit=1)
+                or _view_rows(wh, "v_ads_skill_version_comparison", limit=1)
+            )
+        elif mode == "monthly" and manifest.host_role == "primary":
+            audit_due = bool(
+                _view_rows(wh, "v_ads_skill_version_comparison", limit=1)
+                or _view_rows(wh, "v_ads_rsi_meta_health", limit=1)
+            )
+        cycle_plan = build_cycle_plan(
+            mode,
+            host_role=manifest.host_role,
+            candidate_count=len(actionable),
+            pending_handoffs=len(actionable),
+            due_verifications=ledger["ready_for_verification"],
+            coverage_gaps=sum(
+                1 for item in diagnostics["sources"].values()
+                if item["status"] in {"missing_coverage", "failed"}
+            ),
+            audit_due=audit_due,
+        )
+        cycle_artifact = _cycle_artifact(
+            wh,
+            mode,
+            plan=cycle_plan,
+            candidates=actionable,
+            evidence_results=evidence_results,
+            ledger=ledger,
+            source_diagnostics=diagnostics,
+        )
         run_seed = f"{manifest.warehouse_identity_sha256}:{manifest.host_role}:{mode}:{now_ms}"
         run_id = "run-" + hashlib.sha256(run_seed.encode("utf-8")).hexdigest()[:24]
         packet: dict[str, Any] = {
@@ -733,16 +1068,31 @@ def _run(manifest: HostRuntimeManifest, mode: str, max_files: int | None, max_it
             "warehouse_identity_sha256": manifest.warehouse_identity_sha256,
             "as_of_utc_ms": now_ms,
             "source_coverage": coverage,
+            "source_diagnostics": diagnostics,
+            "handoff": handoff,
             "new_records_total": new_records,
+            "cycle_plan": cycle_plan,
+            "cycle_artifact": cycle_artifact,
             "actionable_candidates": actionable,
             "actionable_count": len(actionable),
+            "candidate_evidence": evidence_results,
             "grey_zone_summary": _grey_zone_summary(wh),
             "ledger_reconciliation": ledger,
-            "coverage_attention": any(item.get("coverage_attention") for item in coverage.values()),
+            "coverage_attention": (
+                any(item.get("coverage_attention") for item in coverage.values())
+                or diagnostics["coverage_attention"]
+            ),
             "recommended_action": (
-                "wake_agent" if actionable or ledger["ready_for_verification"] > 0
-                or ledger["trial_deadlines_reached"] > 0
-                else "coverage_attention" if any(item.get("coverage_attention") for item in coverage.values())
+                "wake_agent" if (
+                    (precheck and actionable)
+                    or cycle_plan["recommended_action"] == "wake_agent"
+                    or ledger["ready_for_verification"] > 0
+                    or ledger["trial_deadlines_reached"] > 0
+                )
+                else "coverage_attention" if (
+                    any(item.get("coverage_attention") for item in coverage.values())
+                    or diagnostics["coverage_attention"]
+                )
                 else "skip_idle"
             ),
         }
@@ -754,6 +1104,9 @@ def _run(manifest: HostRuntimeManifest, mode: str, max_files: int | None, max_it
 
 
 def _coalesced_receipt(manifest: HostRuntimeManifest, mode: str) -> dict[str, Any]:
+    configured_sources = tuple(
+        kind for kind, config in manifest.sources.items() if config.get("enabled") is True
+    )
     payload = {
         "status": "coalesced_lease_busy",
         "mode": mode,
@@ -762,6 +1115,9 @@ def _coalesced_receipt(manifest: HostRuntimeManifest, mode: str) -> dict[str, An
         "actionable_count": 0,
         "recommended_action": "lease_busy",
         "error_code": "lease_busy",
+        "source_diagnostics": source_coverage_diagnostics(
+            {}, manifest.sources, busy_sources=configured_sources
+        ),
     }
     _write_private_json(manifest.state_root / "receipts" / "latest-run.json", payload)
     return payload
@@ -776,7 +1132,7 @@ def _run_cli(manifest: HostRuntimeManifest, mode: str, *, precheck: bool, max_fi
             if precheck:
                 print("CINDY_PRECHECK_OK")
             return 2
-        payload = _run(manifest, mode, max_files)
+        payload = _run(manifest, mode, max_files, precheck=precheck)
     print(_json_line(payload))
     if precheck:
         print("CINDY_PRECHECK_OK")
