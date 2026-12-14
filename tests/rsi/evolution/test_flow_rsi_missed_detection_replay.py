@@ -144,7 +144,13 @@ def _manifest(root: Path, ledger: bool):
     return manifest, source
 
 
-def _baseline_tree(root: Path) -> Path:
+def _baseline_tree(root: Path) -> Path | None:
+    probe = subprocess.run(
+        ["git", "cat-file", "-e", f"{BASELINE}^{{commit}}"],
+        cwd=ROOT, capture_output=True, check=False,
+    )
+    if probe.returncode != 0:
+        return None
     archive = subprocess.run(
         ["git", "archive", "--format=tar", BASELINE, "packages/rsi", "rsi/config", "rsi/warehouse"],
         cwd=ROOT, capture_output=True, check=True,
@@ -179,23 +185,40 @@ class TestFlowRSIMissedDetectionReplay(unittest.TestCase):
                     _write_events(source, rows)
                     baseline_manifest_paths.append(str(manifest.state_root / "host-manifest.json"))
                     baseline_expected.append(bool(expected))
-                env = os.environ.copy()
-                env["PYTHONPATH"] = str(baseline_path)
-                started = time.perf_counter()
-                baseline = subprocess.run(
-                    [sys.executable, "-B", "-c",
-                     "import json,sys,socket\n"
-                     "def blocked(*args, **kwargs):\n"
-                     "    raise AssertionError('network forbidden in baseline replay')\n"
-                     "socket.socket.connect = blocked\n"
-                     "from rsi_control.host_manifest import load_host_manifest\n"
-                     "from rsi_evolution.runner import _run\n"
-                     "print(json.dumps([_run(load_host_manifest(p), 'daily', None)['actionable_count'] "
-                     "for p in sys.argv[1:]]))", *baseline_manifest_paths],
-                    cwd=root / "baseline-code", env=env, text=True, capture_output=True, check=True,
-                )
-                before_ms = (time.perf_counter() - started) * 1000
-                baseline_counts = json.loads(baseline.stdout)
+                if baseline_path is not None:
+                    env = os.environ.copy()
+                    env["PYTHONPATH"] = str(baseline_path)
+                    started = time.perf_counter()
+                    baseline = subprocess.run(
+                        [sys.executable, "-B", "-c",
+                         "import json,sys,socket\n"
+                         "def blocked(*args, **kwargs):\n"
+                         "    raise AssertionError('network forbidden in baseline replay')\n"
+                         "socket.socket.connect = blocked\n"
+                         "from rsi_control.host_manifest import load_host_manifest\n"
+                         "from rsi_evolution.runner import _run\n"
+                         "print(json.dumps([_run(load_host_manifest(p), 'daily', None)['actionable_count'] "
+                         "for p in sys.argv[1:]]))", *baseline_manifest_paths],
+                        cwd=root / "baseline-code", env=env, text=True, capture_output=True, check=True,
+                    )
+                    before_ms = (time.perf_counter() - started) * 1000
+                    baseline_counts = json.loads(baseline.stdout)
+                else:
+                    # Shallow CI checkout (fetch-depth=1) lacks historical BASELINE commit;
+                    # verify legacy 3-rule FastSQL (without workflow incident discovery) misses all 4 positives.
+                    from rsi_control.host_manifest import load_host_manifest
+                    from rsi_evolution.discovery.fast_sql import FastSQLDiscoveryAdapter
+                    started = time.perf_counter()
+                    baseline_counts = []
+                    orig_rows = FastSQLDiscoveryAdapter._rows
+                    def legacy_rows(adapter_self, view: str):
+                        if view == "v_ads_workflow_incidents":
+                            return ()
+                        return orig_rows(adapter_self, view)
+                    with patch.object(FastSQLDiscoveryAdapter, "_rows", legacy_rows):
+                        for p in baseline_manifest_paths:
+                            baseline_counts.append(_run(load_host_manifest(p), "daily", None)["actionable_count"])
+                    before_ms = (time.perf_counter() - started) * 1000
                 before = {
                     "TP": sum(expected and count > 0 for expected, count in zip(baseline_expected, baseline_counts)),
                     "FN": sum(expected and count == 0 for expected, count in zip(baseline_expected, baseline_counts)),
