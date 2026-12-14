@@ -921,14 +921,50 @@ def extract_structured_skill_invocation(event: Any) -> str | None:
             or item.get("event")
             or root_type
         ).lower().replace("-", "_")
-        if "skill" not in event_type or not any(token in event_type for token in ("invok", "call")):
+        if "skill" in event_type and any(
+            token in event_type for token in ("invok", "call")
+        ):
+            candidate = item.get("skill_name") or item.get("skillName") or item.get("name")
+            skill_value = item.get("skill")
+            if candidate is None and isinstance(skill_value, str):
+                candidate = skill_value
+            elif candidate is None and isinstance(skill_value, dict):
+                candidate = skill_value.get("slug") or skill_value.get("name")
+            if isinstance(candidate, str) and _SKILL_SLUG_RE.fullmatch(candidate.strip()):
+                return candidate.strip()
+
+        data = item.get("data") if isinstance(item.get("data"), dict) else item
+        tool_name = str(
+            data.get("toolName")
+            or data.get("tool_name")
+            or data.get("name")
+            or item.get("toolName")
+            or item.get("tool_name")
+            or item.get("name")
+            or ""
+        ).strip().lower()
+        if tool_name != "skill":
             continue
-        candidate = item.get("skill_name") or item.get("skillName") or item.get("name")
-        skill_value = item.get("skill")
-        if candidate is None and isinstance(skill_value, str):
-            candidate = skill_value
-        elif candidate is None and isinstance(skill_value, dict):
-            candidate = skill_value.get("slug") or skill_value.get("name")
+        arguments = (
+            data.get("arguments")
+            or data.get("arguments_json")
+            or data.get("input")
+            or data.get("args")
+            or item.get("arguments")
+            or item.get("arguments_json")
+            or item.get("input")
+            or {}
+        )
+        if isinstance(arguments, str):
+            try:
+                arguments = json.loads(arguments)
+            except json.JSONDecodeError:
+                continue
+        if not isinstance(arguments, dict):
+            continue
+        candidate = arguments.get("skill") or arguments.get("name")
+        if isinstance(candidate, dict):
+            candidate = candidate.get("slug") or candidate.get("name")
         if isinstance(candidate, str) and _SKILL_SLUG_RE.fullmatch(candidate.strip()):
             return candidate.strip()
     return None
@@ -956,9 +992,11 @@ def classify_exposure_evidence(
         ).lower()
         arguments = (
             data.get("arguments")
+            or data.get("arguments_json")
             or data.get("input")
             or data.get("args")
             or item.get("arguments")
+            or item.get("arguments_json")
             or item.get("input")
             or {}
         )
@@ -1083,9 +1121,11 @@ def tool_event_attribution_metadata(
         data = item.get("data") if isinstance(item.get("data"), dict) else item
         arguments = (
             data.get("arguments")
+            or data.get("arguments_json")
             or data.get("input")
             or data.get("args")
             or item.get("arguments")
+            or item.get("arguments_json")
             or item.get("input")
         )
         if isinstance(arguments, str):
@@ -1297,6 +1337,9 @@ class SkillExposureRecord:
     attribution_status: str = "unverified"
     attributable_error_count: int = 0
     unconfirmed_error_count: int = 0
+    tool_call_natural_id: str | None = None
+    execution_start_utc_ms: int | None = None
+    execution_end_utc_ms: int | None = None
 
 
 @dataclass(frozen=True)
@@ -2187,6 +2230,97 @@ def _explicit_skill_owner(event: ToolEventRecord) -> tuple[str | None, str | Non
     return None, None
 
 
+def _bind_tool_exposures(
+    *,
+    tool_events: Sequence[ToolEventRecord],
+    exposures_by_session: dict[str, list[SkillExposureRecord]],
+) -> None:
+    """Attach structured tool exposures to their merged call span and remove duplicates."""
+    events_by_call: dict[tuple[str, str], list[ToolEventRecord]] = {}
+    for event in tool_events:
+        events_by_call.setdefault(
+            (event.external_session_id, event.tool_call_natural_id), []
+        ).append(event)
+
+    evidence_rank = {
+        "text_mention": 1,
+        "doc_read": 2,
+        "skill_invocation": 3,
+        "script_execution": 3,
+    }
+    for session_id, exposures in exposures_by_session.items():
+        bound: list[SkillExposureRecord] = []
+        for exposure in exposures:
+            call_id = exposure.tool_call_natural_id
+            matches = (
+                events_by_call.get((session_id, call_id), ())
+                if isinstance(call_id, str) and call_id
+                else ()
+            )
+            if matches:
+                def event_span(event: ToolEventRecord) -> tuple[int, int]:
+                    start = event.occurred_at_utc_ms
+                    end = start + max(0, event.duration_ms or 0)
+                    return start, max(start, end, exposure.occurred_at_utc_ms)
+
+                event = min(
+                    matches,
+                    key=lambda item: (
+                        0
+                        if event_span(item)[0]
+                        <= exposure.occurred_at_utc_ms
+                        <= event_span(item)[1]
+                        else 1,
+                        abs(item.occurred_at_utc_ms - exposure.occurred_at_utc_ms),
+                        item.byte_offset_start,
+                    ),
+                )
+                start, end = event_span(event)
+                exposure = replace(
+                    exposure,
+                    execution_start_utc_ms=start,
+                    execution_end_utc_ms=end,
+                )
+            bound.append(exposure)
+
+        kept: list[SkillExposureRecord] = []
+        by_execution_call: dict[str, int] = {}
+        by_exposure_key: dict[tuple[str, str, str | None, str], int] = {}
+        for exposure in bound:
+            call_id = exposure.tool_call_natural_id
+            is_execution = exposure.exposure_evidence_kind in _VERIFIED_EXECUTION_KINDS
+            if is_execution and call_id:
+                existing_index = by_execution_call.get(call_id)
+                if existing_index is not None:
+                    existing = kept[existing_index]
+                    if evidence_rank.get(exposure.exposure_evidence_kind, 0) > evidence_rank.get(
+                        existing.exposure_evidence_kind, 0
+                    ):
+                        kept[existing_index] = exposure
+                    continue
+                by_execution_call[call_id] = len(kept)
+                kept.append(exposure)
+                continue
+            if call_id:
+                key = (
+                    call_id,
+                    exposure.skill_slug,
+                    exposure.artifact_rel_path,
+                    exposure.exposure_kind,
+                )
+                existing_index = by_exposure_key.get(key)
+                if existing_index is not None:
+                    existing = kept[existing_index]
+                    if evidence_rank.get(exposure.exposure_evidence_kind, 0) > evidence_rank.get(
+                        existing.exposure_evidence_kind, 0
+                    ):
+                        kept[existing_index] = exposure
+                    continue
+                by_exposure_key[key] = len(kept)
+            kept.append(exposure)
+        exposures_by_session[session_id] = kept
+
+
 def finalize_session_artifacts(
     *,
     sessions: list[SessionRecord],
@@ -2213,6 +2347,10 @@ def finalize_session_artifacts(
                 post_exposure_errors=0,
             )
         )
+    _bind_tool_exposures(
+        tool_events=merged_events,
+        exposures_by_session=exposures_by_session,
+    )
 
     session_events: dict[str, list[ToolEventRecord]] = {}
     for event in merged_events:
@@ -2230,13 +2368,29 @@ def finalize_session_artifacts(
         candidates = [
             idx
             for idx in eligible_exposure_indices(session_id, skill_slug)
-            if exposures_by_session[session_id][idx].occurred_at_utc_ms <= event_time
+            if (
+                exposures_by_session[session_id][idx].occurred_at_utc_ms <= event_time
+                or (
+                    exposures_by_session[session_id][idx].execution_start_utc_ms
+                    is not None
+                    and exposures_by_session[session_id][idx].execution_end_utc_ms
+                    is not None
+                    and exposures_by_session[session_id][idx].execution_start_utc_ms
+                    <= event_time
+                    <= exposures_by_session[session_id][idx].execution_end_utc_ms
+                )
+            )
         ]
         if not candidates:
             return None
         return max(
             candidates,
-            key=lambda idx: exposures_by_session[session_id][idx].occurred_at_utc_ms,
+            key=lambda idx: (
+                exposures_by_session[session_id][idx].execution_start_utc_ms
+                if exposures_by_session[session_id][idx].execution_start_utc_ms
+                is not None
+                else exposures_by_session[session_id][idx].occurred_at_utc_ms
+            ),
         )
 
     def owner_for(event: ToolEventRecord) -> tuple[str | None, int | None, str | None]:

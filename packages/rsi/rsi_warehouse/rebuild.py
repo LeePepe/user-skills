@@ -13,7 +13,9 @@ from typing import Any, Mapping, Sequence
 from .store import WarehouseStore
 
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
-_TRUSTED_RELATIONS = frozenset({"direct_execution"})
+_TRUSTED_RELATIONS = frozenset(
+    {"direct_execution", "owned_chain", "parent_child_task"}
+)
 _EXECUTION_EVIDENCE = frozenset({"skill_invocation", "script_execution"})
 _SNAPSHOT_FIELDS = (
     "skill_exposure_sk",
@@ -23,8 +25,8 @@ _SNAPSHOT_FIELDS = (
     "verification_reason",
     "verified_execution_count",
     "failed_execution_count",
-    "unconfirmed_error_count",
     "error_count",
+    "unconfirmed_error_count",
 )
 _DWS_FIELDS = (
     "event_date_cst",
@@ -88,7 +90,8 @@ def _read_sources(store: WarehouseStore) -> tuple[list[dict[str, Any]], list[dic
                     e.privacy_tier, e.scope_id, e.skill_version_sk, e.model_harness_sk,
                     e.exposure_kind, e.exposure_evidence_kind, e.attribution_version,
                     e.artifact_rel_path,
-                    e.event_date_cst, e.edit_churn_lines, e.exposure_tokens,
+                    e.event_date_cst, e.occurred_at_utc_ms,
+                    e.edit_churn_lines, e.exposure_tokens,
                     e.source_generation_id, e.byte_offset_start, e.byte_offset_end,
                     e.excerpt_sha256,
                     EXISTS (
@@ -105,7 +108,8 @@ def _read_sources(store: WarehouseStore) -> tuple[list[dict[str, Any]], list[dic
             for row in conn.execute(
                 """
                 SELECT
-                    t.session_sk, t.tool_call_natural_id, t.is_error, t.target_artifact,
+                    t.session_sk, t.tool_call_natural_id, t.parent_call_id,
+                    t.execution_scope, t.is_error, t.target_artifact,
                     t.attribution_relation, t.attributed_skill_slug, t.attribution_version,
                     t.source_generation_id, t.byte_offset_start, t.byte_offset_end,
                     t.excerpt_sha256,
@@ -182,59 +186,179 @@ def _source_version(exposures: Sequence[Mapping[str, Any]]) -> str:
     return "mixed"
 
 
+def _canonical_artifact_key(
+    skill_slug: str,
+    artifact_path: Any,
+) -> tuple[str, str] | None:
+    if not isinstance(artifact_path, str) or not artifact_path.strip():
+        return None
+    path = artifact_path.strip().replace("\\", "/")
+    path = re.sub(r"^(?:\./)+", "", path)
+    embedded_skill_path = re.search(r"(?:^|/)skills/([^/]+)/(.+)$", path)
+    if embedded_skill_path is not None:
+        if embedded_skill_path.group(1) != skill_slug:
+            return None
+        path = embedded_skill_path.group(2)
+    elif path.startswith("/"):
+        return None
+    path = path.strip("/")
+    if not path or any(part in {"", ".", ".."} for part in path.split("/")):
+        return None
+    return skill_slug, path
+
+
+def _call_id_aliases(call_id: str) -> set[str]:
+    aliases = {call_id}
+    encoded = call_id
+    if encoded.startswith("xscope:"):
+        _, _, encoded = encoded.partition(":")
+        _, _, encoded = encoded.partition(":")
+    if encoded.startswith("raw:"):
+        encoded = encoded[4:]
+    elif encoded.startswith("gen:"):
+        encoded = encoded[4:]
+    framed = re.match(r"^\d+:([^:]+):(\d+):(.*)$", encoded)
+    if framed is not None:
+        scope_length = int(framed.group(2))
+        scoped_payload = framed.group(3)
+        if len(scoped_payload) > scope_length and scoped_payload[scope_length] == ":":
+            aliases.add(scoped_payload[scope_length + 1 :])
+    return aliases
+
+
 def _recompute(
     exposures: Sequence[dict[str, Any]],
     tool_events: Sequence[dict[str, Any]],
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
     candidate_counts: dict[tuple[int, str, str], int] = defaultdict(int)
     target_exposures: dict[tuple[int, str, str], list[dict[str, Any]]] = defaultdict(list)
+    candidates_by_owner: dict[tuple[int, str], list[dict[str, Any]]] = defaultdict(list)
     for row in exposures:
-        artifact = row.get("artifact_rel_path")
+        artifact_key = _canonical_artifact_key(
+            str(row.get("skill_slug") or ""), row.get("artifact_rel_path")
+        )
         if (
             row.get("exposure_evidence_kind") in _EXECUTION_EVIDENCE
             and _valid_provenance(row)
-            and isinstance(artifact, str)
-            and artifact.strip()
+            and artifact_key is not None
         ):
-            key = (int(row["session_sk"]), str(row["skill_slug"]), artifact.strip())
+            key = (int(row["session_sk"]), artifact_key[0], artifact_key[1])
             candidate_counts[key] += 1
             target_exposures[key].append(row)
+            candidates_by_owner[(key[0], key[1])].append(row)
 
     failed_by_exposure: dict[int, set[str]] = defaultdict(set)
-    for event in tool_events:
-        if (
-            event.get("attribution_relation") not in _TRUSTED_RELATIONS
-            or not event.get("attributed_skill_slug")
-            or not isinstance(event.get("target_artifact"), str)
-            or not str(event.get("attribution_version") or "").strip()
-            or str(event.get("attribution_version")) == "legacy_unknown"
-            or not _valid_provenance(event)
-            or not bool(event.get("is_error"))
-        ):
-            continue
-        key = (
-            int(event["session_sk"]),
-            str(event["attributed_skill_slug"]),
-            str(event["target_artifact"]).strip(),
+    owners_by_call: dict[tuple[int, str], set[int]] = defaultdict(set)
+    exposure_by_id = {
+        int(row["skill_exposure_sk"]): row
+        for row in exposures
+        if type(row.get("skill_exposure_sk")) is int
+    }
+
+    def valid_event(event: Mapping[str, Any]) -> bool:
+        return (
+            event.get("attribution_relation") in _TRUSTED_RELATIONS
+            and bool(event.get("attributed_skill_slug"))
+            and isinstance(event.get("tool_call_natural_id"), str)
+            and bool(str(event.get("tool_call_natural_id")).strip())
+            and bool(str(event.get("attribution_version") or "").strip())
+            and str(event.get("attribution_version")) != "legacy_unknown"
+            and _valid_provenance(event)
         )
-        if candidate_counts.get(key) != 1:
+
+    def direct_owner(event: Mapping[str, Any]) -> dict[str, Any] | None:
+        slug = str(event.get("attributed_skill_slug") or "")
+        artifact_key = _canonical_artifact_key(slug, event.get("target_artifact"))
+        if artifact_key is not None:
+            key = (int(event["session_sk"]), artifact_key[0], artifact_key[1])
+            if candidate_counts.get(key) == 1:
+                return target_exposures[key][0]
+        if event.get("attribution_relation") != "owned_chain":
+            return None
+        scope = str(event.get("execution_scope") or "").replace("\\", "/")
+        match = re.search(
+            r"(?:^|[:/=])skills?[:/=]([a-zA-Z0-9][a-zA-Z0-9._-]{0,63})(?:$|[/#])",
+            scope,
+        )
+        if match is None or match.group(1) != slug:
+            return None
+        candidates = [
+            row
+            for row in candidates_by_owner.get((int(event["session_sk"]), slug), ())
+            if candidate_counts[
+                (
+                    int(row["session_sk"]),
+                    slug,
+                    _canonical_artifact_key(slug, row.get("artifact_rel_path"))[1],
+                )
+            ] == 1
+        ]
+        return candidates[0] if len(candidates) == 1 else None
+
+    for event in tool_events:
+        if not valid_event(event):
             continue
-        candidates = target_exposures.get(key, [])
-        if candidates:
-            target = candidates[0]
-            failed_by_exposure[int(target["skill_exposure_sk"])].add(
-                str(event["tool_call_natural_id"])
-            )
+        if event.get("attribution_relation") == "parent_child_task":
+            continue
+        target = direct_owner(event)
+        if target is None:
+            continue
+        session_id = int(event["session_sk"])
+        call_id = str(event["tool_call_natural_id"])
+        for alias in _call_id_aliases(call_id):
+            owners_by_call[(session_id, alias)].add(int(target["skill_exposure_sk"]))
+        if bool(event.get("is_error")):
+            failed_by_exposure[int(target["skill_exposure_sk"])].add(call_id)
+
+    children_by_parent: dict[tuple[int, str], list[Mapping[str, Any]]] = defaultdict(list)
+    for event in tool_events:
+        parent_id = event.get("parent_call_id")
+        if (
+            valid_event(event)
+            and event.get("attribution_relation") == "parent_child_task"
+            and isinstance(parent_id, str)
+            and parent_id.strip()
+        ):
+            children_by_parent[(int(event["session_sk"]), parent_id)].append(event)
+
+    pending_parents = list(owners_by_call)
+    visited_parents: set[tuple[int, str]] = set()
+    while pending_parents:
+        parent_key = pending_parents.pop()
+        if parent_key in visited_parents:
+            continue
+        visited_parents.add(parent_key)
+        parent_owners = owners_by_call.get(parent_key, set())
+        for event in children_by_parent.get(parent_key, ()):
+            slug = str(event.get("attributed_skill_slug") or "")
+            owner_candidates = {
+                exposure_sk
+                for exposure_sk in parent_owners
+                if str(exposure_by_id.get(exposure_sk, {}).get("skill_slug") or "") == slug
+            }
+            if len(owner_candidates) != 1:
+                continue
+            target_sk = next(iter(owner_candidates))
+            call_id = str(event["tool_call_natural_id"])
+            if bool(event.get("is_error")):
+                failed_by_exposure[target_sk].add(call_id)
+            for alias in _call_id_aliases(call_id):
+                child_key = (int(event["session_sk"]), alias)
+                if target_sk not in owners_by_call[child_key]:
+                    owners_by_call[child_key].add(target_sk)
+                    pending_parents.append(child_key)
 
     snapshots: list[dict[str, Any]] = []
     lineage: list[dict[str, Any]] = []
     for row in exposures:
         evidence_kind = str(row["exposure_evidence_kind"])
-        artifact = row.get("artifact_rel_path")
+        artifact_key = _canonical_artifact_key(
+            str(row.get("skill_slug") or ""), row.get("artifact_rel_path")
+        )
         target_key = (
             int(row["session_sk"]),
-            str(row["skill_slug"]),
-            str(artifact).strip() if isinstance(artifact, str) else "",
+            artifact_key[0] if artifact_key is not None else str(row["skill_slug"]),
+            artifact_key[1] if artifact_key is not None else "",
         )
         complete = (
             evidence_kind in _EXECUTION_EVIDENCE
@@ -246,12 +370,15 @@ def _recompute(
             status = "verified"
             reason = None
             execution_count = 1
-            failed_count = len(failed_by_exposure.get(int(row["skill_exposure_sk"]), set()))
+            failed_calls = failed_by_exposure.get(int(row["skill_exposure_sk"]), set())
+            failed_count = int(bool(failed_calls))
+            error_count = len(failed_calls)
         else:
             status = "unknown"
             reason = "ambiguous_target" if ambiguous else "legacy_unverified"
             execution_count = 0
             failed_count = 0
+            error_count = 0
         snapshot = {
             "skill_exposure_sk": int(row["skill_exposure_sk"]),
             "source_attribution_version": str(row.get("attribution_version") or "legacy_unknown"),
@@ -261,7 +388,7 @@ def _recompute(
             "verified_execution_count": execution_count,
             "failed_execution_count": failed_count,
             "unconfirmed_error_count": 0,
-            "error_count": failed_count,
+            "error_count": error_count,
         }
         snapshots.append(snapshot)
         lineage.append(

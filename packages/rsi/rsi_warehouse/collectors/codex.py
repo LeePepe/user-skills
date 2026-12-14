@@ -315,6 +315,7 @@ class CodexCollectorAdapter:
                 acc.total_output_tokens += max(0, int(info.get("output_tokens") or 0))
 
             evidence_event: Any = obj
+            exposure_call_id: str | None = None
             if p_type in {"function_call", "custom_tool_call"} or ev_type == "function_call":
                 tool_seq += 1
                 t_name = str(payload.get("name") or obj.get("name") or "unknown")
@@ -364,6 +365,7 @@ class CodexCollectorAdapter:
                         command_text=cmd_text,
                     ),
                 )
+                exposure_call_id = call_id
                 evidence_event = {
                     "type": "tool.execution_complete",
                     "tool_name": t_name,
@@ -387,6 +389,7 @@ class CodexCollectorAdapter:
                     and pending_key in pending_calls
                 ):
                     prev = pending_calls.pop(pending_key)
+                    exposure_call_id = prev.tool_call_natural_id
                     paired_calls.append(
                         (
                             replace(
@@ -433,6 +436,7 @@ class CodexCollectorAdapter:
                             skill_slug=slug,
                             artifact_rel_path=rel_path,
                         ),
+                        tool_call_natural_id=exposure_call_id,
                     )
                 )
 

@@ -304,6 +304,7 @@ class PiCollectorAdapter:
                 )
 
             # Extract tool calls (top-level tool_call / tool_result or nested content tool_use)
+            exposure_call_id: str | None = None
             if ev_type in {"tool_call", "tool_result"} or obj.get("tool_name"):
                 tool_seq += 1
                 tool_name = str(obj.get("tool_name") or obj.get("name") or "unknown")
@@ -328,6 +329,7 @@ class PiCollectorAdapter:
                     call_id = encode_tool_call_natural_id(
                         raw_call_id, line_scope, is_generated=not has_real_call_id
                     )
+                exposure_call_id = call_id
                 args = obj.get("arguments") or obj.get("input") or {}
                 args_text = json.dumps(args, sort_keys=True) if isinstance(args, dict) else str(args)
                 cmd_text = args.get("command") if isinstance(args, dict) else None
@@ -390,6 +392,7 @@ class PiCollectorAdapter:
                         exposure_evidence_kind=classify_exposure_evidence(
                             obj, skill_slug=slug, artifact_rel_path=rel_path
                         ),
+                        tool_call_natural_id=exposure_call_id,
                     )
                 )
 

@@ -11,6 +11,7 @@ from pathlib import Path
 
 from rsi_warehouse.cli import build_smoke_fixture_batch, main as cli_main
 from rsi_warehouse.rebuild import (
+    _recompute,
     activate_attribution_version,
     execute_isolated_rebuild,
     get_trusted_attribution_dws,
@@ -20,6 +21,7 @@ from rsi_warehouse.rebuild import (
     trusted_attribution_version,
     verify_rebuild,
 )
+from rsi_warehouse.collectors.copilot_cli import CopilotCLICollectorAdapter
 from rsi_warehouse.warehouse import RSIWarehouse
 
 
@@ -269,6 +271,192 @@ def _table_rows(conn: sqlite3.Connection, table: str) -> list[tuple[object, ...]
 
 
 class TestHistoricalAttributionRebuild(unittest.TestCase):
+    def test_rebuild_keeps_raw_error_count_separate_from_failed_execution_count(self) -> None:
+        exposure = {
+            "skill_exposure_sk": 1,
+            "session_sk": 7,
+            "device_id": "device",
+            "skill_slug": "smoke-skill",
+            "privacy_tier": "work",
+            "scope_id": "repo",
+            "skill_version_sk": 3,
+            "model_harness_sk": 4,
+            "exposure_kind": "script",
+            "exposure_evidence_kind": "script_execution",
+            "attribution_version": "v1",
+            "artifact_rel_path": "scripts/check.py",
+            "event_date_cst": "2026-04-01",
+            "edit_churn_lines": 0,
+            "exposure_tokens": 0,
+            "source_generation_id": 1,
+            "byte_offset_start": 0,
+            "byte_offset_end": 32,
+            "excerpt_sha256": _sha256("exposure"),
+            "source_quarantined": 0,
+        }
+        tool_events = [
+            {
+                "session_sk": 7,
+                "tool_call_natural_id": f"failed-call-{index}",
+                "is_error": 1,
+                "target_artifact": "/repo/skills/smoke-skill/scripts/check.py",
+                "attribution_relation": "direct_execution",
+                "attributed_skill_slug": "smoke-skill",
+                "attribution_version": "v1",
+                "source_generation_id": 1,
+                "byte_offset_start": 0,
+                "byte_offset_end": 32,
+                "excerpt_sha256": _sha256(f"tool-{index}"),
+                "source_quarantined": 0,
+            }
+            for index in range(2)
+        ]
+
+        snapshots, dws_rows, _ = _recompute([exposure], tool_events)
+
+        self.assertEqual(snapshots[0]["verified_execution_count"], 1)
+        self.assertEqual(snapshots[0]["failed_execution_count"], 1)
+        self.assertEqual(snapshots[0]["error_count"], 2)
+        self.assertEqual(dws_rows[0]["verified_execution_count"], 1)
+        self.assertEqual(dws_rows[0]["failed_execution_count"], 1)
+        self.assertEqual(dws_rows[0]["error_count"], 2)
+
+    def test_owned_chain_and_parent_child_rebuild_failures_require_provenance(self) -> None:
+        exposure = {
+            "skill_exposure_sk": 1,
+            "session_sk": 7,
+            "device_id": "device",
+            "skill_slug": "smoke-skill",
+            "privacy_tier": "work",
+            "scope_id": "repo",
+            "skill_version_sk": 3,
+            "model_harness_sk": 4,
+            "exposure_kind": "script",
+            "exposure_evidence_kind": "script_execution",
+            "attribution_version": "v1",
+            "artifact_rel_path": "scripts/check.py",
+            "event_date_cst": "2026-04-01",
+            "edit_churn_lines": 0,
+            "exposure_tokens": 0,
+            "source_generation_id": 1,
+            "byte_offset_start": 0,
+            "byte_offset_end": 32,
+            "excerpt_sha256": _sha256("exposure"),
+            "source_quarantined": 0,
+        }
+        common = {
+            "session_sk": 7,
+            "attribution_version": "v1",
+            "attributed_skill_slug": "smoke-skill",
+            "source_generation_id": 1,
+            "byte_offset_start": 0,
+            "byte_offset_end": 32,
+            "source_quarantined": 0,
+        }
+        tool_events = [
+            {
+                **common,
+                "tool_call_natural_id": "raw:4:work:4:repo:owned-call",
+                "is_error": 1,
+                "target_artifact": None,
+                "execution_scope": "skill:smoke-skill",
+                "parent_call_id": None,
+                "attribution_relation": "owned_chain",
+                "excerpt_sha256": _sha256("owned"),
+            },
+            {
+                **common,
+                "tool_call_natural_id": "raw:4:work:4:repo:child-call",
+                "is_error": 1,
+                "target_artifact": None,
+                "execution_scope": None,
+                "parent_call_id": "owned-call",
+                "attribution_relation": "parent_child_task",
+                "excerpt_sha256": _sha256("child"),
+            },
+        ]
+        snapshots, dws_rows, _ = _recompute([exposure], tool_events)
+        self.assertEqual(snapshots[0]["failed_execution_count"], 1)
+        self.assertEqual(snapshots[0]["error_count"], 2)
+        self.assertEqual(dws_rows[0]["failed_execution_count"], 1)
+        self.assertEqual(dws_rows[0]["error_count"], 2)
+
+        tool_events[1]["parent_call_id"] = "missing-parent"
+        unowned_snapshots, _, _ = _recompute([exposure], tool_events)
+        self.assertEqual(unowned_snapshots[0]["failed_execution_count"], 1)
+        self.assertEqual(unowned_snapshots[0]["error_count"], 1)
+
+    def test_collector_ingested_rebuild_canonicalizes_script_artifact_paths(self) -> None:
+        with tempfile.TemporaryDirectory() as workdir:
+            source = Path(workdir) / "copilot.jsonl"
+            source.write_text(
+                json.dumps(
+                    {
+                        "type": "tool.execution_complete",
+                        "timestamp_utc_ms": _T0,
+                        "privacy_tier": "work",
+                        "scope_id": "repo",
+                        "data": {
+                            "sessionId": "collector-rebuild",
+                            "toolName": "bash",
+                            "toolCallId": "collector-script-call",
+                            "arguments": {
+                                "command": "python skills/smoke-skill/scripts/check.py"
+                            },
+                            "success": False,
+                            "exitCode": 2,
+                        },
+                    }
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            output = CopilotCLICollectorAdapter().collect(
+                source, device_id="dev-rebuild", now_utc_ms=_T0 + 1_000
+            )
+
+        warehouse = RSIWarehouse(":memory:")
+        try:
+            store = warehouse.store
+            store.upsert_skill_version_scd2(
+                "smoke-skill",
+                "work",
+                "repo",
+                _sha256("smoke-skill-v1"),
+                _T0 - 1_000,
+                now_utc_ms=_T0 - 1_000,
+            )
+            warehouse.ingest(output)
+            source_paths = store._conn.execute(
+                """
+                SELECT e.artifact_rel_path, t.target_artifact, t.attribution_relation,
+                       e.attributable_error_count
+                FROM fact_skill_exposure AS e
+                JOIN fact_tool_event AS t USING (session_sk)
+                WHERE e.skill_slug = 'smoke-skill'
+                """
+            ).fetchone()
+            self.assertIsNotNone(source_paths)
+            self.assertEqual(source_paths["artifact_rel_path"], "scripts/check.py")
+            self.assertEqual(
+                source_paths["target_artifact"],
+                "skills/smoke-skill/scripts/check.py",
+            )
+            self.assertEqual(source_paths["attribution_relation"], "direct_execution")
+            self.assertEqual(source_paths["attributable_error_count"], 1)
+
+            result = execute_isolated_rebuild(
+                store,
+                target_version="collector-path-rebuild",
+                run_id="run-collector-path-rebuild",
+                now_utc_ms=_T0 + 2_000,
+            )
+            self.assertEqual(result["verified_count"], 1)
+            self.assertEqual(result["failed_execution_count"], 1)
+            self.assertEqual(result["dws_error_count"], 1)
+        finally:
+            warehouse.close()
+
     def test_legacy_pollution_is_quarantined_and_provable_rows_rebuild_in_isolation(self) -> None:
         wh = _make_contaminated_warehouse()
         try:

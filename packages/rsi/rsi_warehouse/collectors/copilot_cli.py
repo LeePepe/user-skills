@@ -460,6 +460,7 @@ class CopilotCLICollectorAdapter:
                         exposure_evidence_kind=classify_exposure_evidence(
                             td, skill_slug=slug, artifact_rel_path=rel_path
                         ),
+                        tool_call_natural_id=encoded_call_id,
                     )
                 )
 
@@ -678,6 +679,7 @@ class CopilotCLICollectorAdapter:
                     0, int(usage.get("completionTokens") or usage.get("output_tokens") or 0)
                 )
 
+            exposure_call_id: str | None = None
             if ev_type in {"tool.execution_complete", "tool.execution_start", "tool_call"} or data.get("toolName"):
                 tool_seq += 1
                 tool_name = str(data.get("toolName") or obj.get("toolName") or obj.get("tool_name") or "unknown")
@@ -702,6 +704,7 @@ class CopilotCLICollectorAdapter:
                     call_id = encode_tool_call_natural_id(
                         raw_call_id, line_scope, is_generated=not has_real_call_id
                     )
+                exposure_call_id = call_id
                 args = data.get("arguments") or obj.get("arguments") or {}
                 args_str = json.dumps(args, sort_keys=True) if isinstance(args, dict) else str(args)
                 cmd_text = args.get("command") if isinstance(args, dict) else None
@@ -765,6 +768,7 @@ class CopilotCLICollectorAdapter:
                         exposure_evidence_kind=classify_exposure_evidence(
                             obj, skill_slug=slug, artifact_rel_path=rel_path
                         ),
+                        tool_call_natural_id=exposure_call_id,
                     )
                 )
 

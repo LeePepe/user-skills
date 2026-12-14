@@ -876,6 +876,199 @@ class TestSevenCollectorAdapters(unittest.TestCase):
         self.assertEqual(out2.sessions, ())
         self.assertEqual(out2.tool_events, ())
 
+    def test_claude_multi_tool_content_classifies_each_block_independently(self) -> None:
+        with tempfile.TemporaryDirectory() as workdir:
+            source = Path(workdir) / "claude_blocks.jsonl"
+            row = {
+                "type": "assistant",
+                "sessionId": "claude-blocks",
+                "timestamp": "2026-04-10T08:00:00Z",
+                "privacy_tier": "work",
+                "scope_id": "repo",
+                "message": {
+                    "role": "assistant",
+                    "content": [
+                        {
+                            "type": "tool_use",
+                            "id": "bash-1",
+                            "name": "Bash",
+                            "input": {
+                                "command": "python skills/demo-skill/scripts/check.py"
+                            },
+                        },
+                        {
+                            "type": "tool_use",
+                            "id": "read-1",
+                            "name": "Read",
+                            "input": {
+                                "file_path": "skills/demo-skill/references/guide.md"
+                            },
+                        },
+                        {
+                            "type": "tool_result",
+                            "tool_use_id": "read-1",
+                            "content": "See skills/mention-skill/SKILL.md",
+                        },
+                        {
+                            "type": "text",
+                            "text": "Also see skills/mention-skill/SKILL.md",
+                        },
+                    ],
+                },
+            }
+            source.write_text(json.dumps(row) + "\n", encoding="utf-8")
+            output = ClaudeCodeCollectorAdapter().collect(
+                source, device_id="dev-primary", now_utc_ms=1_775_800_000_000
+            )
+
+        by_artifact = {
+            (item.skill_slug, item.artifact_rel_path): item.exposure_evidence_kind
+            for item in output.skill_exposures
+        }
+        self.assertEqual(
+            by_artifact[("demo-skill", "scripts/check.py")],
+            "script_execution",
+        )
+        self.assertEqual(
+            by_artifact[("demo-skill", "references/guide.md")],
+            "doc_read",
+        )
+        self.assertEqual(
+            by_artifact[("mention-skill", "SKILL.md")],
+            "text_mention",
+        )
+
+    def test_copilot_tool_lifecycle_binds_execution_exposures_and_sqlite_skill_calls(self) -> None:
+        start = 1_775_800_000_000
+        records = [
+            {
+                "type": "tool.execution_start",
+                "timestamp_utc_ms": start,
+                "privacy_tier": "work",
+                "scope_id": "repo",
+                "data": {
+                    "sessionId": "copilot-spans",
+                    "toolName": "bash",
+                    "toolCallId": "both-args",
+                    "arguments": {
+                        "command": "python skills/demo-skill/scripts/check.py"
+                    },
+                },
+            },
+            {
+                "type": "tool.execution_complete",
+                "timestamp_utc_ms": start + 100,
+                "privacy_tier": "work",
+                "scope_id": "repo",
+                "data": {
+                    "sessionId": "copilot-spans",
+                    "toolName": "bash",
+                    "toolCallId": "both-args",
+                    "arguments": {
+                        "command": "python skills/demo-skill/scripts/check.py"
+                    },
+                    "success": False,
+                    "exitCode": 2,
+                },
+            },
+            {
+                "type": "tool.execution_start",
+                "timestamp_utc_ms": start + 1_000,
+                "privacy_tier": "work",
+                "scope_id": "repo",
+                "data": {
+                    "sessionId": "copilot-spans",
+                    "toolName": "bash",
+                    "toolCallId": "end-args",
+                    "arguments": {},
+                },
+            },
+            {
+                "type": "tool.execution_complete",
+                "timestamp_utc_ms": start + 1_200,
+                "privacy_tier": "work",
+                "scope_id": "repo",
+                "data": {
+                    "sessionId": "copilot-spans",
+                    "toolName": "bash",
+                    "toolCallId": "end-args",
+                    "arguments": {
+                        "command": "python skills/demo-skill/scripts/check.py"
+                    },
+                    "success": False,
+                    "exitCode": 2,
+                },
+            },
+        ]
+        with tempfile.TemporaryDirectory() as workdir:
+            source = Path(workdir) / "copilot_spans.jsonl"
+            source.write_text(
+                "".join(json.dumps(item) + "\n" for item in records),
+                encoding="utf-8",
+            )
+            output = CopilotCLICollectorAdapter().collect(
+                source, device_id="dev-primary", now_utc_ms=start + 2_000
+            )
+            db_path = Path(workdir) / "copilot_skill.sqlite"
+            with sqlite3.connect(db_path) as conn:
+                conn.executescript(
+                    """
+                    CREATE TABLE copilot_sessions (
+                        session_id TEXT PRIMARY KEY,
+                        privacy_tier TEXT,
+                        scope_id TEXT,
+                        started_at TEXT,
+                        ended_at TEXT
+                    );
+                    CREATE TABLE copilot_tool_events (
+                        call_id TEXT PRIMARY KEY,
+                        session_id TEXT,
+                        tool_name TEXT,
+                        arguments_json TEXT,
+                        is_error INTEGER,
+                        exit_code INTEGER,
+                        occurred_at TEXT
+                    );
+                    INSERT INTO copilot_sessions VALUES (
+                        'copilot-skill', 'work', 'repo',
+                        '2026-04-10T08:00:00Z', '2026-04-10T08:01:00Z'
+                    );
+                    INSERT INTO copilot_tool_events VALUES (
+                        'skill-call', 'copilot-skill', 'skill',
+                        '{"skill":"demo-skill"}', 0, 0,
+                        '2026-04-10T08:00:30Z'
+                    );
+                    """
+                )
+            sqlite_output = CopilotCLICollectorAdapter().collect(
+                db_path, device_id="dev-primary", now_utc_ms=start + 2_000
+            )
+
+        script_exposures = [
+            item
+            for item in output.skill_exposures
+            if item.skill_slug == "demo-skill"
+            and item.exposure_evidence_kind == "script_execution"
+        ]
+        self.assertEqual(len(script_exposures), 2)
+        self.assertTrue(all(item.attributable_error_count == 1 for item in script_exposures))
+        tool_by_id = {item.tool_call_natural_id: item for item in output.tool_events}
+        self.assertTrue(
+            all(item.tool_call_natural_id in tool_by_id for item in script_exposures)
+        )
+        self.assertTrue(
+            all(
+                item.execution_start_utc_ms <= item.occurred_at_utc_ms
+                <= item.execution_end_utc_ms
+                for item in script_exposures
+            )
+        )
+        self.assertEqual(len(sqlite_output.skill_exposures), 1)
+        self.assertEqual(
+            sqlite_output.skill_exposures[0].exposure_evidence_kind,
+            "skill_invocation",
+        )
+
     def test_codex_collector_and_idempotent_second_run(self) -> None:
         adapter = CodexCollectorAdapter()
         src = FIXTURES_DIR / "codex.jsonl"

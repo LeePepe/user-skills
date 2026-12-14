@@ -482,6 +482,7 @@ class CindyCollectorAdapter:
                         exposure_evidence_kind=classify_exposure_evidence(
                             td, skill_slug=slug, artifact_rel_path=rel_path
                         ),
+                        tool_call_natural_id=encoded_call_id,
                     )
                 )
 
@@ -689,6 +690,7 @@ class CindyCollectorAdapter:
                 acc.total_input_tokens += max(0, int(usage.get("input_tokens") or 0))
                 acc.total_output_tokens += max(0, int(usage.get("output_tokens") or 0))
 
+            exposure_call_id: str | None = None
             if obj.get("tool_name"):
                 tool_seq += 1
                 tool_name = str(obj["tool_name"])
@@ -713,6 +715,7 @@ class CindyCollectorAdapter:
                     call_id = encode_tool_call_natural_id(
                         raw_call_id, line_scope, is_generated=not has_real_call_id
                     )
+                exposure_call_id = call_id
                 args_str = json.dumps(obj.get("arguments") or {}, sort_keys=True)
                 exit_code = obj.get("exit_code")
                 is_err = 1 if (obj.get("is_error") or (isinstance(exit_code, int) and exit_code != 0)) else 0
@@ -772,6 +775,7 @@ class CindyCollectorAdapter:
                         exposure_evidence_kind=classify_exposure_evidence(
                             obj, skill_slug=slug, artifact_rel_path=rel_path
                         ),
+                        tool_call_natural_id=exposure_call_id,
                     )
                 )
 

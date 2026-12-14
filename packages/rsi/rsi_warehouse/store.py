@@ -3778,7 +3778,14 @@ class WarehouseStore:
                     SUM(CASE WHEN exposure_kind = 'script' THEN 1 ELSE 0 END) AS script_exposure_count,
                     SUM(CASE WHEN exposure_evidence_kind IN ('skill_invocation', 'script_execution') THEN 1 ELSE 0 END)
                         AS verified_execution_count,
-                    SUM(attributable_error_count) AS failed_execution_count,
+                    SUM(
+                        CASE
+                            WHEN exposure_evidence_kind IN ('skill_invocation', 'script_execution')
+                             AND attributable_error_count > 0
+                                THEN 1
+                            ELSE 0
+                        END
+                    ) AS failed_execution_count,
                     SUM(CASE WHEN exposure_evidence_kind = 'text_mention' THEN 1 ELSE 0 END)
                         AS text_mention_count,
                     SUM(CASE WHEN exposure_evidence_kind = 'doc_read' THEN 1 ELSE 0 END)

@@ -437,6 +437,26 @@ class TestAttributionEngine(unittest.TestCase):
                 2,
             )
 
+    def test_multiple_tool_errors_from_one_execution_count_as_one_failed_execution(self) -> None:
+        batch = build_smoke_fixture_batch()
+        exposure = batch["skill_exposures"][0]
+        exposure.update(
+            exposure_evidence_kind="skill_invocation",
+            attribution_status="verified",
+            attributable_error_count=2,
+            attribution_version="v1",
+        )
+        with RSIWarehouse(":memory:") as warehouse:
+            warehouse.ingest(batch)
+            _, rows = warehouse.store.query_readonly(
+                "SELECT verified_execution_count, failed_execution_count, error_count "
+                "FROM dws_skill_daily"
+            )
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["verified_execution_count"], 1)
+        self.assertEqual(rows[0]["failed_execution_count"], 1)
+        self.assertEqual(rows[0]["error_count"], 2)
+
     def test_structured_evidence_does_not_promote_descriptive_paths(self) -> None:
         invocation = {
             "type": "skill.invoked",
@@ -491,6 +511,20 @@ class TestAttributionEngine(unittest.TestCase):
             ),
             "script_execution",
         )
+        for invocation in (
+            {"type": "tool.execution_complete", "data": {
+                "toolName": "skill", "arguments": {"skill": "codebase-design"}
+            }},
+            {"type": "function_call", "name": "Skill", "arguments": {"name": "codebase-design"}},
+        ):
+            self.assertEqual(
+                extract_structured_skill_invocation(invocation),
+                "codebase-design",
+            )
+            self.assertEqual(
+                classify_exposure_evidence(invocation, skill_slug="codebase-design"),
+                "skill_invocation",
+            )
 
 
 if __name__ == "__main__":

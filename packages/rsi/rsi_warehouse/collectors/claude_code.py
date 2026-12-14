@@ -276,19 +276,18 @@ class ClaudeCodeCollectorAdapter:
                 acc.total_output_tokens += max(0, out_toks)
 
             content: Any = msg.get("content") if "content" in msg else obj.get("content")
-            text_parts: list[str] = []
-            evidence_event: Any = obj
+            exposure_sources: list[tuple[str, Any, str | None]] = []
             if isinstance(content, str):
-                text_parts.append(content)
+                exposure_sources.append((content, None, None))
             elif isinstance(content, list):
                 for block in content:
                     if not isinstance(block, dict):
                         if isinstance(block, str):
-                            text_parts.append(block)
+                            exposure_sources.append((block, None, None))
                         continue
                     btype = str(block.get("type") or "").lower()
                     if btype == "text" and isinstance(block.get("text"), str):
-                        text_parts.append(block["text"])
+                        exposure_sources.append((block["text"], None, None))
                     elif btype == "tool_use":
                         tool_seq += 1
                         t_name = str(block.get("name") or "unknown")
@@ -301,14 +300,13 @@ class ClaudeCodeCollectorAdapter:
                         )
                         t_input = block.get("input") or {}
                         input_str = json.dumps(t_input, sort_keys=True) if isinstance(t_input, dict) else str(t_input)
-                        text_parts.append(input_str)
                         cmd_text = t_input.get("command") if isinstance(t_input, dict) else None
-                        evidence_event = {
+                        block_event = {
                             "type": "tool.execution_complete",
                             "tool_name": t_name,
                             "arguments": t_input,
-                            "data": obj,
                         }
+                        exposure_sources.append((input_str, block_event, call_id))
                         ev = ToolEventRecord(
                             device_id=device_id,
                             agent_host=self.agent_host,
@@ -341,8 +339,15 @@ class ClaudeCodeCollectorAdapter:
                     elif btype == "tool_result":
                         ref_id = str(block.get("tool_use_id") or "")
                         is_err = 1 if block.get("is_error") else 0
-                        if isinstance(block.get("content"), str):
-                            text_parts.append(block["content"])
+                        result_content = block.get("content")
+                        if isinstance(result_content, str):
+                            result_text = result_content
+                        elif isinstance(result_content, (dict, list)):
+                            result_text = json.dumps(result_content, sort_keys=True)
+                        else:
+                            result_text = ""
+                        if result_text:
+                            exposure_sources.append((result_text, None, None))
                         pending_key = (sess_id, False, line_scope, ref_id)
                         if (
                             ref_id
@@ -365,13 +370,32 @@ class ClaudeCodeCollectorAdapter:
                                 )
                             )
 
-            scan_text = "\n".join(text_parts)
-            for slug, exp_kind, rel_path in extract_skill_exposures_from_text(
-                scan_text, event=evidence_event
-            ):
-                exp_seq += 1
-                skill_exposures.append(
-                    SkillExposureRecord(
+            evidence_rank = {
+                "text_mention": 1,
+                "doc_read": 2,
+                "skill_invocation": 3,
+                "script_execution": 3,
+            }
+            message_exposures: dict[
+                tuple[str, str, str | None], SkillExposureRecord
+            ] = {}
+            for scan_text, evidence_event, call_id in exposure_sources:
+                for slug, exp_kind, rel_path in extract_skill_exposures_from_text(
+                    scan_text, event=evidence_event
+                ):
+                    evidence_kind = classify_exposure_evidence(
+                        evidence_event,
+                        skill_slug=slug,
+                        artifact_rel_path=rel_path,
+                    )
+                    key = (slug, exp_kind, rel_path)
+                    prior = message_exposures.get(key)
+                    if prior is not None and evidence_rank[evidence_kind] <= evidence_rank[
+                        prior.exposure_evidence_kind
+                    ]:
+                        continue
+                    exp_seq += 1
+                    message_exposures[key] = SkillExposureRecord(
                         device_id=device_id,
                         agent_host=self.agent_host,
                         external_session_id=sess_id,
@@ -392,13 +416,10 @@ class ClaudeCodeCollectorAdapter:
                         byte_offset_start=start_off,
                         byte_offset_end=end_off,
                         excerpt_sha256=line_sha,
-                        exposure_evidence_kind=classify_exposure_evidence(
-                            evidence_event,
-                            skill_slug=slug,
-                            artifact_rel_path=rel_path,
-                        ),
+                        exposure_evidence_kind=evidence_kind,
+                        tool_call_natural_id=call_id,
                     )
-                )
+            skill_exposures.extend(message_exposures.values())
 
         # Finalize paired tool spans against final (post-quarantine) line_scopes.
         for paired_ev, prev_end, prev_sha, cand_end in paired_tools:
