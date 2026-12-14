@@ -25,6 +25,7 @@ RESOLUTION_EVENTS = {
     "PR_MERGED", "PR_CHECKS_GREEN", "COVERAGE_APPROVED", "P3_CLOSED",
 }
 REOPENING_EVENTS = FAILURE_EVENTS | {"DISPATCHED", "READY", "HOT_APPEND"}
+TASK_REACTIVATION_EVENTS = {"READY", "DISPATCHED", "HOT_APPEND", "ENQUEUED", "REOPENED"}
 CALLBACK_EVENTS = RESOLUTION_EVENTS | {"GOAL_DONE"}
 TERMINAL = {"done", "cancelled", "canceled"}
 TIME_RE = re.compile(r"\d{4}-\d\d-\d\d(?:T\d\d:\d\d(?::\d\d(?:\.\d+)?)?(?:Z|[+-]\d\d:?\d\d)?)?")
@@ -206,12 +207,12 @@ def reduce_events(goal_dir: Path, lines: Iterable[str], now=None, stall_seconds=
     queue = _load_queue(goal_dir) or _ledger_seed(lines)
     state = ReducedState(goal_dir.name, queue.get("problem_id") or stable_problem_id(goal_dir, parsed))
     active, dispatches, counts = {}, {}, {}
-    actors, retired_actors, retired_specs, reopened_tasks = set(), set(), set(), set()
+    actors, retired_actors, retired_specs = set(), set(), set()
+    pre_reopen_tasks, unverified_tasks = set(), set()
     saw_done = False
     superseded = False
-    epoch_activity = False
     same_spec_reopen = False
-    new_epoch_tasks: set[str] = set()
+    unverified_closeout = False
     cancelled = False
     pr_states = {}
     for item in parsed:
@@ -224,12 +225,13 @@ def reduce_events(goal_dir: Path, lines: Iterable[str], now=None, stall_seconds=
         if reopening or (explicit and declared > state.epoch):
             retired_actors.update(actors)
             previous_spec = state.spec_sha
+            same_spec_reopen = bool(previous_spec and item["spec_sha"] == previous_spec)
             if previous_spec and item.get("spec_sha") != previous_spec:
                 retired_specs.add(previous_spec)
-            elif previous_spec and item.get("spec_sha") == previous_spec:
-                same_spec_reopen = True
-            reopened_tasks.update(prior["task_id"] for prior in active.values() if prior["task_id"])
-            reopened_tasks.update(dispatches)
+            pre_reopen_tasks.update(prior["task_id"].lower() for prior in active.values() if prior["task_id"])
+            pre_reopen_tasks.update(task_id.lower() for task_id in dispatches if task_id)
+            unverified_tasks.clear()
+            unverified_closeout = False
             state.epoch = max(state.epoch + 1, declared)
             active, dispatches, counts, actors, pr_states = {}, {}, {}, set(), {}
             state.spec_sha = ""
@@ -237,26 +239,30 @@ def reduce_events(goal_dir: Path, lines: Iterable[str], now=None, stall_seconds=
         item["epoch"] = declared if explicit else state.epoch
         item["problem_id"] = item["problem_id"] or state.problem_id
         actor, spec, task = item["actor"], item["spec_sha"], item["task_id"]
+        task_ids = {part.strip().lower() for part in task.split(",")} - {""} if task else set()
+        current_actor = actor in actors
         if state.epoch and not explicit and event in CALLBACK_EVENTS | FAILURE_EVENTS and not reopening:
-            old_identity = (actor in retired_actors and actor not in actors) or (
-                spec in retired_specs and spec != state.spec_sha
+            old_identity = (actor in retired_actors and not current_actor) or (
+                spec in retired_specs and (not current_actor if event in CALLBACK_EVENTS else spec != state.spec_sha)
             )
+            frozen_tasks = task_ids & pre_reopen_tasks
             active_spec_tasks = {prior["task_id"] for prior in active.values() if prior.get("spec_sha")}
-            unbound = event in CALLBACK_EVENTS and (
-                (task in reopened_tasks and task not in new_epoch_tasks and not same_spec_reopen)
-                or (task in active_spec_tasks and not same_spec_reopen and not actor and not spec)
-                or (event == "GOAL_DONE" and reopened_tasks and not epoch_activity and not same_spec_reopen)
-            ) and not ((actor and actor in actors) or (spec and spec == state.spec_sha and spec not in retired_specs))
+            unbound = event in CALLBACK_EVENTS and not current_actor and (
+                frozen_tasks or (task in active_spec_tasks and not same_spec_reopen and not actor and not spec)
+            )
             if old_identity or unbound or saw_done:
                 state.stale_callbacks.append(item)
+                if unbound:
+                    unverified_tasks.update(frozen_tasks)
                 continue
+        if event in TASK_REACTIVATION_EVENTS:
+            pre_reopen_tasks.difference_update(task_ids)
+            unverified_tasks.difference_update(task_ids)
         if spec and event not in CALLBACK_EVENTS:
             state.spec_sha = spec
             retired_specs.discard(spec)
         if actor and event not in CALLBACK_EVENTS:
             actors.add(actor)
-        if event not in CALLBACK_EVENTS:
-            epoch_activity = True
         state.actor = actor or state.actor
         state.spec_sha = state.spec_sha or spec
         state.event_seq = max(state.event_seq, item["event_seq"])
@@ -268,8 +274,6 @@ def reduce_events(goal_dir: Path, lines: Iterable[str], now=None, stall_seconds=
         ):
             active[key] = item
             counts.setdefault(stream, set()).add((event, item["note"], actor, item.get("event_fingerprint", "")))
-            if state.epoch and task:
-                new_epoch_tasks.add(task)
         if event == "GOAL_SUPERSEDED":
             active.clear()
             dispatches.clear()
@@ -286,6 +290,8 @@ def reduce_events(goal_dir: Path, lines: Iterable[str], now=None, stall_seconds=
                     active.pop(prior_key)
             if task:
                 dispatches.pop(task, None)
+                if explicit or current_actor:
+                    unverified_tasks.difference_update(task_ids)
             if not any((prior["epoch"], prior["problem_id"], prior["task_id"]) == stream for prior in active.values()):
                 counts.pop(stream, None)
             if event in {"COVERAGE_APPROVED", "GO_RECORDED", "P3_CLOSED"}:
@@ -307,8 +313,9 @@ def reduce_events(goal_dir: Path, lines: Iterable[str], now=None, stall_seconds=
         if event == "CANCELLED" and not task:
             cancelled = True
         if event == "GOAL_DONE":
-            saw_done = state.goal_is_done = True
-            if actor:
+            unverified_closeout = bool(unverified_tasks and not (explicit or current_actor))
+            saw_done = state.goal_is_done = not unverified_closeout
+            if actor and state.goal_is_done:
                 actors.add(actor)
     # A legacy closed epoch is historical; a later reopen starts a clean stream.
     state.unresolved_events = list(active.values())
@@ -320,6 +327,8 @@ def reduce_events(goal_dir: Path, lines: Iterable[str], now=None, stall_seconds=
         state.status = "blocked"
     if state.goal_is_done and (active or not gate["complete"] or gate["missing_evidence"] or pending):
         state.goal_is_done, state.healthy, state.status = False, False, "needs_verification"
+    if unverified_closeout and unverified_tasks and not active:
+        state.healthy, state.status = False, "needs_verification"
     if cancelled and not state.goal_is_done:
         state.status, state.healthy = "cancelled", True
     if superseded:
