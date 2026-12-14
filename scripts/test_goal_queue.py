@@ -163,6 +163,7 @@ class GoalQueueFeedbackGuardTests(unittest.TestCase):
         feedback_manifest: dict[str, Any] | None = None,
         paths: str = "src/history.py",
         replacement_of: str | None = None,
+        approach: str | None = None,
         depends_on: str | None = None,
         check: bool = True,
     ) -> subprocess.CompletedProcess[str]:
@@ -173,6 +174,7 @@ class GoalQueueFeedbackGuardTests(unittest.TestCase):
                 "repo": "synthetic/repo",
                 "paths": [paths],
                 **({"replacement_of": replacement_of} if replacement_of else {}),
+                **({"approach": approach} if approach else {}),
                 **({"depends_on": [depends_on]} if depends_on else {}),
             }
             for task_id in task_ids
@@ -451,6 +453,7 @@ class GoalQueueFeedbackGuardTests(unittest.TestCase):
                 ["TK2"],
                 feedback_manifest=replacement,
                 replacement_of="TK1",
+                approach="replace direct writes with a transaction",
             )
             self.assertEqual(json.loads(enqueued.stdout)["feedback_validation"], "verified")
 
@@ -556,6 +559,7 @@ class GoalQueueFeedbackGuardTests(unittest.TestCase):
                 ["TK2"],
                 feedback_manifest=tk2_manifest,
                 replacement_of="TK1",
+                approach="replace direct writes with a transaction",
             )
             evidence_12 = {
                 "acceptance": [
@@ -590,6 +594,7 @@ class GoalQueueFeedbackGuardTests(unittest.TestCase):
                 ["TK3"],
                 feedback_manifest=tk3_manifest,
                 replacement_of="TK2",
+                approach="split transaction preparation from commit",
             )
             evidence_23 = {
                 "acceptance": [

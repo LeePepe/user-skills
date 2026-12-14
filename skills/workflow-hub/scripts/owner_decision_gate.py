@@ -241,6 +241,8 @@ def _unblock_handoff_task(
     target = next((t for t in (qdoc.get("tasks") or [] if isinstance(qdoc, Mapping) else []) if isinstance(t, Mapping) and str(t.get("task_id")) == task_id), None)
     if target is None:
         return {**empty, "reason": "task_not_in_queue", "task_id": task_id}
+    if target.get("write_locked") or (qdoc.get("authorization_budget") or {}).get("awaiting_authorization"):
+        return {**empty, "reason": "requires_repair_authorization", "task_id": task_id}
 
     prev_status = t_status = str(target.get("status") or "")
     has_active_owner = bool(str(target.get("owner") or "").strip() and str(target.get("owner")).strip() != "—")
@@ -250,6 +252,13 @@ def _unblock_handoff_task(
     should_deliver = bool(deliver_herdr) if deliver_herdr is not None else bool(os.environ.get("HERDR_SOCKET_PATH") or has_active_owner)
 
     if t_status in {"blocked", "handback"}:
+        ruling = _parse_proc_json(subprocess.run(
+            [sys.executable, str(_GOAL_QUEUE_SCRIPT), "ruling", "--handoff-dir", str(handoff_dir), "--task-id", task_id,
+             "--decision", msg, "--why", event_id, "--blast-radius", "task"],
+            capture_output=True, text=True, env=env, check=False, timeout=10,
+        ))
+        if ruling.get("ok") is not True:
+            return {**empty, "reason": "resolution_not_recorded", "task_id": task_id}
         proc_set = subprocess.run(
             [sys.executable, str(_GOAL_QUEUE_SCRIPT), "set-status", "--handoff-dir", str(handoff_dir), "--task-id", task_id, "--status", "in_progress", "--note", msg],
             capture_output=True, text=True, env=env, check=False, timeout=10,

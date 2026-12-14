@@ -14,7 +14,8 @@ Usage:
     [--wait] [--timeout <ms>] [--summary] [-- <agent-args>...]
 EOF
 }
-NAME=""; KIND=""; CWD=""; PROMPT=""
+NAME=""; KIND=""; CWD=""; PROMPT=""; HANDOFF_DIR="${HERDR_HANDOFF_DIR:-}"
+CALLER_AGENT_ROLE="${HERDR_AGENT_ROLE:-}"
 SRC_PANE="${HERDR_PANE_ID:-}"
 DIRECTION="right"
 NEW_WORKSPACE=0; NO_REUSE_EXISTING=0; WORKSPACE_LABEL=""; NEW_WORKSPACE_ID=""; TARGET_WORKSPACE_ID=""; TAB_LABEL=""; NEW_TAB_ID=""
@@ -151,6 +152,8 @@ while [[ $# -gt 0 ]]; do
       GATEWAY_MODE="${1#*=}"
       shift
       ;;
+    --handoff-dir) [[ $# -ge 2 ]] || die_usage "--handoff-dir requires a value"; HANDOFF_DIR="$2"; shift 2 ;;
+    --handoff-dir=*) HANDOFF_DIR="${1#*=}"; shift ;;
     --add-dir|--extra-add-dir|--extra-add-dirs)
       [[ $# -ge 2 ]] || die_usage "$1 requires a value"
       AGENT_ARGS+=(--add-dir "$2")
@@ -231,6 +234,11 @@ if [[ "$ROLE" == "team_lead" && "$ORIGINAL_NAME" =~ ^([a-z0-9][a-z0-9_-]*)-goal-
     fi
     INFERRED_GOAL_CONTEXT=1
   fi
+fi
+# Engineering writes are TL-owned; fail closed before any Writer process starts.
+if [[ "$ROLE" == "writer" || "$ROLE" == "writer_escalated" ]]; then
+  case "$CALLER_AGENT_ROLE" in ""|m1|team_lead|team-lead|tl|steering|m1_tl|m1-tl) ;; *) die_usage "writer dispatch must originate from team_lead, not $CALLER_AGENT_ROLE" ;; esac
+  python3 "$(dirname "${BASH_SOURCE[0]}")/workflow_state.py" writer-guard "$HANDOFF_DIR" "${HERDR_HANDOFF_ROOT:-$HOME/Development/handoff}" "$ORIGIN_GOAL" "$NAME" "$PROMPT" "$CWD"
 fi
 if [[ "$INFERRED_GOAL_CONTEXT" -eq 1 ]]; then
   printf '[herdr-dispatch] Advisory: inferred --cwd/--prompt from %s/spec.md. See skills/team-lead/references/bots-and-agents.md\n' "$GOAL_HANDOFF_DIR" >&2
@@ -344,7 +352,6 @@ if [[ "$KIND" == "claude" ]]; then
   CLAUDE_PREFLIGHT="$(
     python3 - "$NAME" "$NEW_WORKSPACE" <<'PY' || printf 'ok\tdirect\n'
 import json, os, pathlib, subprocess, sys, time, urllib.error, urllib.request
-
 agent_name, new_ws = sys.argv[1], sys.argv[2]
 override = os.environ.get("HERDR_CLAUDE_QUOTA_STATE", "").strip()
 if override:
@@ -355,7 +362,6 @@ if override:
     else:
         print(f"skip\t{override}")
     sys.exit(0)
-
 if os.environ.get("MOCK_HERDR_LOG"):
     print("ok\tdirect")
     sys.exit(0)
@@ -393,7 +399,6 @@ try:
     logins = json.loads(logins_path.read_text(encoding="utf-8")) if logins_path.is_file() else []
 except Exception:
     logins = []
-
 claude_accounts = [
     x for x in logins
     if isinstance(x, dict) and x.get("agent") == "claude" and x.get("on") is not False and x.get("user")
@@ -401,7 +406,6 @@ claude_accounts = [
 if not claude_accounts:
     print("skip\tno_claude_account")
     sys.exit(0)
-
 default_cap = float(os.environ.get("HERDR_CLAUDE_MAX_USED_PCT", "80"))
 account_caps = {}
 try:
@@ -412,12 +416,10 @@ try:
                 account_caps[str(k)] = float(v)
 except Exception:
     pass
-
 try:
     quotas = json.loads(quotas_path.read_text(encoding="utf-8")) if quotas_path.is_file() else {}
 except Exception:
     quotas = {}
-
 cache_path = pathlib.Path(os.environ.get("TMPDIR", "/tmp")) / "herdr-claude-preflight.json"
 cache_ttl = float(os.environ.get("HERDR_CLAUDE_PREFLIGHT_TTL_SEC", "60"))
 now = time.time()
@@ -427,7 +429,6 @@ try:
         cache_data = json.loads(cache_path.read_text(encoding="utf-8"))
 except Exception:
     cache_data = {}
-
 last_reason = "quota_unavailable"
 for acc in claude_accounts:
     email = str(acc.get("user"))
@@ -448,12 +449,10 @@ for acc in claude_accounts:
     if capped_win:
         last_reason = capped_win
         continue
-
     token = (((acc.get("auth") or {}).get("claudeAiOauth") or {}).get("accessToken") or "").strip()
     if not token:
         print("ok\tdirect")
         sys.exit(0)
-
     cache_key = f"{email}:{token[:16]}"
     cached = cache_data.get(cache_key)
     if isinstance(cached, dict) and (now - float(cached.get("ts", 0))) < cache_ttl:
@@ -462,7 +461,6 @@ for acc in claude_accounts:
             sys.exit(0)
         last_reason = str(cached.get("reason") or "cached_failure")
         continue
-
     req = urllib.request.Request(
         "https://api.anthropic.com/v1/messages?beta=true",
         data=json.dumps({
@@ -501,7 +499,6 @@ for acc in claude_accounts:
     except Exception:
         print("ok\tdirect")
         sys.exit(0)
-
 print(f"skip\t{last_reason}")
 PY
   )"
@@ -549,7 +546,6 @@ PY
     MODEL_PREFIX=""
   fi
 fi
-
 magpie_health_online() {
   local cache="${TMPDIR:-/tmp}/herdr-magpie-health.cache"
   local ttl="${HERDR_MAGPIE_HEALTH_TTL_SEC:-10}"
@@ -567,7 +563,6 @@ magpie_health_online() {
   fi
   return 1
 }
-
 if [[ -n "$LOGICAL_GROUP" ]]; then
   ROLE_ROUTE=1
   if [[ "$ROLE" == "fresh_eyes" || "$ROLE" == "pr_monitor" || "$KIND" == "cursor" || ( "$KIND" == "claude" && "$GATEWAY_MODE" != "magpie" ) ]]; then
@@ -671,7 +666,6 @@ if [[ "$KIND" == "copilot" && "$GATEWAY_ONLINE" -eq 0 && -n "$RESOLVED_MODEL" &&
       ;;
   esac
 fi
-
 # Resolve the main checkout for worktrees so trust and session allowlists cover both roots.
 MAIN_REPO_DIR=""
 if [[ -d "$CWD" ]] && git -C "$CWD" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
@@ -681,7 +675,6 @@ if [[ -d "$CWD" ]] && git -C "$CWD" rev-parse --is-inside-work-tree >/dev/null 2
     [[ "$(basename "$COMMON_GIT_DIR")" == ".git" ]] && MAIN_REPO_DIR="$(dirname "$COMMON_GIT_DIR")"
   fi
 fi
-
 # Pre-register folder trust for CWD & shared roots so headless panes never block on startup folder-trust dialogs.
 if [[ -d "$CWD" && "${HERDR_SKIP_GIT_AUTHOR:-0}" != "1" ]]; then
   if git -C "$CWD" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
@@ -710,7 +703,6 @@ if [[ -d "$CWD" && "${HERDR_SKIP_GIT_AUTHOR:-0}" != "1" ]]; then
     fi
   fi
 fi
-
 if [[ -z "${MOCK_HERDR_LOG:-}" && "${HERDR_DISPATCH_SKIP_TRUST:-0}" != "1" ]]; then
   python3 - "$KIND" "$CWD" "$MAIN_REPO_DIR" "$USER_SKILLS_DIR" "$HOME/Library/Mobile Documents/com~apple~CloudDocs/AIDashSync" "$WORKTREES_ROOT" "$REQUESTED_CWD_PARENT" <<'PY' || true
 import json, os, pathlib, re, stat, sys, tempfile
@@ -718,7 +710,6 @@ kind, cwd_arg, main_repo_arg, user_skills_arg, aidash_sync_arg, worktrees_arg, r
 home = pathlib.Path.home()
 candidates = []
 extra_env = [p for p in os.environ.get("HERDR_EXTRA_ADD_DIRS", "").split(":") if p.strip()]
-
 def ephemeral(raw: str) -> bool:
     p = pathlib.Path(raw).expanduser()
     for value in (str(p), str(p.resolve())):
@@ -726,7 +717,6 @@ def ephemeral(raw: str) -> bool:
                 or (value.startswith(("/tmp/", "/private/tmp/")) and not p.exists())):
             return True
     return False
-
 def atomic_write(path: pathlib.Path, text: str) -> None:
     path = path.resolve()
     fd, scratch = tempfile.mkstemp(prefix=path.name + ".", dir=path.parent)
@@ -740,13 +730,11 @@ def atomic_write(path: pathlib.Path, text: str) -> None:
     finally:
         if os.path.exists(scratch):
             os.unlink(scratch)
-
 def remember(raw: str) -> None:
     if raw and not ephemeral(raw):
         for value in (str(pathlib.Path(raw).expanduser()), str(pathlib.Path(raw).expanduser().resolve())):
             if value not in candidates:
                 candidates.append(value)
-
 for raw in (
     cwd_arg, main_repo_arg, user_skills_arg, aidash_sync_arg,
     str(home / "Development"), str(home / "Development" / "handoff"),
@@ -760,7 +748,6 @@ for raw in (
     *extra_env,
 ):
     remember(raw)
-
 # Handoff siblings still need the trusted ancestor after realpath resolution.
 probe = pathlib.Path(cwd_arg).expanduser()
 for _ in range(8):
@@ -771,7 +758,6 @@ for _ in range(8):
     if probe.parent == probe:
         break
     probe = probe.parent
-
 if kind == "copilot":
     cfg_path = home / ".copilot" / "config.json"
     if cfg_path.is_file():
@@ -814,7 +800,6 @@ elif kind == "codex":
             atomic_write(toml_path, text)
 PY
 fi
-
 # For copilot subagents, auto-inject --allow-all + safety --deny-tool redlines + baseline --add-dir so background panes do not block.
 if [[ "$KIND" == "copilot" ]]; then
   HAS_ALLOW_ALL=0; HAS_NO_ASK=0
@@ -953,7 +938,6 @@ if [[ "$KIND" == "copilot" ]]; then
     AGENT_ARGS+=(--no-ask-user)
   fi
 fi
-
 if [[ "$NEW_WORKSPACE" -eq 1 || -n "$TARGET_WORKSPACE_ID" ]]; then
   if [[ "$NO_REUSE_EXISTING" -eq 1 ]]; then STEM="$(printf '%s' "$NAME" | sed -E 's/-r[0-9]+$//')"; REVISION=2; while herdr agent get "$NAME" >/dev/null 2>&1; do SUFFIX="-r${REVISION}"; MAX_STEM=$((32 - ${#SUFFIX})); NAME="${STEM:0:MAX_STEM}${SUFFIX}"; REVISION=$((REVISION + 1)); done; fi
   EXISTING_INFO="$(
@@ -1040,7 +1024,6 @@ print(json.dumps(payload, separators=(",", ":")))
 PY
     exit 0
   fi
-
   # Normalize handoff/<goal> cwd to shared parent root so Herdr groups the workspace cleanly.
   # Always create a new independent top-level Herdr Space (never a tab inside an existing workspace).
   WS_CWD="$CWD"
@@ -1084,7 +1067,6 @@ else
       --cwd "$CWD" \
       --no-focus
   )"
-
   NEW_PANE_ID="$(
     printf '%s' "$SPLIT_JSON" | python3 -c '
 import json, sys
@@ -1099,14 +1081,11 @@ print(p.strip())
 '
   )"
 fi
-
 test -n "$NEW_PANE_ID"
-
 START_CMD=(herdr agent start "$NAME" --kind "$KIND" --pane "$NEW_PANE_ID")
 if [[ ${#AGENT_ARGS[@]} -gt 0 ]]; then
   START_CMD+=(-- "${AGENT_ARGS[@]}")
 fi
-
 START_OK=0
 START_ERR=""
 for attempt in 1 2 3 4 5; do
@@ -1121,12 +1100,10 @@ for attempt in 1 2 3 4 5; do
   printf '%s\n' "$START_ERR" >&2
   exit 1
 done
-
 if [[ "$START_OK" -ne 1 ]]; then
   printf '%s\n' "$START_ERR" >&2
   exit 1
 fi
-
 # herdr agent get → one scalar field (interactive_ready / agent_status).
 agent_json_field() {
   local field="$1"
@@ -1140,7 +1117,6 @@ try:
     data = json.loads(sys.stdin.read())
 except Exception:
     sys.exit(1)
-
 def walk(node):
     if isinstance(node, dict):
         if field in node and not isinstance(node[field], (dict, list)):
@@ -1155,7 +1131,6 @@ def walk(node):
             if found is not None:
                 return found
     return None
-
 found = walk(data)
 if found is None:
     sys.exit(1)
@@ -1165,7 +1140,6 @@ else:
     print(found)
 ' "$field"
 }
-
 # TUI must be interactive before prompt, or the text sits in the composer.
 wait_for_interactive_ready() {
   local attempt
@@ -1179,7 +1153,6 @@ wait_for_interactive_ready() {
   done
   return 0
 }
-
 # One Enter submits a composer that prompt left unsent. Do not repeat.
 submit_prompt_enter() {
   herdr agent send-keys "$NAME" enter >/dev/null 2>&1 \
@@ -1187,15 +1160,12 @@ submit_prompt_enter() {
     || herdr pane send-keys "$NEW_PANE_ID" enter >/dev/null 2>&1 \
     || true
 }
-
 agent_is_idle() {
   local status
   status="$(agent_json_field agent_status || true)"
   [[ "$status" == "idle" || "$status" == "done" ]]
 }
-
 wait_for_interactive_ready
-
 PROMPT_CMD=(herdr agent prompt "$NAME" "$PROMPT")
 if [[ "$WAIT_FLAG" -eq 1 ]]; then
   PROMPT_CMD+=(--wait)
@@ -1224,7 +1194,6 @@ elif [[ "$WAIT_FLAG" -eq 0 ]]; then
     submit_prompt_enter
   fi
 fi
-
 WATCHDOG_CMD=""
 WATCHDOG_GOAL=""
 if [[ "$ROLE" == "team_lead" || "$NEW_WORKSPACE" -eq 1 ]]; then
@@ -1232,7 +1201,6 @@ if [[ "$ROLE" == "team_lead" || "$NEW_WORKSPACE" -eq 1 ]]; then
   [[ -n "$WATCHDOG_GOAL" ]] || WATCHDOG_GOAL="<goal>"
   WATCHDOG_CMD="python3 ~/Development/user-skills/skills/team-lead/scripts/goal-supervisor.py watch --handoff-dir ~/Development/handoff/${WATCHDOG_GOAL} --interval 15 --max-wait 600 --json"
 fi
-
 python3 - "$NEW_PANE_ID" "$NAME" "$ROLE_ROUTE" "$LOGICAL_GROUP" "$RESOLVED_MODEL" "$GATEWAY_ONLINE" "${HERDR_INCLUDE_ROUTE_META:-0}" "$NEW_WORKSPACE_ID" "$NEW_TAB_ID" "$KIND" "$SKIPPED_CLAUDE" "$SKIPPED_CLAUDE_REASON" "$WATCHDOG_CMD" "$WATCHDOG_GOAL" "$ORIGINAL_NAME" "$ORIGIN_ROLE" "$ORIGIN_SENDER" "$PARENT_PANE" "$SUMMARY_FLAG" <<'PY'
 import json, sys
 payload = {"ok": True, "pane_id": sys.argv[1], "agent": sys.argv[2], "spawn_origin": "agent_dispatch", "agent_role": sys.argv[16], "parent_pane": sys.argv[18]}

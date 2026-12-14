@@ -3,17 +3,16 @@
 from __future__ import annotations
 import argparse, datetime as dt, fcntl, hashlib, json, os, re, subprocess, sys, tempfile
 from pathlib import Path
-SCRIPT_DIR = Path(__file__).resolve().parent
-sys.path.insert(0, str(SCRIPT_DIR))
+SCRIPT_DIR = Path(__file__).resolve().parent; sys.path.insert(0, str(SCRIPT_DIR))
 from skill_runtime import (SelfDisclosingArgumentParser, atomic_write_json, compact_json_dumps, is_safe_local_dir, is_safe_local_file, is_valid_skill_slug, redact_text, safe_read_text)  # noqa: E402
 from m2_ledger_delta import _event_id, _render_output, build_delta  # noqa: E402
 from m2_facts import add_compat, facts  # noqa: E402
 from m2_layer1_gate import run_check_layer1_gate  # noqa: E402
 from m2_read_budget import check_read_budget, register_read_budget_parser  # noqa: E402
 from m2_skill_scope import check_skill_scope, register_skill_scope_parser  # noqa: E402
-REFERENCE = "skills/m2-dispatcher/references/pr-dag-auto-heal.md"; EVAL_REFERENCE = "skills/m2-dispatcher/references/eval-cases.json"
-_TERMINAL = {"done", "cancelled"}; _EVENT_RE = re.compile(r"\|\s*EVT=([^|\s]+)")
+REFERENCE = "skills/m2-dispatcher/references/pr-dag-auto-heal.md"; EVAL_REFERENCE = "skills/m2-dispatcher/references/eval-cases.json"; _TERMINAL = {"done", "cancelled"}; _EVENT_RE = re.compile(r"\|\s*EVT=([^|\s]+)")
 TRACKED_TASK_FIELDS = {"feedback_ids", "acceptance_mapping", "acceptance_evidence", "superseded_by", "cancellation_authorization", "replacement_of"}; _ID_RE = re.compile(r"(?:^|\|\s*)id=([A-Za-z]+\d+)(?:\s*\||$)"); SCRIPT_REPO_ROOT = SCRIPT_DIR.parents[2].resolve()
+sys.path.insert(0, str(SCRIPT_REPO_ROOT / "skills/team-lead/scripts")); from workflow_state import sync_supersession, persist_lineage  # noqa: E402
 class _M2PreflightArgumentParser(SelfDisclosingArgumentParser):
     def error(self, message: str) -> None:
         sys.stderr.write(f"{self.prog}: {redact_text(message)}\nTry `python3 skills/m2-dispatcher/scripts/m2_preflight.py --help`.\nReference: {REFERENCE} · {EVAL_REFERENCE}\n")
@@ -202,6 +201,7 @@ def _supersede_goal(args: argparse.Namespace) -> int:
                "cancelled_tasks": cancelled, "events_appended": missing_events, "already_superseded": existing}
     if args.apply:
         try:
+            persist_lineage(old, args.new_goal, queue or {})
             if queue is not None and not queue_reconciled:
                 auth = f"owner:supersede-goal:{args.new_goal}"
                 for task in queue["tasks"]:
@@ -211,8 +211,7 @@ def _supersede_goal(args: argparse.Namespace) -> int:
                     if mappings:
                         task["cancellation_authorization"] = auth
                         task["acceptance_evidence"] = [{"feedback_id": item["feedback_id"], "acceptance_id": aid, "status": "cancelled", "evidence": [f"Goal superseded by {args.new_goal}"], "authorization": auth} for item in mappings[str(task.get("task_id"))].get("acceptance_mapping", []) for aid in item.get("acceptance_ids", [])]
-                queue["status"], queue["superseded_by_goal"] = "cancelled", args.new_goal
-                atomic_write_json(queue_path, queue)
+                queue["status"], queue["superseded_by_goal"] = "cancelled", args.new_goal; atomic_write_json(queue_path, queue)
             rewritten = list(lines)
             for record in records:
                 if record["line_index"] >= events_heading or record["status"].strip().casefold() in _TERMINAL:
@@ -233,6 +232,7 @@ def _supersede_goal(args: argparse.Namespace) -> int:
                 rewritten.append(f"- {timestamp} | EVT=GOAL_DONE | id=E{next_id + (0 if has_superseded else 1)} | note=outcome=superseded; superseded_by={args.new_goal}")
             if rewritten != lines or missing_events:
                 _atomic_write_text(ledger_path, "\n".join(rewritten) + "\n")
+            sync_supersession(old, args.new_goal, queue)
         except (OSError, KeyError, TypeError, ValueError) as exc:
             return _fail(f"cannot apply goal supersession: {exc}")
     _emit(payload, args.json)
