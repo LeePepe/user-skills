@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "RSI Unified Candidate Model (rsi-spec/v1)",
-  "description": "Unified improvement candidate contract converging all 5 origin sources and discovery methods. Physically locks targetKind x actionScope x privacyTier x requiresOwner and enforces staged scorerResult invariants.",
+  "description": "Unified improvement candidate contract with explicit evidence quality, privacy and cycle ownership. Adds local pending_eval and privacy_blocked states while retaining the shared warehouse lifecycle projection.",
   "type": "object",
   "required": [
     "schemaVersion",
@@ -67,8 +67,91 @@
       "description": "Concise, actionable imperative rule or change specification derived from evidence."
     },
     "status": {
-      "$ref": "rsi-common.schema.json#/$defs/candidateStatus",
-      "description": "Unified 8-state lifecycle status of the candidate."
+      "oneOf": [
+        {
+          "$ref": "rsi-common.schema.json#/$defs/candidateStatus"
+        },
+        {
+          "enum": [
+            "pending_eval",
+            "privacy_blocked"
+          ]
+        }
+      ],
+      "description": "Shared lifecycle status plus explicit local evidence-evaluation and privacy-parking states."
+    },
+    "confidence": {
+      "oneOf": [
+        {
+          "$ref": "rsi-common.schema.json#/$defs/unitInterval"
+        },
+        {
+          "type": "string",
+          "enum": [
+            "high",
+            "medium",
+            "low",
+            "unverified"
+          ]
+        }
+      ],
+      "description": "Evidence confidence as a calibrated probability or conservative grade."
+    },
+    "evidenceGaps": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 128,
+        "pattern": "^[A-Za-z0-9._:-]+$"
+      },
+      "description": "Concrete missing or blocked evidence reasons; never a raw event excerpt."
+    },
+    "nextAction": {
+      "type": "string",
+      "enum": [
+        "auto_route",
+        "escalate_l2_daily",
+        "park_incomplete_evidence",
+        "park_privacy_blocked",
+        "owner_decision",
+        "close_unprovable"
+      ]
+    },
+    "ownerCycle": {
+      "type": "string",
+      "enum": [
+        "fast_heal",
+        "daily",
+        "weekly",
+        "monthly"
+      ],
+      "description": "The single cycle currently responsible for the candidate."
+    },
+    "attributionStatus": {
+      "type": "string",
+      "enum": [
+        "confirmed",
+        "pending_verification",
+        "legacy_unverified",
+        "dispatch_runtime_anomaly",
+        "unattributed"
+      ]
+    },
+    "evidenceSummary": {
+      "$ref": "#/$defs/evidenceSummary"
+    },
+    "evaluationInput": {
+      "$ref": "#/$defs/evaluationInput",
+      "description": "Concrete bundle-bound scoring request retained while evaluation is pending."
+    },
+    "handoffDedupKey": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^[A-Za-z0-9._:-]+$",
+      "description": "Stable logical deduplication key; free-form text and PII are disallowed."
     },
     "evidenceBundleId": {
       "oneOf": [
@@ -79,7 +162,7 @@
           "type": "null"
         }
       ],
-      "description": "Identifier of the PrivacyGuard-promoted EvidenceBundle backing this candidate. May be null only in discovered/draft_evidence/expired/rejected stages."
+      "description": "Identifier of the PrivacyGuard-promoted EvidenceBundle. A null value in incomplete_evidence or privacy_blocked requires explicit evidenceGaps and a non-routing nextAction."
     },
     "scorerResult": {
       "oneOf": [
@@ -90,7 +173,7 @@
           "type": "null"
         }
       ],
-      "description": "Structured scorer output. May be null in discovered/draft_evidence/expired stages; must have verdict=='scored' in scored_ready/promoted_to_outcome."
+      "description": "Structured scorer output; null is retained for discovery, pending evaluation, blocked, and explicitly incomplete candidates. scored_ready/promoted_to_outcome require verdict=='scored'."
     },
     "ttlExpiresAt": {
       "$ref": "rsi-common.schema.json#/$defs/rfc3339Timestamp",
@@ -360,7 +443,6 @@
         "properties": {
           "status": {
             "enum": [
-              "incomplete_evidence",
               "scored_ready",
               "needs_owner_decision",
               "promoted_to_outcome"
@@ -375,6 +457,111 @@
         "properties": {
           "evidenceBundleId": {
             "$ref": "rsi-common.schema.json#/$defs/nonEmptyString"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "status": {
+            "const": "incomplete_evidence"
+          },
+          "evidenceBundleId": {
+            "type": "null"
+          }
+        },
+        "required": [
+          "status",
+          "evidenceBundleId"
+        ]
+      },
+      "then": {
+        "required": [
+          "evidenceGaps",
+          "nextAction"
+        ],
+        "properties": {
+          "evidenceGaps": {
+            "minItems": 1
+          },
+          "nextAction": {
+            "enum": [
+              "escalate_l2_daily",
+              "park_incomplete_evidence",
+              "close_unprovable"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "status": {
+            "const": "pending_eval"
+          }
+        },
+        "required": [
+          "status"
+        ]
+      },
+      "then": {
+        "required": [
+          "evidenceBundleId",
+          "evaluationInput"
+        ],
+        "properties": {
+          "evidenceBundleId": {
+            "$ref": "rsi-common.schema.json#/$defs/nonEmptyString"
+          },
+          "scorerResult": {
+            "type": "null"
+          },
+          "evaluationInput": {
+            "required": [
+              "inputKind",
+              "evidenceBundleId",
+              "requestedTier",
+              "scorerConfiguration"
+            ],
+            "properties": {
+              "evidenceBundleId": {
+                "$ref": "rsi-common.schema.json#/$defs/nonEmptyString"
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "status": {
+            "const": "privacy_blocked"
+          }
+        },
+        "required": [
+          "status"
+        ]
+      },
+      "then": {
+        "required": [
+          "evidenceGaps",
+          "nextAction"
+        ],
+        "properties": {
+          "evidenceBundleId": {
+            "type": "null"
+          },
+          "scorerResult": {
+            "type": "null"
+          },
+          "evidenceGaps": {
+            "minItems": 1
+          },
+          "nextAction": {
+            "const": "park_privacy_blocked"
           }
         }
       }
@@ -445,6 +632,69 @@
     }
   ],
   "$defs": {
+    "evidenceSummary": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "observationCount": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "errorEventCount": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "sampleSize": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "denominator": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "eventRefs": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "pattern": "^event-[0-9a-f]{16,64}$"
+          }
+        }
+      },
+      "description": "Counts and anonymized event hashes only; no excerpts, names or raw payloads."
+    },
+    "evaluationInput": {
+      "type": "object",
+      "required": [
+        "inputKind",
+        "evidenceBundleId",
+        "requestedTier",
+        "scorerConfiguration"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "inputKind": {
+          "const": "evidence_bundle"
+        },
+        "evidenceBundleId": {
+          "$ref": "rsi-common.schema.json#/$defs/nonEmptyString"
+        },
+        "requestedTier": {
+          "enum": [
+            "L1_deterministic",
+            "L15_jev",
+            "L2_fast_semantic",
+            "L3_frontier_review"
+          ]
+        },
+        "scorerConfiguration": {
+          "enum": [
+            "pending",
+            "retry_after_scorer_error"
+          ]
+        }
+      }
+    },
     "scorerResult": {
       "type": "object",
       "required": [

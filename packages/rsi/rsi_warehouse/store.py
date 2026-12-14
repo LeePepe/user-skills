@@ -27,6 +27,15 @@ _REQUIRED_WAVE1_COLUMNS: tuple[tuple[str, str], ...] = (
     ("fact_jev_observation", "source_question_key"),
     ("fact_candidate", "wire_payload_json"),
     ("ods_generation_quarantine", "generation_id"),
+    ("fact_tool_event", "attribution_relation"),
+    ("fact_tool_event", "attribution_version"),
+    ("fact_skill_exposure", "exposure_evidence_kind"),
+    ("fact_skill_exposure", "attributable_error_count"),
+    ("dws_skill_daily", "verified_execution_count"),
+    ("dws_skill_daily", "failed_execution_count"),
+    ("dws_skill_daily", "text_mention_count"),
+    ("dws_skill_daily", "doc_read_count"),
+    ("dws_skill_daily", "unconfirmed_error_count"),
 )
 _REQUIRED_WAVE1_TRIGGERS: tuple[str, ...] = (
     "trg_fact_scorer_judgement_no_delete",
@@ -209,7 +218,7 @@ class WarehouseStore:
 
         self._conn = self._open_write_connection()
         try:
-            if self._has_existing_schema(self._conn):
+            if self._has_existing_schema(self._conn) and not auto_initialize:
                 self._validate_schema_contract(self._conn)
             if auto_initialize:
                 self.initialize_schema()
@@ -353,12 +362,95 @@ class WarehouseStore:
             if conn.execute("PRAGMA foreign_key_check").fetchone() is not None:
                 raise sqlite3.IntegrityError("info-flow migration foreign key check failed")
 
+    def _migrate_attribution_columns(self) -> None:
+        """Add attribution columns in place; preserve all existing DWD/DWS rows."""
+        version_row = self._conn.execute("PRAGMA user_version;").fetchone()
+        version = int(version_row[0]) if version_row is not None else 0
+        if version != 2:
+            return
+
+        additions: dict[str, tuple[tuple[str, str], ...]] = {
+            "fact_tool_event": (
+                ("parent_call_id", "TEXT"),
+                ("execution_scope", "TEXT"),
+                ("target_artifact", "TEXT"),
+                ("failure_category", "TEXT"),
+                (
+                    "attribution_relation",
+                    "TEXT CHECK (attribution_relation IS NULL OR attribution_relation IN "
+                    "('direct_execution','owned_chain','parent_child_task',"
+                    "'session_correlated_unconfirmed','dispatch_runtime_anomaly','unattributed'))",
+                ),
+                ("attributed_skill_slug", "TEXT"),
+                ("attribution_reason", "TEXT"),
+                ("attribution_version", "TEXT NOT NULL DEFAULT 'legacy_unknown'"),
+            ),
+            "fact_skill_exposure": (
+                (
+                    "exposure_evidence_kind",
+                    "TEXT NOT NULL DEFAULT 'text_mention' CHECK "
+                    "(exposure_evidence_kind IN ('text_mention','doc_read','skill_invocation','script_execution'))",
+                ),
+                ("attribution_version", "TEXT NOT NULL DEFAULT 'legacy_unknown'"),
+                (
+                    "attribution_status",
+                    "TEXT NOT NULL DEFAULT 'unknown' CHECK "
+                    "(attribution_status IN ('verified','pending_verification','unverified','unknown'))",
+                ),
+                (
+                    "attributable_error_count",
+                    "INTEGER NOT NULL DEFAULT 0 CHECK (typeof(attributable_error_count) = 'integer' "
+                    "AND attributable_error_count >= 0)",
+                ),
+                (
+                    "unconfirmed_error_count",
+                    "INTEGER NOT NULL DEFAULT 0 CHECK (typeof(unconfirmed_error_count) = 'integer' "
+                    "AND unconfirmed_error_count >= 0)",
+                ),
+            ),
+            "dws_skill_daily": (
+                (
+                    "verified_execution_count",
+                    "INTEGER NOT NULL DEFAULT 0 CHECK (typeof(verified_execution_count) = 'integer' "
+                    "AND verified_execution_count >= 0)",
+                ),
+                (
+                    "failed_execution_count",
+                    "INTEGER NOT NULL DEFAULT 0 CHECK (typeof(failed_execution_count) = 'integer' "
+                    "AND failed_execution_count >= 0)",
+                ),
+                (
+                    "text_mention_count",
+                    "INTEGER NOT NULL DEFAULT 0 CHECK (typeof(text_mention_count) = 'integer' "
+                    "AND text_mention_count >= 0)",
+                ),
+                (
+                    "doc_read_count",
+                    "INTEGER NOT NULL DEFAULT 0 CHECK (typeof(doc_read_count) = 'integer' "
+                    "AND doc_read_count >= 0)",
+                ),
+                (
+                    "unconfirmed_error_count",
+                    "INTEGER NOT NULL DEFAULT 0 CHECK (typeof(unconfirmed_error_count) = 'integer' "
+                    "AND unconfirmed_error_count >= 0)",
+                ),
+            ),
+        }
+        with self.transaction() as conn:
+            for table, columns in additions.items():
+                existing = {str(row[1]) for row in conn.execute(f"PRAGMA table_info({table})")}
+                for column, definition in columns:
+                    if column not in existing:
+                        conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
+            conn.execute("PRAGMA user_version = 2")
+
     def initialize_schema(self) -> None:
         """Apply canonical rsi/warehouse/schema.sql DDL idempotently and re-verify PRAGMAs."""
         if self._read_only:
             raise sqlite3.OperationalError("Cannot initialize schema on a read-only WarehouseStore")
         if self._has_existing_schema(self._conn):
             self._migrate_info_flow_event_check()
+            self._migrate_attribution_columns()
             self._validate_schema_contract(self._conn)
         ddl = self.schema_path.read_text(encoding="utf-8")
         self._conn.executescript(ddl)
@@ -500,6 +592,78 @@ class WarehouseStore:
             columns = [desc[0] for desc in (cur.description or [])]
             rows = [dict(row) for row in cur.fetchall()]
             return columns, rows
+
+    def get_attribution_rebuild_run(
+        self, *, run_id: str | None = None, target_version: str | None = None
+    ) -> dict[str, Any] | None:
+        """Return persisted rebuild metadata without opening a second storage path."""
+        if (run_id is None) == (target_version is None):
+            raise ValueError("specify exactly one of run_id or target_version")
+        key, value = (
+            ("run_id", run_id) if run_id is not None
+            else ("target_attribution_version", target_version)
+        )
+        try:
+            _, rows = self.query_readonly(
+                f"SELECT * FROM rsi_attribution_rebuild_run WHERE {key} = ?", (value,)
+            )
+        except sqlite3.OperationalError as exc:
+            if "no such table" in str(exc):
+                return None
+            raise
+        return rows[0] if rows else None
+
+    def get_attribution_rebuild_rows(self, target_version: str) -> dict[str, list[dict[str, Any]]]:
+        """Read a version's immutable attribution, DWS, and lineage snapshots."""
+        with self.readonly_connection() as conn:
+            snapshots = [
+                dict(row)
+                for row in conn.execute(
+                    """
+                    SELECT * FROM rsi_attribution_rebuild_snapshot
+                    WHERE target_attribution_version = ?
+                    ORDER BY skill_exposure_sk
+                    """,
+                    (target_version,),
+                ).fetchall()
+            ]
+            dws_rows = [
+                dict(row)
+                for row in conn.execute(
+                    """
+                    SELECT * FROM rsi_attribution_rebuild_dws_snapshot
+                    WHERE target_attribution_version = ?
+                    ORDER BY event_date_cst, device_id, skill_version_sk,
+                             model_harness_sk, privacy_tier, scope_id
+                    """,
+                    (target_version,),
+                ).fetchall()
+            ]
+            lineage = [
+                dict(row)
+                for row in conn.execute(
+                    """
+                    SELECT * FROM rsi_attribution_rebuild_lineage
+                    WHERE target_attribution_version = ?
+                    ORDER BY skill_exposure_sk
+                    """,
+                    (target_version,),
+                ).fetchall()
+            ]
+        return {"snapshots": snapshots, "dws_rows": dws_rows, "lineage": lineage}
+
+    def get_active_attribution_version(self) -> dict[str, Any] | None:
+        """Return the version gate used by trusted downstream discovery."""
+        try:
+            _, rows = self.query_readonly(
+                "SELECT active_attribution_version, active_run_id "
+                "FROM rsi_attribution_active_version WHERE singleton_id = 1"
+            )
+        except sqlite3.OperationalError as exc:
+            if "no such table" in str(exc):
+                return None
+            raise
+        return rows[0] if rows else None
 
     # =========================================================================
     # DIM Upserts
@@ -2494,6 +2658,14 @@ class WarehouseStore:
         duration_ms: int | None = None,
         byte_offset_start: int = 0,
         byte_offset_end: int = 0,
+        parent_call_id: str | None = None,
+        execution_scope: str | None = None,
+        target_artifact: str | None = None,
+        failure_category: str | None = None,
+        attribution_relation: str | None = None,
+        attributed_skill_slug: str | None = None,
+        attribution_reason: str | None = None,
+        attribution_version: str = "v1",
     ) -> int:
         occ_ts = _require_exact_int(occurred_at_utc_ms, "occurred_at_utc_ms", min_value=0)
         assert occ_ts is not None
@@ -2513,6 +2685,17 @@ class WarehouseStore:
         dur_ms = _require_exact_int(duration_ms, "duration_ms", allow_none=True, min_value=0)
         b_start = _require_exact_int(byte_offset_start, "byte_offset_start", min_value=0)
         b_end = _require_exact_int(byte_offset_end, "byte_offset_end", min_value=0)
+        if attribution_relation is not None and attribution_relation not in {
+            "direct_execution",
+            "owned_chain",
+            "parent_child_task",
+            "session_correlated_unconfirmed",
+            "dispatch_runtime_anomaly",
+            "unattributed",
+        }:
+            raise ValueError(f"Unsupported attribution_relation: {attribution_relation!r}")
+        if not isinstance(attribution_version, str) or not attribution_version.strip():
+            raise ValueError("attribution_version must be a non-empty string")
         date_cst = utc_ms_to_cst_date(occ_ts) if event_date_cst is None else event_date_cst
         with self.transaction() as conn:
             conn.execute(
@@ -2521,9 +2704,12 @@ class WarehouseStore:
                     session_sk, device_id, agent_host, tool_call_natural_id,
                     occurred_at_utc_ms, ingested_at_utc_ms, event_date_cst,
                     tool_name, command_category, is_error, is_retry_loop,
-                    exit_code, duration_ms, source_generation_id,
+                    exit_code, duration_ms, parent_call_id, execution_scope,
+                    target_artifact, failure_category, attribution_relation,
+                    attributed_skill_slug, attribution_reason, attribution_version,
+                    source_generation_id,
                     byte_offset_start, byte_offset_end, excerpt_sha256, ingest_batch_id
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(session_sk, tool_call_natural_id) DO UPDATE SET
                     tool_name = excluded.tool_name,
                     command_category = excluded.command_category,
@@ -2531,6 +2717,14 @@ class WarehouseStore:
                     is_retry_loop = excluded.is_retry_loop,
                     exit_code = excluded.exit_code,
                     duration_ms = excluded.duration_ms,
+                    parent_call_id = excluded.parent_call_id,
+                    execution_scope = excluded.execution_scope,
+                    target_artifact = excluded.target_artifact,
+                    failure_category = excluded.failure_category,
+                    attribution_relation = excluded.attribution_relation,
+                    attributed_skill_slug = excluded.attributed_skill_slug,
+                    attribution_reason = excluded.attribution_reason,
+                    attribution_version = excluded.attribution_version,
                     source_generation_id = excluded.source_generation_id,
                     byte_offset_start = excluded.byte_offset_start,
                     byte_offset_end = excluded.byte_offset_end,
@@ -2551,6 +2745,14 @@ class WarehouseStore:
                     retry_flag,
                     ex_code,
                     dur_ms,
+                    parent_call_id,
+                    execution_scope,
+                    target_artifact,
+                    failure_category,
+                    attribution_relation,
+                    attributed_skill_slug,
+                    attribution_reason,
+                    attribution_version,
                     source_generation_id,
                     b_start,
                     b_end,
@@ -2609,6 +2811,11 @@ class WarehouseStore:
         exposure_tokens: int = 0,
         byte_offset_start: int = 0,
         byte_offset_end: int = 0,
+        exposure_evidence_kind: str = "text_mention",
+        attribution_version: str = "v1",
+        attribution_status: str = "unverified",
+        attributable_error_count: int = 0,
+        unconfirmed_error_count: int = 0,
     ) -> int:
         occ_ts = _require_exact_int(occurred_at_utc_ms, "occurred_at_utc_ms", min_value=0)
         assert occ_ts is not None
@@ -2630,6 +2837,28 @@ class WarehouseStore:
         post_err = _require_exact_int(post_exposure_errors, "post_exposure_errors", min_value=0)
         churn = _require_exact_int(edit_churn_lines, "edit_churn_lines", min_value=0)
         exp_tok = _require_exact_int(exposure_tokens, "exposure_tokens", min_value=0)
+        attributable_errors = _require_exact_int(
+            attributable_error_count, "attributable_error_count", min_value=0
+        )
+        unconfirmed_errors = _require_exact_int(
+            unconfirmed_error_count, "unconfirmed_error_count", min_value=0
+        )
+        if exposure_evidence_kind not in {
+            "text_mention",
+            "doc_read",
+            "skill_invocation",
+            "script_execution",
+        }:
+            raise ValueError(f"Unsupported exposure_evidence_kind: {exposure_evidence_kind!r}")
+        if attribution_status not in {
+            "verified",
+            "pending_verification",
+            "unverified",
+            "unknown",
+        }:
+            raise ValueError(f"Unsupported attribution_status: {attribution_status!r}")
+        if not isinstance(attribution_version, str) or not attribution_version.strip():
+            raise ValueError("attribution_version must be a non-empty string")
         b_start = _require_exact_int(byte_offset_start, "byte_offset_start", min_value=0)
         b_end = _require_exact_int(byte_offset_end, "byte_offset_end", min_value=0)
         date_cst = utc_ms_to_cst_date(occ_ts) if event_date_cst is None else event_date_cst
@@ -2717,12 +2946,14 @@ class WarehouseStore:
                     session_sk, device_id, agent_host, exposure_natural_id,
                     skill_slug, privacy_tier, scope_id,
                     skill_version_sk, version_resolution_status, rule_id,
-                    model_harness_sk, exposure_kind, artifact_rel_path,
+                    model_harness_sk, exposure_kind, exposure_evidence_kind,
+                    attribution_version, attribution_status, attributable_error_count,
+                    unconfirmed_error_count, artifact_rel_path,
                     occurred_at_utc_ms, ingested_at_utc_ms, event_date_cst,
                     post_exposure_errors, edit_churn_lines, exposure_tokens,
                     source_generation_id, byte_offset_start, byte_offset_end,
                     excerpt_sha256, ingest_batch_id
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(session_sk, exposure_natural_id) DO UPDATE SET
                     skill_slug = excluded.skill_slug,
                     skill_version_sk = excluded.skill_version_sk,
@@ -2730,6 +2961,11 @@ class WarehouseStore:
                     rule_id = excluded.rule_id,
                     model_harness_sk = excluded.model_harness_sk,
                     exposure_kind = excluded.exposure_kind,
+                    exposure_evidence_kind = excluded.exposure_evidence_kind,
+                    attribution_version = excluded.attribution_version,
+                    attribution_status = excluded.attribution_status,
+                    attributable_error_count = excluded.attributable_error_count,
+                    unconfirmed_error_count = excluded.unconfirmed_error_count,
                     artifact_rel_path = excluded.artifact_rel_path,
                     occurred_at_utc_ms = excluded.occurred_at_utc_ms,
                     event_date_cst = excluded.event_date_cst,
@@ -2755,6 +2991,11 @@ class WarehouseStore:
                     rule_id,
                     model_harness_sk,
                     exposure_kind,
+                    exposure_evidence_kind,
+                    attribution_version,
+                    attribution_status,
+                    attributable_errors,
+                    unconfirmed_errors,
                     artifact_rel_path,
                     occ_ts,
                     ing_ts,
@@ -3519,7 +3760,9 @@ class WarehouseStore:
                     event_date_cst, device_id, skill_version_sk, model_harness_sk,
                     privacy_tier, scope_id,
                     exposure_count, skill_md_exposure_count, reference_exposure_count,
-                    script_exposure_count, error_count, session_count,
+                    script_exposure_count, verified_execution_count, failed_execution_count,
+                    text_mention_count, doc_read_count, unconfirmed_error_count,
+                    error_count, session_count,
                     edit_churn_lines_sum, token_sum, refreshed_at_utc_ms
                 )
                 SELECT
@@ -3533,7 +3776,28 @@ class WarehouseStore:
                     SUM(CASE WHEN exposure_kind = 'skill_md' THEN 1 ELSE 0 END) AS skill_md_exposure_count,
                     SUM(CASE WHEN exposure_kind = 'reference' THEN 1 ELSE 0 END) AS reference_exposure_count,
                     SUM(CASE WHEN exposure_kind = 'script' THEN 1 ELSE 0 END) AS script_exposure_count,
-                    SUM(post_exposure_errors) AS error_count,
+                    SUM(CASE WHEN exposure_evidence_kind IN ('skill_invocation', 'script_execution') THEN 1 ELSE 0 END)
+                        AS verified_execution_count,
+                    SUM(
+                        CASE
+                            WHEN exposure_evidence_kind IN ('skill_invocation', 'script_execution')
+                             AND attributable_error_count > 0
+                                THEN 1
+                            ELSE 0
+                        END
+                    ) AS failed_execution_count,
+                    SUM(CASE WHEN exposure_evidence_kind = 'text_mention' THEN 1 ELSE 0 END)
+                        AS text_mention_count,
+                    SUM(CASE WHEN exposure_evidence_kind = 'doc_read' THEN 1 ELSE 0 END)
+                        AS doc_read_count,
+                    SUM(unconfirmed_error_count) AS unconfirmed_error_count,
+                    SUM(
+                        CASE
+                            WHEN attributable_error_count + unconfirmed_error_count > 0
+                                THEN attributable_error_count + unconfirmed_error_count
+                            ELSE post_exposure_errors
+                        END
+                    ) AS error_count,
                     COUNT(DISTINCT session_sk) AS session_count,
                     SUM(edit_churn_lines) AS edit_churn_lines_sum,
                     SUM(exposure_tokens) AS token_sum,

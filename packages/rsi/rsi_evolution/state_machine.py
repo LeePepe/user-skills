@@ -36,6 +36,7 @@ _DEPLOY_TRANSITIONS = {
     "deploy_blocked": {"unchanged", "pr_opened"},
     "rollback_blocked": {"rollback_requested", "deployed"},
 }
+_SAFE_REASON_RE = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
 
 
 def _now_ms() -> int:
@@ -49,6 +50,14 @@ def _rfc3339(ms: int) -> str:
 def _stable_id(prefix: str, payload: Mapping[str, Any]) -> str:
     raw = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     return f"{prefix}-{hashlib.sha256(raw.encode('utf-8')).hexdigest()}"
+
+
+def _safe_gap_codes(gaps: tuple[str, ...] | list[str]) -> tuple[str, ...]:
+    codes: list[str] = []
+    for gap in gaps:
+        code = gap.split(":", 1)[0] if isinstance(gap, str) else ""
+        codes.append(code if _SAFE_REASON_RE.fullmatch(code) else "evidence_gap")
+    return tuple(dict.fromkeys(codes))
 
 
 class EvolutionStateMachine:
@@ -76,11 +85,51 @@ class EvolutionStateMachine:
             discovery_fields = (
                 "candidate_id", "origin_source", "discovery_method", "scope_id", "target_kind",
                 "target_ref", "action_scope", "privacy_tier", "requires_owner", "imperative_rule",
+                "owner_cycle", "attribution_status", "handoff_dedup_key",
             )
             if any(getattr(existing, field) != getattr(candidate, field) for field in discovery_fields):
                 raise ValueError(f"candidate replay conflict for {candidate.candidate_id!r}")
             return existing
         return self.store.save_candidate(candidate)
+
+    def record_evidence_summary(
+        self,
+        candidate_id: str,
+        evidence_summary: Mapping[str, Any],
+    ) -> CandidateRecord:
+        candidate = self.store.get_candidate(candidate_id)
+        if candidate is None:
+            raise KeyError(f"unknown candidate_id: {candidate_id}")
+        if candidate.status == "pending_eval":
+            if dict(candidate.evidence_summary or {}) != dict(evidence_summary):
+                raise ValueError("pending evaluation evidence summary is immutable")
+            return candidate
+        if candidate.status not in ("discovered", "draft_evidence"):
+            raise ValueError(f"cannot update evidence summary in state {candidate.status!r}")
+        return self.store.save_candidate(replace(candidate, evidence_summary=evidence_summary))
+
+    def resume_evidence_collection(self, candidate_id: str) -> CandidateRecord:
+        candidate = self.store.get_candidate(candidate_id)
+        if candidate is None:
+            raise KeyError(f"unknown candidate_id: {candidate_id}")
+        if candidate.status != "incomplete_evidence":
+            raise ValueError("only incomplete_evidence candidates can resume evidence collection")
+        if candidate.next_action == "close_unprovable":
+            raise ValueError("closed unprovable candidates require an owner decision to reopen")
+        if candidate.attribution_status != "confirmed":
+            raise ValueError("evidence collection requires confirmed attribution")
+        return self.store.save_candidate(
+            replace(
+                candidate,
+                status="draft_evidence",
+                evidence_bundle_id=None,
+                scorer_result=None,
+                evidence_gaps=(),
+                next_action="escalate_l2_daily",
+                owner_cycle="daily",
+                evaluation_input=None,
+            )
+        )
 
     def attach_draft_evidence(self, candidate_id: str, draft_or_bundle_id: str) -> CandidateRecord:
         if not isinstance(candidate_id, str) or not candidate_id.strip():
@@ -90,12 +139,110 @@ class EvolutionStateMachine:
         candidate = self.store.get_candidate(candidate_id)
         if candidate is None:
             raise KeyError(f"unknown candidate_id: {candidate_id}")
-        if candidate.status in ("rejected", "expired"):
+        if candidate.status in ("rejected", "expired", "privacy_blocked"):
             raise ValueError(f"cannot attach draft evidence to terminal candidate state {candidate.status!r}")
         if candidate.status != "discovered":
             return candidate
         self._require_status(candidate, "discovered")
         return self.store.save_candidate(replace(candidate, status="draft_evidence"))
+
+    def park_incomplete_evidence(
+        self,
+        candidate_id: str,
+        evidence_gaps: tuple[str, ...] | list[str],
+        *,
+        next_action: str = "escalate_l2_daily",
+    ) -> CandidateRecord:
+        candidate = self.store.get_candidate(candidate_id)
+        if candidate is None:
+            raise KeyError(f"unknown candidate_id: {candidate_id}")
+        if candidate.status in ("rejected", "expired", "promoted_to_outcome", "privacy_blocked"):
+            raise ValueError(f"cannot park candidate in state {candidate.status!r}")
+        gaps = _safe_gap_codes(evidence_gaps)
+        if not gaps:
+            raise ValueError("incomplete evidence requires at least one concrete evidence gap")
+        return self.store.save_candidate(
+            replace(
+                candidate,
+                status="incomplete_evidence",
+                scorer_result=None,
+                evidence_gaps=gaps,
+                next_action=next_action,
+                owner_cycle=(
+                    "daily"
+                    if next_action == "escalate_l2_daily"
+                    else candidate.owner_cycle
+                ),
+                evaluation_input=None,
+            )
+        )
+
+    def block_privacy(
+        self,
+        candidate_id: str,
+        reasons: tuple[str, ...] | list[str],
+    ) -> CandidateRecord:
+        candidate = self.store.get_candidate(candidate_id)
+        if candidate is None:
+            raise KeyError(f"unknown candidate_id: {candidate_id}")
+        if candidate.status in ("rejected", "expired", "promoted_to_outcome"):
+            raise ValueError(f"cannot privacy-block candidate in state {candidate.status!r}")
+        gaps = _safe_gap_codes(reasons)
+        if not gaps:
+            raise ValueError("privacy block requires an explicit reason")
+        return self.store.save_candidate(
+            replace(
+                candidate,
+                status="privacy_blocked",
+                evidence_bundle_id=None,
+                scorer_result=None,
+                evidence_gaps=gaps,
+                next_action="park_privacy_blocked",
+                evaluation_input=None,
+            )
+        )
+
+    def attach_pending_evaluation(
+        self,
+        candidate_id: str,
+        bundle: EvidenceBundle,
+        evaluation_input: Mapping[str, Any],
+    ) -> CandidateRecord:
+        if type(bundle) is not EvidenceBundle:
+            raise TypeError("bundle must be an exact EvidenceBundle")
+        if not isinstance(evaluation_input, Mapping):
+            raise TypeError("evaluation_input must be a mapping")
+        if evaluation_input.get("evidenceBundleId") != bundle.bundle_id:
+            raise ValueError("evaluation_input must identify the promoted EvidenceBundle")
+        candidate = self.store.get_candidate(candidate_id)
+        if candidate is None:
+            raise KeyError(f"unknown candidate_id: {candidate_id}")
+        if bundle.privacy_tier != candidate.privacy_tier or bundle.scope_id != candidate.scope_id:
+            raise ValueError("EvidenceBundle privacy tier and scope must match the candidate")
+        if not (bundle.scorable and bundle.evidence_complete and bundle.zero_pii_verified):
+            return self.park_incomplete_evidence(
+                candidate_id,
+                _safe_gap_codes(tuple(bundle.missing_artifacts)) or ("bundle_not_scorable",),
+            )
+        if candidate.status == "pending_eval":
+            if candidate.evidence_bundle_id != bundle.bundle_id:
+                raise ValueError("pending evaluation replay conflicts with its EvidenceBundle")
+            if dict(candidate.evaluation_input or {}) != dict(evaluation_input):
+                raise ValueError("pending evaluation replay conflicts with its scoring input")
+            return candidate
+        self._require_status(candidate, "draft_evidence")
+        return self.store.save_candidate(
+            replace(
+                candidate,
+                status="pending_eval",
+                evidence_bundle_id=bundle.bundle_id,
+                scorer_result=None,
+                evaluation_input=evaluation_input,
+                evidence_gaps=(),
+                next_action="escalate_l2_daily",
+                owner_cycle="daily",
+            )
+        )
 
     def attach_evidence_and_score(
         self,
@@ -112,7 +259,9 @@ class EvolutionStateMachine:
             raise KeyError(f"unknown candidate_id: {candidate_id}")
         if bundle.privacy_tier != candidate.privacy_tier or bundle.scope_id != candidate.scope_id:
             raise ValueError("EvidenceBundle privacy tier and scope must match the candidate")
-        if candidate.status in ("incomplete_evidence", "scored_ready", "needs_owner_decision", "promoted_to_outcome"):
+        if candidate.status in (
+            "incomplete_evidence", "scored_ready", "needs_owner_decision", "promoted_to_outcome"
+        ):
             if candidate.evidence_bundle_id != bundle.bundle_id:
                 raise ValueError("evidence replay conflicts with the candidate's attached bundle")
             incoming_wire = None
@@ -123,7 +272,12 @@ class EvolutionStateMachine:
             if incoming_wire != candidate.scorer_result:
                 raise ValueError("scorer replay conflicts with the candidate's stored scorer result")
             return candidate
-        self._require_status(candidate, "draft_evidence")
+        if candidate.status == "privacy_blocked":
+            raise ValueError("cannot score a privacy-blocked candidate")
+        if candidate.status not in ("draft_evidence", "pending_eval"):
+                raise ValueError(
+                    f"illegal Candidate transition from {candidate.status!r}; expected 'draft_evidence' or 'pending_eval'"
+                )
         if (
             bundle.scorable is not True
             or bundle.evidence_complete is not True
@@ -140,6 +294,10 @@ class EvolutionStateMachine:
                     status="incomplete_evidence",
                     evidence_bundle_id=bundle.bundle_id,
                     scorer_result=wire_result,
+                    evidence_gaps=_safe_gap_codes(tuple(bundle.missing_artifacts)) or ("bundle_not_scorable",),
+                    next_action="escalate_l2_daily",
+                    owner_cycle="daily",
+                    evaluation_input=None,
                 )
             )
         if type(scorer_result) is not ScorerResult or scorer_result.verdict != "scored":
@@ -151,6 +309,9 @@ class EvolutionStateMachine:
                 status="needs_owner_decision" if needs_owner else "scored_ready",
                 evidence_bundle_id=bundle.bundle_id,
                 scorer_result=scorer_result.to_wire_dict(),
+                evidence_gaps=(),
+                next_action="owner_decision" if needs_owner else "auto_route",
+                evaluation_input=None,
             )
         )
 

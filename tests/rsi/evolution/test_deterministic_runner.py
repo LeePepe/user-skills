@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from contextlib import redirect_stderr, redirect_stdout
 import fcntl
+import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -17,10 +20,12 @@ from unittest.mock import patch
 
 from rsi_control.host_manifest import SOURCE_KINDS, bootstrap_host_manifest, default_source_config, load_host_manifest
 from rsi_control.privacy_guard import PrivacyGuard
+from rsi_evolution.discovery.base import candidate_from_discovery
 from rsi_evolution.models import CandidateRecord
-from rsi_evolution.runner import _discover, _grey_zone_summary, _harvest, _resolve_source_files, _run as run_packet
+from rsi_evolution.runner import _discover, _grey_zone_summary, _harvest, _resolve_source_files, _run as run_packet, main as runner_main
 from rsi_evolution.discovery.fast_sql import FastSQLDiscoveryAdapter
-from rsi_evolution.state_store import InMemoryStateStoreAdapter
+from rsi_evolution.state_machine import EvolutionStateMachine
+from rsi_evolution.state_store import InMemoryStateStoreAdapter, SQLiteStateStoreAdapter
 from rsi_warehouse import RSIWarehouse
 
 
@@ -309,7 +314,7 @@ class TestDeterministicRunner(unittest.TestCase):
     def test_incremental_harvest_discovery_packet_and_idempotent_second_precheck(self) -> None:
         with tempfile.TemporaryDirectory() as raw:
             manifest_path = _manifest(Path(raw), with_fixtures=True)
-            first = _run("run", "--mode", "daily", "--manifest", str(manifest_path), "--precheck", "--json")
+            first = _run("run", "--mode", "fast-heal", "--manifest", str(manifest_path), "--precheck", "--json")
             self.assertEqual(first.returncode, 0, first.stderr)
             payload = json.loads(first.stdout.splitlines()[0])
             self.assertGreaterEqual(payload["actionable_count"], 1)
@@ -317,14 +322,171 @@ class TestDeterministicRunner(unittest.TestCase):
             self.assertGreater(payload["source_coverage"]["pi_session"]["sessions_ingested"], 0)
             self.assertGreater(payload["source_coverage"]["pi_session"]["exposures_ingested"], 0)
             self.assertTrue(PrivacyGuard().audit_payload(payload).ok)
-            packet = Path(raw) / "state" / "work-packets" / "latest-daily.json"
+            self.assertEqual(payload["handoff"]["status"], "preview")
+            self.assertTrue(payload["handoff"]["batch_id"])
+            packet = Path(raw) / "state" / "work-packets" / "latest-fast-heal-precheck.json"
             self.assertEqual(packet.stat().st_mode & 0o777, 0o600)
 
-            second = _run("run", "--mode", "daily", "--manifest", str(manifest_path), "--precheck", "--json")
-            self.assertEqual(second.returncode, 2, second.stderr)
+            second = _run("run", "--mode", "fast-heal", "--manifest", str(manifest_path), "--precheck", "--json")
+            self.assertEqual(second.returncode, 0, second.stderr)
             second_payload = json.loads(second.stdout.splitlines()[0])
-            self.assertEqual(second_payload["actionable_count"], 0)
+            self.assertEqual(second_payload["actionable_candidates"], payload["actionable_candidates"])
+            self.assertEqual(second_payload["handoff"], payload["handoff"])
             self.assertEqual(second.stdout.splitlines()[-1], "CINDY_PRECHECK_OK")
+
+    def test_daily_first_claims_unreserved_workflow_incident_once(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            manifest_path = _manifest(root, with_fixtures=False)
+            source = root / "traces" / "workflow.jsonl"
+            source.write_text("".join(json.dumps({
+                "event": "STARTUP_FAILURE", "event_id": f"test-ci-startup-{index}", "channel": "pr_review",
+                "timestamp": f"2026-12-13T01:00:0{index}Z", "goal_id": "test-goal",
+                "task_id": "test-task", "pr_id": "test-pr", "head_sha": "a" * 40,
+                "conclusion": "startup_failure", "jobs": 0, "privacy_tier": "work",
+                "scope_id": "work_quarantine",
+            }) + "\n" for index in range(2)), encoding="utf-8")
+            config = json.loads(manifest_path.read_text(encoding="utf-8"))
+            config["sources"]["info_flow_event"] = {
+                "enabled": True, "paths": [str(source)], "max_files_per_run": 10,
+            }
+            manifest_path.write_text(json.dumps(config), encoding="utf-8")
+            manifest = load_host_manifest(manifest_path)
+
+            daily = run_packet(manifest, "daily", None)
+            self.assertEqual(len(daily["actionable_candidates"]), 1)
+            candidate = daily["actionable_candidates"][0]
+            self.assertEqual(candidate["attributionStatus"], "dispatch_runtime_anomaly")
+            self.assertEqual(candidate["ownerCycle"], "daily")
+            self.assertEqual(daily["handoff"]["candidate_ids"], [candidate["candidateId"]])
+
+            fast_heal = run_packet(manifest, "fast-heal", None)
+            self.assertEqual(fast_heal["handoff"]["claimed_candidate_ids"], [])
+            with RSIWarehouse(manifest.warehouse_path) as warehouse:
+                state = SQLiteStateStoreAdapter(warehouse.store)
+                self.assertEqual([item.candidate_id for item in state.list_candidates()], [candidate["candidateId"]])
+                self.assertEqual(state.candidate_handoff_cycles(candidate["candidateId"]), ("daily",))
+
+    def test_real_cli_promotes_and_persists_candidate_evidence_bundle(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            manifest_path = _manifest(root, with_fixtures=False)
+            manifest = load_host_manifest(manifest_path)
+            trace = root / "traces" / "confirmed.jsonl"
+            rows = [
+                {
+                    "type": "session",
+                    "session_id": "real-evidence-session",
+                    "timestamp": "2026-12-13T01:00:00Z",
+                    "privacy_tier": "public",
+                    "scope_id": "global_public",
+                },
+                {
+                    "type": "message",
+                    "session_id": "real-evidence-session",
+                    "role": "user",
+                    "content": "Please improve validation failures with clear actionable guidance.",
+                    "timestamp": "2026-12-13T01:00:01Z",
+                    "privacy_tier": "public",
+                    "scope_id": "global_public",
+                },
+                {
+                    "type": "tool_call",
+                    "session_id": "real-evidence-session",
+                    "tool_call_id": "read-demo-skill",
+                    "tool_name": "read",
+                    "arguments": {"path": "skills/demo-skill/SKILL.md"},
+                    "timestamp": "2026-12-13T01:00:02Z",
+                    "privacy_tier": "public",
+                    "scope_id": "global_public",
+                },
+            ]
+            trace.write_text(
+                "".join(json.dumps(row) + "\n" for row in rows),
+                encoding="utf-8",
+            )
+            config = json.loads(manifest_path.read_text(encoding="utf-8"))
+            config["sources"]["pi_session"] = {
+                "enabled": True,
+                "paths": [str(trace)],
+                "max_files_per_run": 10,
+            }
+            manifest_path.write_text(json.dumps(config), encoding="utf-8")
+            manifest = load_host_manifest(manifest_path)
+            with RSIWarehouse(manifest.warehouse_path) as warehouse:
+                _harvest(manifest, warehouse, None, 1_800_000_001_000)
+                _, session_rows = warehouse.store.query_readonly(
+                    "SELECT session_sk FROM fact_session WHERE external_session_id = ?",
+                    ("real-evidence-session",),
+                )
+            self.assertEqual(len(session_rows), 1)
+            event_ref = "event-" + hashlib.sha256(
+                f"obs-session-{session_rows[0]['session_sk']}".encode("utf-8")
+            ).hexdigest()[:16]
+            candidate = candidate_from_discovery(
+                origin_source="fast_sql",
+                discovery_method="deterministic_sql",
+                privacy_tier="public",
+                scope_id="global_public",
+                target_ref="skills/demo-skill/SKILL.md",
+                imperative_rule="Review the confirmed local validation failure.",
+                natural_key={"event": "real-cli-evidence"},
+                attribution_status="confirmed",
+                confidence="high",
+                owner_cycle="fast_heal",
+                evidence_summary={
+                    "sampleSize": 1,
+                    "denominator": 1,
+                    "errorEventCount": 1,
+                    "eventRefs": [event_ref],
+                },
+            )
+
+            stdout = io.StringIO()
+            stderr = io.StringIO()
+            with patch(
+                "rsi_evolution.runner.FastSQLDiscoveryAdapter.discover",
+                return_value=(candidate,),
+            ), redirect_stdout(stdout), redirect_stderr(stderr):
+                exit_code = runner_main([
+                    "run",
+                    "--mode",
+                    "fast-heal",
+                    "--manifest",
+                    str(manifest_path),
+                    "--json",
+                ])
+            self.assertEqual(exit_code, 0, stderr.getvalue())
+            packet = json.loads(stdout.getvalue().splitlines()[0])
+            self.assertEqual(packet["candidate_evidence"][0]["status"], "scored_ready")
+            bundle_id = packet["candidate_evidence"][0]["evidence_bundle_id"]
+            self.assertTrue(bundle_id)
+            self.assertEqual(packet["handoff"]["status"], "confirmed")
+
+            with RSIWarehouse(manifest.warehouse_path) as warehouse:
+                state = SQLiteStateStoreAdapter(warehouse.store)
+                stored = state.get_candidate(candidate.candidate_id)
+                self.assertEqual(stored.status, "scored_ready")
+                self.assertEqual(stored.evidence_bundle_id, bundle_id)
+                _, bundles = warehouse.store.query_readonly(
+                    "SELECT evidence_bundle_id, scorable FROM dwd_evidence_bundle WHERE evidence_bundle_id = ?",
+                    (bundle_id,),
+                )
+                _, fact_candidates = warehouse.store.query_readonly(
+                    "SELECT evidence_bundle_id FROM fact_candidate WHERE candidate_id = ?",
+                    (candidate.candidate_id,),
+                )
+                self.assertEqual(bundles, [{"evidence_bundle_id": bundle_id, "scorable": 1}])
+                self.assertEqual(
+                    fact_candidates,
+                    [{"evidence_bundle_id": bundle_id}],
+                )
+                outcome = EvolutionStateMachine(state).create_outcome(
+                    candidate.candidate_id,
+                    "outcome-real-cli-evidence",
+                    occurred_at_utc_ms=1_800_000_002_000,
+                )
+                self.assertEqual(outcome.evidence_bundle_id, bundle_id)
 
     def test_self_generated_session_is_excluded(self) -> None:
         with tempfile.TemporaryDirectory() as raw:
@@ -493,8 +655,14 @@ class TestDeterministicRunner(unittest.TestCase):
             )
         self.assertEqual(count, 6)
         self.assertEqual(len(actionable), 5)
-        self.assertEqual(len(state_store.list_candidates()), 5)
-        self.assertIsNone(state_store.get_candidate("candidate-6"))
+        self.assertEqual(len(state_store.list_candidates()), 6)
+        self.assertIsNotNone(state_store.get_candidate("candidate-6"))
+        with patch("rsi_evolution.runner.FastSQLDiscoveryAdapter") as adapter_type:
+            adapter_type.return_value.discover.return_value = candidates
+            next_batch, _ = _discover(
+                object(), host_role="primary", state_store=state_store, max_items=5
+            )
+        self.assertEqual([item["candidateId"] for item in next_batch], ["candidate-6"])
 
     def test_grey_zone_summary_reads_recurrence_count_and_fixed_band(self) -> None:
         class FakeWarehouse:
@@ -518,6 +686,13 @@ class TestDeterministicRunner(unittest.TestCase):
         with tempfile.TemporaryDirectory() as raw:
             tmp = Path(raw)
             manifest_path = _manifest(tmp, with_fixtures=False)
+            manifest_data = json.loads(manifest_path.read_text(encoding="utf-8"))
+            manifest_data["sources"]["pi_session"] = {
+                "enabled": True,
+                "paths": [str(tmp / "not-present.jsonl")],
+                "max_files_per_run": 1,
+            }
+            manifest_path.write_text(json.dumps(manifest_data), encoding="utf-8")
             manifest = load_host_manifest(manifest_path)
             lock_path = manifest.state_root / "runner.lock"
             fd = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o600)
@@ -530,6 +705,9 @@ class TestDeterministicRunner(unittest.TestCase):
             self.assertEqual(result.returncode, 2)
             payload = json.loads(result.stdout.splitlines()[0])
             self.assertEqual(payload["status"], "coalesced_lease_busy")
+            self.assertEqual(payload["source_diagnostics"]["sources"]["handoff"]["status"], "not_configured")
+            self.assertEqual(payload["source_diagnostics"]["sources"]["ci"]["status"], "not_configured")
+            self.assertEqual(payload["source_diagnostics"]["sources"]["pi_session"]["status"], "busy_lock")
             self.assertIn("CINDY_PRECHECK_OK", result.stdout)
 
 

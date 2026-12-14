@@ -12,7 +12,7 @@ import os
 import re
 import sqlite3
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Literal, Protocol, Sequence
@@ -408,6 +408,23 @@ def encode_tool_call_natural_id(
     if is_generated:
         return f"gen:{framed}"
     return f"raw:{framed}"
+
+
+def _decode_scoped_tool_call_id(call_id: str) -> tuple[tuple[str, str], str] | None:
+    namespace, _, rest = call_id.partition(":")
+    if namespace not in {"raw", "gen"}:
+        return None
+    fields = []
+    for _ in range(2):
+        size, sep, rest = rest.partition(":")
+        if not sep or not size.isascii() or not size.isdecimal() or len(size) > len(str(len(rest))):
+            return None
+        end = int(size)
+        if rest[end:end + 1] != ":":
+            return None
+        fields.append(rest[:end])
+        rest = rest[end + 1:]
+    return ((fields[0], fields[1]), rest) if rest else None
 
 
 def extract_row_explicit_scopes(
@@ -839,56 +856,334 @@ def quarantine_conflicting_exposures(
         if exp.external_session_id in quarantined_session_ids and (
             exp.privacy_tier != "work" or exp.scope_id != "work_quarantine"
         ):
-            exp = SkillExposureRecord(
-                device_id=exp.device_id,
-                agent_host=exp.agent_host,
-                external_session_id=exp.external_session_id,
-                exposure_natural_id=exp.exposure_natural_id,
-                skill_slug=exp.skill_slug,
+            exp = replace(
+                exp,
                 privacy_tier="work",
                 scope_id="work_quarantine",
-                version_resolution_status=exp.version_resolution_status,
-                rule_id=exp.rule_id,
-                exposure_kind=exp.exposure_kind,
-                artifact_rel_path=exp.artifact_rel_path,
-                occurred_at_utc_ms=exp.occurred_at_utc_ms,
-                ingested_at_utc_ms=exp.ingested_at_utc_ms,
-                event_date_cst=exp.event_date_cst,
-                post_exposure_errors=exp.post_exposure_errors,
-                edit_churn_lines=exp.edit_churn_lines,
-                exposure_tokens=exp.exposure_tokens,
-                byte_offset_start=exp.byte_offset_start,
-                byte_offset_end=exp.byte_offset_end,
-                excerpt_sha256=exp.excerpt_sha256,
             )
         result.append(exp)
     return result
 
 
-def extract_skill_exposures_from_text(text: str) -> list[tuple[str, str, str]]:
+def extract_skill_exposures_from_text(
+    text: str,
+    *,
+    event: Any = None,
+) -> list[tuple[str, str, str]]:
     """Extract deduplicated `(skill_slug, exposure_kind, artifact_rel_path)` from text."""
-    if not text:
-        return []
     seen: set[tuple[str, str, str]] = set()
     results: list[tuple[str, str, str]] = []
-    for match in _SKILL_PATH_RE.finditer(text):
-        slug = match.group(1).strip()
-        rel_path = match.group(2).strip().rstrip(".,;:\"')]} ")
-        if not slug or not rel_path:
-            continue
-        if rel_path == "SKILL.md":
-            kind = "skill_md"
-        elif rel_path.startswith("references/"):
-            kind = "reference"
-        elif rel_path.startswith("scripts/"):
-            kind = "script"
-        else:
-            continue
-        item = (slug, kind, rel_path)
+    if text:
+        for match in _SKILL_PATH_RE.finditer(text):
+            slug = match.group(1).strip()
+            rel_path = match.group(2).strip().rstrip(".,;:\"')]} ")
+            if not slug or not rel_path:
+                continue
+            if rel_path == "SKILL.md":
+                kind = "skill_md"
+            elif rel_path.startswith("references/"):
+                kind = "reference"
+            elif rel_path.startswith("scripts/"):
+                kind = "script"
+            else:
+                continue
+            item = (slug, kind, rel_path)
+            if item not in seen:
+                seen.add(item)
+                results.append(item)
+    invoked_slug = extract_structured_skill_invocation(event)
+    if invoked_slug:
+        item = (invoked_slug, "skill_md", "SKILL.md")
         if item not in seen:
-            seen.add(item)
             results.append(item)
     return results
+
+
+_EXPOSURE_EVIDENCE_KINDS = frozenset(
+    {"text_mention", "doc_read", "skill_invocation", "script_execution"}
+)
+_VERIFIED_EXECUTION_KINDS = frozenset({"skill_invocation", "script_execution"})
+_SKILL_SLUG_RE = re.compile(r"\A[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}\Z")
+
+
+def _event_mappings(event: Any) -> tuple[dict[str, Any], ...]:
+    if not isinstance(event, dict):
+        return ()
+    mappings = [event]
+    for key in ("data", "payload", "message"):
+        nested = event.get(key)
+        if isinstance(nested, dict):
+            mappings.append(nested)
+    return tuple(mappings)
+
+
+def extract_structured_skill_invocation(event: Any) -> str | None:
+    """Return a skill slug only for a structured skill-invocation event."""
+    root_type = (
+        str(
+            event.get("type")
+            or event.get("eventType")
+            or event.get("event_type")
+            or event.get("event")
+            or ""
+        ).lower().replace("-", "_")
+        if isinstance(event, dict)
+        else ""
+    )
+    for item in _event_mappings(event):
+        event_type = str(
+            item.get("type")
+            or item.get("eventType")
+            or item.get("event_type")
+            or item.get("event")
+            or root_type
+        ).lower().replace("-", "_")
+        if "skill" in event_type and any(
+            token in event_type for token in ("invok", "call")
+        ):
+            candidate = item.get("skill_name") or item.get("skillName") or item.get("name")
+            skill_value = item.get("skill")
+            if candidate is None and isinstance(skill_value, str):
+                candidate = skill_value
+            elif candidate is None and isinstance(skill_value, dict):
+                candidate = skill_value.get("slug") or skill_value.get("name")
+            if isinstance(candidate, str) and _SKILL_SLUG_RE.fullmatch(candidate.strip()):
+                return candidate.strip()
+
+        data = item.get("data") if isinstance(item.get("data"), dict) else item
+        tool_name = str(
+            data.get("toolName")
+            or data.get("tool_name")
+            or data.get("name")
+            or item.get("toolName")
+            or item.get("tool_name")
+            or item.get("name")
+            or ""
+        ).strip().lower()
+        if tool_name != "skill":
+            continue
+        arguments = (
+            data.get("arguments")
+            or data.get("arguments_json")
+            or data.get("input")
+            or data.get("args")
+            or item.get("arguments")
+            or item.get("arguments_json")
+            or item.get("input")
+            or {}
+        )
+        if isinstance(arguments, str):
+            try:
+                arguments = json.loads(arguments)
+            except json.JSONDecodeError:
+                continue
+        if not isinstance(arguments, dict):
+            continue
+        candidate = arguments.get("skill") or arguments.get("name")
+        if isinstance(candidate, dict):
+            candidate = candidate.get("slug") or candidate.get("name")
+        if isinstance(candidate, str) and _SKILL_SLUG_RE.fullmatch(candidate.strip()):
+            return candidate.strip()
+    return None
+
+
+def classify_exposure_evidence(
+    event: Any,
+    *,
+    skill_slug: str,
+    artifact_rel_path: str | None = None,
+) -> str:
+    """Classify a discovered skill path by structured event evidence, never by prose alone."""
+    invoked_slug = extract_structured_skill_invocation(event)
+    if invoked_slug == skill_slug:
+        return "skill_invocation"
+
+    for item in _event_mappings(event):
+        data = item.get("data") if isinstance(item.get("data"), dict) else item
+        tool_name = str(
+            data.get("toolName")
+            or data.get("tool_name")
+            or item.get("toolName")
+            or item.get("tool_name")
+            or ""
+        ).lower()
+        arguments = (
+            data.get("arguments")
+            or data.get("arguments_json")
+            or data.get("input")
+            or data.get("args")
+            or item.get("arguments")
+            or item.get("arguments_json")
+            or item.get("input")
+            or {}
+        )
+        if isinstance(arguments, str):
+            try:
+                parsed_arguments = json.loads(arguments)
+                arguments = parsed_arguments if isinstance(parsed_arguments, dict) else {}
+            except json.JSONDecodeError:
+                arguments = {"command": arguments}
+        if not isinstance(arguments, dict):
+            continue
+        target = str(
+            arguments.get("file_path")
+            or arguments.get("path")
+            or arguments.get("target")
+            or arguments.get("file")
+            or data.get("target_artifact")
+            or ""
+        ).replace("\\", "/")
+        relative = str(artifact_rel_path or "").replace("\\", "/")
+        target_matches = bool(
+            target
+            and f"skills/{skill_slug}/" in target
+            and (
+                not relative
+                or relative in target
+                or target.endswith(f"/skills/{skill_slug}/{relative}")
+            )
+        )
+        if tool_name in {"read", "read_file", "view", "cat", "get_file"} and target_matches:
+            return "doc_read"
+
+        command = arguments.get("command")
+        if isinstance(command, str):
+            command = command.replace("\\", "/")
+            execution_event = str(
+                item.get("type")
+                or item.get("eventType")
+                or item.get("event_type")
+                or item.get("event")
+                or data.get("type")
+                or ""
+            ).lower()
+            has_execution_result = any(
+                key in data or key in item
+                for key in ("exitCode", "exit_code", "success", "isError", "is_error")
+            )
+            target_is_script = (
+                f"skills/{skill_slug}/scripts/" in command
+                and (not relative or relative in command)
+            )
+            is_execution_tool = tool_name in {"bash", "shell", "terminal", "exec", "execute"}
+            is_execution_event = (
+                "tool.execution" in execution_event
+                or execution_event in {"tool_call", "function_call", "function_call_output"}
+                or has_execution_result
+            )
+            if target_is_script and is_execution_tool and is_execution_event:
+                return "script_execution"
+    return "text_mention"
+
+
+def tool_event_attribution_metadata(
+    event: Any,
+    *,
+    tool_name: str,
+    command_text: str | None = None,
+) -> dict[str, Any]:
+    """Extract lifecycle and execution-boundary metadata from structured tool payloads."""
+    metadata: dict[str, Any] = {
+        "parent_call_id": None,
+        "execution_scope": None,
+        "target_artifact": None,
+        "failure_category": None,
+        "lifecycle_phase": None,
+    }
+    if not isinstance(event, dict):
+        return metadata
+    event_type = str(
+        event.get("type")
+        or event.get("eventType")
+        or event.get("event_type")
+        or event.get("event")
+        or ""
+    ).lower()
+    if event_type in {
+        "tool.execution_start",
+        "tool_call_start",
+        "tool_call",
+        "function_call",
+        "custom_tool_call",
+    }:
+        metadata["lifecycle_phase"] = "start"
+    elif event_type in {
+        "tool.execution_complete",
+        "tool_call_end",
+        "tool_result",
+        "function_call_output",
+        "custom_tool_call_output",
+    }:
+        metadata["lifecycle_phase"] = "end"
+
+    for item in _event_mappings(event):
+        for key in ("parent_call_id", "parentCallId", "parentToolCallId", "parent_id"):
+            value = item.get(key)
+            if value is not None and str(value).strip():
+                metadata["parent_call_id"] = str(value)
+                break
+        if metadata["parent_call_id"]:
+            break
+    for item in _event_mappings(event):
+        for key in ("execution_scope", "executionScope", "tool_scope"):
+            value = item.get(key)
+            if value is not None and str(value).strip():
+                metadata["execution_scope"] = str(value)
+                break
+        if metadata["execution_scope"]:
+            break
+
+    command = command_text or ""
+    for item in _event_mappings(event):
+        data = item.get("data") if isinstance(item.get("data"), dict) else item
+        arguments = (
+            data.get("arguments")
+            or data.get("arguments_json")
+            or data.get("input")
+            or data.get("args")
+            or item.get("arguments")
+            or item.get("arguments_json")
+            or item.get("input")
+        )
+        if isinstance(arguments, str):
+            try:
+                parsed_arguments = json.loads(arguments)
+                arguments = parsed_arguments if isinstance(parsed_arguments, dict) else {}
+            except json.JSONDecodeError:
+                arguments = {"command": arguments}
+        if not isinstance(arguments, dict):
+            arguments = {}
+        if not command and isinstance(arguments.get("command"), str):
+            command = arguments["command"]
+        explicit_target = (
+            arguments.get("file_path")
+            or arguments.get("path")
+            or arguments.get("target")
+            or arguments.get("file")
+            or data.get("target_artifact")
+            or item.get("target_artifact")
+        )
+        if explicit_target and not metadata["target_artifact"]:
+            metadata["target_artifact"] = str(explicit_target).replace("\\", "/")
+        for key in ("failure_category", "failureCategory", "error_type", "errorType"):
+            value = data.get(key) or item.get(key)
+            if value is not None and str(value).strip():
+                metadata["failure_category"] = str(value)
+                break
+        if metadata["failure_category"]:
+            continue
+        error = data.get("error") or item.get("error")
+        if isinstance(error, dict):
+            category = error.get("type") or error.get("category") or error.get("code")
+            if category is not None and str(category).strip():
+                metadata["failure_category"] = str(category)
+
+    if not metadata["target_artifact"] and command:
+        command = command.replace("\\", "/")
+        match = _SKILL_PATH_RE.search(command)
+        if match:
+            metadata["target_artifact"] = f"skills/{match.group(1)}/{match.group(2)}"
+    return metadata
 
 
 def categorize_tool_command(tool_name: str, command_text: str | None = None) -> str:
@@ -1021,6 +1316,15 @@ class ToolEventRecord:
     byte_offset_start: int
     byte_offset_end: int
     excerpt_sha256: str
+    parent_call_id: str | None = None
+    execution_scope: str | None = None
+    target_artifact: str | None = None
+    failure_category: str | None = None
+    attribution_relation: str | None = None
+    attributed_skill_slug: str | None = None
+    attribution_reason: str | None = None
+    attribution_version: str = "v1"
+    lifecycle_phase: str | None = None
 
 
 @dataclass(frozen=True)
@@ -1045,6 +1349,14 @@ class SkillExposureRecord:
     byte_offset_start: int
     byte_offset_end: int
     excerpt_sha256: str
+    exposure_evidence_kind: str = "text_mention"
+    attribution_version: str = "v1"
+    attribution_status: str = "unverified"
+    attributable_error_count: int = 0
+    unconfirmed_error_count: int = 0
+    tool_call_natural_id: str | None = None
+    execution_start_utc_ms: int | None = None
+    execution_end_utc_ms: int | None = None
 
 
 @dataclass(frozen=True)
@@ -1785,120 +2097,511 @@ def resolve_scope_pure_span(
     return (start, end, digest)
 
 
+def merge_tool_call_lifecycle(
+    tool_events: Sequence[ToolEventRecord],
+) -> list[ToolEventRecord]:
+    """Merge explicit start/end records, retaining unmatched and differently scoped events."""
+    unique: list[ToolEventRecord] = []
+    seen: set[ToolEventRecord] = set()
+    for event in tool_events:
+        if event not in seen:
+            seen.add(event)
+            unique.append(event)
+
+    passthrough: list[ToolEventRecord] = []
+    lifecycle_groups: dict[
+        tuple[str, str],
+        list[ToolEventRecord],
+    ] = {}
+    for event in unique:
+        phase = (event.lifecycle_phase or "").lower()
+        if phase not in {"start", "end", "execution_start", "execution_complete"}:
+            passthrough.append(event)
+            continue
+        key = (
+            event.external_session_id,
+            event.tool_call_natural_id,
+        )
+        lifecycle_groups.setdefault(key, []).append(event)
+
+    merged = passthrough
+    for group in lifecycle_groups.values():
+        starts = sorted(
+            (item for item in group if (item.lifecycle_phase or "").lower() in {"start", "execution_start"}),
+            key=lambda item: (item.occurred_at_utc_ms, item.byte_offset_start),
+        )
+        ends = sorted(
+            (item for item in group if (item.lifecycle_phase or "").lower() in {"end", "execution_complete"}),
+            key=lambda item: (item.occurred_at_utc_ms, item.byte_offset_start),
+        )
+        used_ends: set[int] = set()
+        for start in starts:
+            compatible = [
+                (idx, end)
+                for idx, end in enumerate(ends)
+                if idx not in used_ends
+                and end.occurred_at_utc_ms >= start.occurred_at_utc_ms
+                and (
+                    start.execution_scope is None
+                    or end.execution_scope is None
+                    or start.execution_scope == end.execution_scope
+                )
+                and (
+                    start.parent_call_id is None
+                    or end.parent_call_id is None
+                    or start.parent_call_id == end.parent_call_id
+                )
+            ]
+            exact = [
+                pair
+                for pair in compatible
+                if pair[1].execution_scope == start.execution_scope
+                and pair[1].parent_call_id == start.parent_call_id
+            ]
+            matches = exact or (compatible if len(compatible) == 1 else [])
+            match_index = (
+                min(matches, key=lambda pair: pair[1].occurred_at_utc_ms)[0]
+                if matches
+                else None
+            )
+            if match_index is None:
+                merged.append(replace(start, lifecycle_phase=None))
+                continue
+            used_ends.add(match_index)
+            end = ends[match_index]
+            merged.append(
+                replace(
+                    start,
+                    ingested_at_utc_ms=max(start.ingested_at_utc_ms, end.ingested_at_utc_ms),
+                    is_error=end.is_error,
+                    is_retry_loop=max(start.is_retry_loop, end.is_retry_loop),
+                    exit_code=end.exit_code if end.exit_code is not None else start.exit_code,
+                    duration_ms=(
+                        end.duration_ms
+                        if end.duration_ms is not None
+                        else max(0, end.occurred_at_utc_ms - start.occurred_at_utc_ms)
+                    ),
+                    byte_offset_end=max(start.byte_offset_end, end.byte_offset_end),
+                    parent_call_id=end.parent_call_id or start.parent_call_id,
+                    execution_scope=end.execution_scope or start.execution_scope,
+                    target_artifact=end.target_artifact or start.target_artifact,
+                    failure_category=end.failure_category or start.failure_category,
+                    lifecycle_phase=None,
+                )
+            )
+        for idx, end in enumerate(ends):
+            if idx not in used_ends:
+                merged.append(replace(end, lifecycle_phase=None))
+
+    merged.sort(
+        key=lambda item: (
+            item.external_session_id,
+            item.occurred_at_utc_ms,
+            item.byte_offset_start,
+            item.tool_call_natural_id,
+        )
+    )
+    return merged
+
+
+def _failure_is_dispatch_anomaly(event: ToolEventRecord) -> bool:
+    category = re.sub(
+        r"(?<=[a-z0-9])(?=[A-Z])",
+        "_",
+        event.failure_category or "",
+    ).lower().replace("-", "_")
+    tokens = set(filter(None, re.split(r"[^a-z0-9]+", category)))
+    tool_tokens = set(
+        filter(None, re.split(r"[^a-z0-9]+", event.tool_name.lower().replace("-", "_")))
+    )
+    if "dispatch_runtime_anomaly" in category:
+        return True
+    category_indicates_dispatch = (
+        bool(tokens & {"dispatch", "orchestration"})
+        and bool(tokens & {"limit", "depth", "runtime", "anomaly"})
+    ) or (bool(tokens & {"subagent", "agent"}) and bool(tokens & {"limit", "depth"}))
+    tool_is_dispatch_boundary = bool(
+        tool_tokens & {"task", "delegate", "delegation", "orchestrator", "dispatch"}
+    ) or (
+        "subagent" in tool_tokens and not event.parent_call_id
+    ) or (event.command_category or "").lower() in {"dispatch", "orchestration"}
+    return category_indicates_dispatch or tool_is_dispatch_boundary
+
+
+def _explicit_skill_owner(event: ToolEventRecord) -> tuple[str | None, str | None]:
+    scope = (event.execution_scope or "").replace("\\", "/")
+    scope_match = re.search(r"(?:^|[:/=])skill[s]?[:/=]([a-zA-Z0-9][a-zA-Z0-9._-]{0,63})(?:$|[/#])", scope)
+    if scope_match:
+        return scope_match.group(1), "owned_chain"
+
+    target = (event.target_artifact or "").replace("\\", "/")
+    target_match = re.search(
+        r"(?:^|/)skills/([a-zA-Z0-9][a-zA-Z0-9._-]{0,63})/(?:scripts|references)/",
+        target,
+    )
+    if (
+        target_match
+        and event.tool_name.lower() in {"bash", "shell", "terminal", "exec", "execute"}
+    ):
+        return target_match.group(1), "direct_execution"
+    return None, None
+
+
+def _bind_tool_exposures(
+    *,
+    tool_events: Sequence[ToolEventRecord],
+    exposures_by_session: dict[str, list[SkillExposureRecord]],
+) -> None:
+    """Attach structured tool exposures to their merged call span and remove duplicates."""
+    events_by_call: dict[tuple[str, str], list[ToolEventRecord]] = {}
+    for event in tool_events:
+        events_by_call.setdefault(
+            (event.external_session_id, event.tool_call_natural_id), []
+        ).append(event)
+
+    evidence_rank = {
+        "text_mention": 1,
+        "doc_read": 2,
+        "skill_invocation": 3,
+        "script_execution": 3,
+    }
+    for session_id, exposures in exposures_by_session.items():
+        bound: list[SkillExposureRecord] = []
+        for exposure in exposures:
+            call_id = exposure.tool_call_natural_id
+            matches = (
+                events_by_call.get((session_id, call_id), ())
+                if isinstance(call_id, str) and call_id
+                else ()
+            )
+            if matches:
+                def event_span(event: ToolEventRecord) -> tuple[int, int]:
+                    start = event.occurred_at_utc_ms
+                    end = start + max(0, event.duration_ms or 0)
+                    return start, max(start, end, exposure.occurred_at_utc_ms)
+
+                event = min(
+                    matches,
+                    key=lambda item: (
+                        0
+                        if event_span(item)[0]
+                        <= exposure.occurred_at_utc_ms
+                        <= event_span(item)[1]
+                        else 1,
+                        abs(item.occurred_at_utc_ms - exposure.occurred_at_utc_ms),
+                        item.byte_offset_start,
+                    ),
+                )
+                start, end = event_span(event)
+                exposure = replace(
+                    exposure,
+                    execution_start_utc_ms=start,
+                    execution_end_utc_ms=end,
+                )
+            bound.append(exposure)
+
+        kept: list[SkillExposureRecord] = []
+        by_execution_call: dict[str, int] = {}
+        by_exposure_key: dict[tuple[str, str, str | None, str], int] = {}
+        for exposure in bound:
+            call_id = exposure.tool_call_natural_id
+            is_execution = exposure.exposure_evidence_kind in _VERIFIED_EXECUTION_KINDS
+            if is_execution and call_id:
+                existing_index = by_execution_call.get(call_id)
+                if existing_index is not None:
+                    existing = kept[existing_index]
+                    if evidence_rank.get(exposure.exposure_evidence_kind, 0) > evidence_rank.get(
+                        existing.exposure_evidence_kind, 0
+                    ):
+                        kept[existing_index] = exposure
+                    continue
+                by_execution_call[call_id] = len(kept)
+                kept.append(exposure)
+                continue
+            if call_id:
+                key = (
+                    call_id,
+                    exposure.skill_slug,
+                    exposure.artifact_rel_path,
+                    exposure.exposure_kind,
+                )
+                existing_index = by_exposure_key.get(key)
+                if existing_index is not None:
+                    existing = kept[existing_index]
+                    if evidence_rank.get(exposure.exposure_evidence_kind, 0) > evidence_rank.get(
+                        existing.exposure_evidence_kind, 0
+                    ):
+                        kept[existing_index] = exposure
+                    continue
+                by_exposure_key[key] = len(kept)
+            kept.append(exposure)
+        exposures_by_session[session_id] = kept
+
+
 def finalize_session_artifacts(
     *,
     sessions: list[SessionRecord],
     tool_events: list[ToolEventRecord],
     skill_exposures: list[SkillExposureRecord],
 ) -> tuple[tuple[SessionRecord, ...], tuple[ToolEventRecord, ...], tuple[SkillExposureRecord, ...]]:
-    """Compute retry-loop flags, post-exposure errors, and bare-chat flags cleanly."""
-    # Group tool events by session to mark retry loops (consecutive errors on same tool).
-    events_by_session: dict[str, list[ToolEventRecord]] = {}
-    for ev in tool_events:
-        events_by_session.setdefault(ev.external_session_id, []).append(ev)
-
-    final_tool_events: list[ToolEventRecord] = []
-    error_times_by_session: dict[str, list[int]] = {}
-    for sess_id, sess_events in events_by_session.items():
-        sess_events.sort(key=lambda e: (e.occurred_at_utc_ms, e.byte_offset_start, e.tool_call_natural_id))
-        consecutive_errors: dict[str, int] = {}
-        for ev in sess_events:
-            key = f"{ev.tool_name}:{ev.command_category or ''}"
-            if ev.is_error:
-                consecutive_errors[key] = consecutive_errors.get(key, 0) + 1
-                is_retry = 1 if (ev.is_retry_loop or consecutive_errors[key] >= 2) else 0
-                error_times_by_session.setdefault(sess_id, []).append(ev.occurred_at_utc_ms)
-            else:
-                consecutive_errors[key] = 0
-                is_retry = ev.is_retry_loop
-            if is_retry != ev.is_retry_loop:
-                ev = ToolEventRecord(
-                    device_id=ev.device_id,
-                    agent_host=ev.agent_host,
-                    external_session_id=ev.external_session_id,
-                    tool_call_natural_id=ev.tool_call_natural_id,
-                    occurred_at_utc_ms=ev.occurred_at_utc_ms,
-                    ingested_at_utc_ms=ev.ingested_at_utc_ms,
-                    event_date_cst=ev.event_date_cst,
-                    tool_name=ev.tool_name,
-                    command_category=ev.command_category,
-                    is_error=ev.is_error,
-                    is_retry_loop=is_retry,
-                    exit_code=ev.exit_code,
-                    duration_ms=ev.duration_ms,
-                    byte_offset_start=ev.byte_offset_start,
-                    byte_offset_end=ev.byte_offset_end,
-                    excerpt_sha256=ev.excerpt_sha256,
-                )
-            final_tool_events.append(ev)
-
-    # Attribute post_exposure_errors to each skill exposure in the same session.
-    exposures_by_session: dict[str, int] = {}
-    final_exposures: list[SkillExposureRecord] = []
-    for exp in skill_exposures:
-        exposures_by_session[exp.external_session_id] = exposures_by_session.get(exp.external_session_id, 0) + 1
-        post_errs = sum(
-            1
-            for err_ts in error_times_by_session.get(exp.external_session_id, ())
-            if err_ts >= exp.occurred_at_utc_ms
+    """Merge tool lifecycles, assign each failure at most one owner, and set bare-chat flags."""
+    merged_events = merge_tool_call_lifecycle(tool_events)
+    exposures_by_session: dict[str, list[SkillExposureRecord]] = {}
+    for exposure in skill_exposures:
+        evidence_kind = (
+            exposure.exposure_evidence_kind
+            if exposure.exposure_evidence_kind in _EXPOSURE_EVIDENCE_KINDS
+            else "text_mention"
         )
-        if post_errs != exp.post_exposure_errors:
-            exp = SkillExposureRecord(
-                device_id=exp.device_id,
-                agent_host=exp.agent_host,
-                external_session_id=exp.external_session_id,
-                exposure_natural_id=exp.exposure_natural_id,
-                skill_slug=exp.skill_slug,
-                privacy_tier=exp.privacy_tier,
-                scope_id=exp.scope_id,
-                version_resolution_status=exp.version_resolution_status,
-                rule_id=exp.rule_id,
-                exposure_kind=exp.exposure_kind,
-                artifact_rel_path=exp.artifact_rel_path,
-                occurred_at_utc_ms=exp.occurred_at_utc_ms,
-                ingested_at_utc_ms=exp.ingested_at_utc_ms,
-                event_date_cst=exp.event_date_cst,
-                post_exposure_errors=post_errs,
-                edit_churn_lines=exp.edit_churn_lines,
-                exposure_tokens=exp.exposure_tokens,
-                byte_offset_start=exp.byte_offset_start,
-                byte_offset_end=exp.byte_offset_end,
-                excerpt_sha256=exp.excerpt_sha256,
+        exposures_by_session.setdefault(exposure.external_session_id, []).append(
+            replace(
+                exposure,
+                exposure_evidence_kind=evidence_kind,
+                attribution_version="v1",
+                attribution_status="unverified",
+                attributable_error_count=0,
+                unconfirmed_error_count=0,
+                post_exposure_errors=0,
             )
-        final_exposures.append(exp)
+        )
+    _bind_tool_exposures(
+        tool_events=merged_events,
+        exposures_by_session=exposures_by_session,
+    )
 
-    # Finalize is_bare_chat on sessions (0 tool events AND 0 skill exposures).
+    session_events: dict[str, list[ToolEventRecord]] = {}
+    for event in merged_events:
+        session_events.setdefault(event.external_session_id, []).append(event)
+
+    def eligible_exposure_indices(session_id: str, skill_slug: str) -> list[int]:
+        return [
+            idx
+            for idx, exposure in enumerate(exposures_by_session.get(session_id, ()))
+            if exposure.skill_slug == skill_slug
+            and exposure.exposure_evidence_kind in _VERIFIED_EXECUTION_KINDS
+        ]
+
+    def latest_eligible(session_id: str, skill_slug: str, event_time: int) -> int | None:
+        candidates = [
+            idx
+            for idx in eligible_exposure_indices(session_id, skill_slug)
+            if (
+                exposures_by_session[session_id][idx].occurred_at_utc_ms <= event_time
+                or (
+                    exposures_by_session[session_id][idx].execution_start_utc_ms
+                    is not None
+                    and exposures_by_session[session_id][idx].execution_end_utc_ms
+                    is not None
+                    and exposures_by_session[session_id][idx].execution_start_utc_ms
+                    <= event_time
+                    <= exposures_by_session[session_id][idx].execution_end_utc_ms
+                )
+            )
+        ]
+        if not candidates:
+            return None
+        return max(
+            candidates,
+            key=lambda idx: (
+                exposures_by_session[session_id][idx].execution_start_utc_ms
+                if exposures_by_session[session_id][idx].execution_start_utc_ms
+                is not None
+                else exposures_by_session[session_id][idx].occurred_at_utc_ms
+            ),
+        )
+
+    def owner_for(event: ToolEventRecord) -> tuple[str | None, int | None, str | None]:
+        slug, relation = _explicit_skill_owner(event)
+        if slug is None or relation is None:
+            return None, None, None
+        index = latest_eligible(event.external_session_id, slug, event.occurred_at_utc_ms)
+        if index is None:
+            return None, None, None
+        return slug, index, relation
+
+    def parent_key(event: ToolEventRecord, scope: tuple[str, str], call_id: str) -> tuple[str, ...]:
+        return (event.device_id, event.agent_host, event.external_session_id, *scope, call_id)
+
+    parent_events: dict[tuple[str, ...], list[int]] = {}
+    for idx, event in enumerate(merged_events):
+        if not event.tool_call_natural_id.startswith("raw:"):
+            continue
+        decoded = _decode_scoped_tool_call_id(event.tool_call_natural_id)
+        if decoded is not None:
+            scope, raw_id = decoded
+            for alias in (event.tool_call_natural_id, raw_id):
+                parent_events.setdefault(parent_key(event, scope, alias), []).append(idx)
+
+    error_counts: dict[tuple[str, int], int] = {}
+    pending_counts: dict[tuple[str, int], int] = {}
+    final_tool_events: list[ToolEventRecord] = []
+    successful_parents: dict[int, tuple[str, str]] = {}
+    retry_counts: dict[tuple[str, str], int] = {}
+    for event in merged_events:
+        key = (event.external_session_id, f"{event.tool_name}:{event.command_category or ''}")
+        if not event.is_error:
+            retry_counts[key] = 0
+            final_tool_events.append(
+                replace(
+                    event,
+                    attribution_relation=None,
+                    attributed_skill_slug=None,
+                    attribution_reason=None,
+                    attribution_version="v1",
+                    is_retry_loop=event.is_retry_loop,
+                )
+            )
+            continue
+
+        retry_counts[key] = retry_counts.get(key, 0) + 1
+        is_retry = 1 if (event.is_retry_loop or retry_counts[key] >= 2) else 0
+        if _failure_is_dispatch_anomaly(event):
+            final_tool_events.append(
+                replace(
+                    event,
+                    is_retry_loop=is_retry,
+                    attribution_relation="dispatch_runtime_anomaly",
+                    attributed_skill_slug=None,
+                    attribution_reason="structured failure category identifies a dispatch/runtime boundary",
+                    attribution_version="v1",
+                )
+            )
+            continue
+
+        slug, exposure_idx, relation = owner_for(event)
+        if exposure_idx is not None and slug is not None:
+            owner_key = (event.external_session_id, exposure_idx)
+            error_counts[owner_key] = error_counts.get(owner_key, 0) + 1
+            final_tool_events.append(
+                replace(
+                    event,
+                    is_retry_loop=is_retry,
+                    attribution_relation=relation,
+                    attributed_skill_slug=slug,
+                    attribution_reason="explicit execution target or scope matches a verified skill execution",
+                    attribution_version="v1",
+                )
+            )
+            continue
+
+        parent_owner: tuple[str | None, int | None, str | None] = (None, None, None)
+        decoded_child = _decode_scoped_tool_call_id(event.tool_call_natural_id)
+        if event.parent_call_id and decoded_child is not None:
+            parent_candidates = parent_events.get(
+                parent_key(event, decoded_child[0], event.parent_call_id), ()
+            )
+            if len(parent_candidates) == 1:
+                parent_index = parent_candidates[0]
+                parent = merged_events[parent_index]
+                parent_slug, parent_idx, parent_relation = owner_for(parent)
+                if parent_idx is not None and parent_slug is not None and parent_relation is not None:
+                    parent_owner = (parent_slug, parent_idx, "parent_child_task")
+                    if not parent.is_error:
+                        successful_parents[parent_index] = (parent_slug, parent_relation)
+        parent_slug, parent_idx, parent_relation = parent_owner
+        if parent_idx is not None and parent_slug is not None:
+            owner_key = (event.external_session_id, parent_idx)
+            error_counts[owner_key] = error_counts.get(owner_key, 0) + 1
+            final_tool_events.append(
+                replace(
+                    event,
+                    is_retry_loop=is_retry,
+                    attribution_relation=parent_relation,
+                    attributed_skill_slug=parent_slug,
+                    attribution_reason="explicit parent call links this failure to a verified skill execution",
+                    attribution_version="v1",
+                )
+            )
+            continue
+
+        pending_candidates = [
+            idx
+            for idx, exposure in enumerate(exposures_by_session.get(event.external_session_id, ()))
+            if exposure.exposure_evidence_kind in _VERIFIED_EXECUTION_KINDS
+            and exposure.occurred_at_utc_ms <= event.occurred_at_utc_ms
+        ]
+        if not pending_candidates:
+            pending_candidates = [
+                idx
+                for idx, exposure in enumerate(exposures_by_session.get(event.external_session_id, ()))
+                if exposure.exposure_evidence_kind == "doc_read"
+                and exposure.occurred_at_utc_ms <= event.occurred_at_utc_ms
+            ]
+        if pending_candidates:
+            # A documentation read can hold a single unresolved breadcrumb, but never
+            # contributes to verified or failed execution counts.
+            if any(
+                exposures_by_session[event.external_session_id][idx].exposure_evidence_kind
+                in _VERIFIED_EXECUTION_KINDS
+                for idx in pending_candidates
+            ):
+                pending_idx = max(
+                    pending_candidates,
+                    key=lambda idx: exposures_by_session[event.external_session_id][idx].occurred_at_utc_ms,
+                )
+            else:
+                pending_idx = min(
+                    pending_candidates,
+                    key=lambda idx: exposures_by_session[event.external_session_id][idx].occurred_at_utc_ms,
+                )
+            pending_key = (event.external_session_id, pending_idx)
+            pending_counts[pending_key] = pending_counts.get(pending_key, 0) + 1
+            relation_value = "session_correlated_unconfirmed"
+            reason = "session timing is the only link; execution ownership is unconfirmed"
+        else:
+            relation_value = "unattributed"
+            reason = "no explicit execution target, scope, or verified skill exposure"
+        final_tool_events.append(
+            replace(
+                event,
+                is_retry_loop=is_retry,
+                attribution_relation=relation_value,
+                attributed_skill_slug=None,
+                attribution_reason=reason,
+                attribution_version="v1",
+            )
+        )
+
+    # Rebuilds need the successful parent's provenance to reconstruct child failures.
+    for idx, (slug, relation) in successful_parents.items():
+        final_tool_events[idx] = replace(
+            final_tool_events[idx],
+            attributed_skill_slug=slug,
+            attribution_relation=relation,
+            attribution_reason="explicit execution owns an attributed child failure",
+        )
+
+    final_exposures: list[SkillExposureRecord] = []
+    exposures_by_session_count: dict[str, int] = {}
+    for session_id, session_exposures in exposures_by_session.items():
+        exposures_by_session_count[session_id] = len(session_exposures)
+        for idx, exposure in enumerate(session_exposures):
+            attributable_count = error_counts.get((session_id, idx), 0)
+            pending_count = pending_counts.get((session_id, idx), 0)
+            status = (
+                "pending_verification"
+                if pending_count
+                else ("verified" if attributable_count else "unverified")
+            )
+            final_exposures.append(
+                replace(
+                    exposure,
+                    attribution_status=status,
+                    attribution_version="v1",
+                    attributable_error_count=attributable_count,
+                    unconfirmed_error_count=pending_count,
+                    post_exposure_errors=0,
+                )
+            )
+
+    # Finalize is_bare_chat on sessions (0 tool events AND 0 discovered exposures).
     final_sessions: list[SessionRecord] = []
     for sess in sessions:
-        has_tools = bool(events_by_session.get(sess.external_session_id))
-        has_exps = exposures_by_session.get(sess.external_session_id, 0) > 0
+        has_tools = bool(session_events.get(sess.external_session_id))
+        has_exps = exposures_by_session_count.get(sess.external_session_id, 0) > 0
         bare = 1 if (not has_tools and not has_exps) else 0
         if bare != sess.is_bare_chat:
-            sess = SessionRecord(
-                device_id=sess.device_id,
-                agent_host=sess.agent_host,
-                external_session_id=sess.external_session_id,
-                repo_id=sess.repo_id,
-                privacy_tier=sess.privacy_tier,
-                scope_id=sess.scope_id,
-                harness_type=sess.harness_type,
-                model_id=sess.model_id,
-                provider_family=sess.provider_family,
-                reasoning_level=sess.reasoning_level,
-                started_at_utc_ms=sess.started_at_utc_ms,
-                ended_at_utc_ms=sess.ended_at_utc_ms,
-                ingested_at_utc_ms=sess.ingested_at_utc_ms,
-                event_date_cst=sess.event_date_cst,
-                is_bare_chat=bare,
-                topic_cluster=sess.topic_cluster,
-                turn_count=sess.turn_count,
-                total_input_tokens=sess.total_input_tokens,
-                total_output_tokens=sess.total_output_tokens,
-                byte_offset_start=sess.byte_offset_start,
-                byte_offset_end=sess.byte_offset_end,
-                excerpt_sha256=sess.excerpt_sha256,
-                span_truncated=sess.span_truncated,
-            )
+            sess = replace(sess, is_bare_chat=bare)
         final_sessions.append(sess)
 
     return tuple(final_sessions), tuple(final_tool_events), tuple(final_exposures)

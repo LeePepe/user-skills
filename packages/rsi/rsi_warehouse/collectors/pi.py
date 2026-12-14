@@ -17,6 +17,7 @@ from .base import (
     ToolEventRecord,
     build_generation_and_watermark,
     categorize_tool_command,
+    classify_exposure_evidence,
     encode_tool_call_natural_id,
     extract_row_explicit_scopes,
     extract_skill_exposures_from_text,
@@ -28,6 +29,7 @@ from .base import (
     read_incremental_file,
     resolve_scope_pure_span_with_truncation,
     sha256_bytes,
+    tool_event_attribution_metadata,
     utc_ms_to_cst_date,
 )
 
@@ -302,6 +304,7 @@ class PiCollectorAdapter:
                 )
 
             # Extract tool calls (top-level tool_call / tool_result or nested content tool_use)
+            exposure_call_id: str | None = None
             if ev_type in {"tool_call", "tool_result"} or obj.get("tool_name"):
                 tool_seq += 1
                 tool_name = str(obj.get("tool_name") or obj.get("name") or "unknown")
@@ -326,6 +329,7 @@ class PiCollectorAdapter:
                     call_id = encode_tool_call_natural_id(
                         raw_call_id, line_scope, is_generated=not has_real_call_id
                     )
+                exposure_call_id = call_id
                 args = obj.get("arguments") or obj.get("input") or {}
                 args_text = json.dumps(args, sort_keys=True) if isinstance(args, dict) else str(args)
                 cmd_text = args.get("command") if isinstance(args, dict) else None
@@ -350,13 +354,18 @@ class PiCollectorAdapter:
                         byte_offset_start=start_off,
                         byte_offset_end=end_off,
                         excerpt_sha256=line_sha,
+                        **tool_event_attribution_metadata(
+                            obj, tool_name=tool_name, command_text=cmd_text
+                        ),
                     )
                 )
                 scan_text = f"{args_text}\n{_flatten_content(obj.get('content'))}"
             else:
                 scan_text = _flatten_content(obj.get("content"))
 
-            for slug, exp_kind, rel_path in extract_skill_exposures_from_text(scan_text):
+            for slug, exp_kind, rel_path in extract_skill_exposures_from_text(
+                scan_text, event=obj
+            ):
                 exposure_seq += 1
                 skill_exposures.append(
                     SkillExposureRecord(
@@ -380,6 +389,10 @@ class PiCollectorAdapter:
                         byte_offset_start=start_off,
                         byte_offset_end=end_off,
                         excerpt_sha256=line_sha,
+                        exposure_evidence_kind=classify_exposure_evidence(
+                            obj, skill_slug=slug, artifact_rel_path=rel_path
+                        ),
+                        tool_call_natural_id=exposure_call_id,
                     )
                 )
 

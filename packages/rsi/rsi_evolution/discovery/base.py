@@ -86,6 +86,10 @@ def candidate_from_discovery(
     target_kind, target_ref, action_scope, requires_owner = candidate_target(
         privacy_tier, scope_id, target_ref
     )
+    extra.setdefault("attribution_status", "pending_verification")
+    extra.setdefault("owner_cycle", "fast_heal")
+    extra.setdefault("confidence", "unverified")
+    extra.setdefault("evidence_summary", {})
     return CandidateRecord(
         candidate_id=stable_candidate_id(origin_source, natural_key),
         origin_source=origin_source,
