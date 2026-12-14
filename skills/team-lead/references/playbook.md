@@ -35,7 +35,7 @@
 
 - **三层设计契约**：上游 `shared-design-system/ai/DESIGN-CONTRACT.md` → 项目 `docs/design-contract.md`（四态＋双外观）→ 静态门禁 `shared-ci/scripts/context/design_contract.py`。`Steering` 加载 `my-designer` 产出 `design.md`（`writes: handoff-only`），`Writer` 直接在产品代码中实现（Zero Demo）。
 - **非阻塞后台派发与冲突自治**：M2 只改文档并启 M1；M1 负责任务拆分与冲突判定，选用 `herdr-dispatch.sh` 或 CLI 原生子任务时使用 `background` 模式（**Single-Stream Mode** 派 1 个 `Writer` · **Parallel Wave Mode** 无冲突并发子 Worktree 验证后本地 `keep` 合回）。
-- **冻结与裁决**：同目标内顺带文件遗漏或非公共接口微调且不触四红线时追加 `EVT=RULING`；第 1 轮 V5 `FAIL` 原写者修，第 2 轮升档 `writer_escalated`，仍败转 `blocked`。
+- **冻结与裁决**：同目标内顺带文件遗漏或非公共接口微调且不触四红线时追加 `EVT=RULING`；第 1–2 轮 V5 `FAIL` 均由普通 Writer 修复（`group/coding`），最多 2 轮，仍败转 `blocked`。
 - **CLI 原生 Goal 引擎挂载与 Sticky TL**：`ledger.md` 为跨进程事实源，同步挂载 Codex `create_goal`/`update_goal`、Copilot `sql` `todos`/`todo_deps` 或 Claude `TodoWrite`。Sticky TL 会话内追问自动继承合同，只读诊断上限 `≤3` 次。
 
 ### 任务收集与批量／热追加队列（Batch Mode 姿势 1 & Hot-Append 姿势 3 — Bot 与 TL 协同）

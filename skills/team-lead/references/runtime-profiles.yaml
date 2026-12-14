@@ -38,14 +38,6 @@ gateway:
       primary_models: [mai-code-2, gpt-5.6-luna, gpt-6-luna, mai-code-2-flash]
       fallback_models: {copilot: "gpt-5.6-luna", codex: "gpt-5.6-luna"}
       role_fallback_overrides: {pr_monitor: "mai-code-2-flash"}
-    coding_escalated:
-      id: "group/coding-escalated"
-      roles: [writer_escalated]
-      routing: order
-      stays: session
-      default_vendor_family: [openai]
-      primary_models: [gpt-6.1-sol, gpt-6.2-sol]
-      fallback_models: {codex: "gpt-6.1-sol"}
     design_reviewing: {id: "group/design-reviewing", roles: [fresh_eyes], routing: direct, machine_only: mac-mini, default_vendor_family: [openai, google], fallback_models: {codex: "gpt-6-astra", copilot: "gemini-4-carbon"}}
     designer:
       id: "group/designer"
@@ -57,7 +49,7 @@ gateway:
       fallback_models: {copilot: "gemini-4-neon"}
 tiers:
   strong: [team_lead, arbitration]
-  mid: [planner, planner_reviewer, code_reviewer, writer_escalated, designer, fresh_eyes]
+  mid: [planner, planner_reviewer, code_reviewer, designer, fresh_eyes]
   worker: [writer, explorer, pr_monitor, mechanical]
   research: [research_primary, research_co]
 vendors:
@@ -90,7 +82,7 @@ common:
   cursor_cli_binary: cursor-agent
   failure_escalation:
     round_1_fail: same_writer
-    round_2_fail: writer_escalated
+    round_2_fail: same_writer
     after_round_2_fail: replan_blocked
   forbidden_flags:
     - "--yolo"
@@ -138,7 +130,6 @@ machines:
       designer:
         - {cli: copilot, model: gemini-4-neon, vendor: google, effort: high, context: long_context, flags: "--model gemini-4-neon --reasoning-effort high --context long_context --allow-all --deny-tool 'shell(rm -rf /:*)' --deny-tool 'shell(herdr server stop:*)' --add-dir ~/Development --add-dir ~/.copilot --add-dir ~/.agents --add-dir ~/.codex --add-dir ~/orca --add-dir /Volumes/SSD --add-dir /tmp --add-dir /private/tmp --add-dir /var/folders --add-dir /private/var/folders --no-ask-user"}
         - {cli: copilot, model: grok-4.7, vendor: xai, effort: high, context: long_context, flags: "--model grok-4.7 --reasoning-effort high --context long_context --allow-all --deny-tool 'shell(rm -rf /:*)' --deny-tool 'shell(herdr server stop:*)' --add-dir ~/Development --add-dir ~/.copilot --add-dir ~/.agents --add-dir ~/.codex --add-dir ~/orca --add-dir /Volumes/SSD --add-dir /tmp --add-dir /private/tmp --add-dir /var/folders --add-dir /private/var/folders --no-ask-user"}
-      writer_escalated: {cli: codex, model: gpt-6.1-sol, vendor: openai, effort: high, context: long_context, context_window: 1000000, sandbox: danger-full-access, flags: "-m gpt-6.1-sol -c model_reasoning_effort=\"high\" -c model_context_window=1000000 -s danger-full-access -a never"}
     worker:
       writer:
         - {cli: copilot, model: mai-code-2, vendor: microsoft, effort: high, flags: "--model mai-code-2 --reasoning-effort high --allow-all --deny-tool 'shell(rm -rf /:*)' --deny-tool 'shell(herdr server stop:*)' --add-dir ~/Development --add-dir ~/.copilot --add-dir ~/.agents --add-dir ~/.codex --add-dir ~/orca --add-dir /Volumes/SSD --add-dir /tmp --add-dir /private/tmp --add-dir /var/folders --add-dir /private/var/folders --no-ask-user"}
@@ -176,7 +167,6 @@ machines:
       designer:
         - {cli: copilot, model: gemini-4-neon, vendor: google, effort: high, context: long_context, flags: "--model gemini-4-neon --reasoning-effort high --context long_context --allow-all --deny-tool 'shell(rm -rf /:*)' --deny-tool 'shell(herdr server stop:*)' --add-dir ~/Development --add-dir ~/.copilot --add-dir ~/.agents --add-dir ~/.codex --add-dir ~/orca --add-dir /Volumes/SSD --add-dir /tmp --add-dir /private/tmp --add-dir /var/folders --add-dir /private/var/folders --no-ask-user"}
         - {cli: copilot, model: grok-4.7, vendor: xai, effort: high, context: long_context, flags: "--model grok-4.7 --reasoning-effort high --context long_context --allow-all --deny-tool 'shell(rm -rf /:*)' --deny-tool 'shell(herdr server stop:*)' --add-dir ~/Development --add-dir ~/.copilot --add-dir ~/.agents --add-dir ~/.codex --add-dir ~/orca --add-dir /Volumes/SSD --add-dir /tmp --add-dir /private/tmp --add-dir /var/folders --add-dir /private/var/folders --no-ask-user"}
-      writer_escalated: {cli: codex, model: gpt-6.1-sol, vendor: openai, effort: high, context: long_context, context_window: 1000000, sandbox: danger-full-access, flags: "-m gpt-6.1-sol -c model_reasoning_effort=\"high\" -c model_context_window=1000000 -s danger-full-access -a never"}
     worker:
       writer:
         - {cli: copilot, model: mai-code-2, vendor: microsoft, effort: high, flags: "--model mai-code-2 --reasoning-effort high --allow-all --deny-tool 'shell(rm -rf /:*)' --deny-tool 'shell(herdr server stop:*)' --add-dir ~/Development --add-dir ~/.copilot --add-dir ~/.agents --add-dir ~/.codex --add-dir ~/orca --add-dir /Volumes/SSD --add-dir /tmp --add-dir /private/tmp --add-dir /var/folders --add-dir /private/var/folders --no-ask-user"}
@@ -202,6 +192,6 @@ notes:
   model_assignment: >
     strong uses opus with claude and gemini-4-carbon with copilot; planner uses gemini-4-neon at high effort;
     gateway steering orders gemini-4-carbon -> gemini-4-neon, reviewing orders gemini-4-carbon -> gemini-4-neon -> gpt-6.1-sol;
-    coding orders mai-code-2 -> gpt-5.6-luna -> gpt-6-luna -> mai-code-2-flash, coding-escalated orders gpt-6.1-sol -> gpt-6.2-sol;
+    coding orders mai-code-2 -> gpt-5.6-luna -> gpt-6-luna -> mai-code-2-flash;
     designer orders gemini-4-neon -> grok-4.7; writer/explorer use the coding order; jevs logically orders gpt-6-luna-decisions via Raven /v1/decisions -> microsoft-decision-1-1 -> microsoft-decision-1 via Falcon/Raven /v1/systemone;
     Magpie 0.1.3026 raven-decide exposes only /v1/systemone with microsoft-decision-1-1 -> microsoft-decision-1; all Copilot entries enforce high effort and long_context where supported.

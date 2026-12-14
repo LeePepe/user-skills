@@ -17,7 +17,7 @@ Verifies:
      with a soft stderr advisory note instead of failing with `exit 2`. Also supports `--dir`/`--worktree`,
      `--agent-name`, `--prompt-text`, `--role reviewer`/`tl`/`m2`, and `--add-dir` before `--`.
    - Counter-Case Replay: rejects malformed names with invalid characters (e.g. uppercase or spaces),
-     missing required arguments, or V3 Round-1 `writer_escalated` with exit=2 and self-disclosing pointers
+     missing required arguments, or removed writer escalation roles with exit=2 and self-disclosing pointers
      to `skills/team-lead/references/bots-and-agents.md`.
 3. `goal-supervisor.py`:
    - Positive Replay: `status --check --handoff-dir <dir>` and `--goal`/`--goal-id` on `status`/`scan`/`observe`/`watch`/`telemetry`
@@ -375,7 +375,7 @@ else:
             self.assertEqual(bad_name.returncode, 2)
             self.assertIn("skills/team-lead/references/bots-and-agents.md", bad_name.stderr)
 
-            # Counter-Case 2: overlong Round 1 `-r1` name with `writer_escalated` is still rejected (never bypassed by truncation)
+            # Counter-Case 2: removed writer escalation role is fail-closed.
             bad_r1_escalated = subprocess.run(
                 [
                     str(HERDR_DISPATCH),
@@ -396,7 +396,7 @@ else:
                 check=False,
             )
             self.assertEqual(bad_r1_escalated.returncode, 2)
-            self.assertIn("strictly reserved for V3 Round 2+", bad_r1_escalated.stderr)
+            self.assertIn("use --role writer", bad_r1_escalated.stderr)
             self.assertIn("skills/team-lead/references/bots-and-agents.md", bad_r1_escalated.stderr)
 
     def test_goal_supervisor_status_handoff_dir_and_counter_case_replay(self) -> None:
@@ -1467,7 +1467,7 @@ print(json.dumps({'number': 7, 'state': 'OPEN', 'mergeStateStatus': 'CLEAN', 'st
             self.assertEqual(inferred_payload["resolved_kind"], "claude")
             self.assertIn("inferred --cwd/--prompt", inferred.stderr)
 
-            for role, expected_kind, name in (("writer", "copilot", "demo-writer"), ("writer_escalated", "codex", "demo-writer-r2")):
+            for role, expected_kind, name in (("writer", "copilot", "demo-writer"),):
                 result = subprocess.run(
                     [str(HERDR_DISPATCH), "--new-workspace", "--role", role, "--name", name, "--cwd", str(root), "--prompt", "run"],
                     cwd=REPO_ROOT, env=env, capture_output=True, text=True, check=False,

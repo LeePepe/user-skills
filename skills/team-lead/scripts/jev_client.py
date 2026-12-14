@@ -612,7 +612,6 @@ def parse_gateway_spec_from_profiles(profiles_path: str | Path | None = None) ->
     reviewing_models = group_models("reviewing", ["gemini-4-carbon", "gemini-4-neon", "gpt-6.1-sol"])
     reviewing_openai_models = group_models("reviewing_openai", ["gpt-6.1-sol", "gpt-6.2-sol"])
     coding_models = group_models("coding", ["mai-code-2", "gpt-5.6-luna", "gpt-6-luna", "mai-code-2-flash"])
-    coding_escalated_models = group_models("coding_escalated", ["gpt-6.1-sol", "gpt-6.2-sol"])
     designer_models = group_models("designer", ["gemini-4-neon", "grok-4.7"])
     magpie_groups = [
         {"id": "jevs", "name": "jevs", "members": [f"raven-decide/{m}" for m in raven_decide_models], "routing": "order"},
@@ -620,10 +619,9 @@ def parse_gateway_spec_from_profiles(profiles_path: str | Path | None = None) ->
         {"id": "reviewing", "name": "reviewing", "members": [f"raven-local/{m}:high" for m in reviewing_models], "routing": "order", "affinity": "turn"},
         {"id": "reviewing-openai", "name": "reviewing-openai", "members": [f"raven-local/{m}:high" for m in reviewing_openai_models], "routing": "order", "affinity": "turn"},
         {"id": "coding", "name": "coding", "members": [f"raven-local/{m}" for m in coding_models], "rules": [{"use": "raven-local/mai-code-2-flash", "useEffort": "low", "intent": "a quick lookup"}], "classifier": "group/jevs", "effort": "auto"},
-        {"id": "coding-escalated", "name": "coding-escalated", "members": [f"raven-local/{m}:high" for m in coding_escalated_models], "routing": "order", "affinity": "session"},
         {"id": "designer", "name": "designer", "members": [f"raven-local/{m}:high" for m in designer_models], "routing": "order", "affinity": "session"},
     ]
-    all_referenced = list(dict.fromkeys([*raven_chain, *jevs_models, *raven_decide_models, *steering_models, *reviewing_models, *reviewing_openai_models, *coding_models, *coding_escalated_models, *designer_models]))
+    all_referenced = list(dict.fromkeys([*raven_chain, *jevs_models, *raven_decide_models, *steering_models, *reviewing_models, *reviewing_openai_models, *coding_models, *designer_models]))
     return {"profiles_path": str(path), "raven_default_chain": raven_chain, "jevs_models": jevs_models, "raven_decide_models": raven_decide_models, "magpie_groups": magpie_groups, "all_referenced_models": all_referenced}
 def sync_gateway_config(*, profiles_path: str | Path | None = None, magpie_dir: str | Path | None = None,
                         copilot_providers_path: str | Path | None = None, raven_db: str | Path | None = None,
