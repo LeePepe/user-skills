@@ -298,6 +298,9 @@ def sync_to_sqlite(
     if max_workers is None:
         max_workers = 3
     with transaction(connection):
+        for key in ("problem_id", "authorization_budget", "execution_epoch"):
+            if key in queue_data:
+                connection.execute("INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)", (key, json.dumps(queue_data[key], sort_keys=True)))
         connection.execute(
             """
             INSERT INTO goal_state

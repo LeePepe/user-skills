@@ -1144,7 +1144,7 @@ class GoalSupervisorAndJevTests(unittest.TestCase):
                 "MOCK_HERDR_CALLS": str(herdr_log),
             }
             cli_watch = subprocess.run(
-                [sys.executable, str(SUPERVISOR), "watch", "--handoff-dir", str(goal), "--interval", "1", "--max-wait", "5", "--json"],
+                [sys.executable, str(SUPERVISOR), "watch", "--handoff-dir", str(goal), "--interval", "1", "--max-wait", "5", "--auto-unblock", "--json"],
                 env=cli_env,
                 capture_output=True,
                 text=True,

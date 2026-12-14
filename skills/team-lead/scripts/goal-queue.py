@@ -30,6 +30,8 @@ _SCRIPT_DIR = Path(__file__).resolve().parent
 if str(_SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPT_DIR))
 from skill_runtime.cli_contract import SelfDisclosingArgumentParser  # noqa: E402
+from workflow_state import (authorization_budget, stable_problem_id, admit_replan, start_task_round,
+                            apply_callback, goal_seed, init_authorization, resource_decision, ledger_metadata, refresh_queue_state, validate_callback_context)  # noqa: E402
 
 try:
     from feedback_guard import (
@@ -491,11 +493,13 @@ def _tasks_conflict(task_a: dict[str, Any], task_b: dict[str, Any]) -> bool:
 def _load_queue(handoff_dir: Path) -> dict[str, Any]:
     queue_path = handoff_dir / "queue.json"
     if not queue_path.exists():
-        return {"goal": handoff_dir.name, "version": 1, "tasks": []}
+        return {"goal": handoff_dir.name, "version": 1, "tasks": [], "problem_id": stable_problem_id(handoff_dir), **goal_seed(handoff_dir)}
     data = json.loads(queue_path.read_text(encoding="utf-8"))
     if not isinstance(data, dict) or not isinstance(data.get("tasks"), list):
         raise ValueError(f"Corrupt queue.json in {handoff_dir}")
-    return data
+    data.setdefault("problem_id", stable_problem_id(handoff_dir))
+    data.setdefault("authorization_budget", authorization_budget(data))
+    return refresh_queue_state(handoff_dir, data)
 
 
 def _feedback_validation(
@@ -554,6 +558,7 @@ def _dependency_satisfied(
 
 
 def _save_queue(handoff_dir: Path, queue_data: dict[str, Any]) -> None:
+    queue_data.setdefault("authorization_budget", authorization_budget(queue_data))
     serialized = json.dumps(queue_data, ensure_ascii=False, indent=2) + "\n"
     _atomic_write_text(handoff_dir, "queue.json", serialized)
 
@@ -627,6 +632,8 @@ def _sync_ledger(
     else:
         raw_text = _default_ledger_skeleton(handoff_dir.name)
 
+    queue_data = _load_queue(handoff_dir)
+    raw_text = ledger_metadata(raw_text, queue_data)
     tasks_table_block = _render_tasks_table(tasks)
 
     if "## Tasks" in raw_text and "## Events" in raw_text:
@@ -652,6 +659,10 @@ def _sync_ledger(
         ]
         if evt.get("task"):
             parts.append(f"task={_sanitize_field(evt['task'])}")
+        parts.extend([f"problem_id={queue_data['problem_id']}", f"execution_epoch={queue_data.get('execution_epoch', 0)}"])
+        for key in ("blocking", "severity", "resolves", "actor", "round_index", "event_fingerprint"):
+            if evt.get(key) is not None:
+                parts.append(f"{key}={_sanitize_field(str(evt[key]))}")
         if evt.get("ref"):
             parts.append(f"ref={_sanitize_field(evt['ref'])}")
         task_record = next((item for item in tasks if str(item.get("task_id")) == str(evt.get("task") or "")), {})
@@ -893,7 +904,14 @@ def cmd_enqueue(args: argparse.Namespace) -> dict[str, Any]:
                 # TODO(deferred): auto-attach a wait edge on replacement_of even when Owned Paths
                 # do not overlap, so a replacement task cannot become ready before predecessor
                 # cancellation (--superseded-by).
-                candidate["replacement_of"] = replacement_of
+                candidate["replacement_of" if tracked or supplied_manifest is not None else "replan_of"] = replacement_of
+                admit_replan(queue_data, candidate, next(task for task in tasks if task["task_id"] == replacement_of))
+            else:
+                source = next((task for task in reversed(tasks) if str(task.get("status")) in {"blocked", "changes_requested", "handback"}
+                               and (_tasks_conflict(task, candidate) or candidate.get("problem_id") == queue_data["problem_id"])), None)
+                if source:
+                    candidate["replan_of"] = source["task_id"]
+                    admit_replan(queue_data, candidate, source)
 
             auto_deps_for_task: list[str] = []
             for earlier in tasks:
@@ -983,6 +1001,9 @@ def cmd_next_wave(args: argparse.Namespace) -> dict[str, Any]:
         feedback_validation, _ = _feedback_validation(queue_data, tasks)
         _refresh_ready_statuses(tasks)
 
+        resource = resource_decision(queue_data)
+        if not _budget_exhausted(queue_data) and (queue_data.get("workflow_dispatch_blocked") or queue_data.get("status") in {"awaiting_authorization", "blocked"} or not resource["writer_allowed"]):
+            return {"ok": False, "wave": [], "selected_wave": [], "drained": False, "blocked": True, "stop_reason": "AWAITING_AUTHORIZATION" if resource["writer_allowed"] else resource["decision"], "resource": resource}
         if _budget_exhausted(queue_data):
             queue_data["status"] = "done"
             _save_queue(handoff_dir, queue_data)
@@ -1072,6 +1093,7 @@ def cmd_next_wave(args: argparse.Namespace) -> dict[str, Any]:
         if args.mark_in_progress and selected_wave:
             wave_owner = str(getattr(args, "owner", "") or "").strip()
             for task in selected_wave:
+                start_task_round(queue_data, task)
                 task["status"] = "in_progress"
                 if wave_owner:
                     task["owner"] = wave_owner
@@ -1109,6 +1131,9 @@ def cmd_next_wave(args: argparse.Namespace) -> dict[str, Any]:
 
     payload = {
         "ok": True,
+        "problem_id": str(queue_data.get("problem_id") or stable_problem_id(handoff_dir)),
+        "remaining_repair_rounds": authorization_budget(queue_data).get("remaining_repair_rounds"),
+        "resource": resource,
         "wave": wave_payload,
         "selected_wave": wave_payload,
         "in_progress_count": in_progress_count,
@@ -1156,6 +1181,12 @@ def cmd_set_status(args: argparse.Namespace) -> dict[str, Any]:
         staged_tasks = deepcopy(tasks)
         target_task = staged_tasks[target_index]
         original_target = tasks[target_index]
+        validate_callback_context(queue_data, target_task, args)
+        callback = None
+        if args.status == "changes_requested":
+            callback = apply_callback(queue_data, target_task, args)
+            if callback["duplicate"]:
+                return {"ok": True, "task_id": args.task_id, "status": original_target["status"], "duplicate": True, "event": callback["evt"]}
         if getattr(args, "run_metrics_json", ""):
             metrics = parse_json_argument(args.run_metrics_json, "--run-metrics-json")
             if isinstance(metrics, dict):
@@ -1230,7 +1261,11 @@ def cmd_set_status(args: argparse.Namespace) -> dict[str, Any]:
                 )
         elif args.evidence_json or args.superseded_by or args.authorization:
             raise ValueError("feedback completion metadata requires a tracked feedback manifest")
-        elif replacement_manifest is not None:
+        if args.status == "in_progress":
+            start_task_round(queue_data, target_task)
+        if target_task.get("write_locked") and args.status in {"ready", "planned"}:
+            raise ValueError("Writer remains locked; an explicit resolution is required")
+        if replacement_manifest is not None and feedback_validation != FEEDBACK_VALIDATION_VERIFIED:
             raise ValueError("--feedback-manifest is only valid for tracked supersession")
 
         effective_reason = args.reason if getattr(args, "reason", None) is not None else args.note
@@ -1242,7 +1277,7 @@ def cmd_set_status(args: argparse.Namespace) -> dict[str, Any]:
             }
             target_task.setdefault("handbacks", []).append(handback)
             target_task["status"] = "in_progress" if args.keep_working else "handback"
-        else:
+        elif callback is None:
             target_task["status"] = args.status
         if args.pr is not None:
             target_task["pr"] = args.pr
@@ -1281,16 +1316,19 @@ def cmd_set_status(args: argparse.Namespace) -> dict[str, Any]:
             "changes_requested": "REVIEW_FAIL",
             "ready": "READY",
             "planned": "READY",
-            "cancelled": "RESOLVED",
+            "cancelled": "CANCELLED",
             "handback": "HANDBACK",
         }
-        evt_type = status_to_evt.get(args.status, "READY")
+        evt_type = callback["evt"] if callback else status_to_evt.get(args.status, "READY")
         evt_entry: dict[str, str] = {
             "evt": evt_type,
             "task": args.task_id,
             "ref": str(args.pr or target_task.get("pr") or target_task.get("brief") or ""),
             "note": str(effective_reason or f"status={args.status}"),
         }
+        if callback:
+            evt_entry["blocking"] = callback["blocking"]
+            evt_entry.update({key: callback[key] for key in ("round_index", "event_fingerprint")})
 
         _save_queue(handoff_dir, queue_data)
         _sync_ledger(handoff_dir, staged_tasks, [evt_entry])
@@ -1320,6 +1358,8 @@ def cmd_set_status(args: argparse.Namespace) -> dict[str, Any]:
         "ok": True,
         "task_id": args.task_id,
         "status": str(target_task.get("status") or args.status),
+        "event": evt_type,
+        "remaining_repair_rounds": authorization_budget(queue_data)["remaining_repair_rounds"],
         "in_progress_count": in_progress_count,
         "pending_count": pending_count,
         "drained": drained,
@@ -1528,6 +1568,7 @@ def cmd_init_goal(args: argparse.Namespace) -> dict[str, Any]:
         budget = dict(queue_data.get("budget") or {})
         if args.budget_sec is not None:
             budget["max_sec"] = args.budget_sec
+            budget.setdefault("started_at", _now_iso())
         if args.budget_tokens is not None:
             budget["max_tokens"] = args.budget_tokens
         if args.dimensions:
@@ -1536,9 +1577,12 @@ def cmd_init_goal(args: argparse.Namespace) -> dict[str, Any]:
             queue_data["budget"] = budget
         if args.max_workers is not None:
             queue_data["max_workers"] = args.max_workers
+        queue_data.setdefault("problem_id", stable_problem_id(handoff_dir))
+        init_authorization(queue_data, args.authorized_rounds)
         _save_queue(handoff_dir, queue_data)
+        _sync_ledger(handoff_dir, queue_data["tasks"], [])
         sync_to_sqlite(handoff_dir, queue_data)
-    return {"ok": True, "intent": queue_data["intent"], "budget": queue_data.get("budget", {})}
+    return {"ok": True, "intent": queue_data["intent"], "problem_id": queue_data["problem_id"], "authorization_budget": queue_data["authorization_budget"], "budget": queue_data.get("budget", {})}
 
 
 def cmd_budget(args: argparse.Namespace) -> dict[str, Any]:
@@ -1548,6 +1592,7 @@ def cmd_budget(args: argparse.Namespace) -> dict[str, Any]:
         budget = {} if args.clear else dict(queue_data.get("budget") or {})
         if args.set_total_sec is not None:
             budget["max_sec"] = args.set_total_sec
+            budget.setdefault("started_at", _now_iso())
         elif args.extend_sec is not None:
             budget["max_sec"] = int(budget.get("max_sec") or 0) + args.extend_sec
         if args.add_tokens is not None:
@@ -1559,7 +1604,7 @@ def cmd_budget(args: argparse.Namespace) -> dict[str, Any]:
         queue_data["budget"] = budget
         _save_queue(handoff_dir, queue_data)
         sync_to_sqlite(handoff_dir, queue_data)
-    return {"ok": True, "budget": budget}
+    return {"ok": True, "budget": budget, "resource": resource_decision(queue_data)}
 
 
 def cmd_experiment(args: argparse.Namespace) -> dict[str, Any]:
@@ -1648,7 +1693,7 @@ def cmd_receive(args: argparse.Namespace) -> dict[str, Any]:
         action="auto",
         deliver_herdr=False,
     )
-    if meta.get("paths"):
+    if meta.get("paths") and not meta.get("replacement_of"):
         routed = cmd_steer(steer_args)
         if routed.get("disposition") == "steered":
             _update_inbox_disposition(handoff_dir, str(event["id"]), routed)
@@ -1663,6 +1708,8 @@ def cmd_receive(args: argparse.Namespace) -> dict[str, Any]:
                 "paths": _normalize_list(meta.get("paths")),
                 "brief": str(meta.get("brief") or ""),
                 "priority": "human" if bool(event["human"]) else "normal",
+                "replacement_of": str(meta.get("replacement_of") or ""),
+                **{key: meta[key] for key in ("approach", "acceptance") if key in meta},
             }]
         ),
         task_id="", title="", repo="", paths="", depends_on="", brief="", owner="",
@@ -1796,6 +1843,7 @@ def _normalize_argv(argv: Sequence[str] | None) -> list[str]:
         "--evidence-ref",
         "--file",
         "--allowed-actors",
+        "--authorized-rounds",
     }
     while i < len(cleaned):
         tok = cleaned[i]
@@ -1953,6 +2001,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="PR URL, number, receipt ref, or head SHA.",
     )
     status_parser.add_argument("--note", default=None, help="Short status transition note.")
+    status_parser.add_argument("--severity", choices=("P0", "P1", "P2", "P3"), default=None)
+    status_parser.add_argument("--blocking", choices=("true", "false"), default=None)
+    status_parser.add_argument("--event-type", choices=("REVIEW_FAIL", "TEST_FAILED", "PR_CHECK_FAILED", "TOOL_UNAVAILABLE", "CANCELLED", "NEED_OWNER_DECISION", "AWAITING_AUTHORIZATION"), default=None)
+    status_parser.add_argument("--event-id", default=None)
+    status_parser.add_argument("--execution-epoch", type=int, default=None)
+    status_parser.add_argument("--round-index", type=int, default=None)
     status_parser.add_argument(
         "--reason",
         default=None,
@@ -2024,6 +2078,7 @@ def build_parser() -> argparse.ArgumentParser:
     init_parser.add_argument("--budget-sec", type=int, default=None)
     init_parser.add_argument("--budget-tokens", type=int, default=None)
     init_parser.add_argument("--dimensions", default="")
+    init_parser.add_argument("--authorized-rounds", type=int, default=None)
     init_parser.add_argument("--max-workers", type=int, default=None)
     init_parser.add_argument("--readonly", action="store_true")
 

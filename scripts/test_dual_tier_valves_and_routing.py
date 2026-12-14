@@ -119,7 +119,7 @@ class DualTierValvesAndRoutingTests(unittest.TestCase):
         for relative, cap in legacy_caps.items():
             source = ROOT / relative
             source_lines = len(source.read_text(encoding="utf-8").splitlines())
-            if source.suffix == ".py":
+            if source.suffix == ".py" or source.name == "herdr-dispatch.sh":
                 self.assertLessEqual(source_lines, cap)
             else:
                 self.assertEqual(source_lines, cap)

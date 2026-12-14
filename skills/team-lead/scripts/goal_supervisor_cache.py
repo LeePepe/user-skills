@@ -10,6 +10,7 @@ from pathlib import Path
 import re
 import time
 from typing import Any, Callable
+from workflow_state import ReducedState, reduce_ledger, notification_result
 
 
 DEFAULT_TTL_SECONDS = 10.0
@@ -25,9 +26,12 @@ UNRESOLVED_EVENT_TYPES = {
     "INPUT_BLOCKED": "blocked",
     "REVIEW_FAIL": "review",
     "HANDBACK": "handback",
+    "AWAITING_AUTHORIZATION": "decision",
+    "TEST_FAILED": "blocked",
+    "PR_CHECK_FAILED": "blocked",
+    "WORKFLOW_TIMEOUT": "blocked",
+    "TOOL_UNAVAILABLE": "blocked",
 }
-_TASK_RESOLVED_EVENTS = {"REVIEW_PASS", "DONE", "TASK_DONE", "PR_MERGED"}
-_TASK_ALERT_EVENTS = {"REVIEW_FAIL", "TASK_BLOCKED", "INPUT_BLOCKED", "HANDBACK"}
 
 
 def parse_time(value: str) -> dt.datetime:
@@ -74,30 +78,6 @@ def _extract_task_ids(line: str) -> list[str]:
     return []
 
 
-def _ledger_table_done_tasks(lines: list[str]) -> set[str]:
-    done: set[str] = set()
-    in_table = False
-    for raw in lines:
-        stripped = raw.strip()
-        if re.match(r"^##\s+(?:Targets\s*/\s*)?Tasks\b", stripped, re.IGNORECASE):
-            in_table = True
-            continue
-        if in_table and stripped.startswith("## "):
-            break
-        if not in_table or not stripped.startswith("|"):
-            continue
-        cells = [cell.strip() for cell in stripped.strip("|").split("|")]
-        if len(cells) < 5 or cells[0].lower() in {"id", "---"} or set(cells[0]) <= {"-", ":"}:
-            continue
-        task_id = cells[0].strip("` ").strip()
-        status_cell = " ".join(cells[4:]).lower()
-        if task_id and re.search(r"\b(?:done|cancelled|canceled|merged)\b", status_cell) and not re.search(
-            r"\b(?:blocked|hold|in_progress|in_review|ready)\b", status_cell
-        ):
-            done.add(task_id.lower())
-    return done
-
-
 def queue_tasks(goal: Path) -> list[dict[str, Any]]:
     queue = goal / "queue.json"
     if not queue.is_file():
@@ -110,60 +90,13 @@ def queue_tasks(goal: Path) -> list[dict[str, Any]]:
     return [item for item in tasks if isinstance(item, dict)] if isinstance(tasks, list) else []
 
 
-def ledger_attention(goal: Path, now: dt.datetime) -> list[dict[str, Any]]:
-    ledger = goal / "ledger.md"
-    if not ledger.is_file():
+def ledger_attention(goal: Path, now: dt.datetime, reduced=None) -> list[dict[str, Any]]:
+    state = reduced if reduced is not None else reduce_ledger(goal, now)
+    if state.goal_is_done:
         return []
-    lines = ledger.read_text(encoding="utf-8").splitlines()
-    fallback_ts = _file_mtime_utc(ledger, now)
-    done_tasks = _ledger_table_done_tasks(lines)
-    for task in queue_tasks(goal):
-        tid = str(task.get("task_id") or task.get("id") or "").strip().lower()
-        if tid and str(task.get("status") or "").strip().lower() in {"done", "cancelled", "canceled"}:
-            done_tasks.add(tid)
-    closed: set[str] = set()
-    parsed: list[dict[str, Any]] = []
-    for line in lines:
-        event_match = re.search(r"\bEVT=([A-Z0-9_]+)", line)
-        if not event_match:
-            continue
-        event = event_match.group(1)
-        if event in {"GOAL_DONE", "COVERAGE_APPROVED", "GO_RECORDED", "P3_CLOSED"}:
-            if event == "GOAL_DONE":
-                return []
-            parsed = [p for p in parsed if not (p["event"] in {"NEED_OWNER_DECISION", "NEED_GO"} and not p["event_id"] and not p["task_id"])]
-            continue
-        id_match = re.search(r"\bid=([A-Za-z0-9_-]+)\b", line)
-        event_id = id_match.group(1) if id_match else ""
-        task_ids = _extract_task_ids(line)
-        task_keys = {t.lower() for t in task_ids}
-        if event in {"RESOLVED", "ACK", "OWNER_DECISION", "DECISION"}:
-            if event_id:
-                closed.add(event_id)
-            if task_keys:
-                parsed = [
-                    p for p in parsed
-                    if not (p["task_id"].lower() in task_keys and (event != "ACK" or p["event"] in _TASK_ALERT_EVENTS))
-                ]
-            continue
-        if event in _TASK_RESOLVED_EVENTS and task_keys:
-            parsed = [p for p in parsed if not (p["task_id"].lower() in task_keys and p["event"] in _TASK_ALERT_EVENTS)]
-            continue
-        if event not in UNRESOLVED_EVENT_TYPES or (event_id and event_id in closed):
-            continue
-        ts_match = EVENT_RE.search(line)
-        ts = parse_time(ts_match.group("timestamp")) if ts_match else fallback_ts
-        note_match = re.search(r"\b(?:note|NOTE)=([^|]+)", line)
-        note = note_match.group(1).strip().strip('"') if note_match else line.strip()
-        primary_task = task_ids[0] if task_ids else ""
-        if primary_task.lower() in done_tasks and event in _TASK_ALERT_EVENTS:
-            continue
-        parsed.append({"event": event, "event_id": event_id, "task_id": primary_task, "timestamp": ts, "note": note})
-    return [
-        item for item in parsed
-        if (not item["event_id"] or item["event_id"] not in closed)
-        and not (item["task_id"].lower() in done_tasks and item["event"] in _TASK_ALERT_EVENTS)
-    ]
+    fallback = _file_mtime_utc(goal / "ledger.md", now)
+    return [{**item, "timestamp": parse_time(item["timestamp"]) if item["timestamp"] else fallback}
+            for item in state.unresolved_events if item["epoch"] == state.epoch and item["event"] in UNRESOLVED_EVENT_TYPES]
 
 
 def task_age_seconds(goal: Path, task: dict[str, Any] | None, now: dt.datetime, latest_ts: dt.datetime | None = None) -> int:
@@ -319,16 +252,26 @@ def watch_root_snapshot(
     started = time.monotonic()
     while True:
         scan_result, status_result = snapshot()
-        if status_result.get("needs_a_person_count", 0) or scan_result.get("anomalies"):
+        if status_result.get("needs_a_person_count", 0) or scan_result.get("anomalies") or not status_result.get("healthy", True):
             reason = "NEED_ATTENTION"
         elif max_wait == 0 or time.monotonic() - started >= max_wait:
             reason = "WATCH_SNAPSHOT"
         else:
             time.sleep(interval)
             continue
+        notifications = []
+        for state in status_result.get("states", []):
+            goal = root / state["goal_id"]
+            anomalies = [item for item in scan_result.get("anomalies", []) if item["goal_id"] == goal.name]
+            if not state.get("unresolved_events") and not anomalies and state.get("healthy", True):
+                continue
+            payload = {"unresolved_events": state["unresolved_events"], "anomalies": anomalies, "reason": reason}
+            notifications.append(notification_result(goal, ReducedState(**state), payload)["notification_count"])
         return {
             "handoff_root": str(root), "reason": reason,
             "goals": scan_result.get("goals", []),
             "anomalies": scan_result.get("anomalies", []),
             "status": status_result,
+            "healthy": status_result.get("healthy", True), "notify": any(notifications), "notification_count": sum(notifications),
+            **{key: status_result.get(key) for key in ("stalled", "stale_actor", "repeated_failure", "remaining_repair_rounds")},
         }
