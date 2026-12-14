@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
+from typing import Any
 
 from .base import (
     QUARANTINE_SCOPE,
@@ -16,6 +17,7 @@ from .base import (
     ToolEventRecord,
     build_generation_and_watermark,
     categorize_tool_command,
+    classify_exposure_evidence,
     encode_tool_call_natural_id,
     extract_row_explicit_scopes,
     extract_skill_exposures_from_text,
@@ -28,6 +30,7 @@ from .base import (
     resolve_scope_pure_span_with_truncation,
     sha256_bytes,
     span_is_scope_pure,
+    tool_event_attribution_metadata,
     utc_ms_to_cst_date,
 )
 
@@ -311,6 +314,7 @@ class CodexCollectorAdapter:
                 acc.total_input_tokens += max(0, int(info.get("input_tokens") or 0))
                 acc.total_output_tokens += max(0, int(info.get("output_tokens") or 0))
 
+            evidence_event: Any = obj
             if p_type in {"function_call", "custom_tool_call"} or ev_type == "function_call":
                 tool_seq += 1
                 t_name = str(payload.get("name") or obj.get("name") or "unknown")
@@ -349,7 +353,23 @@ class CodexCollectorAdapter:
                     byte_offset_start=start_off,
                     byte_offset_end=end_off,
                     excerpt_sha256=line_sha,
+                    **tool_event_attribution_metadata(
+                        {
+                            "type": "tool_call",
+                            "tool_name": t_name,
+                            "arguments": raw_args,
+                            "data": obj,
+                        },
+                        tool_name=t_name,
+                        command_text=cmd_text,
+                    ),
                 )
+                evidence_event = {
+                    "type": "tool.execution_complete",
+                    "tool_name": t_name,
+                    "arguments": raw_args,
+                    "data": obj,
+                }
             elif p_type in {"function_call_output", "custom_tool_call_output"} or ev_type == "function_call_output":
                 call_id = str(payload.get("call_id") or "")
                 exit_code = payload.get("exit_code")
@@ -369,23 +389,11 @@ class CodexCollectorAdapter:
                     prev = pending_calls.pop(pending_key)
                     paired_calls.append(
                         (
-                            ToolEventRecord(
-                                device_id=prev.device_id,
-                                agent_host=prev.agent_host,
-                                external_session_id=prev.external_session_id,
-                                tool_call_natural_id=prev.tool_call_natural_id,
-                                occurred_at_utc_ms=prev.occurred_at_utc_ms,
-                                ingested_at_utc_ms=prev.ingested_at_utc_ms,
-                                event_date_cst=prev.event_date_cst,
-                                tool_name=prev.tool_name,
-                                command_category=prev.command_category,
+                            replace(
+                                prev,
                                 is_error=is_err,
-                                is_retry_loop=0,
                                 exit_code=int(exit_code) if isinstance(exit_code, int) else (1 if is_err else 0),
                                 duration_ms=max(0, ts_ms - prev.occurred_at_utc_ms),
-                                byte_offset_start=prev.byte_offset_start,
-                                byte_offset_end=prev.byte_offset_end,
-                                excerpt_sha256=prev.excerpt_sha256,
                             ),
                             prev.byte_offset_end,
                             prev.excerpt_sha256,
@@ -394,7 +402,9 @@ class CodexCollectorAdapter:
                     )
 
             scan_blob = json.dumps(obj, sort_keys=True)
-            for slug, exp_kind, rel_path in extract_skill_exposures_from_text(scan_blob):
+            for slug, exp_kind, rel_path in extract_skill_exposures_from_text(
+                scan_blob, event=evidence_event
+            ):
                 exp_seq += 1
                 skill_exposures.append(
                     SkillExposureRecord(
@@ -418,6 +428,11 @@ class CodexCollectorAdapter:
                         byte_offset_start=start_off,
                         byte_offset_end=end_off,
                         excerpt_sha256=line_sha,
+                        exposure_evidence_kind=classify_exposure_evidence(
+                            evidence_event,
+                            skill_slug=slug,
+                            artifact_rel_path=rel_path,
+                        ),
                     )
                 )
 
@@ -438,24 +453,7 @@ class CodexCollectorAdapter:
                 span_end = prev_end
                 span_sha = prev_sha
             tool_events.append(
-                ToolEventRecord(
-                    device_id=paired_ev.device_id,
-                    agent_host=paired_ev.agent_host,
-                    external_session_id=paired_ev.external_session_id,
-                    tool_call_natural_id=paired_ev.tool_call_natural_id,
-                    occurred_at_utc_ms=paired_ev.occurred_at_utc_ms,
-                    ingested_at_utc_ms=paired_ev.ingested_at_utc_ms,
-                    event_date_cst=paired_ev.event_date_cst,
-                    tool_name=paired_ev.tool_name,
-                    command_category=paired_ev.command_category,
-                    is_error=paired_ev.is_error,
-                    is_retry_loop=paired_ev.is_retry_loop,
-                    exit_code=paired_ev.exit_code,
-                    duration_ms=paired_ev.duration_ms,
-                    byte_offset_start=paired_ev.byte_offset_start,
-                    byte_offset_end=span_end,
-                    excerpt_sha256=span_sha,
-                )
+                replace(paired_ev, byte_offset_end=span_end, excerpt_sha256=span_sha)
             )
 
         tool_events.extend(pending_calls.values())

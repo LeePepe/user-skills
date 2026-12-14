@@ -115,7 +115,13 @@ exp_session_agg AS (
         e.event_date_cst,
         COUNT(*) AS total_exposures,
         SUM(CASE WHEN e.version_resolution_status = 'resolved' THEN 1 ELSE 0 END) AS resolved_exposures,
-        SUM(e.post_exposure_errors) AS exposure_errors,
+        SUM(
+            CASE
+                WHEN e.attributable_error_count + e.unconfirmed_error_count > 0
+                    THEN e.attributable_error_count + e.unconfirmed_error_count
+                ELSE e.post_exposure_errors
+            END
+        ) AS exposure_errors,
         SUM(e.exposure_tokens) AS exposure_tokens
     FROM fact_skill_exposure AS e
     GROUP BY e.session_sk, e.event_date_cst
@@ -1634,6 +1640,14 @@ class RSIWarehouse:
                         "tool_event.byte_offset_end",
                         min_value=0,
                     ),
+                    parent_call_id=te.get("parent_call_id"),
+                    execution_scope=te.get("execution_scope"),
+                    target_artifact=te.get("target_artifact"),
+                    failure_category=te.get("failure_category"),
+                    attribution_relation=te.get("attribution_relation"),
+                    attributed_skill_slug=te.get("attributed_skill_slug"),
+                    attribution_reason=te.get("attribution_reason"),
+                    attribution_version=te.get("attribution_version", "v1"),
                 )
 
             # 8. DWD Skill Exposures
@@ -1649,6 +1663,8 @@ class RSIWarehouse:
                 metric_columns = (
                     "event_date_cst, device_id, skill_version_sk, model_harness_sk, "
                     "privacy_tier, scope_id, version_resolution_status, exposure_kind, "
+                    "exposure_evidence_kind, attribution_version, attribution_status, "
+                    "attributable_error_count, unconfirmed_error_count, "
                     "post_exposure_errors, edit_churn_lines, exposure_tokens"
                 )
                 prev_exp = self.store._conn.execute(
@@ -1727,6 +1743,19 @@ class RSIWarehouse:
                     byte_offset_end=_require_exact_int(
                         se.get("byte_offset_end", 0),
                         "skill_exposure.byte_offset_end",
+                        min_value=0,
+                    ),
+                    exposure_evidence_kind=se.get("exposure_evidence_kind", "text_mention"),
+                    attribution_version=se.get("attribution_version", "v1"),
+                    attribution_status=se.get("attribution_status", "unverified"),
+                    attributable_error_count=_require_exact_int(
+                        se.get("attributable_error_count", 0),
+                        "skill_exposure.attributable_error_count",
+                        min_value=0,
+                    ),
+                    unconfirmed_error_count=_require_exact_int(
+                        se.get("unconfirmed_error_count", 0),
+                        "skill_exposure.unconfirmed_error_count",
                         min_value=0,
                     ),
                 )

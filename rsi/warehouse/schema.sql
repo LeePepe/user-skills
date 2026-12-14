@@ -925,6 +925,21 @@ CREATE TABLE IF NOT EXISTS fact_tool_event (
     is_retry_loop        INTEGER NOT NULL DEFAULT 0 CHECK (typeof(is_retry_loop) = 'integer' AND is_retry_loop IN (0, 1)),
     exit_code            INTEGER CHECK (exit_code IS NULL OR typeof(exit_code) = 'integer'),
     duration_ms          INTEGER CHECK (duration_ms IS NULL OR (typeof(duration_ms) = 'integer' AND duration_ms >= 0)),
+    parent_call_id       TEXT,
+    execution_scope      TEXT,
+    target_artifact      TEXT,
+    failure_category     TEXT,
+    attribution_relation TEXT CHECK (
+                              attribution_relation IS NULL
+                              OR attribution_relation IN (
+                                  'direct_execution', 'owned_chain', 'parent_child_task',
+                                  'session_correlated_unconfirmed', 'dispatch_runtime_anomaly',
+                                  'unattributed'
+                              )
+                          ),
+    attributed_skill_slug TEXT,
+    attribution_reason   TEXT,
+    attribution_version  TEXT NOT NULL DEFAULT 'legacy_unknown',
     source_generation_id INTEGER NOT NULL REFERENCES ods_source_generation(generation_id),
     byte_offset_start    INTEGER NOT NULL DEFAULT 0 CHECK (typeof(byte_offset_start) = 'integer' AND byte_offset_start >= 0),
     byte_offset_end      INTEGER NOT NULL DEFAULT 0 CHECK (typeof(byte_offset_end) = 'integer' AND byte_offset_end >= byte_offset_start),
@@ -1000,6 +1015,8 @@ END;
 
 CREATE INDEX IF NOT EXISTS idx_fact_tool_event_date_tool
     ON fact_tool_event (event_date_cst, device_id, tool_name, is_error, is_retry_loop);
+CREATE INDEX IF NOT EXISTS idx_fact_tool_event_attribution
+    ON fact_tool_event (attribution_relation, attributed_skill_slug, event_date_cst);
 
 -- Automatically persist source_generation_id in ods_generation_quarantine whenever a tool event
 -- is associated with a quarantined parent session (INSERT or UPDATE).
@@ -1061,11 +1078,21 @@ CREATE TABLE IF NOT EXISTS fact_skill_exposure (
     rule_id                   TEXT,
     model_harness_sk          INTEGER NOT NULL REFERENCES dim_model_harness(model_harness_sk),
     exposure_kind             TEXT NOT NULL CHECK (exposure_kind IN ('skill_md', 'reference', 'script')),
+    exposure_evidence_kind    TEXT NOT NULL DEFAULT 'text_mention'
+                              CHECK (exposure_evidence_kind IN ('text_mention', 'doc_read', 'skill_invocation', 'script_execution')),
+    attribution_version       TEXT NOT NULL DEFAULT 'legacy_unknown',
+    attribution_status        TEXT NOT NULL DEFAULT 'unknown'
+                              CHECK (attribution_status IN ('verified', 'pending_verification', 'unverified', 'unknown')),
+    attributable_error_count  INTEGER NOT NULL DEFAULT 0
+                              CHECK (typeof(attributable_error_count) = 'integer' AND attributable_error_count >= 0),
+    unconfirmed_error_count   INTEGER NOT NULL DEFAULT 0
+                              CHECK (typeof(unconfirmed_error_count) = 'integer' AND unconfirmed_error_count >= 0),
     artifact_rel_path         TEXT,
     occurred_at_utc_ms        INTEGER NOT NULL CHECK (typeof(occurred_at_utc_ms) = 'integer' AND occurred_at_utc_ms >= 0),
     ingested_at_utc_ms        INTEGER NOT NULL CHECK (typeof(ingested_at_utc_ms) = 'integer' AND ingested_at_utc_ms >= 0),
     event_date_cst            TEXT NOT NULL
                               CHECK (length(event_date_cst) = 10 AND event_date_cst GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]'),
+    -- Legacy-compatible only; new attribution uses attributable/unconfirmed counters.
     post_exposure_errors      INTEGER NOT NULL DEFAULT 0 CHECK (typeof(post_exposure_errors) = 'integer' AND post_exposure_errors >= 0),
     edit_churn_lines          INTEGER NOT NULL DEFAULT 0 CHECK (typeof(edit_churn_lines) = 'integer' AND edit_churn_lines >= 0),
     exposure_tokens           INTEGER NOT NULL DEFAULT 0 CHECK (typeof(exposure_tokens) = 'integer' AND exposure_tokens >= 0),
@@ -2737,6 +2764,8 @@ CREATE INDEX IF NOT EXISTS idx_dws_coverage_scope_date
     ON dws_collection_coverage_daily (privacy_tier, scope_id, event_date_cst, device_id, coverage_status);
 
 -- Grain: event_date_cst x device_id x skill_version_sk x model_harness_sk x privacy_tier x scope_id
+-- error_count is raw linked-error volume (with a legacy fallback); failed_execution_count is the
+-- verified failed-call numerator and verified_execution_count is its explicit denominator.
 CREATE TABLE IF NOT EXISTS dws_skill_daily (
     event_date_cst           TEXT NOT NULL
                              CHECK (length(event_date_cst) = 10 AND event_date_cst GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]'),
@@ -2756,6 +2785,11 @@ CREATE TABLE IF NOT EXISTS dws_skill_daily (
     skill_md_exposure_count  INTEGER NOT NULL DEFAULT 0 CHECK (typeof(skill_md_exposure_count) = 'integer' AND skill_md_exposure_count >= 0),
     reference_exposure_count INTEGER NOT NULL DEFAULT 0 CHECK (typeof(reference_exposure_count) = 'integer' AND reference_exposure_count >= 0),
     script_exposure_count    INTEGER NOT NULL DEFAULT 0 CHECK (typeof(script_exposure_count) = 'integer' AND script_exposure_count >= 0),
+    verified_execution_count INTEGER NOT NULL DEFAULT 0 CHECK (typeof(verified_execution_count) = 'integer' AND verified_execution_count >= 0),
+    failed_execution_count   INTEGER NOT NULL DEFAULT 0 CHECK (typeof(failed_execution_count) = 'integer' AND failed_execution_count >= 0),
+    text_mention_count       INTEGER NOT NULL DEFAULT 0 CHECK (typeof(text_mention_count) = 'integer' AND text_mention_count >= 0),
+    doc_read_count           INTEGER NOT NULL DEFAULT 0 CHECK (typeof(doc_read_count) = 'integer' AND doc_read_count >= 0),
+    unconfirmed_error_count  INTEGER NOT NULL DEFAULT 0 CHECK (typeof(unconfirmed_error_count) = 'integer' AND unconfirmed_error_count >= 0),
     error_count              INTEGER NOT NULL DEFAULT 0 CHECK (typeof(error_count) = 'integer' AND error_count >= 0),
     session_count            INTEGER NOT NULL DEFAULT 0 CHECK (typeof(session_count) = 'integer' AND session_count >= 0),
     edit_churn_lines_sum     INTEGER NOT NULL DEFAULT 0 CHECK (typeof(edit_churn_lines_sum) = 'integer' AND edit_churn_lines_sum >= 0),

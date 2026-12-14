@@ -17,6 +17,7 @@ from .base import (
     ToolEventRecord,
     build_generation_and_watermark,
     categorize_tool_command,
+    classify_exposure_evidence,
     encode_tool_call_natural_id,
     extract_row_explicit_scopes,
     extract_skill_exposures_from_text,
@@ -28,6 +29,7 @@ from .base import (
     read_incremental_file,
     resolve_scope_pure_span_with_truncation,
     sha256_bytes,
+    tool_event_attribution_metadata,
     utc_ms_to_cst_date,
 )
 
@@ -350,13 +352,18 @@ class PiCollectorAdapter:
                         byte_offset_start=start_off,
                         byte_offset_end=end_off,
                         excerpt_sha256=line_sha,
+                        **tool_event_attribution_metadata(
+                            obj, tool_name=tool_name, command_text=cmd_text
+                        ),
                     )
                 )
                 scan_text = f"{args_text}\n{_flatten_content(obj.get('content'))}"
             else:
                 scan_text = _flatten_content(obj.get("content"))
 
-            for slug, exp_kind, rel_path in extract_skill_exposures_from_text(scan_text):
+            for slug, exp_kind, rel_path in extract_skill_exposures_from_text(
+                scan_text, event=obj
+            ):
                 exposure_seq += 1
                 skill_exposures.append(
                     SkillExposureRecord(
@@ -380,6 +387,9 @@ class PiCollectorAdapter:
                         byte_offset_start=start_off,
                         byte_offset_end=end_off,
                         excerpt_sha256=line_sha,
+                        exposure_evidence_kind=classify_exposure_evidence(
+                            obj, skill_slug=slug, artifact_rel_path=rel_path
+                        ),
                     )
                 )
 

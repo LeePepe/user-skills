@@ -27,6 +27,7 @@ from .base import (
     build_sqlite_status_output,
     canonical_sqlite_json_bytes,
     categorize_tool_command,
+    classify_exposure_evidence,
     encode_tool_call_natural_id,
     extract_row_explicit_scopes,
     extract_skill_exposures_from_text,
@@ -42,6 +43,7 @@ from .base import (
     resolve_sqlite_row_artifact,
     sha256_bytes,
     sha256_text,
+    tool_event_attribution_metadata,
     utc_ms_to_cst_date,
 )
 
@@ -425,10 +427,13 @@ class CopilotCLICollectorAdapter:
                     byte_offset_start=0,
                     byte_offset_end=len(row_bytes),
                     excerpt_sha256=excerpt_sha,
+                    **tool_event_attribution_metadata(
+                        td, tool_name=tool_name, command_text=args_text
+                    ),
                 )
             )
             for exp_idx, (slug, exp_kind, rel_path) in enumerate(
-                extract_skill_exposures_from_text(args_text), start=1
+                extract_skill_exposures_from_text(args_text, event=td), start=1
             ):
                 skill_exposures.append(
                     SkillExposureRecord(
@@ -452,6 +457,9 @@ class CopilotCLICollectorAdapter:
                         byte_offset_start=0,
                         byte_offset_end=len(row_bytes),
                         excerpt_sha256=excerpt_sha,
+                        exposure_evidence_kind=classify_exposure_evidence(
+                            td, skill_slug=slug, artifact_rel_path=rel_path
+                        ),
                     )
                 )
 
@@ -721,11 +729,16 @@ class CopilotCLICollectorAdapter:
                         byte_offset_start=start_off,
                         byte_offset_end=end_off,
                         excerpt_sha256=line_sha,
+                        **tool_event_attribution_metadata(
+                            obj, tool_name=tool_name, command_text=cmd_text
+                        ),
                     )
                 )
 
             scan_blob = json.dumps(obj, sort_keys=True)
-            for slug, exp_kind, rel_path in extract_skill_exposures_from_text(scan_blob):
+            for slug, exp_kind, rel_path in extract_skill_exposures_from_text(
+                scan_blob, event=obj
+            ):
                 exp_seq += 1
                 skill_exposures.append(
                     SkillExposureRecord(
@@ -749,6 +762,9 @@ class CopilotCLICollectorAdapter:
                         byte_offset_start=start_off,
                         byte_offset_end=end_off,
                         excerpt_sha256=line_sha,
+                        exposure_evidence_kind=classify_exposure_evidence(
+                            obj, skill_slug=slug, artifact_rel_path=rel_path
+                        ),
                     )
                 )
 

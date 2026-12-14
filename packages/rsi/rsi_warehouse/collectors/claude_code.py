@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -17,6 +17,7 @@ from .base import (
     ToolEventRecord,
     build_generation_and_watermark,
     categorize_tool_command,
+    classify_exposure_evidence,
     encode_tool_call_natural_id,
     extract_row_explicit_scopes,
     extract_skill_exposures_from_text,
@@ -29,6 +30,7 @@ from .base import (
     resolve_scope_pure_span_with_truncation,
     sha256_bytes,
     span_is_scope_pure,
+    tool_event_attribution_metadata,
     utc_ms_to_cst_date,
 )
 
@@ -275,6 +277,7 @@ class ClaudeCodeCollectorAdapter:
 
             content: Any = msg.get("content") if "content" in msg else obj.get("content")
             text_parts: list[str] = []
+            evidence_event: Any = obj
             if isinstance(content, str):
                 text_parts.append(content)
             elif isinstance(content, list):
@@ -300,6 +303,12 @@ class ClaudeCodeCollectorAdapter:
                         input_str = json.dumps(t_input, sort_keys=True) if isinstance(t_input, dict) else str(t_input)
                         text_parts.append(input_str)
                         cmd_text = t_input.get("command") if isinstance(t_input, dict) else None
+                        evidence_event = {
+                            "type": "tool.execution_complete",
+                            "tool_name": t_name,
+                            "arguments": t_input,
+                            "data": obj,
+                        }
                         ev = ToolEventRecord(
                             device_id=device_id,
                             agent_host=self.agent_host,
@@ -317,6 +326,16 @@ class ClaudeCodeCollectorAdapter:
                             byte_offset_start=start_off,
                             byte_offset_end=end_off,
                             excerpt_sha256=line_sha,
+                            **tool_event_attribution_metadata(
+                                {
+                                    "type": "tool_call",
+                                    "tool_name": t_name,
+                                    "arguments": t_input,
+                                    "data": obj,
+                                },
+                                tool_name=t_name,
+                                command_text=cmd_text,
+                            ),
                         )
                         pending_tools[(sess_id, is_generated, line_scope, raw_call_id)] = ev
                     elif btype == "tool_result":
@@ -334,23 +353,11 @@ class ClaudeCodeCollectorAdapter:
                             prev = pending_tools.pop(pending_key)
                             paired_tools.append(
                                 (
-                                    ToolEventRecord(
-                                        device_id=prev.device_id,
-                                        agent_host=prev.agent_host,
-                                        external_session_id=prev.external_session_id,
-                                        tool_call_natural_id=prev.tool_call_natural_id,
-                                        occurred_at_utc_ms=prev.occurred_at_utc_ms,
-                                        ingested_at_utc_ms=prev.ingested_at_utc_ms,
-                                        event_date_cst=prev.event_date_cst,
-                                        tool_name=prev.tool_name,
-                                        command_category=prev.command_category,
+                                    replace(
+                                        prev,
                                         is_error=is_err,
-                                        is_retry_loop=0,
                                         exit_code=1 if is_err else 0,
                                         duration_ms=max(0, ts_ms - prev.occurred_at_utc_ms),
-                                        byte_offset_start=prev.byte_offset_start,
-                                        byte_offset_end=prev.byte_offset_end,
-                                        excerpt_sha256=prev.excerpt_sha256,
                                     ),
                                     prev.byte_offset_end,
                                     prev.excerpt_sha256,
@@ -359,7 +366,9 @@ class ClaudeCodeCollectorAdapter:
                             )
 
             scan_text = "\n".join(text_parts)
-            for slug, exp_kind, rel_path in extract_skill_exposures_from_text(scan_text):
+            for slug, exp_kind, rel_path in extract_skill_exposures_from_text(
+                scan_text, event=evidence_event
+            ):
                 exp_seq += 1
                 skill_exposures.append(
                     SkillExposureRecord(
@@ -383,6 +392,11 @@ class ClaudeCodeCollectorAdapter:
                         byte_offset_start=start_off,
                         byte_offset_end=end_off,
                         excerpt_sha256=line_sha,
+                        exposure_evidence_kind=classify_exposure_evidence(
+                            evidence_event,
+                            skill_slug=slug,
+                            artifact_rel_path=rel_path,
+                        ),
                     )
                 )
 
@@ -403,24 +417,7 @@ class ClaudeCodeCollectorAdapter:
                 span_end = prev_end
                 span_sha = prev_sha
             tool_events.append(
-                ToolEventRecord(
-                    device_id=paired_ev.device_id,
-                    agent_host=paired_ev.agent_host,
-                    external_session_id=paired_ev.external_session_id,
-                    tool_call_natural_id=paired_ev.tool_call_natural_id,
-                    occurred_at_utc_ms=paired_ev.occurred_at_utc_ms,
-                    ingested_at_utc_ms=paired_ev.ingested_at_utc_ms,
-                    event_date_cst=paired_ev.event_date_cst,
-                    tool_name=paired_ev.tool_name,
-                    command_category=paired_ev.command_category,
-                    is_error=paired_ev.is_error,
-                    is_retry_loop=paired_ev.is_retry_loop,
-                    exit_code=paired_ev.exit_code,
-                    duration_ms=paired_ev.duration_ms,
-                    byte_offset_start=paired_ev.byte_offset_start,
-                    byte_offset_end=span_end,
-                    excerpt_sha256=span_sha,
-                )
+                replace(paired_ev, byte_offset_end=span_end, excerpt_sha256=span_sha)
             )
 
         # Flush any tool_use blocks that had no valid same-scope tool_result in this batch.

@@ -771,10 +771,10 @@ class TestSevenCollectorAdapters(unittest.TestCase):
         self.assertEqual(retry_flags["raw:4:work:15:work_quarantine:pi-c3"], 0)
         self.assertEqual(retry_flags["raw:4:work:15:work_quarantine:pi-c4"], 1)
 
-        # Skill/reference/script exposures + post_exposure_errors
+        # Skill/reference/script path evidence is retained without session-wide error fan-out.
         kinds = {e.exposure_kind for e in out1.skill_exposures}
         self.assertEqual(kinds, {"skill_md", "reference", "script"})
-        self.assertTrue(any(e.post_exposure_errors >= 2 for e in out1.skill_exposures))
+        self.assertTrue(all(e.post_exposure_errors == 0 for e in out1.skill_exposures))
 
         # Byte-range pointer verification against source file
         raw = src.read_bytes()
