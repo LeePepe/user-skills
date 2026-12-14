@@ -7345,5 +7345,94 @@ class TestSevenCollectorAdapters(unittest.TestCase):
                 )
 
 
+class TestEscalatedCindyCollection(unittest.TestCase):
+    def test_sqlite_session_aliases_message_turn_counts_and_tool_aliases(self) -> None:
+        for child_table in ("messages", "turns"):
+            with self.subTest(table=child_table), tempfile.TemporaryDirectory() as raw:
+                path = Path(raw) / "cindy-main.db"
+                with sqlite3.connect(path) as conn:
+                    conn.execute("CREATE TABLE session_records (conversation_id TEXT, created_at TEXT, model TEXT, provider TEXT)")
+                    conn.execute("INSERT INTO session_records VALUES ('session-alias','2026-12-13T01:00:00Z','model-alias','provider-alias')")
+                    conn.execute(f"CREATE TABLE {child_table} (session_uuid TEXT, role TEXT)")
+                    conn.executemany(f"INSERT INTO {child_table} VALUES ('session-alias',?)", [("user",), ("assistant",)])
+                adapter = CindyCollectorAdapter()
+                first = adapter.collect(path, device_id="test-device", now_utc_ms=1_800_000_000_000)
+                self.assertEqual(len(first.sessions), 1)
+                session = first.sessions[0]
+                self.assertEqual(session.external_session_id, "session-alias")
+                self.assertEqual(session.turn_count, 2)
+                self.assertEqual((session.model_id, session.provider_family), ("model-alias", "provider-alias"))
+                self.assertEqual(session.event_date_cst, "2026-12-13")
+                self.assertEqual(len(first.tool_events), 0)
+                with sqlite3.connect(path) as conn:
+                    conn.execute("CREATE TABLE tool_calls (conversation_id TEXT, ts TEXT, name TEXT, exit_code INTEGER)")
+                    conn.execute("INSERT INTO tool_calls VALUES ('session-alias','2026-12-14T01:00:00Z','shell-alias',1)")
+                    conn.execute(f"INSERT INTO {child_table} VALUES ('session-alias','user')")
+                second = adapter.collect(
+                    path, device_id="test-device", prev_generation=first.generation,
+                    prev_watermark=first.watermark, now_utc_ms=1_800_000_001_000,
+                )
+                self.assertEqual(second.sessions[0].turn_count, 3)
+                self.assertEqual(second.tool_events[0].tool_name, "shell-alias")
+                self.assertEqual(second.tool_events[0].event_date_cst, "2026-12-14")
+                self.assertEqual(second.tool_events[0].is_error, 1)
+                self.assertEqual((second.sessions[0].privacy_tier, second.sessions[0].scope_id), QUARANTINE_SCOPE)
+                repeat = adapter.collect(
+                    path, device_id="test-device", prev_generation=second.generation,
+                    prev_watermark=second.watermark, now_utc_ms=1_800_000_002_000,
+                )
+                self.assertEqual(repeat.sessions, ())
+
+    def test_safe_nested_jsonl_is_incremental_and_excluded_trees_are_pruned(self) -> None:
+        from rsi_evolution.runner import _resolve_source_files
+
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            safe = root / "safe" / "session.jsonl"
+            safe.parent.mkdir()
+            safe.write_text(
+                '{"type":"message","session_id":"nested-session","role":"user",'
+                '"content":"sanitized request","timestamp":"2026-12-13T01:00:00Z"}\n',
+                encoding="utf-8",
+            )
+            for name in ("pi-agent-home", "Falcon", "backups", "backup-old", ".bak-copy"):
+                directory = root / name
+                directory.mkdir()
+                (directory / "excluded.jsonl").write_text("{}\n", encoding="utf-8")
+            (root / "linked-tree").symlink_to(safe.parent, target_is_directory=True)
+            (root / "linked.jsonl").symlink_to(safe)
+            original_scandir = os.scandir
+            visited: list[Path] = []
+
+            def tracked_scandir(path):
+                visited.append(Path(path))
+                return original_scandir(path)
+
+            with mock.patch("os.scandir", side_effect=tracked_scandir), mock.patch.object(
+                Path, "rglob", side_effect=AssertionError("unpruned traversal"),
+            ):
+                files = _resolve_source_files("cindy_session", [str(root)], (), 20)
+            self.assertEqual(files, [safe.resolve()])
+            self.assertEqual(set(visited), {root, safe.parent})
+            adapter = CindyCollectorAdapter()
+            first = adapter.collect(safe, device_id="test-device", now_utc_ms=1_800_000_000_000)
+            with safe.open("a", encoding="utf-8") as stream:
+                stream.write(
+                    '{"type":"message","session_id":"nested-session","role":"assistant",'
+                    '"content":"sanitized result","timestamp":"2026-12-13T01:01:00Z"}\n'
+                )
+            second = adapter.collect(
+                safe, device_id="test-device", prev_generation=first.generation,
+                prev_watermark=first.watermark, now_utc_ms=1_800_000_001_000,
+            )
+            self.assertFalse(second.rotated)
+            self.assertGreater(second.watermark.watermark_byte_offset, first.watermark.watermark_byte_offset)
+            self.assertEqual(second.sessions[0].turn_count, 2)
+            self.assertEqual(adapter.collect(
+                safe, device_id="test-device", prev_generation=second.generation,
+                prev_watermark=second.watermark, now_utc_ms=1_800_000_002_000,
+            ).sessions, ())
+
+
 if __name__ == "__main__":
     unittest.main()

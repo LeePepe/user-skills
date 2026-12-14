@@ -307,11 +307,58 @@ class WarehouseStore:
             if t_row is None:
                 raise RuntimeError(_SCHEMA_VERSION_ERROR_MSG)
 
+    def _migrate_info_flow_event_check(self) -> None:
+        """Rebuild the event table when an older database has the old CHECK enum."""
+        row = self._conn.execute(
+            "SELECT sql FROM sqlite_master WHERE type='table' AND name='fact_info_flow_event'"
+        ).fetchone()
+        sql = str(row[0] or "") if row else ""
+        if "authorization_overrun" in sql and "full_review_fallback" in sql:
+            return
+        if not row:
+            return
+        ddl = self.schema_path.read_text(encoding="utf-8")
+
+        def statement(prefix: str, ending: str) -> str:
+            start = ddl.index(prefix)
+            end = ddl.index(ending, start) + len(ending)
+            return ddl[start:end]
+
+        with self.transaction() as conn:
+            archive = "fact_info_flow_event_v1_archive"
+            suffix = 0
+            while conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE name = ?", (archive,)
+            ).fetchone():
+                suffix += 1
+                archive = f"fact_info_flow_event_v1_archive_{suffix}"
+            conn.execute("DROP TRIGGER IF EXISTS trg_fact_info_flow_event_generation_insert")
+            conn.execute("DROP TRIGGER IF EXISTS trg_fact_info_flow_event_generation_update")
+            conn.execute("DROP INDEX IF EXISTS idx_fact_info_flow_date_channel")
+            conn.execute("DROP INDEX IF EXISTS idx_fact_info_flow_rule_date")
+            # Keep dependent views bound to the canonical name, not the archive.
+            conn.execute("PRAGMA legacy_alter_table = ON")
+            try:
+                conn.execute(f"ALTER TABLE fact_info_flow_event RENAME TO {archive}")
+                conn.execute(statement("CREATE TABLE IF NOT EXISTS fact_info_flow_event (", "\n);"))
+            finally:
+                conn.execute("PRAGMA legacy_alter_table = OFF")
+            columns = ["info_flow_event_sk","device_id","channel_name","flow_event_natural_id","anomaly_kind","severity","privacy_tier","scope_id","skill_version_sk","rule_id","occurred_at_utc_ms","ingested_at_utc_ms","event_date_cst","evidence_bundle_id","source_generation_id","byte_offset_start","byte_offset_end","excerpt_sha256","ingest_batch_id"]
+            cols = ",".join(columns)
+            conn.execute(f"INSERT INTO fact_info_flow_event ({cols}) SELECT {cols} FROM {archive}")
+            conn.execute("CREATE INDEX idx_fact_info_flow_date_channel ON fact_info_flow_event (event_date_cst, channel_name, anomaly_kind, severity, privacy_tier, scope_id)")
+            conn.execute("CREATE INDEX idx_fact_info_flow_rule_date ON fact_info_flow_event (rule_id, event_date_cst)")
+            conn.execute(statement("CREATE TRIGGER IF NOT EXISTS trg_fact_info_flow_event_generation_insert", "\nEND;"))
+            conn.execute(statement("CREATE TRIGGER IF NOT EXISTS trg_fact_info_flow_event_generation_update", "\nEND;"))
+            if conn.execute("PRAGMA foreign_key_check").fetchone() is not None:
+                raise sqlite3.IntegrityError("info-flow migration foreign key check failed")
+
     def initialize_schema(self) -> None:
         """Apply canonical rsi/warehouse/schema.sql DDL idempotently and re-verify PRAGMAs."""
         if self._read_only:
             raise sqlite3.OperationalError("Cannot initialize schema on a read-only WarehouseStore")
         if self._has_existing_schema(self._conn):
+            self._migrate_info_flow_event_check()
             self._validate_schema_contract(self._conn)
         ddl = self.schema_path.read_text(encoding="utf-8")
         self._conn.executescript(ddl)
@@ -816,6 +863,34 @@ class WarehouseStore:
             (skill_slug, privacy_tier, scope_id, occ_ts, occ_ts),
         ).fetchone()
         return int(row["skill_version_sk"]) if row is not None else None
+
+    def backfill_unknown_skill_exposures(
+        self, skill_slug: str, privacy_tier: str, scope_id: str,
+    ) -> list[str]:
+        """Resolve only same-domain historical exposures within known version intervals."""
+        with self.transaction() as conn:
+            rows = conn.execute(
+                """
+                SELECT e.skill_exposure_sk, e.event_date_cst, v.skill_version_sk
+                FROM fact_skill_exposure AS e
+                JOIN dim_skill_version AS v
+                  ON v.skill_slug = e.skill_slug
+                 AND v.privacy_tier = e.privacy_tier AND v.scope_id = e.scope_id
+                 AND v.valid_from_utc_ms <= e.occurred_at_utc_ms
+                 AND (v.valid_to_utc_ms IS NULL OR e.occurred_at_utc_ms < v.valid_to_utc_ms)
+                WHERE e.skill_slug = ? AND e.privacy_tier = ? AND e.scope_id = ?
+                  AND e.skill_version_sk IS NULL
+                  AND e.version_resolution_status = 'unknown_historical'
+                """,
+                (skill_slug, privacy_tier, scope_id),
+            ).fetchall()
+            conn.executemany(
+                """UPDATE fact_skill_exposure
+                   SET skill_version_sk = ?, version_resolution_status = 'resolved'
+                   WHERE skill_exposure_sk = ?""",
+                [(row["skill_version_sk"], row["skill_exposure_sk"]) for row in rows],
+            )
+            return sorted({str(row["event_date_cst"]) for row in rows})
 
     def upsert_rule(
         self,
@@ -3416,6 +3491,8 @@ class WarehouseStore:
         ref_ts = _require_exact_int(
             refreshed_at_utc_ms, "refreshed_at_utc_ms", allow_none=True, min_value=0
         )
+        if event_dates is not None and not event_dates:
+            return 0
         with self.transaction() as conn:
             where_clause = "WHERE version_resolution_status = 'resolved' AND skill_version_sk IS NOT NULL"
             params: list[Any] = []

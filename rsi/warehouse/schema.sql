@@ -1270,7 +1270,9 @@ CREATE TABLE IF NOT EXISTS fact_info_flow_event (
     anomaly_kind          TEXT NOT NULL
                           CHECK (anomaly_kind IN (
                               'missed_reply', 'duplicate_push', 'summary_mismatch',
-                              'ring5_escape', 'routing_miss', 'stale_feed'
+                             'ring5_escape', 'routing_miss', 'stale_feed',
+                             'authorization_overrun', 'review_fail_storm', 'goal_reopen_after_done',
+                             'simple_request_missing_intent', 'ci_startup_failure', 'full_review_fallback'
                           )),
     severity              TEXT NOT NULL CHECK (severity IN ('p0', 'p1', 'p2', 'info')),
     privacy_tier          TEXT NOT NULL CHECK (privacy_tier IN ('work', 'single_repo', 'public')),
@@ -3771,5 +3773,27 @@ LEFT JOIN shadow_agg AS sa
     ON sa.trial_id = tb.trial_id
 WHERE r.active_flag = 1
   AND tb.started_at_utc_ms <= clk.as_of_utc_ms;
+
+-- Deterministic workflow/CI incident facts are sourced from sanitized info-flow events.
+-- One row per natural event; occurrence identity remains available to the discovery layer.
+CREATE VIEW IF NOT EXISTS v_ads_workflow_incidents AS
+SELECT
+    device_id,
+    flow_event_natural_id,
+    anomaly_kind,
+    severity,
+    privacy_tier,
+    scope_id,
+    event_date_cst,
+    occurred_at_utc_ms,
+    ingested_at_utc_ms,
+    evidence_bundle_id,
+    channel_name,
+    rule_id
+FROM fact_info_flow_event
+WHERE anomaly_kind IN (
+    'authorization_overrun', 'review_fail_storm', 'goal_reopen_after_done',
+    'simple_request_missing_intent', 'ci_startup_failure', 'full_review_fallback'
+);
 
 PRAGMA user_version = 2;

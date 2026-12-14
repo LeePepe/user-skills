@@ -43,6 +43,7 @@ _ALLOWED_VIEWS: frozenset[str] = frozenset(
         "dws_skill_daily",
         "dws_collection_coverage_daily",
         "session_grain_summary",
+        "v_ads_workflow_incidents",
     }
 )
 
@@ -86,46 +87,53 @@ _TRACKED_COUNT_TABLES: tuple[str, ...] = (
 )
 
 _SESSION_GRAIN_SUMMARY_SQL = """
-WITH tool_agg AS (
+WITH RECURSIVE session_dates AS (
+    SELECT
+        session_sk,
+        event_date_cst,
+        MAX(event_date_cst, COALESCE(
+            date(ended_at_utc_ms / 1000.0, 'unixepoch', '+8 hours'), event_date_cst
+        )) AS end_date_cst
+    FROM fact_session
+    UNION ALL
+    SELECT session_sk, date(event_date_cst, '+1 day'), end_date_cst
+    FROM session_dates
+    WHERE event_date_cst < end_date_cst
+),
+tool_agg AS (
     SELECT
         t.session_sk,
+        t.event_date_cst,
         COUNT(*) AS tool_events,
         SUM(t.is_error) AS tool_error_events
     FROM fact_tool_event AS t
-    GROUP BY t.session_sk
+    GROUP BY t.session_sk, t.event_date_cst
 ),
 exp_session_agg AS (
     SELECT
         e.session_sk,
+        e.event_date_cst,
         COUNT(*) AS total_exposures,
         SUM(CASE WHEN e.version_resolution_status = 'resolved' THEN 1 ELSE 0 END) AS resolved_exposures,
-        COUNT(DISTINCT e.event_date_cst) AS exposure_days,
         SUM(e.post_exposure_errors) AS exposure_errors,
         SUM(e.exposure_tokens) AS exposure_tokens
     FROM fact_skill_exposure AS e
-    GROUP BY e.session_sk
+    GROUP BY e.session_sk, e.event_date_cst
+),
+activity_dates AS (
+    SELECT session_sk, event_date_cst FROM session_dates
+    UNION SELECT session_sk, event_date_cst FROM tool_agg
+    UNION SELECT session_sk, event_date_cst FROM exp_session_agg
 ),
 session_span AS (
     SELECT
         s.session_sk,
         s.device_id,
+        s.agent_host,
+        d.event_date_cst,
         s.privacy_tier,
         s.scope_id,
-        MAX(
-            COALESCE(es.exposure_days, 0),
-            CASE
-                WHEN s.ended_at_utc_ms IS NOT NULL
-                THEN MAX(
-                    1,
-                    CAST(
-                        julianday(date(s.ended_at_utc_ms / 1000.0, 'unixepoch', '+8 hours'))
-                        - julianday(date(s.started_at_utc_ms / 1000.0, 'unixepoch', '+8 hours'))
-                        AS INTEGER
-                    ) + 1
-                )
-                ELSE 1
-            END
-        ) AS span_days,
+        1 AS span_days,
         COALESCE(ta.tool_events, 0) AS tool_events,
         COALESCE(ta.tool_error_events, 0) AS tool_error_events,
         COALESCE(es.total_exposures, 0) AS total_exposures,
@@ -133,11 +141,14 @@ session_span AS (
         COALESCE(es.exposure_errors, 0) AS exposure_errors,
         COALESCE(es.exposure_tokens, 0) AS exposure_tokens
     FROM fact_session AS s
-    LEFT JOIN tool_agg AS ta ON ta.session_sk = s.session_sk
-    LEFT JOIN exp_session_agg AS es ON es.session_sk = s.session_sk
+    JOIN activity_dates AS d ON d.session_sk = s.session_sk
+    LEFT JOIN tool_agg AS ta ON ta.session_sk = s.session_sk AND ta.event_date_cst = d.event_date_cst
+    LEFT JOIN exp_session_agg AS es ON es.session_sk = s.session_sk AND es.event_date_cst = d.event_date_cst
 )
 SELECT
     device_id,
+    agent_host,
+    event_date_cst,
     privacy_tier,
     scope_id,
     COUNT(DISTINCT session_sk) AS distinct_session_count,
@@ -149,7 +160,7 @@ SELECT
     SUM(exposure_errors) AS exposure_errors,
     SUM(exposure_tokens) AS exposure_tokens
 FROM session_span
-GROUP BY device_id, privacy_tier, scope_id
+GROUP BY device_id, agent_host, event_date_cst, privacy_tier, scope_id
 """
 
 
@@ -1635,14 +1646,15 @@ class RSIWarehouse:
                 )
                 assert occ is not None
                 date_cst = se.get("event_date_cst") or utc_ms_to_cst_date(occ)
-                # Track existing event_date_cst too in case an update shifts the exposure date
+                metric_columns = (
+                    "event_date_cst, device_id, skill_version_sk, model_harness_sk, "
+                    "privacy_tier, scope_id, version_resolution_status, exposure_kind, "
+                    "post_exposure_errors, edit_churn_lines, exposure_tokens"
+                )
                 prev_exp = self.store._conn.execute(
-                    "SELECT event_date_cst FROM fact_skill_exposure WHERE session_sk = ? AND exposure_natural_id = ?",
+                    f"SELECT {metric_columns} FROM fact_skill_exposure WHERE session_sk = ? AND exposure_natural_id = ?",
                     (sess_sk, se["exposure_natural_id"]),
                 ).fetchone()
-                if prev_exp is not None:
-                    touched_dates.add(str(prev_exp["event_date_cst"]))
-                touched_dates.add(date_cst)
 
                 if (
                     ("model_harness_sk" in se and se["model_harness_sk"] is not None)
@@ -1718,6 +1730,16 @@ class RSIWarehouse:
                         min_value=0,
                     ),
                 )
+                current_exp = self.store._conn.execute(
+                    f"SELECT {metric_columns} FROM fact_skill_exposure WHERE session_sk = ? AND exposure_natural_id = ?",
+                    (sess_sk, se["exposure_natural_id"]),
+                ).fetchone()
+                if current_exp is None:
+                    raise RuntimeError("skill exposure upsert did not persist its metric row")
+                if prev_exp is None or tuple(prev_exp) != tuple(current_exp):
+                    if prev_exp is not None:
+                        touched_dates.add(str(prev_exp["event_date_cst"]))
+                    touched_dates.add(date_cst)
 
             # 9. Info Flow Events, Jev Observations, Candidates, Shadow
             for ife in batch.get("info_flow_events", []):
