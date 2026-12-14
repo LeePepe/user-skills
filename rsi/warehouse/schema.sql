@@ -3830,4 +3830,173 @@ WHERE anomaly_kind IN (
     'simple_request_missing_intent', 'ci_startup_failure', 'full_review_fallback'
 );
 
+-- Isolated attribution rebuilds are append-only snapshots. Canonical facts and DWS stay untouched.
+CREATE TABLE IF NOT EXISTS rsi_attribution_rebuild_run (
+    run_id                       TEXT PRIMARY KEY CHECK (length(trim(run_id)) > 0),
+    target_attribution_version   TEXT NOT NULL UNIQUE CHECK (length(trim(target_attribution_version)) > 0),
+    source_attribution_version   TEXT NOT NULL,
+    status                       TEXT NOT NULL CHECK (status IN ('verified')),
+    exposure_count               INTEGER NOT NULL CHECK (typeof(exposure_count) = 'integer' AND exposure_count >= 0),
+    verified_count               INTEGER NOT NULL CHECK (typeof(verified_count) = 'integer' AND verified_count >= 0),
+    legacy_unverified_count      INTEGER NOT NULL CHECK (typeof(legacy_unverified_count) = 'integer' AND legacy_unverified_count >= 0),
+    ambiguous_count              INTEGER NOT NULL CHECK (typeof(ambiguous_count) = 'integer' AND ambiguous_count >= 0),
+    failed_execution_count       INTEGER NOT NULL CHECK (typeof(failed_execution_count) = 'integer' AND failed_execution_count >= 0),
+    unconfirmed_error_count      INTEGER NOT NULL CHECK (typeof(unconfirmed_error_count) = 'integer' AND unconfirmed_error_count >= 0),
+    dws_row_count                INTEGER NOT NULL CHECK (typeof(dws_row_count) = 'integer' AND dws_row_count >= 0),
+    dws_error_count              INTEGER NOT NULL CHECK (typeof(dws_error_count) = 'integer' AND dws_error_count >= 0),
+    content_sha256               TEXT NOT NULL CHECK (length(content_sha256) = 64 AND content_sha256 NOT GLOB '*[^0-9a-f]*'),
+    summary_json                 TEXT NOT NULL CHECK (json_valid(summary_json) = 1 AND json_type(summary_json) = 'object'),
+    created_at_utc_ms            INTEGER NOT NULL CHECK (typeof(created_at_utc_ms) = 'integer' AND created_at_utc_ms >= 0)
+);
+
+CREATE TABLE IF NOT EXISTS rsi_attribution_rebuild_snapshot (
+    target_attribution_version TEXT NOT NULL REFERENCES rsi_attribution_rebuild_run(target_attribution_version),
+    skill_exposure_sk          INTEGER NOT NULL REFERENCES fact_skill_exposure(skill_exposure_sk),
+    source_attribution_version TEXT NOT NULL,
+    exposure_evidence_kind     TEXT NOT NULL CHECK (exposure_evidence_kind IN ('text_mention', 'doc_read', 'skill_invocation', 'script_execution')),
+    attribution_status         TEXT NOT NULL CHECK (attribution_status IN ('verified', 'unknown')),
+    verification_reason        TEXT CHECK (verification_reason IS NULL OR verification_reason IN ('legacy_unverified', 'ambiguous_target')),
+    verified_execution_count   INTEGER NOT NULL CHECK (typeof(verified_execution_count) = 'integer' AND verified_execution_count >= 0),
+    failed_execution_count     INTEGER NOT NULL CHECK (typeof(failed_execution_count) = 'integer' AND failed_execution_count >= 0),
+    unconfirmed_error_count    INTEGER NOT NULL CHECK (typeof(unconfirmed_error_count) = 'integer' AND unconfirmed_error_count >= 0),
+    error_count                INTEGER NOT NULL CHECK (typeof(error_count) = 'integer' AND error_count >= 0),
+    PRIMARY KEY (target_attribution_version, skill_exposure_sk),
+    CHECK (
+        (attribution_status = 'verified' AND verification_reason IS NULL)
+        OR (attribution_status = 'unknown' AND verification_reason IS NOT NULL)
+    )
+);
+
+CREATE TABLE IF NOT EXISTS rsi_attribution_rebuild_dws_snapshot (
+    target_attribution_version   TEXT NOT NULL REFERENCES rsi_attribution_rebuild_run(target_attribution_version),
+    event_date_cst               TEXT NOT NULL,
+    device_id                    TEXT NOT NULL,
+    skill_version_sk             INTEGER NOT NULL,
+    model_harness_sk             INTEGER NOT NULL,
+    privacy_tier                 TEXT NOT NULL CHECK (privacy_tier IN ('work', 'single_repo', 'public')),
+    scope_id                     TEXT NOT NULL,
+    exposure_count               INTEGER NOT NULL CHECK (typeof(exposure_count) = 'integer' AND exposure_count >= 0),
+    skill_md_exposure_count      INTEGER NOT NULL CHECK (typeof(skill_md_exposure_count) = 'integer' AND skill_md_exposure_count >= 0),
+    reference_exposure_count     INTEGER NOT NULL CHECK (typeof(reference_exposure_count) = 'integer' AND reference_exposure_count >= 0),
+    script_exposure_count        INTEGER NOT NULL CHECK (typeof(script_exposure_count) = 'integer' AND script_exposure_count >= 0),
+    verified_execution_count     INTEGER NOT NULL CHECK (typeof(verified_execution_count) = 'integer' AND verified_execution_count >= 0),
+    failed_execution_count       INTEGER NOT NULL CHECK (typeof(failed_execution_count) = 'integer' AND failed_execution_count >= 0),
+    text_mention_count           INTEGER NOT NULL CHECK (typeof(text_mention_count) = 'integer' AND text_mention_count >= 0),
+    doc_read_count               INTEGER NOT NULL CHECK (typeof(doc_read_count) = 'integer' AND doc_read_count >= 0),
+    unconfirmed_error_count      INTEGER NOT NULL CHECK (typeof(unconfirmed_error_count) = 'integer' AND unconfirmed_error_count >= 0),
+    error_count                  INTEGER NOT NULL CHECK (typeof(error_count) = 'integer' AND error_count >= 0),
+    session_count                INTEGER NOT NULL CHECK (typeof(session_count) = 'integer' AND session_count >= 0),
+    edit_churn_lines_sum         INTEGER NOT NULL CHECK (typeof(edit_churn_lines_sum) = 'integer' AND edit_churn_lines_sum >= 0),
+    token_sum                    INTEGER NOT NULL CHECK (typeof(token_sum) = 'integer' AND token_sum >= 0),
+    PRIMARY KEY (
+        target_attribution_version, event_date_cst, device_id, skill_version_sk,
+        model_harness_sk, privacy_tier, scope_id
+    )
+);
+
+CREATE TABLE IF NOT EXISTS rsi_attribution_rebuild_lineage (
+    run_id                       TEXT NOT NULL REFERENCES rsi_attribution_rebuild_run(run_id),
+    target_attribution_version   TEXT NOT NULL,
+    skill_exposure_sk            INTEGER NOT NULL REFERENCES fact_skill_exposure(skill_exposure_sk),
+    legacy_attribution_version   TEXT NOT NULL,
+    rebuilt_attribution_version  TEXT NOT NULL,
+    attribution_status           TEXT NOT NULL CHECK (attribution_status IN ('verified', 'unknown')),
+    verification_reason          TEXT CHECK (verification_reason IS NULL OR verification_reason IN ('legacy_unverified', 'ambiguous_target')),
+    PRIMARY KEY (run_id, skill_exposure_sk),
+    FOREIGN KEY (target_attribution_version, skill_exposure_sk)
+        REFERENCES rsi_attribution_rebuild_snapshot(target_attribution_version, skill_exposure_sk)
+);
+
+CREATE TABLE IF NOT EXISTS rsi_attribution_active_version (
+    singleton_id                 INTEGER PRIMARY KEY CHECK (singleton_id = 1),
+    active_attribution_version   TEXT,
+    active_run_id                TEXT REFERENCES rsi_attribution_rebuild_run(run_id)
+);
+
+INSERT OR IGNORE INTO rsi_attribution_active_version (singleton_id, active_attribution_version, active_run_id)
+VALUES (1, NULL, NULL);
+
+CREATE TABLE IF NOT EXISTS rsi_attribution_activation_history (
+    activation_sk                INTEGER PRIMARY KEY AUTOINCREMENT,
+    action                       TEXT NOT NULL CHECK (action IN ('activate', 'rollback')),
+    run_id                       TEXT NOT NULL REFERENCES rsi_attribution_rebuild_run(run_id),
+    attribution_version          TEXT NOT NULL,
+    previous_attribution_version TEXT,
+    previous_run_id              TEXT,
+    occurred_at_utc_ms           INTEGER NOT NULL CHECK (typeof(occurred_at_utc_ms) = 'integer' AND occurred_at_utc_ms >= 0)
+);
+
+CREATE INDEX IF NOT EXISTS idx_rsi_attribution_activation_run
+    ON rsi_attribution_activation_history (run_id, activation_sk);
+
+CREATE TRIGGER IF NOT EXISTS trg_rsi_attribution_rebuild_run_no_update
+BEFORE UPDATE ON rsi_attribution_rebuild_run
+FOR EACH ROW
+BEGIN
+    SELECT RAISE(ABORT, 'attribution rebuild runs are immutable');
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_rsi_attribution_rebuild_run_no_delete
+BEFORE DELETE ON rsi_attribution_rebuild_run
+FOR EACH ROW
+BEGIN
+    SELECT RAISE(ABORT, 'attribution rebuild runs are append-only');
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_rsi_attribution_rebuild_snapshot_no_update
+BEFORE UPDATE ON rsi_attribution_rebuild_snapshot
+FOR EACH ROW
+BEGIN
+    SELECT RAISE(ABORT, 'attribution rebuild snapshots are immutable');
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_rsi_attribution_rebuild_snapshot_no_delete
+BEFORE DELETE ON rsi_attribution_rebuild_snapshot
+FOR EACH ROW
+BEGIN
+    SELECT RAISE(ABORT, 'attribution rebuild snapshots are append-only');
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_rsi_attribution_rebuild_dws_no_update
+BEFORE UPDATE ON rsi_attribution_rebuild_dws_snapshot
+FOR EACH ROW
+BEGIN
+    SELECT RAISE(ABORT, 'attribution DWS snapshots are immutable');
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_rsi_attribution_rebuild_dws_no_delete
+BEFORE DELETE ON rsi_attribution_rebuild_dws_snapshot
+FOR EACH ROW
+BEGIN
+    SELECT RAISE(ABORT, 'attribution DWS snapshots are append-only');
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_rsi_attribution_rebuild_lineage_no_update
+BEFORE UPDATE ON rsi_attribution_rebuild_lineage
+FOR EACH ROW
+BEGIN
+    SELECT RAISE(ABORT, 'attribution rebuild lineage is immutable');
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_rsi_attribution_rebuild_lineage_no_delete
+BEFORE DELETE ON rsi_attribution_rebuild_lineage
+FOR EACH ROW
+BEGIN
+    SELECT RAISE(ABORT, 'attribution rebuild lineage is append-only');
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_rsi_attribution_activation_history_no_update
+BEFORE UPDATE ON rsi_attribution_activation_history
+FOR EACH ROW
+BEGIN
+    SELECT RAISE(ABORT, 'attribution activation history is immutable');
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_rsi_attribution_activation_history_no_delete
+BEFORE DELETE ON rsi_attribution_activation_history
+FOR EACH ROW
+BEGIN
+    SELECT RAISE(ABORT, 'attribution activation history is append-only');
+END;
+
 PRAGMA user_version = 2;

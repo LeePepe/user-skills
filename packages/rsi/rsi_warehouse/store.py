@@ -593,6 +593,78 @@ class WarehouseStore:
             rows = [dict(row) for row in cur.fetchall()]
             return columns, rows
 
+    def get_attribution_rebuild_run(
+        self, *, run_id: str | None = None, target_version: str | None = None
+    ) -> dict[str, Any] | None:
+        """Return persisted rebuild metadata without opening a second storage path."""
+        if (run_id is None) == (target_version is None):
+            raise ValueError("specify exactly one of run_id or target_version")
+        key, value = (
+            ("run_id", run_id) if run_id is not None
+            else ("target_attribution_version", target_version)
+        )
+        try:
+            _, rows = self.query_readonly(
+                f"SELECT * FROM rsi_attribution_rebuild_run WHERE {key} = ?", (value,)
+            )
+        except sqlite3.OperationalError as exc:
+            if "no such table" in str(exc):
+                return None
+            raise
+        return rows[0] if rows else None
+
+    def get_attribution_rebuild_rows(self, target_version: str) -> dict[str, list[dict[str, Any]]]:
+        """Read a version's immutable attribution, DWS, and lineage snapshots."""
+        with self.readonly_connection() as conn:
+            snapshots = [
+                dict(row)
+                for row in conn.execute(
+                    """
+                    SELECT * FROM rsi_attribution_rebuild_snapshot
+                    WHERE target_attribution_version = ?
+                    ORDER BY skill_exposure_sk
+                    """,
+                    (target_version,),
+                ).fetchall()
+            ]
+            dws_rows = [
+                dict(row)
+                for row in conn.execute(
+                    """
+                    SELECT * FROM rsi_attribution_rebuild_dws_snapshot
+                    WHERE target_attribution_version = ?
+                    ORDER BY event_date_cst, device_id, skill_version_sk,
+                             model_harness_sk, privacy_tier, scope_id
+                    """,
+                    (target_version,),
+                ).fetchall()
+            ]
+            lineage = [
+                dict(row)
+                for row in conn.execute(
+                    """
+                    SELECT * FROM rsi_attribution_rebuild_lineage
+                    WHERE target_attribution_version = ?
+                    ORDER BY skill_exposure_sk
+                    """,
+                    (target_version,),
+                ).fetchall()
+            ]
+        return {"snapshots": snapshots, "dws_rows": dws_rows, "lineage": lineage}
+
+    def get_active_attribution_version(self) -> dict[str, Any] | None:
+        """Return the version gate used by trusted downstream discovery."""
+        try:
+            _, rows = self.query_readonly(
+                "SELECT active_attribution_version, active_run_id "
+                "FROM rsi_attribution_active_version WHERE singleton_id = 1"
+            )
+        except sqlite3.OperationalError as exc:
+            if "no such table" in str(exc):
+                return None
+            raise
+        return rows[0] if rows else None
+
     # =========================================================================
     # DIM Upserts
     # =========================================================================

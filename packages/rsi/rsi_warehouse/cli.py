@@ -9,6 +9,14 @@ from pathlib import Path
 import sys
 from typing import Any
 
+from .rebuild import (
+    activate_attribution_version,
+    execute_isolated_rebuild,
+    plan_rebuild,
+    rollback_attribution_version,
+    verify_rebuild,
+)
+from .store import WarehouseStore
 from .warehouse import RSIWarehouse
 
 
@@ -226,12 +234,72 @@ def build_parser() -> argparse.ArgumentParser:
     q.add_argument("--device-id", dest="device_id", default=None)
     q.add_argument("--limit", type=int, default=100)
     q.add_argument("--json", dest="as_json", action="store_true", help="Emit JSON output.")
+
+    rebuild = sub.add_parser(
+        "rebuild-attribution",
+        help="Plan, verify, apply, or roll back an isolated attribution rebuild.",
+    )
+    rebuild_action = rebuild.add_mutually_exclusive_group(required=True)
+    rebuild_action.add_argument("--verify-only", action="store_true")
+    rebuild_action.add_argument("--apply", action="store_true")
+    rebuild_action.add_argument("--rollback", action="store_true")
+    rebuild.add_argument("--db", type=Path, required=True, help="Explicit existing SQLite warehouse file.")
+    rebuild.add_argument("--target-version", default=None)
+    rebuild.add_argument("--run-id", default=None)
+    rebuild.add_argument("--now-utc-ms", type=int, default=None)
     return parser
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
+
+    if args.command == "rebuild-attribution":
+        if not args.db.exists():
+            print(f"error: database file not found: {args.db}", file=sys.stderr)
+            return 2
+        if args.verify_only:
+            if args.run_id is not None:
+                with WarehouseStore.open_readonly(args.db) as store:
+                    payload = verify_rebuild(store, run_id=args.run_id)
+                    if args.target_version is not None and payload["target_version"] != args.target_version:
+                        print("error: run-id does not match target-version", file=sys.stderr)
+                        return 2
+            else:
+                if args.target_version is None:
+                    parser.error("--verify-only requires --target-version or --run-id")
+                with WarehouseStore.open_readonly(args.db) as store:
+                    payload = plan_rebuild(store, target_version=args.target_version)
+        elif args.apply:
+            if args.target_version is None or args.run_id is None:
+                parser.error("--apply requires --target-version and --run-id")
+            with WarehouseStore(args.db) as store:
+                payload = execute_isolated_rebuild(
+                    store,
+                    target_version=args.target_version,
+                    run_id=args.run_id,
+                    now_utc_ms=args.now_utc_ms,
+                )
+                payload = {
+                    **payload,
+                    "activation": activate_attribution_version(
+                        store,
+                        target_version=args.target_version,
+                        run_id=args.run_id,
+                        now_utc_ms=args.now_utc_ms,
+                    ),
+                }
+        else:
+            if args.run_id is None:
+                parser.error("--rollback requires --run-id")
+            with WarehouseStore(args.db) as store:
+                payload = rollback_attribution_version(
+                    store,
+                    run_id=args.run_id,
+                    now_utc_ms=args.now_utc_ms,
+                )
+        print(json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True))
+        return 0
 
     if args.command != "query":
         parser.error(f"Unknown command: {args.command}")
