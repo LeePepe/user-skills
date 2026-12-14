@@ -29,6 +29,34 @@ def delta_output(result: subprocess.CompletedProcess[str], as_json: bool) -> dic
 
 
 class M2DispatcherRetroTests(unittest.TestCase):
+    def test_check_dispatch_rejects_non_m1_roles_before_queue_validation(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            handoff = Path(tmp) / "goal"
+            handoff.mkdir()
+            (handoff / "queue.json").write_text(json.dumps({"tasks": []}), encoding="utf-8")
+            for role in ("writer", "reviewer", "m2", "steering", "tl", ""):
+                with self.subTest(role=role):
+                    result = run_cli("check-dispatch", "--handoff-dir", str(handoff), "--dispatch-role", role, "--json")
+                    self.assertEqual(result.returncode, 1, result.stderr)
+                    self.assertEqual(json.loads(result.stdout)["error_code"], "DISPATCH_ROLE_FORBIDDEN")
+            for role in ("team_lead", "M1"):
+                with self.subTest(role=role):
+                    result = run_cli("check-dispatch", "--handoff-dir", str(handoff), "--dispatch-role", role, "--json")
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(json.loads(result.stdout)["dispatch_role"], role.casefold())
+
+    def test_check_dispatch_uses_real_queue_validation_path(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            handoff = Path(tmp) / "goal"
+            handoff.mkdir()
+            (handoff / "queue.json").write_text(
+                json.dumps({"tasks": [{"task_id": "T1", "status": "ready", "depends_on": ["UNKNOWN"]}]}),
+                encoding="utf-8",
+            )
+            result = run_cli("check-dispatch", "--handoff-dir", str(handoff), "--json")
+            self.assertEqual(result.returncode, 1)
+            self.assertEqual(json.loads(result.stdout)["error_code"], "DISPATCH_QUEUE_INVALID")
+
     def test_skill_runtime_symlink_and_line_budget(self) -> None:
         runtime = ROOT / "skills/m2-dispatcher/scripts/skill_runtime"
         self.assertTrue(runtime.is_symlink())

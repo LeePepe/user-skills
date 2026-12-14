@@ -34,35 +34,28 @@ def _split_row(line: str) -> list[str] | None:
     if not line.lstrip().startswith("|"):
         return None
     cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
-    if not cells or all(set(cell) <= {"-", ":", " "} for cell in cells):
-        return None
+    if not cells or all(set(cell) <= {"-", ":", " "} for cell in cells): return None
     return cells
 def _task_records(lines: list[str]) -> list[dict]:
     records: list[dict] = []
     for header_index, header in enumerate(lines):
         cells = _split_row(header)
-        if not cells:
-            continue
+        if not cells: continue
         normalized = [re.sub(r"[_\s-]+", " ", cell.casefold()) for cell in cells]
         status_index = next((i for i, value in enumerate(normalized) if value in {"status", "状态"}), None)
-        if status_index is None:
-            continue
+        if status_index is None: continue
         id_index = next((i for i, value in enumerate(normalized) if value in {"id", "task id", "task"}), None)
-        if id_index is None:
-            continue
+        if id_index is None: continue
         owner_index = next((i for i, value in enumerate(normalized) if value in {"owner", "负责"}), None)
         pr_index = next((i for i, value in enumerate(normalized) if value.startswith("pr")), None)
         for row_index in range(header_index + 1, len(lines)):
             row = _split_row(lines[row_index])
             if row is None:
-                if records and row_index > header_index + 1:
-                    break
+                if records and row_index > header_index + 1: break
                 continue
-            if len(row) <= max(id_index, status_index):
-                continue
+            if len(row) <= max(id_index, status_index): continue
             task_id = row[id_index]
-            if not task_id or task_id.casefold() in {"id", "task", "---"}:
-                continue
+            if not task_id or task_id.casefold() in {"id", "task", "---"}: continue
             records.append({
                 "task_id": task_id,
                 "status": row[status_index],
@@ -80,30 +73,23 @@ def _load_watermark(path: Path) -> dict:
     try:
         value = json.loads(safe_read_text(path, default="{}") or "{}")
         return value if isinstance(value, dict) else {}
-    except (json.JSONDecodeError, TypeError):
-        return {}
+    except (json.JSONDecodeError, TypeError): return {}
 def _ledger_delta(args: argparse.Namespace) -> int:
     handoff = Path(args.handoff_dir).expanduser()
     ledger_path = handoff / "ledger.md"
     if not is_safe_local_dir(handoff) or not is_safe_local_file(ledger_path):
         return _fail(f"handoff directory or ledger.md is missing/unreadable: {handoff}")
     text = safe_read_text(ledger_path)
-    if text is None:
-        return _fail(f"cannot read ledger.md: {ledger_path}")
-    lines = text.splitlines()
-    total_lines = len(lines)
-    event_rows = []
-    for index, line in enumerate(lines):
-        if _EVENT_RE.search(line):
-            event_rows.append((index, len(event_rows), line))
+    if text is None: return _fail(f"cannot read ledger.md: {ledger_path}")
+    lines, total_lines = text.splitlines(), len(text.splitlines())
+    event_rows = [(i, sum(1 for prior in lines[:i] if _EVENT_RE.search(prior)), line) for i, line in enumerate(lines) if _EVENT_RE.search(line)]
     watermark_path = handoff / ".m2-ledger-watermark.json"
     watermark = _load_watermark(watermark_path)
     tail, char_offset, previous_id = max(1, args.tail), 0, ""
     if args.since_line is not None:
         start_line = min(max(0, args.since_line), total_lines)
         candidates = [row for row in event_rows if row[0] >= start_line][-tail:]
-        if candidates and candidates[0][1] > 0:
-            previous_id = _event_id(event_rows[candidates[0][1] - 1][2])
+        if candidates and candidates[0][1] > 0: previous_id = _event_id(event_rows[candidates[0][1] - 1][2])
     else:
         start_line = min(max(0, int(watermark.get("last_line", 0) or 0)), total_lines)
         event_start = int(watermark.get("last_event_idx", 0) or 0)
@@ -138,19 +124,15 @@ def _ledger_delta(args: argparse.Namespace) -> int:
     _emit(payload, args.json)
     return 0
 def _next_event_id(lines: list[str]) -> int:
-    ids = [int(value[1:]) for value in (_event_id(line) for line in lines) if value.startswith("E") and value[1:].isdigit()]
-    return max(ids, default=-1) + 1
+    return max((int(value[1:]) for value in (_event_id(line) for line in lines) if value.startswith("E") and value[1:].isdigit()), default=-1) + 1
 def _load_queue_data(path: Path) -> dict | None:
-    if not os.path.lexists(path):
-        return None
-    if not is_safe_local_file(path):
-        raise ValueError("unsafe queue.json")
+    if not os.path.lexists(path): return None
+    if not is_safe_local_file(path): raise ValueError("unsafe queue.json")
     try:
         value = json.loads(safe_read_text(path, default="") or "")
     except (json.JSONDecodeError, TypeError, UnicodeError) as exc:
         raise ValueError("corrupt queue.json") from exc
-    if not isinstance(value, dict) or not isinstance(value.get("tasks"), list) or any(not isinstance(task, dict) for task in value["tasks"]):
-        raise ValueError("corrupt queue.json")
+    if not isinstance(value, dict) or not isinstance(value.get("tasks"), list) or any(not isinstance(task, dict) for task in value["tasks"]): raise ValueError("corrupt queue.json")
     return value
 def _feedback_mappings(queue: dict, tasks: list[dict]) -> dict:
     tracked = queue.get("feedback_manifest") is not None or any(str(t.get("status", "")).casefold() not in _TERMINAL and TRACKED_TASK_FIELDS.intersection(t) for t in tasks)
@@ -257,8 +239,7 @@ def _write_zone(raw: str) -> str | None:
     ws_roots = [(ws, "buddy-workspace") for ws in cindy_bots.glob("*/bots/*/workspace")] if cindy_bots.is_dir() else []
     roots = [*ws_roots, (Path.cwd() / "handoff", "handoff"), (Path.home() / "Development" / "handoff", "handoff"), (Path("/tmp"), "tmp"), (Path("/private/tmp"), "tmp"), (Path.cwd() / ".copilot" / "session-state", "session-state"), (Path.home() / ".copilot" / "session-state", "session-state"), (Path("/var/folders"), "tmp"), (Path("/private/var/folders"), "tmp")]
     for root, zone in roots:
-        if zone == "tmp" and not expanded.is_absolute(): continue
-        if not _inside(candidate, root) or not _safe_allowlist_root(root, zone): continue
+        if zone == "tmp" and not expanded.is_absolute() or not _inside(candidate, root) or not _safe_allowlist_root(root, zone): continue
         try: canonical, resolved = root.resolve(strict=False), candidate.resolve(strict=False)
         except OSError: continue
         if _inside(resolved, canonical): return zone
@@ -278,6 +259,21 @@ def _check_write_path(args: argparse.Namespace) -> int:
     message = "M2 write-boundary violation: M2 may only write handoff/**, /tmp/**, or .copilot/session-state/** and start M1 (team_lead); M1 owns repo code/test/config edits and conflict resolution."
     if args.json: _emit({"ok": False, "allowed": False, "error": message, "reference": REFERENCE}, True)
     sys.stderr.write(f"m2_preflight: {message}\nReference: {REFERENCE} · {EVAL_REFERENCE}\n"); return 1
+def _check_dispatch_queue(args: argparse.Namespace) -> int:
+    role = str(args.dispatch_role or "").strip().casefold(); handoff = Path(args.handoff_dir).expanduser()
+    if role not in {"team_lead", "m1"}:
+        _emit({"ok": False, "allowed": False, "dispatch_role": role, "error_code": "DISPATCH_ROLE_FORBIDDEN", "error": "M2 may only dispatch team_lead/M1", "reference": REFERENCE}, args.json); return 1
+    if not is_safe_local_dir(handoff):
+        return _fail(f"handoff directory is missing/unreadable: {handoff}")
+    script = SCRIPT_REPO_ROOT / "skills/team-lead/scripts/goal-queue.py"
+    proc = subprocess.run([sys.executable, str(script), "next-wave", "--handoff-dir", str(handoff)], capture_output=True, text=True, check=False)
+    if proc.returncode:
+        _emit({"ok": False, "error_code": "DISPATCH_QUEUE_INVALID", "error": proc.stderr.strip() or "queue validation failed", "reference": REFERENCE}, args.json); return 1
+    try:
+        wave = json.loads(proc.stdout)
+    except json.JSONDecodeError:
+        return _fail("goal queue returned invalid JSON")
+    wave["dispatch_role"] = role; _emit(wave, args.json); return 0
 def _check_ui_closeout(args: argparse.Namespace) -> int:
     handoff = Path(args.handoff_dir).expanduser()
     if not is_safe_local_dir(handoff):
@@ -304,6 +300,9 @@ def _parser() -> argparse.ArgumentParser:
     supersede.add_argument("--apply", action="store_true"); supersede.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
     write = sub.add_parser("check-write-path"); add_compat(write, suppress=True); write.add_argument("--path", required=True)
     write.add_argument("--dispatch-role", default=None); write.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
+    dispatch = sub.add_parser("check-dispatch", aliases=["validate-queue", "check-queue"]); add_compat(dispatch, suppress=True)
+    dispatch.add_argument("--handoff-dir", required=True); dispatch.add_argument("--dispatch-role", default="team_lead")
+    dispatch.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
     ui_closeout = sub.add_parser("check-ui-closeout", aliases=["check-ui-dispatch"]); add_compat(ui_closeout, suppress=True); ui_closeout.add_argument("--handoff-dir", required=True)
     ui_closeout.add_argument("--receipt", "--receipt-file", dest="receipt", default=None)
     ui_closeout.add_argument("--brief", "--brief-file", dest="brief", default=None); ui_closeout.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
@@ -343,6 +342,7 @@ def main(argv: list[str] | None = None) -> int:
         return _supersede_goal(args)
     if args.command in {"check-ui-closeout", "check-ui-dispatch"}: return _check_ui_closeout(args)
     if args.command in {"check-layer1-gate", "check-taste-gate"}: return run_check_layer1_gate(args, _emit, _fail)
+    if args.command in {"check-dispatch", "validate-queue", "check-queue"}: return _check_dispatch_queue(args)
     if args.command in {"facts", "inspect-facts"}: return facts(args, _emit, _cli_fail)
     if args.command in {"check-skill-scope", "check-session-skills"}: return check_skill_scope(args, _emit)
     if args.command in {"check-read-budget", "check-context-read-budget"}: return check_read_budget(args, _emit)
