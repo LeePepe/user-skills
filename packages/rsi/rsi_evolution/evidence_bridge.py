@@ -192,9 +192,40 @@ class EvidenceBridge:
             "promoted_to_outcome", "rejected", "expired",
         ):
             return EvidenceBridgeResult(candidate, None, "candidate_not_bridgeable")
+        if candidate.status == "incomplete_evidence" and candidate.next_action == "close_unprovable":
+            return EvidenceBridgeResult(candidate, None, "candidate_closed_unprovable")
+        if isinstance(observation, Mapping) and (
+            observation.get("privacy_tier") != candidate.privacy_tier
+            or observation.get("scope_id") != candidate.scope_id
+        ):
+            blocked = self.state_machine.block_privacy(candidate_id, ("privacy_guard_rejected",))
+            return EvidenceBridgeResult(blocked, None, "privacy_guard_rejected")
+        if candidate.status == "pending_eval" and candidate.evidence_bundle_id is not None:
+            if observation is not None:
+                try:
+                    if not isinstance(observation, Mapping):
+                        raise EvidenceInputError("observation_invalid")
+                    summary = self._summary(observation, _safe_observation_id(observation.get("observation_id")))
+                except EvidenceInputError:
+                    return EvidenceBridgeResult(candidate, None, "pending_eval_evidence_immutable")
+                if candidate.to_wire_dict()["evidenceSummary"] != summary:
+                    return EvidenceBridgeResult(candidate, None, "pending_eval_evidence_immutable")
+            loader = getattr(self.state_machine.store, "load_evidence_bundle", None)
+            bundle = loader(
+                candidate.evidence_bundle_id, privacy_tier=candidate.privacy_tier,
+                scope_id=candidate.scope_id, guard=self.privacy_guard, resolver=self.evidence_resolver,
+            ) if callable(loader) else None
+            if not self.scorer_specs:
+                return EvidenceBridgeResult(candidate, bundle, "scorer_not_configured")
+            if bundle is not None:
+                if bundle.privacy_tier != candidate.privacy_tier or bundle.scope_id != candidate.scope_id:
+                    return EvidenceBridgeResult(candidate, bundle, "privacy_scope_mismatch")
+                if not (bundle.zero_pii_verified and bundle.evidence_complete and bundle.scorable):
+                    return EvidenceBridgeResult(candidate, bundle, "persisted_bundle_incomplete")
+                return self._score(candidate, bundle)
+            if observation is None:
+                return EvidenceBridgeResult(candidate, None, "persisted_bundle_missing_or_incomplete")
         if candidate.status == "incomplete_evidence":
-            if candidate.next_action == "close_unprovable":
-                return EvidenceBridgeResult(candidate, None, "candidate_closed_unprovable")
             if observation is None:
                 return EvidenceBridgeResult(candidate, None, "source_observation_missing")
             if candidate.attribution_status != "confirmed":
@@ -234,7 +265,7 @@ class EvidenceBridge:
             summary = self._summary(observation, observation_id)
             if (
                 candidate.status == "pending_eval"
-                and dict(candidate.evidence_summary or {}) != summary
+                and candidate.to_wire_dict()["evidenceSummary"] != summary
             ):
                 return EvidenceBridgeResult(
                     candidate,
@@ -302,6 +333,10 @@ class EvidenceBridge:
             )
             return EvidenceBridgeResult(pending, bundle)
 
+        return self._score(candidate, bundle)
+
+    def _score(self, candidate: CandidateRecord, bundle: EvidenceBundle) -> EvidenceBridgeResult:
+        candidate_id = candidate.candidate_id
         report = self.eval_engine.run_l2_scorers(
             bundle,
             scorer_specs=self.scorer_specs,
@@ -321,6 +356,8 @@ class EvidenceBridge:
             )
             return EvidenceBridgeResult(parked, bundle, "scorer_input_incomplete")
 
+        if candidate.status == "pending_eval":
+            return EvidenceBridgeResult(candidate, bundle, "scorer_error")
         pending = self.state_machine.attach_pending_evaluation(
             candidate_id,
             bundle,

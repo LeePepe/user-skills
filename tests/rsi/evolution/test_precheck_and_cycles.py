@@ -9,13 +9,15 @@ import tempfile
 from pathlib import Path
 import unittest
 from unittest.mock import patch
-from rsi_control.privacy_guard import InMemoryEvidenceResolver
+from rsi_control.privacy_guard import InMemoryEvidenceResolver, PrivacyGuard
 from rsi_control.host_manifest import SOURCE_KINDS, bootstrap_host_manifest
 from rsi_evolution.cycles import build_cycle_plan, classify_source_status, source_coverage_diagnostics
 from rsi_evolution.discovery.base import candidate_from_discovery
 from rsi_evolution.discovery.fast_sql import FastSQLDiscoveryAdapter
 from rsi_evolution.evidence_bridge import EvidenceBridge
-from rsi_evolution.runner import _cycle_artifact, _discover, _process_candidate_evidence, _run
+from rsi_evolution.runner import (
+    _cycle_artifact, _discover, _handoff_batch_id, _inspect_same_domain_evidence, _process_candidate_evidence, _run,
+)
 from rsi_evolution.state_machine import EvolutionStateMachine
 from rsi_evolution.state_store import InMemoryStateStoreAdapter, SQLiteStateStoreAdapter
 from rsi_warehouse import RSIWarehouse
@@ -314,6 +316,86 @@ class TestPrecheckAndCycles(unittest.TestCase):
         assert {item["candidateId"]: item["status"] for item in picked_up} == expected
         assert not l1
 
+
+    def test_relay_recovery_only_reselects_changed_actionable_fingerprints(self):
+        candidate = replace(_candidate(64), attribution_status="confirmed")
+        state = InMemoryStateStoreAdapter()
+        machine = EvolutionStateMachine(state)
+        state.save_candidate(candidate)
+        cid = candidate.candidate_id
+        state.claim_candidate_handoff_batch("fast", "fast_heal", [cid], now_utc_ms=1)
+        machine.park_incomplete_evidence(cid, ("source_observation_missing",))
+        state.confirm_candidate_handoff_batch("fast", now_utc_ms=2)
+        with RSIWarehouse(":memory:") as warehouse:
+            first, _ = _discover(warehouse, host_role="primary", state_store=state, owner_cycle="daily", now_utc_ms=3)
+            self.assertEqual([item["candidateId"] for item in first], [cid])
+            handoff = _handoff_batch_id("daily", (cid,), {})
+            state.confirm_candidate_handoff_batch(handoff, now_utc_ms=4)
+            observation = _observation()
+            fingerprint = _inspect_same_domain_evidence(
+                warehouse, state.get_candidate(cid), None, PrivacyGuard(), explicit_observation=observation,
+            )[0]
+            state.record_relay_updates([cid], status_by_candidate={cid: "waiting_new_evidence"}, now_utc_ms=4,
+                                       fingerprint_by_candidate={cid: fingerprint})
+
+            def preview(explicit):
+                return _discover(warehouse, host_role="primary", state_store=state, owner_cycle="daily",
+                                 precheck=True, explicit_observations=explicit)[0]
+
+            self.assertEqual(preview({}), [])
+            self.assertEqual(preview({cid: observation}), [])
+            changed = {**observation, "user_intent": "Review the revised guidance."}
+            self.assertEqual([item["candidateId"] for item in preview({cid: changed})], [cid])
+
+    def test_expired_l1_and_native_daily_claims_recover_in_their_own_lanes(self):
+        with tempfile.TemporaryDirectory() as raw:
+            path = Path(raw) / "warehouse.db"
+            l1 = _candidate(65)
+            native = replace(_candidate(66), owner_cycle="daily")
+            with RSIWarehouse(path) as warehouse:
+                state = SQLiteStateStoreAdapter(warehouse.store)
+                machine = EvolutionStateMachine(state)
+                for candidate in (l1, native):
+                    machine.register_discovered(candidate)
+                    state.claim_candidate_handoff_batch(
+                        candidate.owner_cycle, candidate.owner_cycle, [candidate.candidate_id],
+                        now_utc_ms=1, lease_duration_ms=10,
+                    )
+                    machine.park_incomplete_evidence(candidate.candidate_id, ("source_observation_missing",))
+                active = state.plan_daily_relay_lanes(now_utc_ms=10)
+                self.assertEqual(active["known_l1"], ())
+                self.assertEqual(active["selected"], ())
+                self.assertEqual(state.list_relays(), ())
+            with RSIWarehouse(path) as warehouse:
+                state = SQLiteStateStoreAdapter(warehouse.store)
+                preview = state.plan_daily_relay_lanes(now_utc_ms=11)
+                self.assertEqual(state.recover_candidate_handoff_claims(now_utc_ms=11), ("daily", "fast_heal"))
+                lanes = state.plan_daily_relay_lanes(now_utc_ms=11)
+                self.assertEqual(preview, lanes)
+                self.assertEqual([c.candidate_id for c in lanes["known_l1"]], [l1.candidate_id])
+                self.assertEqual([c.candidate_id for c in lanes["selected_l1"]], [l1.candidate_id])
+                self.assertEqual([c.candidate_id for c in lanes["selected_autonomous"]], [native.candidate_id])
+                state.claim_candidate_handoff_batch(
+                    "recovery", "daily", [c.candidate_id for c in lanes["selected"]], now_utc_ms=11,
+                )
+                state.confirm_candidate_handoff_batch("recovery", now_utc_ms=12)
+                record, = state.list_relays()
+                self.assertEqual(record["sourceBatchId"], "fast_heal")
+
+    def test_omitting_evidence_fingerprint_preserves_previous_relay_fingerprint(self):
+        state = InMemoryStateStoreAdapter()
+        machine = EvolutionStateMachine(state)
+        cid = machine.register_discovered(_candidate(67)).candidate_id
+        machine.park_incomplete_evidence(cid, ("source_observation_missing",))
+        statuses = {cid: "waiting_new_evidence"}
+        state.record_relay_updates([cid], status_by_candidate=statuses, now_utc_ms=1,
+                                   fingerprint_by_candidate={cid: "original-fingerprint"})
+        for options in ({}, {"fingerprint_by_candidate": {"other": "different"}}):
+            with self.subTest(options=options):
+                state.record_relay_updates([cid], status_by_candidate=statuses, now_utc_ms=2, **options)
+                record, = state.list_relays()
+                self.assertEqual(record["lastEvidenceFingerprint"], "original-fingerprint")
+                self.assertEqual(record["lastProcessedAtUtcMs"], 2)
 
     def test_handoff_claim_is_released_when_packet_write_fails(self):
         with tempfile.TemporaryDirectory() as raw:

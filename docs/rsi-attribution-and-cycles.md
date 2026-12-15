@@ -113,6 +113,30 @@ Explicit L1 escalations still go to daily. A formal run owns and confirms its
 handoff; stable candidate identities prevent fast-heal from duplicating a
 workflow incident already claimed by daily.
 
+### L1 → L2 evidence relay
+
+Fast-heal remains an independent, bounded L1 cycle. Candidates with incomplete
+or pending evidence are atomically recorded in the private `.rsi-handoffs.json`
+relay state with safe IDs, source batch, privacy scope, evidence gaps, and a
+recovery condition. Daily remains independently scheduled: its deterministic
+selector prioritizes L1 relay items while reserving a bounded autonomous floor
+(one item for a limit of five), and excess items remain queued for the next run.
+Precheck and formal runs use the same lane plan and batch ID for the same work.
+Precheck harvests incrementally into the local warehouse without consuming
+candidates or handoffs, writing evidence bundles or outcomes, or advancing
+`last_formal_audit_utc_ms`. Only a formal run records a transfer, after writing
+its work packet. Daily distinguishes actionable backlog from items
+waiting for a changed same-domain evidence fingerprint or a configured scorer.
+Privacy tiers and scopes never share evidence; the warehouse also refuses to
+promote bundles from `work_quarantine` raw pointers. Such items remain incomplete
+rather than changing scope or bypassing the quarantine.
+
+For reconciliation, compare `latest-fast-heal.json` and `latest-daily.json`:
+`handoff.relay` contains received, processed, deferred, waiting, and resolved
+IDs/counts. The private `.rsi-handoffs.json` `handoffState.relays` map is the
+source of truth for transfer status, last batch, evidence fingerprint, and
+recovery condition. Packets remain sanitized and are audited before writing.
+
 When local provenance is available, the formal runner persists its promoted
 bundle in `dwd_evidence_bundle` and links the same non-null
 `evidence_bundle_id` to `fact_candidate` before reaching `scored_ready` or
@@ -120,7 +144,7 @@ bundle in `dwd_evidence_bundle` and links the same non-null
 explicit evidence gaps/reasons. Evidence bundles and shared collectors can be
 reused, but each cycle has its own artifact and due-work trigger. Daily,
 weekly, and monthly evaluate warehouse ingest against their last formal
-audit, so harvesting during precheck does not consume due work. Weekly and
+audit, so previewing local arrivals does not consume due work. Weekly and
 monthly also wake on their elapsed schedule, not merely because runtime
 skills were synchronized. Without configured synthesizers,
 daily/weekly artifacts report `deterministic_packet_only`; this is a
