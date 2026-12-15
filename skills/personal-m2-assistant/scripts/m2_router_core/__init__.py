@@ -22,12 +22,19 @@ from . import session_context as _session_context
 from . import cindy_bridge as _cindy_bridge
 from . import watchdog as _watchdog
 from . import rollup_state as _rollup_state
+from . import m2_store as _m2_store
+from . import library_and_pow as _library_and_pow
+from . import reactions as _reactions
+from . import space_tidy as _space_tidy
+from . import v2_commands as _v2_commands
 
 _MODULES = [
     _constants_and_paths, _session_context, _quota_protection, _herdr_discovery,
     _domain_map, _jev_and_intent, _cleanup_and_eviction, _cindy_bridge, _plan_builder,
     _apply_engine, _rollup_state, _hub_format, _linear_sync, _output_budget, _dispatch_apply, _safety_paths,
-    _permission_guard, _issue_watch, _watchdog, _cli,
+    _permission_guard, _issue_watch, _watchdog,
+    _m2_store, _library_and_pow, _reactions, _space_tidy, _v2_commands,
+    _cli,
 ]
 _SYMBOLS = {}
 for _module in _MODULES:
