@@ -22,12 +22,23 @@ def _load_m3_boundary_guard() -> Any:
     return module
 
 
-def _run_m3_boundary_check(events_jsonl: str | Path, sub_prompt: str = "") -> dict[str, Any]:
+def _run_m3_boundary_check(
+    events_jsonl: str | Path,
+    sub_prompt: str = "",
+    *,
+    max_metadata_rounds: int = 2,
+    enforce_round_budget: bool = False,
+) -> dict[str, Any]:
     guard = _load_m3_boundary_guard()
     events, error = guard._load_events(events_jsonl)
     if error:
         raise RouterError(error)
-    return guard.check_boundary(events, sub_prompt)
+    return guard.check_boundary(
+        events,
+        sub_prompt,
+        max_metadata_rounds=max_metadata_rounds,
+        enforce_round_budget=enforce_round_budget,
+    )
 
 
 def _audit_cindy_adapter(payload: dict[str, Any], *, phase: str = "") -> dict[str, Any]:
@@ -307,13 +318,18 @@ class _SelfDisclosingRouterParser(SelfDisclosingArgumentParser):
 
 def _parser() -> argparse.ArgumentParser:
     parser = _SelfDisclosingRouterParser(description="Plan and owner-gated dispatch for a unified M2 ingress")
-    parser.add_argument("subcommand", nargs="?", default=None, help="optional status subcommand (status | 汇总 | 查状态 | 汇总状态)")
+    parser.add_argument("subcommand", nargs="?", default=None, help="optional subcommand (status | space | library | inbox | 汇总 | 查状态 | 汇总状态)")
     mode = parser.add_mutually_exclusive_group(required=False)
     mode.add_argument("--plan", action="store_true", help="build and print a dispatch preview")
     mode.add_argument("--rag-query", help="search historical handoff specs/ledgers/receipts via Hybrid RAG (<=12KB)")
     mode.add_argument("--apply", action="store_true", help="apply a previously saved plan")
     mode.add_argument("--watch", action="store_true", help="watch dispatched target M2 sessions until quiescent")
     mode.add_argument("--status", action="store_true", help="refresh the cross-round unified M2 rollup")
+    mode.add_argument("--space", action="store_true", help="inspect or Jev-tidy cached M2 Spaces (/m2 space)")
+    mode.add_argument("--library", action="store_true", help="inspect unified deliverables separated by Work/Personal SSOT (/m2 library)")
+    mode.add_argument("--inbox", action="store_true", help="inspect or resolve pending Owner decisions (/m2 inbox)")
+    mode.add_argument("--record-pow", help="record structured Proof-of-Work JSON into local cache & Library")
+    mode.add_argument("--evaluate-reaction", help="evaluate a supervision event JSON via declarative Reactions")
     mode.add_argument("--sync-herdr-to-issue", "--post-apply-sync", dest="sync_herdr_to_issue", action="store_true", help="scan live Herdr spaces/agents in background and write back to Linear Issue TIA-463")
     mode.add_argument("--gc", action="store_true", help="preview or owner-approved safe global cleanup")
     mode.add_argument("--board-fingerprint", action="store_true", help="print SHA-256 fingerprint of local supervision state")
@@ -321,6 +337,16 @@ def _parser() -> argparse.ArgumentParser:
     mode.add_argument("--check-m3-boundary", action="store_true", help="check the explicit-M3 orchestration boundary against an events JSONL trace")
     parser.add_argument("--events-jsonl", help="session events JSONL for --check-m3-boundary")
     parser.add_argument("--sub-prompt", default="", help="exact target sub_prompt for --check-m3-boundary")
+    parser.add_argument("--max-metadata-rounds", type=int, default=2, help="M3 metadata round budget for --check-m3-boundary (default: 2)")
+    parser.add_argument("--enforce-round-budget", action="store_true", help="fail --check-m3-boundary when M3 metadata round budget is exceeded")
+    parser.add_argument("--db-file", help="optional SQLite runtime cache path (default: ~/.agents/state/m2-ledger-cache.sqlite3)")
+    parser.add_argument("--lane", choices=("all", "work", "personal"), default="all", help="filter by board SSOT lane (work -> work-board, personal -> linear-board)")
+    parser.add_argument("--space-id", default="", help="optional Space ID filter for --space / --library / --tidy")
+    parser.add_argument("--tidy", action="store_true", help="run Jev-guided optimistic-lock SpaceTidy for --space")
+    parser.add_argument("--work-board-json", help="offline /work-board pull JSON fixture for work-lane cache sync")
+    parser.add_argument("--sync-work-board", action="store_true", help="refresh work-lane local cache via local work_board_cli.py")
+    parser.add_argument("--resolve-decision", default="", help="decision_id to mark resolved in --inbox")
+    parser.add_argument("--resolution", default="", help="Owner resolution text for --resolve-decision")
     parser.add_argument("--deliver-cindy-report", action="store_true", help="deliver completion or alert report back to verified source Cindy session via cindy_helper")
     parser.add_argument("--source-cindy-session-id", default=os.environ.get("M2_SOURCE_CINDY_SESSION_ID", ""), help="verified originating Cindy Buddy session ID")
     parser.add_argument("--source-cindy-device-id", default=os.environ.get("M2_SOURCE_CINDY_DEVICE_ID", "local"), help="originating Cindy host device ID (default: local)")
@@ -424,8 +450,19 @@ def main(argv: list[str] | None = None) -> int:
     if args.summary and args.full:
         parser.error("--summary/--compact cannot be combined with --full")
 
+    has_v2_mode = bool(args.space or args.library or args.inbox or args.record_pow or args.evaluate_reaction)
     if args.subcommand is not None:
-        if is_status_subcommand_query(args.subcommand):
+        sub_norm = _text(args.subcommand).casefold()
+        if sub_norm in {"space", "spaces"} and not has_v2_mode:
+            args.space = True
+            has_v2_mode = True
+        elif sub_norm in {"library", "lib"} and not has_v2_mode:
+            args.library = True
+            has_v2_mode = True
+        elif sub_norm == "inbox" and not has_v2_mode:
+            args.inbox = True
+            has_v2_mode = True
+        elif is_status_subcommand_query(args.subcommand):
             if not (
                 args.plan
                 or args.rag_query is not None
@@ -437,23 +474,42 @@ def main(argv: list[str] | None = None) -> int:
                 or args.board_fingerprint
                 or args.install_hook
                 or args.check_m3_boundary
+                or has_v2_mode
             ):
                 args.status = True
         else:
             parser.error(f"unrecognized arguments: {args.subcommand}")
-    if not (args.plan or args.rag_query is not None or args.apply or args.watch or args.deliver_cindy_report or args.status or args.sync_herdr_to_issue or args.gc or args.board_fingerprint or args.install_hook or args.check_m3_boundary):
+    if not (args.plan or args.rag_query is not None or args.apply or args.watch or args.deliver_cindy_report or args.status or args.sync_herdr_to_issue or args.gc or args.board_fingerprint or args.install_hook or args.check_m3_boundary or has_v2_mode):
         if args.sync_linear:
             args.status = True
         else:
-            parser.error("one of the arguments --plan --rag-query --apply --watch --deliver-cindy-report --status --sync-herdr-to-issue --gc --sync-linear --board-fingerprint --install-hook --check-m3-boundary is required")
+            parser.error("one of the arguments --plan --rag-query --apply --watch --deliver-cindy-report --status --space --library --inbox --record-pow --evaluate-reaction --sync-herdr-to-issue --gc --sync-linear --board-fingerprint --install-hook --check-m3-boundary is required")
     try:
         if args.check_m3_boundary:
-            boundary = _run_m3_boundary_check(args.events_jsonl, args.sub_prompt)
+            boundary = _run_m3_boundary_check(
+                args.events_jsonl,
+                args.sub_prompt,
+                max_metadata_rounds=args.max_metadata_rounds,
+                enforce_round_budget=args.enforce_round_budget,
+            )
             if args.json:
                 print(json.dumps(boundary, ensure_ascii=False, sort_keys=True))
             else:
                 print(boundary["code"] if boundary.get("ok") else f"{boundary['code']}: {boundary['first_violation']['message']}")
             return 0 if boundary.get("ok") else 1
+        if has_v2_mode:
+            v2_domain_map = load_domain_map(args.domain_map_file) if args.domain_map_file else None
+            handled, v2_output = dispatch_v2_command(args, domain_map=v2_domain_map)
+            if handled:
+                if args.json and isinstance(v2_output, dict):
+                    v2_output = bounded_json_payload(
+                        v2_output,
+                        max_bytes=args.max_bytes,
+                        compact_mode=bool(args.summary),
+                        full=bool(args.full),
+                    )
+                print(json.dumps(v2_output, ensure_ascii=False, indent=None if args.json else 2, sort_keys=True) if isinstance(v2_output, dict) else v2_output)
+                return 0
         hub_issue_payload = _json_value(args.hub_issue_json) if getattr(args, "hub_issue_json", None) else None
         mock_cindy_mcp = _json_value(args.mock_cindy_mcp_json) if getattr(args, "mock_cindy_mcp_json", None) else None
         if args.rag_query is not None:

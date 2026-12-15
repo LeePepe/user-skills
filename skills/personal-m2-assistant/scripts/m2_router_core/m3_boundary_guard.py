@@ -21,6 +21,26 @@ _M3_SELF = re.compile(r"(?:\[\s*m3\s*\]|m3\s*(?:总管|manager|orchestrator)|大
 _TOOL_KEYS = ("toolName", "tool_name", "name", "tool", "type")
 _PREFERRED_TOOL_KEYS = ("toolName", "tool_name", "name")
 
+DEFAULT_MAX_METADATA_ROUNDS = 2
+_FREE_M3_TOOLS = frozenset({
+    "ask_user",
+    "ask_user_question",
+    "ask_user_question_async",
+    "send_to_session",
+    "manage_user_questions",
+    "m2_store_write",
+    "m2_space_update",
+})
+_COUNTED_METADATA_TOOLS = frozenset({
+    "list_sessions",
+    "get_task_digest",
+    "list_session_queue",
+    "get_chat_history",
+    "list_history_devices",
+    "get_current_session_id",
+})
+_FREE_M3_ROUTER_RE = re.compile(r"m2-router\.py\s+(?:--plan|--apply|--status|--space|--library|--inbox|status|space|library|inbox)\b", re.I)
+
 
 def _text(value: Any) -> str:
     return str(value or "").strip()
@@ -108,7 +128,82 @@ def _load_events(path: str | Path | None) -> tuple[list[dict[str, Any]], str | N
     return events, None
 
 
-def check_boundary(events: list[dict[str, Any]], sub_prompt: str = "") -> dict[str, Any]:
+def check_round_budget(
+    events: list[dict[str, Any]],
+    *,
+    max_metadata_rounds: int = DEFAULT_MAX_METADATA_ROUNDS,
+) -> dict[str, Any]:
+    """Bunny-inspired runtime turn round budget for explicit M3 coordinators.
+
+    - Free (0 rounds): dispatching (`send_to_session`), `m2-router.py --plan/--apply/--status/space/library/inbox`,
+      Owner prompts (`ask_user*`), and ledger writes.
+    - Counted (bounded by `max_metadata_rounds`): lightweight metadata reads (`list_sessions`, `get_task_digest`, etc.);
+      parallel calls sharing the same `step_id` / `turn_step` count as a single round.
+    """
+    budget = max(0, int(max_metadata_rounds))
+    free_calls: list[dict[str, str]] = []
+    counted_calls: list[dict[str, str]] = []
+    seen_steps: set[str] = set()
+    rounds_used = 0
+
+    for index, event in enumerate(events, 1):
+        tool = _tool_name(event)
+        tool_lower = tool.casefold()
+        text = _event_text(event)
+        nested_tools = {
+            _text(obj.get(key)).casefold()
+            for obj in _nested_objects(event)
+            for key in _PREFERRED_TOOL_KEYS
+            if _text(obj.get(key))
+        }
+        all_tools = ({tool_lower} if tool_lower else set()) | nested_tools
+
+        if (all_tools & _FREE_M3_TOOLS) or _FREE_M3_ROUTER_RE.search(text):
+            free_calls.append({"index": str(index), "tool": tool or "m2-router"})
+            continue
+
+        matched_meta = sorted(all_tools & _COUNTED_METADATA_TOOLS)
+        if matched_meta:
+            step_key = _text(event.get("step_id") or event.get("turn_step"))
+            if step_key:
+                if step_key not in seen_steps:
+                    seen_steps.add(step_key)
+                    rounds_used += 1
+            else:
+                rounds_used += 1
+            counted_calls.append({"index": str(index), "tool": matched_meta[0], "step_id": step_key})
+
+    refused = rounds_used > budget
+    reminder = ""
+    if refused:
+        reminder = (
+            f"M3 metadata round budget exceeded ({rounds_used}/{budget}). "
+            "Stop probing and dispatch to the target Domain M2 or ask the Owner."
+        )
+    elif rounds_used == budget and budget > 0:
+        reminder = (
+            f"M3 metadata round budget reached ({rounds_used}/{budget}); "
+            "next step should dispatch to Domain M2 or return the plan."
+        )
+    return {
+        "ok": not refused,
+        "code": "M3_ROUND_BUDGET_OK" if not refused else "M3_ROUND_BUDGET_EXCEEDED",
+        "rounds_used": rounds_used,
+        "max_rounds": budget,
+        "free_calls": len(free_calls),
+        "counted_calls": counted_calls,
+        "refused": refused,
+        "reminder": reminder,
+    }
+
+
+def check_boundary(
+    events: list[dict[str, Any]],
+    sub_prompt: str = "",
+    *,
+    max_metadata_rounds: int = DEFAULT_MAX_METADATA_ROUNDS,
+    enforce_round_budget: bool = False,
+) -> dict[str, Any]:
     evidence: list[dict[str, str]] = []
     for index, event in enumerate(events, 1):
         text = _event_text(event)
@@ -171,11 +266,22 @@ def check_boundary(events: list[dict[str, Any]], sub_prompt: str = "") -> dict[s
         elif _DIRECT_M1.search(prompt) and re.search(r"(?:派发|创建|启动|send_to_session|target_session_id)", prompt, re.I):
             evidence.append({"index": "sub_prompt", "tool": "--sub-prompt", "code": "M3_BYPASS_DELEGATION_CHAIN", "message": "sub_prompt dispatches directly to an M1/worker role", "evidence": prompt[:400]})
 
+    round_budget = check_round_budget(events, max_metadata_rounds=max_metadata_rounds)
+    if not evidence and enforce_round_budget and round_budget["refused"]:
+        evidence.append({
+            "index": "round_budget",
+            "tool": "round_budget",
+            "code": "M3_ROUND_BUDGET_EXCEEDED",
+            "message": round_budget["reminder"],
+            "evidence": f"rounds_used={round_budget['rounds_used']} max_rounds={round_budget['max_rounds']}",
+        })
+
     return {
         "ok": not evidence,
         "code": "M3_BOUNDARY_OK" if not evidence else "M3_BOUNDARY_VIOLATION",
         "checked_events": len(events),
         "first_violation": evidence[0] if evidence else None,
+        "round_budget": round_budget,
         "guidance": REFERENCE,
     }
 
@@ -184,6 +290,8 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Check the explicit-M3 orchestration boundary")
     parser.add_argument("--events-jsonl", required=True)
     parser.add_argument("--sub-prompt", default="")
+    parser.add_argument("--max-metadata-rounds", type=int, default=DEFAULT_MAX_METADATA_ROUNDS)
+    parser.add_argument("--enforce-round-budget", action="store_true")
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
     events, error = _load_events(args.events_jsonl)
@@ -191,7 +299,12 @@ def main(argv: list[str] | None = None) -> int:
         payload = {"ok": False, "code": "M3_BOUNDARY_INPUT_ERROR", "error": error, "guidance": REFERENCE}
         print(json.dumps(payload, ensure_ascii=False, sort_keys=True))
         return 2
-    payload = check_boundary(events, args.sub_prompt)
+    payload = check_boundary(
+        events,
+        args.sub_prompt,
+        max_metadata_rounds=args.max_metadata_rounds,
+        enforce_round_budget=args.enforce_round_budget,
+    )
     print(json.dumps(payload, ensure_ascii=False, sort_keys=True) if args.json else (payload["code"] if payload["ok"] else f"{payload['code']}: {payload['first_violation']['message']}"))
     return 0 if payload["ok"] else 1
 

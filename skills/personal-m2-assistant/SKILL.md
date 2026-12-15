@@ -49,12 +49,14 @@ description: "个人跨 M2 唯一入口 (/m2)：拆解派发任务到 M2 窗口�
   - **Cindy M2 发现、替换与派发**：经 `cindy_helper.call_tool(name="list_sessions", args={"limit": 50})` 发现已有会话（`[M2] <space>` / `topic_id` / `working_dir`），**无条件排除发起方 M3 自身的 `source_cindy_session_id` 及 `M3`/`大总管`/`总管` 会话**；`REPLACE_STALE_M2` 新建干净会话并可经 `archive_sessions` 归档旧窗（禁对 Cindy 调 `herdr pane close`）。`NEW_M2` 走 `create`（禁传 `target_session_id`，传 `title="[M2] <space>"`, `working_dir`, `device="local"`, `message="/m2-dispatcher\n\n..."` → `cindy.send_to_session.create`）；`EXISTING_M2` 走 `jump`（传 `target_session_id` → `cindy.send_to_session.jump`）。
   - **严禁读写 `cindy-*.db` SQLite**；未提供来源会话置 `cindy_callback_status="unconfigured"`，不把 Herdr ID（`m2-*-r1`、`wK7:p1`）当 Cindy Session ID，本机锁定 `local`。区分 `accepted`/`resumed`/`already-active`、`queued`（`delivery_state="pending"`）、`unknown`（`DELIVERY_UNKNOWN` 经 `delivery_id` / `list_session_queue` / `get_chat_history` 对账）与 `failed`，按 `event_key = "{plan_id}:{slot_id}:r{run_seq}:{terminal_status}"` 去重。
 - `--watch` 支持 Herdr（`herdr agent get <target>`）与 Cindy M2（轮询 `get_task_digest` + `list_session_queue` + `get_chat_history` + `handoff/<goal>/ledger.md` M1 状态，免 `pane_id` 白名单防误删）；进 `idle`/`done`/`blocked`/`missing` 时回传报告附 `Session URL`（`sessionUrl`）。
+- **双轨 SSOT + 本地缓存（v2）**：Work（`work-business`）以 `/work-board` 为 SSOT，Personal 以 `/linear-board` 为 SSOT，强制单向隐私墙；本机 SQLite 缓存（`m2_store.py`）支撑 `space`（Jev `SpaceTidy`）、`library`（PoW）、`inbox`、`reactions.py` 与 `--enforce-round-budget`。
 
 ## CLI
 
 ```bash
 python3 skills/personal-m2-assistant/scripts/m2-router.py --status --sync-linear
 python3 skills/personal-m2-assistant/scripts/m2-router.py status --json
+python3 skills/personal-m2-assistant/scripts/m2-router.py space --tidy --json   # | library | inbox
 python3 skills/personal-m2-assistant/scripts/m2-router.py --plan \
   --message '先检查通知开关，再写篇学习博客' --json
 python3 skills/personal-m2-assistant/scripts/m2-router.py --rag-query 'notification toggle spec' \
@@ -77,4 +79,4 @@ JSON 输出默认启用 stdout 预算锁：`--json` `<=12288` bytes，`--summary
 - 向后兼容入口：[`m2-dispatcher/scripts/m2-router.py`](../m2-dispatcher/scripts/m2-router.py)；权威 CLI 是本技能 `scripts/m2-router.py`。
 - 验证抽屉：[`eval-cases.json`](references/eval-cases.json)（Script-Only Data Drawer）。
 - 入口检查：`sh skills/personal-m2-assistant/scripts/install-m2-board-hook.sh --help`。
-- 回归：`python3 -m unittest scripts/test_m2_router_rag.py scripts/test_m2_router.py scripts/test_personal_m2_retro.py scripts/test_verify_skills.py`；`skill_contract.py audit/eval --skill personal-m2-assistant --strict`；`./scripts/verify`。
+- 回归：`python3 -m unittest scripts/test_personal_m2_v2.py scripts/test_m2_router_rag.py scripts/test_m2_router.py scripts/test_personal_m2_retro.py scripts/test_verify_skills.py`；`skill_contract.py audit/eval --skill personal-m2-assistant --strict`；`./scripts/verify`。
