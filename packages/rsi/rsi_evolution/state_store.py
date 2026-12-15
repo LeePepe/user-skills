@@ -7,6 +7,7 @@ from contextlib import contextmanager
 from dataclasses import replace
 from datetime import datetime, timezone
 import fcntl
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
@@ -19,6 +20,8 @@ from uuid import uuid4
 
 from rsi_control.spec_validator import Draft202012SchemaValidator
 from rsi_warehouse.store import SQLiteWALStore, utc_ms_to_cst_date
+from rsi_control.evidence_models import EvidenceBundle
+from rsi_control.privacy_guard import DraftPromotionError, PrivacyGuard, PrivacyViolationError
 
 from .models import CandidateRecord, OutcomeEvent, OutcomeLedgerEntry, TrialPolicySnapshot
 
@@ -27,12 +30,17 @@ class StateStore(Protocol):
     def save_candidate(self, candidate: CandidateRecord) -> CandidateRecord: ...
     def get_candidate(self, candidate_id: str) -> CandidateRecord | None: ...
     def list_candidates(self, *, status: str | None = None, privacy_tier: str | None = None) -> tuple[CandidateRecord, ...]: ...
-    def preview_pending_candidates(self, *, owner_cycle: str, limit: int = 5, now_utc_ms: int | None = None) -> tuple[CandidateRecord, ...]: ...
-    def claim_candidate_handoff_batch(self, batch_id: str, owner_cycle: str, candidate_ids: tuple[str, ...] | list[str], *, now_utc_ms: int, lease_duration_ms: int = 300_000) -> Mapping[str, Any]: ...
+    def preview_pending_candidates(self, *, owner_cycle: str, limit: int = 5, now_utc_ms: int | None = None, recoverable_candidate_ids: set[str] | frozenset[str] = frozenset(), extra_candidates: tuple[CandidateRecord, ...] = ()) -> tuple[CandidateRecord, ...]: ...
+    def plan_daily_relay_lanes(self, *, limit: int = 5, now_utc_ms: int | None = None, recoverable_candidate_ids: set[str] | frozenset[str] = frozenset(), extra_candidates: tuple[CandidateRecord, ...] = ()) -> dict[str, tuple[CandidateRecord, ...]]: ...
+    def claim_candidate_handoff_batch(self, batch_id: str, owner_cycle: str, candidate_ids: tuple[str, ...] | list[str], *, now_utc_ms: int, lease_duration_ms: int = 300_000, recoverable_candidate_ids: set[str] | frozenset[str] = frozenset()) -> Mapping[str, Any]: ...
+    def record_relay_updates(self, candidate_ids: tuple[str, ...] | list[str], *, status_by_candidate: Mapping[str, str], now_utc_ms: int, batch_id: str | None = None, outcome_by_candidate: Mapping[str, str] | None = None, fingerprint_by_candidate: Mapping[str, str] | None = None, recovery_by_candidate: Mapping[str, str] | None = None, baseline_candidate_ids: frozenset[str] = frozenset(), deferred_candidate_ids: frozenset[str] = frozenset()) -> None: ...
+    def list_relays(self) -> tuple[Mapping[str, Any], ...]: ...
+    def load_evidence_bundle(self, bundle_id: str, *, privacy_tier: str, scope_id: str, guard: PrivacyGuard, resolver: Any) -> EvidenceBundle | None: ...
     def confirm_candidate_handoff_batch(self, batch_id: str, *, now_utc_ms: int | None = None) -> Mapping[str, Any]: ...
     def release_candidate_handoff_batch(self, batch_id: str) -> Mapping[str, Any]: ...
     def recover_candidate_handoff_claims(self, *, now_utc_ms: int) -> tuple[str, ...]: ...
     def candidate_handoff_cycles(self, candidate_id: str) -> tuple[str, ...]: ...
+    def candidate_l1_source_batch(self, candidate_id: str) -> str | None: ...
     def save_outcome(self, entry: OutcomeLedgerEntry) -> OutcomeLedgerEntry: ...
     def get_outcome(self, outcome_id: str) -> OutcomeLedgerEntry | None: ...
     def list_outcomes(self, *, evaluation_state: str | None = None, deployment_state: str | None = None) -> tuple[OutcomeLedgerEntry, ...]: ...
@@ -57,7 +65,79 @@ _DAY_MS = 24 * 60 * 60 * 1000
 
 
 def _new_handoff_state() -> dict[str, Any]:
-    return {"batches": {}, "claims": {}, "confirmed": []}
+    return {"batches": {}, "claims": {}, "confirmed": [], "relays": {}, "nativeCycles": {}}
+
+
+_RELAY_STATUSES = frozenset({"pending", "deferred", "waiting_new_evidence", "resolved", "closed"})
+_L1_RELAY_STATUSES = frozenset({"incomplete_evidence", "pending_eval"})
+
+
+def _track_native_cycle(candidate: CandidateRecord, state: dict[str, Any]) -> None:
+    if candidate.status == "discovered" and candidate.owner_cycle != "fast_heal":
+        state["nativeCycles"].setdefault(candidate.candidate_id, candidate.owner_cycle)
+
+
+def _is_known_l1_relay_candidate(
+    candidate: CandidateRecord, state: Mapping[str, Any], *, now_utc_ms: int | None = None,
+) -> bool:
+    if candidate.owner_cycle != "daily" or candidate.origin_source == "manual":
+        return False
+    cid = candidate.candidate_id
+    batches = state["batches"]
+    claimed = batches.get(state["claims"].get(cid), {})
+    if claimed.get("ownerCycle") == "fast_heal" and claimed.get("status") == "claimed":
+        if now_utc_ms is None or _lease_active(claimed, now_utc_ms):
+            return False
+    record = state["relays"].get(cid, {})
+    if record.get("fromCycle") == "fast_heal":
+        return True
+    confirmed_cycles = {entry.get("ownerCycle") for entry in state["confirmed"]
+                        if isinstance(entry, Mapping) and entry.get("candidateId") == cid}
+    if "fast_heal" in confirmed_cycles:
+        return True
+    native_daily = (
+        state["nativeCycles"].get(cid) == "daily"
+        or "daily" in confirmed_cycles
+        or candidate.origin_source in {"manual", "slow_semantic", "skillopt_mine"}
+    )
+    for batch in batches.values():
+        if cid not in batch.get("candidateIds", ()):
+            continue
+        if batch.get("ownerCycle") == "fast_heal" and (
+            batch.get("status") == "released"
+            or (now_utc_ms is not None and batch.get("status") == "claimed" and not _lease_active(batch, now_utc_ms))
+        ):
+            return True
+        native_daily |= batch.get("ownerCycle") == "daily"
+    return (not native_daily and candidate.status in _L1_RELAY_STATUSES
+            and candidate.next_action == "escalate_l2_daily")
+
+
+def _is_l1_relay_candidate(candidate: CandidateRecord, state: Mapping[str, Any], *, now_utc_ms: int) -> bool:
+    return (_is_known_l1_relay_candidate(candidate, state, now_utc_ms=now_utc_ms)
+            and candidate.status in _L1_RELAY_STATUSES and candidate.next_action != "close_unprovable")
+
+
+def _relay_record(candidate: CandidateRecord, *, now_utc_ms: int, status: str = "pending") -> dict[str, Any]:
+    return {
+        "candidateId": candidate.candidate_id,
+        "dedupKey": _candidate_dedup_key(candidate),
+        "fromCycle": "fast_heal",
+        "toCycle": "daily",
+        "sourceBatchId": None,
+        "originSource": candidate.origin_source,
+        "privacyTier": candidate.privacy_tier,
+        "scopeId": candidate.scope_id,
+        "evidenceGaps": list(candidate.evidence_gaps),
+        "nextAction": candidate.next_action,
+        "transferredAtUtcMs": now_utc_ms,
+        "status": status,
+        "lastProcessedAtUtcMs": None,
+        "lastProcessedBatchId": None,
+        "lastOutcome": None,
+        "lastEvidenceFingerprint": None,
+        "recoveryCondition": "new_same_scope_verified_evidence",
+    }
 
 
 def _copy_handoff_value(value: Mapping[str, Any]) -> dict[str, Any]:
@@ -85,20 +165,107 @@ def _handoff_order(candidate: CandidateRecord, now_utc_ms: int) -> tuple[int, in
     )
 
 
+def _lease_active(batch: Mapping[str, Any], now_utc_ms: int) -> bool:
+    return (batch.get("status") == "claimed" and type(batch.get("leaseExpiresAtUtcMs")) is int
+            and batch["leaseExpiresAtUtcMs"] > now_utc_ms)
+
+
 def _active_claims(state: Mapping[str, Any], now_utc_ms: int) -> set[str]:
-    batches = state.get("batches", {})
-    claims = state.get("claims", {})
-    active: set[str] = set()
-    for candidate_id, batch_id in claims.items():
-        batch = batches.get(batch_id)
+    batches = state["batches"]
+    return {cid for cid, batch_id in state["claims"].items()
+            if _lease_active(batches.get(batch_id, {}), now_utc_ms)}
+
+
+def _unique_candidates(candidates: tuple[CandidateRecord, ...]) -> tuple[CandidateRecord, ...]:
+    by_id: dict[str, CandidateRecord] = {}
+    for candidate in candidates:
+        by_id.setdefault(candidate.candidate_id, candidate)
+    return tuple(by_id.values())
+
+
+def _eligible_handoff_candidates(
+    candidates: tuple[CandidateRecord, ...],
+    state: Mapping[str, Any],
+    *,
+    owner_cycle: str,
+    limit: int,
+    now_utc_ms: int,
+    recoverable_candidate_ids: set[str] | frozenset[str],
+) -> Iterator[CandidateRecord]:
+    if owner_cycle not in _HANDOFF_CYCLES:
+        raise ValueError(f"owner_cycle must be one of {_HANDOFF_CYCLES!r}")
+    if type(limit) is not int or limit < 1:
+        raise ValueError("limit must be an integer >= 1")
+    if type(now_utc_ms) is not int or now_utc_ms < 0:
+        raise ValueError("now_utc_ms must be a non-negative integer")
+    active = _active_claims(state, now_utc_ms)
+    assigned: set[str] = set()
+    dedup_owners: dict[str, set[str]] = {}
+    for entry in state.get("confirmed", ()):
+        if isinstance(entry, Mapping):
+            dedup_owners.setdefault(entry.get("dedupKey"), set()).add(entry.get("candidateId"))
+            if entry.get("ownerCycle") == owner_cycle:
+                assigned.add(entry.get("candidateId"))
+    for candidate_id in active:
+        batch = state["batches"][state["claims"][candidate_id]]
+        for entry_id, key in zip(batch["candidateIds"], batch["dedupKeys"]):
+            if entry_id == candidate_id:
+                dedup_owners.setdefault(key, set()).add(candidate_id)
+    for candidate in candidates:
+        candidate_id = candidate.candidate_id
         if (
-            isinstance(batch, Mapping)
-            and batch.get("status") == "claimed"
-            and type(batch.get("leaseExpiresAtUtcMs")) is int
-            and batch["leaseExpiresAtUtcMs"] > now_utc_ms
+            candidate.owner_cycle != owner_cycle
+            or candidate.status not in _UNRESOLVED_CANDIDATE_STATUSES
+            or candidate.next_action == "close_unprovable"
+            or candidate_id in active
+            or (candidate_id in assigned and candidate_id not in recoverable_candidate_ids)
+            or dedup_owners.get(_candidate_dedup_key(candidate), set()) - {candidate_id}
         ):
-            active.add(candidate_id)
-    return active
+            continue
+        yield candidate
+
+
+def _unique_handoffs(candidates: list[CandidateRecord]) -> Iterator[CandidateRecord]:
+    seen: set[str] = set()
+    for candidate in candidates:
+        key = _candidate_dedup_key(candidate)
+        if key not in seen:
+            seen.add(key)
+            yield candidate
+
+
+def _plan_daily_relay_lanes(
+    candidates: tuple[CandidateRecord, ...],
+    state: Mapping[str, Any],
+    *,
+    limit: int,
+    now_utc_ms: int,
+    recoverable_candidate_ids: set[str] | frozenset[str] = frozenset(),
+) -> dict[str, tuple[CandidateRecord, ...]]:
+    candidates = _unique_candidates(candidates)
+    known_l1 = tuple(c for c in candidates if _is_known_l1_relay_candidate(c, state, now_utc_ms=now_utc_ms))
+    known_ids = {c.candidate_id for c in known_l1}
+    eligible = sorted(_eligible_handoff_candidates(
+        candidates, state, owner_cycle="daily", limit=limit, now_utc_ms=now_utc_ms,
+        recoverable_candidate_ids=recoverable_candidate_ids,
+    ), key=lambda c: (c.candidate_id not in known_ids, _handoff_order(c, now_utc_ms)))
+    relay: list[CandidateRecord] = []
+    autonomous: list[CandidateRecord] = []
+    for candidate in _unique_handoffs(eligible):
+        (relay if candidate.candidate_id in known_ids else autonomous).append(candidate)
+    autonomous_floor = max(1, limit // 5) if limit >= 2 else 0
+    relay_count = min(len(relay), limit - min(autonomous_floor, len(autonomous)))
+    autonomous_count = min(len(autonomous), limit - relay_count)
+    selected_l1 = tuple(relay[:relay_count])
+    selected_autonomous = tuple(autonomous[:autonomous_count])
+    return {
+        "known_l1": known_l1,
+        "selected_l1": selected_l1,
+        "deferred_l1": tuple(relay[relay_count:]),
+        "selected_autonomous": selected_autonomous,
+        "deferred_autonomous": tuple(autonomous[autonomous_count:]),
+        "selected": selected_l1 + selected_autonomous,
+    }
 
 
 def _preview_handoff_candidates(
@@ -108,43 +275,18 @@ def _preview_handoff_candidates(
     owner_cycle: str,
     limit: int,
     now_utc_ms: int,
+    recoverable_candidate_ids: set[str] | frozenset[str] = frozenset(),
 ) -> tuple[CandidateRecord, ...]:
-    if owner_cycle not in _HANDOFF_CYCLES:
-        raise ValueError(f"owner_cycle must be one of {_HANDOFF_CYCLES!r}")
-    if type(limit) is not int or limit < 1:
-        raise ValueError("limit must be an integer >= 1")
-    if type(now_utc_ms) is not int or now_utc_ms < 0:
-        raise ValueError("now_utc_ms must be a non-negative integer")
-    active = _active_claims(state, now_utc_ms)
-    confirmed = state.get("confirmed", [])
-    assigned = {
-        (entry.get("candidateId"), entry.get("ownerCycle"))
-        for entry in confirmed
-        if isinstance(entry, Mapping)
-    }
-    dedup_keys_for_other_candidates = {
-        entry.get("dedupKey")
-        for entry in confirmed
-        if isinstance(entry, Mapping) and entry.get("ownerCycle") != owner_cycle
-    }
-    eligible = [
-        candidate
-        for candidate in candidates
-        if candidate.status in _UNRESOLVED_CANDIDATE_STATUSES
-        and candidate.owner_cycle == owner_cycle
-        and candidate.candidate_id not in active
-        and (candidate.candidate_id, owner_cycle) not in assigned
-        and not (
-            _candidate_dedup_key(candidate) in dedup_keys_for_other_candidates
-            and not any(
-                isinstance(entry, Mapping)
-                and entry.get("dedupKey") == _candidate_dedup_key(candidate)
-                and entry.get("candidateId") == candidate.candidate_id
-                for entry in confirmed
-            )
-        )
-    ]
-    return tuple(sorted(eligible, key=lambda candidate: _handoff_order(candidate, now_utc_ms))[:limit])
+    if owner_cycle == "daily":
+        return _plan_daily_relay_lanes(
+            candidates, state, limit=limit, now_utc_ms=now_utc_ms,
+            recoverable_candidate_ids=recoverable_candidate_ids,
+        )["selected"]
+    eligible = sorted(_eligible_handoff_candidates(
+        _unique_candidates(candidates), state, owner_cycle=owner_cycle,
+        limit=limit, now_utc_ms=now_utc_ms, recoverable_candidate_ids=recoverable_candidate_ids,
+    ), key=lambda c: _handoff_order(c, now_utc_ms))
+    return tuple(_unique_handoffs(eligible))[:limit]
 
 
 def _expire_handoff_claims(state: dict[str, Any], now_utc_ms: int) -> tuple[str, ...]:
@@ -165,6 +307,99 @@ def _expire_handoff_claims(state: dict[str, Any], now_utc_ms: int) -> tuple[str,
     return tuple(sorted(expired))
 
 
+def _register_l1_relays(
+    state: dict[str, Any],
+    candidates: Mapping[str, CandidateRecord],
+    candidate_ids: tuple[str, ...] | list[str],
+    *,
+    batch_id: str,
+    now_utc_ms: int,
+) -> None:
+    relays = state.setdefault("relays", {})
+    for candidate_id in candidate_ids:
+        candidate = candidates.get(candidate_id)
+        if candidate is None or candidate.origin_source == "manual":
+            continue
+        if candidate.owner_cycle != "daily" or candidate.status not in _L1_RELAY_STATUSES:
+            continue
+        if candidate.next_action == "close_unprovable":
+            continue
+        record = relays.get(candidate_id)
+        if not isinstance(record, dict):
+            record = _relay_record(candidate, now_utc_ms=now_utc_ms)
+            relays[candidate_id] = record
+        record["sourceBatchId"] = batch_id
+        record["status"] = "pending"
+        record["evidenceGaps"] = list(candidate.evidence_gaps)
+        record["nextAction"] = candidate.next_action
+
+
+def _record_relay_updates(
+    state: dict[str, Any],
+    candidates: Mapping[str, CandidateRecord],
+    candidate_ids: tuple[str, ...] | list[str],
+    *,
+    now_utc_ms: int,
+    status_by_candidate: Mapping[str, str],
+    batch_id: str | None = None,
+    outcome_by_candidate: Mapping[str, str] | None = None,
+    fingerprint_by_candidate: Mapping[str, str] | None = None,
+    recovery_by_candidate: Mapping[str, str] | None = None,
+    baseline_candidate_ids: frozenset[str] = frozenset(),
+    deferred_candidate_ids: frozenset[str] = frozenset(),
+) -> None:
+    relays = state.setdefault("relays", {})
+    for candidate_id in candidate_ids:
+        candidate = candidates.get(candidate_id)
+        if candidate is None or not _is_known_l1_relay_candidate(candidate, state, now_utc_ms=now_utc_ms):
+            continue
+        status = status_by_candidate.get(candidate_id, "pending")
+        if status not in _RELAY_STATUSES:
+            raise ValueError(f"invalid relay status: {status!r}")
+        record = relays.get(candidate_id)
+        baseline = candidate_id in baseline_candidate_ids
+        if baseline and (
+            record is not None or not _is_l1_relay_candidate(candidate, state, now_utc_ms=now_utc_ms)
+            or not any(entry.get("candidateId") == candidate_id and entry.get("ownerCycle") == "daily"
+                       for entry in state["confirmed"] if isinstance(entry, Mapping))
+        ):
+            continue
+        if not isinstance(record, dict):
+            record = _relay_record(candidate, now_utc_ms=now_utc_ms)
+            record["sourceBatchId"] = _l1_source_batch(state, candidate_id)
+            relays[candidate_id] = record
+        # sourceBatchId belongs to the original fast-heal transfer. Daily processing
+        # is tracked separately so native daily candidates cannot become relays.
+        record["status"] = status
+        if candidate_id in deferred_candidate_ids:
+            continue
+        if fingerprint_by_candidate is not None and candidate_id in fingerprint_by_candidate:
+            record["lastEvidenceFingerprint"] = fingerprint_by_candidate[candidate_id]
+        record.update({
+            "recoveryCondition": (recovery_by_candidate or {}).get(candidate_id, record.get("recoveryCondition")),
+            "evidenceGaps": list(candidate.evidence_gaps),
+            "nextAction": candidate.next_action,
+        })
+
+        if not baseline:
+            record.update({
+                "lastProcessedAtUtcMs": now_utc_ms,
+                "lastProcessedBatchId": batch_id,
+                "lastOutcome": (outcome_by_candidate or {}).get(candidate_id),
+            })
+
+
+def _l1_source_batch(state: Mapping[str, Any], candidate_id: str) -> str | None:
+    confirmed = next((entry.get("batchId") for entry in state["confirmed"]
+                      if isinstance(entry, Mapping) and entry.get("candidateId") == candidate_id
+                      and entry.get("ownerCycle") == "fast_heal"), None)
+    if confirmed is not None:
+        return confirmed
+    return next((batch_id for batch_id, batch in state["batches"].items()
+                 if batch.get("ownerCycle") == "fast_heal" and batch.get("status") == "released"
+                 and candidate_id in batch.get("candidateIds", ())), None)
+
+
 def _claim_handoff_batch(
     candidates: tuple[CandidateRecord, ...],
     state: dict[str, Any],
@@ -174,6 +409,7 @@ def _claim_handoff_batch(
     *,
     now_utc_ms: int,
     lease_duration_ms: int,
+    recoverable_candidate_ids: set[str] | frozenset[str] = frozenset(),
 ) -> dict[str, Any]:
     if not isinstance(batch_id, str) or not batch_id.strip():
         raise ValueError("batch_id must be non-empty")
@@ -198,7 +434,7 @@ def _claim_handoff_batch(
             raise ValueError(f"handoff batch replay conflicts with {batch_id!r}")
         if existing_batch.get("status") in ("claimed", "confirmed"):
             return _copy_handoff_value(existing_batch)
-    by_id = {candidate.candidate_id: candidate for candidate in candidates}
+    by_id = {candidate.candidate_id: candidate for candidate in _unique_candidates(candidates)}
     expected_ids = tuple(
         candidate.candidate_id
         for candidate in _preview_handoff_candidates(
@@ -207,6 +443,7 @@ def _claim_handoff_batch(
             owner_cycle=owner_cycle,
             limit=len(ids),
             now_utc_ms=now_utc_ms,
+            recoverable_candidate_ids=recoverable_candidate_ids,
         )
     )
     if expected_ids != ids:
@@ -243,6 +480,14 @@ def _claim_handoff_batch(
         "leaseExpiresAtUtcMs": now_utc_ms + lease_duration_ms,
         "status": "claimed",
     }
+    if owner_cycle == "daily":
+        # Preserve direct escalations before a daily claim becomes part of their history.
+        for candidate_id in ids:
+            candidate = by_id[candidate_id]
+            if candidate_id not in state["relays"] and _is_l1_relay_candidate(candidate, state, now_utc_ms=now_utc_ms):
+                record = _relay_record(candidate, now_utc_ms=now_utc_ms)
+                record["sourceBatchId"] = _l1_source_batch(state, candidate_id)
+                state["relays"][candidate_id] = record
     state["batches"][batch_id] = batch
     for candidate_id in ids:
         state["claims"][candidate_id] = batch_id
@@ -254,6 +499,7 @@ def _confirm_handoff_batch(
     batch_id: str,
     *,
     now_utc_ms: int,
+    candidates: Mapping[str, CandidateRecord] | None = None,
 ) -> dict[str, Any]:
     batch = state["batches"].get(batch_id)
     if batch is None:
@@ -283,6 +529,14 @@ def _confirm_handoff_batch(
                 }
             )
         state["claims"].pop(candidate_id, None)
+    if batch["ownerCycle"] == "fast_heal" and candidates is not None:
+        _register_l1_relays(
+            state,
+            candidates,
+            tuple(batch["candidateIds"]),
+            batch_id=batch_id,
+            now_utc_ms=now_utc_ms,
+        )
     batch["status"] = "confirmed"
     return _copy_handoff_value(batch)
 
@@ -355,6 +609,31 @@ def _validate_outcome_upsert(existing: OutcomeLedgerEntry | None, incoming: Outc
         raise ValueError("verification exposures cannot be removed")
 
 
+def _restore_persisted_bundle(
+    bundle_json: str, *, privacy_tier: str, scope_id: str, guard: PrivacyGuard, resolver: Any,
+) -> EvidenceBundle | None:
+    # Use the same evidence and privacy gates as initial promotion, not persisted flags alone.
+    try:
+        wire = json.loads(bundle_json)
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(wire, dict) or not isinstance(wire.get("dossier"), dict) or not isinstance(wire.get("bundleId"), str):
+        return None
+    if wire.get("privacyTier") != privacy_tier or wire.get("scopeId") != scope_id:
+        return None
+    if not all(wire.get(key) is True for key in ("zeroPiiVerified", "evidenceComplete", "scorable")):
+        return None
+    draft = {
+        **wire, "draftId": wire["bundleId"], "zeroPiiVerified": False, "scorable": False,
+        "dossier": {**wire["dossier"], "zeroPiiVerified": False},
+    }
+    try:
+        bundle = guard.promote_draft(draft, bundle_id=wire["bundleId"], evidence_resolver=resolver)
+    except (DraftPromotionError, PrivacyViolationError):
+        return None
+    return bundle if bundle.to_wire_dict() == wire else None
+
+
 class InMemoryStateStoreAdapter:
     """Deterministic in-memory implementation for fast contract tests."""
 
@@ -362,13 +641,61 @@ class InMemoryStateStoreAdapter:
         self._lock = threading.RLock()
         self._candidates: dict[str, CandidateRecord] = {}
         self._outcomes: dict[str, OutcomeLedgerEntry] = {}
+        self._evidence_bundles: dict[str, Any] = {}
         self._handoff_state = _new_handoff_state()
+
+    def record_relay_updates(
+        self, candidate_ids: tuple[str, ...] | list[str], *, status_by_candidate: Mapping[str, str],
+        now_utc_ms: int, batch_id: str | None = None,
+        outcome_by_candidate: Mapping[str, str] | None = None,
+        fingerprint_by_candidate: Mapping[str, str] | None = None,
+        recovery_by_candidate: Mapping[str, str] | None = None,
+        baseline_candidate_ids: frozenset[str] = frozenset(),
+        deferred_candidate_ids: frozenset[str] = frozenset(),
+        candidate_records: tuple[CandidateRecord, ...] | None = None,
+    ) -> None:
+        with self._lock:
+            candidates = {c.candidate_id: c for c in (candidate_records if candidate_records is not None else tuple(self._candidates.values()))}
+            _record_relay_updates(
+                self._handoff_state, candidates, candidate_ids,
+                now_utc_ms=now_utc_ms, status_by_candidate=status_by_candidate,
+                batch_id=batch_id, outcome_by_candidate=outcome_by_candidate,
+                fingerprint_by_candidate=fingerprint_by_candidate,
+                recovery_by_candidate=recovery_by_candidate,
+                baseline_candidate_ids=baseline_candidate_ids,
+                deferred_candidate_ids=deferred_candidate_ids,
+            )
+
+    def list_relays(self) -> tuple[Mapping[str, Any], ...]:
+        with self._lock:
+            return tuple(_copy_handoff_value(value) for _, value in sorted(self._handoff_state.get("relays", {}).items()))
+
+    def register_evidence_bundle(self, bundle_json: str, promotion_proof: object) -> str:
+        payload = json.loads(bundle_json)
+        bundle_id = str(payload["bundleId"])
+        self._evidence_bundles[bundle_id] = (bundle_json, promotion_proof)
+        return bundle_id
+
+    def load_evidence_bundle(
+        self, bundle_id: str, *, privacy_tier: str, scope_id: str, guard: PrivacyGuard, resolver: Any,
+    ) -> EvidenceBundle | None:
+        raw = self._evidence_bundles.get(bundle_id)
+        if raw is None:
+            return None
+        return _restore_persisted_bundle(raw[0], privacy_tier=privacy_tier, scope_id=scope_id,
+                                         guard=guard, resolver=resolver)
 
     def save_candidate(self, candidate: CandidateRecord) -> CandidateRecord:
         with self._lock:
             value = _copy_candidate(candidate)
+            if value.candidate_id not in self._candidates:
+                _track_native_cycle(value, self._handoff_state)
             self._candidates[value.candidate_id] = value
             return _copy_candidate(value)
+
+    def track_native_cycle(self, candidate: CandidateRecord) -> None:
+        with self._lock:
+            _track_native_cycle(candidate, self._handoff_state)
 
     def get_candidate(self, candidate_id: str) -> CandidateRecord | None:
         with self._lock:
@@ -387,15 +714,34 @@ class InMemoryStateStoreAdapter:
         limit: int = 5,
         now_utc_ms: int | None = None,
         candidate_records: tuple[CandidateRecord, ...] | None = None,
+        recoverable_candidate_ids: set[str] | frozenset[str] = frozenset(),
+        extra_candidates: tuple[CandidateRecord, ...] = (),
     ) -> tuple[CandidateRecord, ...]:
         now = int(time.time() * 1000) if now_utc_ms is None else now_utc_ms
         with self._lock:
+            records = candidate_records if candidate_records is not None else tuple(self._candidates.values())
             return _preview_handoff_candidates(
-                candidate_records if candidate_records is not None else tuple(self._candidates.values()),
+                records + tuple(extra_candidates),
                 self._handoff_state,
                 owner_cycle=owner_cycle,
                 limit=limit,
                 now_utc_ms=now,
+                recoverable_candidate_ids=recoverable_candidate_ids,
+            )
+
+    def plan_daily_relay_lanes(
+        self, *, limit: int = 5, now_utc_ms: int | None = None,
+        candidate_records: tuple[CandidateRecord, ...] | None = None,
+        recoverable_candidate_ids: set[str] | frozenset[str] = frozenset(),
+        extra_candidates: tuple[CandidateRecord, ...] = (),
+    ) -> dict[str, tuple[CandidateRecord, ...]]:
+        now = int(time.time() * 1000) if now_utc_ms is None else now_utc_ms
+        with self._lock:
+            records = candidate_records if candidate_records is not None else tuple(self._candidates.values())
+            handoffs = self._handoff_state
+            return _plan_daily_relay_lanes(
+                records + tuple(extra_candidates), handoffs, limit=limit, now_utc_ms=now,
+                recoverable_candidate_ids=recoverable_candidate_ids,
             )
 
     def claim_candidate_handoff_batch(
@@ -407,6 +753,7 @@ class InMemoryStateStoreAdapter:
         now_utc_ms: int,
         lease_duration_ms: int = 300_000,
         candidate_records: tuple[CandidateRecord, ...] | None = None,
+        recoverable_candidate_ids: set[str] | frozenset[str] = frozenset(),
     ) -> Mapping[str, Any]:
         with self._lock:
             return _claim_handoff_batch(
@@ -417,6 +764,7 @@ class InMemoryStateStoreAdapter:
                 candidate_ids,
                 now_utc_ms=now_utc_ms,
                 lease_duration_ms=lease_duration_ms,
+                recoverable_candidate_ids=recoverable_candidate_ids,
             )
 
     def confirm_candidate_handoff_batch(
@@ -424,10 +772,14 @@ class InMemoryStateStoreAdapter:
         batch_id: str,
         *,
         now_utc_ms: int | None = None,
+        candidate_records: tuple[CandidateRecord, ...] | None = None,
     ) -> Mapping[str, Any]:
         now = int(time.time() * 1000) if now_utc_ms is None else now_utc_ms
         with self._lock:
-            return _confirm_handoff_batch(self._handoff_state, batch_id, now_utc_ms=now)
+            candidates = {c.candidate_id: c for c in (candidate_records if candidate_records is not None else tuple(self._candidates.values()))}
+            return _confirm_handoff_batch(
+                self._handoff_state, batch_id, now_utc_ms=now, candidates=candidates,
+            )
 
     def release_candidate_handoff_batch(self, batch_id: str) -> Mapping[str, Any]:
         with self._lock:
@@ -436,6 +788,10 @@ class InMemoryStateStoreAdapter:
     def recover_candidate_handoff_claims(self, *, now_utc_ms: int) -> tuple[str, ...]:
         with self._lock:
             return _expire_handoff_claims(self._handoff_state, now_utc_ms)
+
+    def candidate_l1_source_batch(self, candidate_id: str) -> str | None:
+        with self._lock:
+            return _l1_source_batch(self._handoff_state, candidate_id)
 
     def candidate_handoff_cycles(self, candidate_id: str) -> tuple[str, ...]:
         with self._lock:
@@ -594,6 +950,8 @@ class AtomicFlockFileStoreAdapter:
             or not isinstance(handoff_state.get("batches", {}), dict)
             or not isinstance(handoff_state.get("claims", {}), dict)
             or not isinstance(handoff_state.get("confirmed", []), list)
+            or not isinstance(handoff_state.get("relays", {}), dict)
+            or not isinstance(handoff_state.get("nativeCycles", {}), dict)
         ):
             raise ValueError("invalid StateStore handoff state")
         return {
@@ -603,6 +961,8 @@ class AtomicFlockFileStoreAdapter:
                 "batches": handoff_state.get("batches", {}),
                 "claims": handoff_state.get("claims", {}),
                 "confirmed": handoff_state.get("confirmed", []),
+                "relays": handoff_state.get("relays", {}),
+                "nativeCycles": handoff_state.get("nativeCycles", {}),
             },
         }
 
@@ -611,13 +971,26 @@ class AtomicFlockFileStoreAdapter:
         self._reject_symlinks()
         self.atomic_write_bytes(self.state_path, data, mode=0o600)
 
+    def load_evidence_bundle(
+        self, bundle_id: str, *, privacy_tier: str, scope_id: str, guard: PrivacyGuard, resolver: Any,
+    ) -> EvidenceBundle | None:
+        return None
+
     def save_candidate(self, candidate: CandidateRecord) -> CandidateRecord:
         value = _copy_candidate(candidate)
         with self._locked():
             state = self._load_unlocked()
+            if value.candidate_id not in state["candidates"]:
+                _track_native_cycle(value, state["handoffState"])
             state["candidates"][value.candidate_id] = value.to_wire_dict()
             self._atomic_write_unlocked(state)
         return _copy_candidate(value)
+
+    def track_native_cycle(self, candidate: CandidateRecord) -> None:
+        with self._locked():
+            state = self._load_unlocked()
+            _track_native_cycle(candidate, state["handoffState"])
+            self._atomic_write_unlocked(state)
 
     def get_candidate(self, candidate_id: str) -> CandidateRecord | None:
         with self._locked():
@@ -636,20 +1009,41 @@ class AtomicFlockFileStoreAdapter:
         limit: int = 5,
         now_utc_ms: int | None = None,
         candidate_records: tuple[CandidateRecord, ...] | None = None,
+        recoverable_candidate_ids: set[str] | frozenset[str] = frozenset(),
+        extra_candidates: tuple[CandidateRecord, ...] = (),
     ) -> tuple[CandidateRecord, ...]:
         now = int(time.time() * 1000) if now_utc_ms is None else now_utc_ms
         with self._locked():
             state = self._load_unlocked()
-            records = candidate_records or tuple(
+            records = candidate_records if candidate_records is not None else tuple(
                 CandidateRecord.from_wire_dict(value)
                 for value in state["candidates"].values()
             )
             return _preview_handoff_candidates(
-                records,
+                records + tuple(extra_candidates),
                 state["handoffState"],
                 owner_cycle=owner_cycle,
                 limit=limit,
                 now_utc_ms=now,
+                recoverable_candidate_ids=recoverable_candidate_ids,
+            )
+
+    def plan_daily_relay_lanes(
+        self, *, limit: int = 5, now_utc_ms: int | None = None,
+        candidate_records: tuple[CandidateRecord, ...] | None = None,
+        recoverable_candidate_ids: set[str] | frozenset[str] = frozenset(),
+        extra_candidates: tuple[CandidateRecord, ...] = (),
+    ) -> dict[str, tuple[CandidateRecord, ...]]:
+        now = int(time.time() * 1000) if now_utc_ms is None else now_utc_ms
+        with self._locked():
+            state = self._load_unlocked()
+            records = candidate_records if candidate_records is not None else tuple(
+                CandidateRecord.from_wire_dict(value) for value in state["candidates"].values()
+            )
+            handoffs = state["handoffState"]
+            return _plan_daily_relay_lanes(
+                records + tuple(extra_candidates), handoffs, limit=limit, now_utc_ms=now,
+                recoverable_candidate_ids=recoverable_candidate_ids,
             )
 
     def claim_candidate_handoff_batch(
@@ -661,10 +1055,11 @@ class AtomicFlockFileStoreAdapter:
         now_utc_ms: int,
         lease_duration_ms: int = 300_000,
         candidate_records: tuple[CandidateRecord, ...] | None = None,
+        recoverable_candidate_ids: set[str] | frozenset[str] = frozenset(),
     ) -> Mapping[str, Any]:
         with self._locked():
             state = self._load_unlocked()
-            records = candidate_records or tuple(
+            records = candidate_records if candidate_records is not None else tuple(
                 CandidateRecord.from_wire_dict(value)
                 for value in state["candidates"].values()
             )
@@ -676,20 +1071,65 @@ class AtomicFlockFileStoreAdapter:
                 candidate_ids,
                 now_utc_ms=now_utc_ms,
                 lease_duration_ms=lease_duration_ms,
+                recoverable_candidate_ids=recoverable_candidate_ids,
             )
             self._atomic_write_unlocked(state)
             return batch
+
+    def record_relay_updates(
+        self, candidate_ids: tuple[str, ...] | list[str], *, status_by_candidate: Mapping[str, str],
+        now_utc_ms: int, batch_id: str | None = None,
+        outcome_by_candidate: Mapping[str, str] | None = None,
+        fingerprint_by_candidate: Mapping[str, str] | None = None,
+        recovery_by_candidate: Mapping[str, str] | None = None,
+        baseline_candidate_ids: frozenset[str] = frozenset(),
+        deferred_candidate_ids: frozenset[str] = frozenset(),
+        candidate_records: tuple[CandidateRecord, ...] | None = None,
+    ) -> None:
+        with self._locked():
+            state = self._load_unlocked()
+            candidates = {
+                candidate_id: CandidateRecord.from_wire_dict(raw)
+                for candidate_id, raw in state["candidates"].items()
+            } if candidate_records is None else {
+                candidate.candidate_id: candidate for candidate in candidate_records
+            }
+            _record_relay_updates(
+                state["handoffState"], candidates, candidate_ids,
+                now_utc_ms=now_utc_ms, status_by_candidate=status_by_candidate,
+                batch_id=batch_id, outcome_by_candidate=outcome_by_candidate,
+                fingerprint_by_candidate=fingerprint_by_candidate,
+                recovery_by_candidate=recovery_by_candidate,
+                baseline_candidate_ids=baseline_candidate_ids,
+                deferred_candidate_ids=deferred_candidate_ids,
+            )
+            self._atomic_write_unlocked(state)
+
+    def list_relays(self) -> tuple[Mapping[str, Any], ...]:
+        with self._locked():
+            relays = self._load_unlocked()["handoffState"].get("relays", {})
+            return tuple(_copy_handoff_value(value) for _, value in sorted(relays.items()))
 
     def confirm_candidate_handoff_batch(
         self,
         batch_id: str,
         *,
         now_utc_ms: int | None = None,
+        candidate_records: tuple[CandidateRecord, ...] | None = None,
     ) -> Mapping[str, Any]:
         now = int(time.time() * 1000) if now_utc_ms is None else now_utc_ms
         with self._locked():
             state = self._load_unlocked()
-            batch = _confirm_handoff_batch(state["handoffState"], batch_id, now_utc_ms=now)
+            candidates = (
+                {candidate.candidate_id: candidate for candidate in candidate_records}
+                if candidate_records is not None else {
+                    candidate_id: CandidateRecord.from_wire_dict(raw)
+                    for candidate_id, raw in state["candidates"].items()
+                }
+            )
+            batch = _confirm_handoff_batch(
+                state["handoffState"], batch_id, now_utc_ms=now, candidates=candidates,
+            )
             self._atomic_write_unlocked(state)
             return batch
 
@@ -707,6 +1147,10 @@ class AtomicFlockFileStoreAdapter:
             if recovered:
                 self._atomic_write_unlocked(state)
             return recovered
+
+    def candidate_l1_source_batch(self, candidate_id: str) -> str | None:
+        with self._locked():
+            return _l1_source_batch(self._load_unlocked()["handoffState"], candidate_id)
 
     def candidate_handoff_cycles(self, candidate_id: str) -> tuple[str, ...]:
         with self._locked():
@@ -769,11 +1213,13 @@ class SQLiteStateStoreAdapter:
     _DEVICE_ID = "rsi-state-store-device"
     _BATCH_ID = "rsi-state-store-batch-v1"
 
-    def __init__(self, warehouse_store: SQLiteWALStore):
+    def __init__(self, warehouse_store: SQLiteWALStore, *, handoff_path: Path | None = None, read_only: bool = False):
         if not isinstance(warehouse_store, SQLiteWALStore):
             raise TypeError("warehouse_store must be SQLiteWALStore")
         self.warehouse_store = warehouse_store
-        if str(warehouse_store.db_path) == ":memory:":
+        if handoff_path is not None:
+            self._handoff_store = AtomicFlockFileStoreAdapter(handoff_path)
+        elif str(warehouse_store.db_path) == ":memory:":
             self._handoff_store: InMemoryStateStoreAdapter | AtomicFlockFileStoreAdapter = (
                 InMemoryStateStoreAdapter()
             )
@@ -782,7 +1228,8 @@ class SQLiteStateStoreAdapter:
             self._handoff_store = AtomicFlockFileStoreAdapter(
                 db_path.with_name(f"{db_path.name}.rsi-handoffs.json")
             )
-        self._initialize()
+        if not read_only:
+            self._initialize()
 
     def _initialize(self) -> None:
         now = self._now_ms()
@@ -915,6 +1362,8 @@ class SQLiteStateStoreAdapter:
                     projected_bundle_id, outcome_id, effective_discovered, promoted_at, expired_at,
                     utc_ms_to_cst_date(effective_discovered), self._BATCH_ID, wire_json,
                 ))
+            if existing_row is None and value.status == "discovered" and value.owner_cycle != "fast_heal":
+                self._handoff_store.track_native_cycle(value)
         return _copy_candidate(value)
 
     def register_evidence_bundle(self, bundle_json: str, promotion_proof: object) -> str:
@@ -1096,6 +1545,8 @@ class SQLiteStateStoreAdapter:
         owner_cycle: str,
         limit: int = 5,
         now_utc_ms: int | None = None,
+        recoverable_candidate_ids: set[str] | frozenset[str] = frozenset(),
+        extra_candidates: tuple[CandidateRecord, ...] = (),
     ) -> tuple[CandidateRecord, ...]:
         with self.warehouse_store.transaction() as conn:
             rows = conn.execute("SELECT * FROM fact_candidate ORDER BY candidate_id").fetchall()
@@ -1105,7 +1556,19 @@ class SQLiteStateStoreAdapter:
                 limit=limit,
                 now_utc_ms=now_utc_ms,
                 candidate_records=candidates,
+                recoverable_candidate_ids=recoverable_candidate_ids,
+                extra_candidates=extra_candidates,
             )
+
+    def plan_daily_relay_lanes(
+        self, *, limit: int = 5, now_utc_ms: int | None = None,
+        recoverable_candidate_ids: set[str] | frozenset[str] = frozenset(),
+        extra_candidates: tuple[CandidateRecord, ...] = (),
+    ) -> dict[str, tuple[CandidateRecord, ...]]:
+        return self._handoff_store.plan_daily_relay_lanes(
+            limit=limit, now_utc_ms=now_utc_ms, candidate_records=self.list_candidates(),
+            recoverable_candidate_ids=recoverable_candidate_ids, extra_candidates=extra_candidates,
+        )
 
     def claim_candidate_handoff_batch(
         self,
@@ -1115,6 +1578,7 @@ class SQLiteStateStoreAdapter:
         *,
         now_utc_ms: int,
         lease_duration_ms: int = 300_000,
+        recoverable_candidate_ids: set[str] | frozenset[str] = frozenset(),
     ) -> Mapping[str, Any]:
         with self.warehouse_store.transaction() as conn:
             rows = conn.execute("SELECT * FROM fact_candidate ORDER BY candidate_id").fetchall()
@@ -1126,7 +1590,50 @@ class SQLiteStateStoreAdapter:
                 now_utc_ms=now_utc_ms,
                 lease_duration_ms=lease_duration_ms,
                 candidate_records=candidates,
+                recoverable_candidate_ids=recoverable_candidate_ids,
             )
+
+    def record_relay_updates(
+        self, candidate_ids: tuple[str, ...] | list[str], *, status_by_candidate: Mapping[str, str],
+        now_utc_ms: int, batch_id: str | None = None,
+        outcome_by_candidate: Mapping[str, str] | None = None,
+        fingerprint_by_candidate: Mapping[str, str] | None = None,
+        recovery_by_candidate: Mapping[str, str] | None = None,
+        baseline_candidate_ids: frozenset[str] = frozenset(),
+        deferred_candidate_ids: frozenset[str] = frozenset(),
+    ) -> None:
+        with self.warehouse_store.transaction() as conn:
+            rows = conn.execute("SELECT * FROM fact_candidate ORDER BY candidate_id").fetchall()
+            candidates = tuple(self._candidate_from_row(row) for row in rows)
+        self._handoff_store.record_relay_updates(
+            candidate_ids, status_by_candidate=status_by_candidate, now_utc_ms=now_utc_ms,
+            batch_id=batch_id, outcome_by_candidate=outcome_by_candidate,
+            fingerprint_by_candidate=fingerprint_by_candidate,
+            recovery_by_candidate=recovery_by_candidate,
+            baseline_candidate_ids=baseline_candidate_ids,
+            deferred_candidate_ids=deferred_candidate_ids,
+            candidate_records=candidates,
+        )
+
+    def load_evidence_bundle(
+        self, bundle_id: str, *, privacy_tier: str, scope_id: str, guard: PrivacyGuard, resolver: Any,
+    ) -> EvidenceBundle | None:
+        _, rows = self.warehouse_store.query_readonly(
+            """SELECT bundle_json, bundle_sha256 FROM dwd_evidence_bundle
+               WHERE evidence_bundle_id = ? AND privacy_tier = ? AND scope_id = ?
+                 AND is_revoked = 0 AND zero_pii_verified = 1 AND evidence_complete = 1 AND scorable = 1""",
+            (bundle_id, privacy_tier, scope_id),
+        )
+        if not rows:
+            return None
+        bundle_json = rows[0]["bundle_json"]
+        if not isinstance(bundle_json, str) or sha256(bundle_json.encode("utf-8")).hexdigest() != rows[0]["bundle_sha256"]:
+            return None
+        return _restore_persisted_bundle(bundle_json, privacy_tier=privacy_tier, scope_id=scope_id,
+                                         guard=guard, resolver=resolver)
+
+    def list_relays(self) -> tuple[Mapping[str, Any], ...]:
+        return self._handoff_store.list_relays()
 
     def confirm_candidate_handoff_batch(
         self,
@@ -1134,9 +1641,13 @@ class SQLiteStateStoreAdapter:
         *,
         now_utc_ms: int | None = None,
     ) -> Mapping[str, Any]:
+        with self.warehouse_store.transaction() as conn:
+            rows = conn.execute("SELECT * FROM fact_candidate ORDER BY candidate_id").fetchall()
+            candidates = tuple(self._candidate_from_row(row) for row in rows)
         return self._handoff_store.confirm_candidate_handoff_batch(
             batch_id,
             now_utc_ms=now_utc_ms,
+            candidate_records=candidates,
         )
 
     def release_candidate_handoff_batch(self, batch_id: str) -> Mapping[str, Any]:
@@ -1144,6 +1655,9 @@ class SQLiteStateStoreAdapter:
 
     def recover_candidate_handoff_claims(self, *, now_utc_ms: int) -> tuple[str, ...]:
         return self._handoff_store.recover_candidate_handoff_claims(now_utc_ms=now_utc_ms)
+
+    def candidate_l1_source_batch(self, candidate_id: str) -> str | None:
+        return self._handoff_store.candidate_l1_source_batch(candidate_id)
 
     def candidate_handoff_cycles(self, candidate_id: str) -> tuple[str, ...]:
         return self._handoff_store.candidate_handoff_cycles(candidate_id)

@@ -92,6 +92,30 @@ class EvolutionStateMachine:
             return existing
         return self.store.save_candidate(candidate)
 
+    def confirm_attribution_from_evidence(
+        self,
+        candidate_id: str,
+        evidence_summary: Mapping[str, Any],
+    ) -> CandidateRecord:
+        candidate = self.store.get_candidate(candidate_id)
+        if candidate is None:
+            raise KeyError(f"unknown candidate_id: {candidate_id}")
+        if candidate.status not in {"discovered", "draft_evidence", "incomplete_evidence"}:
+            raise ValueError(f"attribution cannot be confirmed from state {candidate.status!r}")
+        if candidate.attribution_status not in {"pending_verification", "legacy_unverified", "confirmed"}:
+            raise ValueError(f"attribution cannot be confirmed from {candidate.attribution_status!r}")
+        if candidate.next_action == "close_unprovable":
+            raise ValueError("closed unprovable candidates cannot be confirmed")
+        if not isinstance(evidence_summary, Mapping):
+            raise TypeError("evidence_summary must be a mapping")
+        refs = evidence_summary.get("eventRefs")
+        if type(refs) not in (list, tuple) or not refs or any(
+            type(ref) is not str or not re.fullmatch(r"event-[0-9a-f]{16,64}", ref) for ref in refs
+        ):
+            raise ValueError("attribution confirmation requires valid eventRefs")
+        updated = replace(candidate, attribution_status="confirmed", evidence_summary=evidence_summary)
+        return self.store.save_candidate(updated)
+
     def record_evidence_summary(
         self,
         candidate_id: str,
@@ -101,7 +125,7 @@ class EvolutionStateMachine:
         if candidate is None:
             raise KeyError(f"unknown candidate_id: {candidate_id}")
         if candidate.status == "pending_eval":
-            if dict(candidate.evidence_summary or {}) != dict(evidence_summary):
+            if candidate.evidence_summary != replace(candidate, evidence_summary=evidence_summary).evidence_summary:
                 raise ValueError("pending evaluation evidence summary is immutable")
             return candidate
         if candidate.status not in ("discovered", "draft_evidence"):

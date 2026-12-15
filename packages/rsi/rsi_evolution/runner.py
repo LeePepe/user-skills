@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections import Counter
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
-from dataclasses import replace
+from dataclasses import dataclass, field, replace
 import fcntl
 import hashlib
 import json
@@ -28,10 +28,12 @@ from rsi_control.privacy_guard import PrivacyGuard, ResolvedEvidenceSlice
 from rsi_evolution.cycles import build_cycle_plan, source_coverage_diagnostics
 from rsi_evolution.discovery.fast_sql import FastSQLDiscoveryAdapter, is_workflow_incident_candidate
 from rsi_evolution.evidence_bridge import EvidenceBridge
+from rsi_evolution.models import CandidateRecord
 from rsi_evolution.state_machine import EvolutionStateMachine
-from rsi_evolution.state_store import AtomicFlockFileStoreAdapter, SQLiteStateStoreAdapter
+from rsi_evolution.state_store import AtomicFlockFileStoreAdapter, SQLiteStateStoreAdapter, StateStore
 from rsi_warehouse import RSIWarehouse
 from rsi_warehouse.collectors import COLLECTOR_REGISTRY
+from rsi_warehouse.rebuild import trusted_attribution_version
 from rsi_warehouse.collectors.base import (
     IngestWatermarkRecord,
     SourceGenerationRecord,
@@ -679,17 +681,44 @@ def _pending_fast_heal_ids(state_root: Path) -> set[str]:
     return pending
 
 
+_EvidenceInspection = tuple[str, bool, str, int | None, dict[str, Any] | None]
+_SessionRevision = tuple[int, int, int]
+
+
+@dataclass
+class _EvidenceLookupCache:
+    sessions: dict[tuple[str, str], dict[str, dict[str, Any]]] = field(default_factory=dict)
+    readiness: dict[_SessionRevision, tuple[bool, bool]] = field(default_factory=dict)
+    intents: dict[_SessionRevision, str | None] = field(default_factory=dict)
+    attribution_trust: tuple[bool, str | None] | None = None
+
+
+@dataclass
+class _DiscoveryPlan:
+    batch_id: str | None = None
+    lanes: dict[str, tuple[CandidateRecord, ...]] = field(default_factory=dict)
+    inspections: dict[str, _EvidenceInspection] = field(default_factory=dict)
+
+
 def _discover(
     wh: RSIWarehouse,
     *,
     host_role: str,
-    state_store: SQLiteStateStoreAdapter,
+    state_store: StateStore,
     max_items: int = 5,
     precheck: bool = False,
     owner_cycle: str | None = None,
     state_root: Path | None = None,
+    now_utc_ms: int | None = None,
+    resolver: Any = None,
+    guard: PrivacyGuard | None = None,
+    explicit_observations: Mapping[str, Mapping[str, Any]] | None = None,
+    scorer_available: bool = True,
+    plan: _DiscoveryPlan | None = None,
+    evidence_cache: _EvidenceLookupCache | None = None,
 ) -> tuple[list[dict[str, Any]], int]:
     owner_cycle = owner_cycle or "fast_heal"
+    plan = plan if plan is not None else _DiscoveryPlan()
     existing = {candidate.candidate_id: candidate for candidate in state_store.list_candidates()}
     new_candidates = [
         candidate for candidate in FastSQLDiscoveryAdapter(wh).discover(host_role=host_role)
@@ -707,55 +736,247 @@ def _discover(
             else candidate
             for candidate in new_candidates
         ]
+    local_candidates = tuple(c for c in new_candidates if c.owner_cycle == owner_cycle)
     if not precheck:
         machine = EvolutionStateMachine(state_store)
-        for candidate in new_candidates:
-            if candidate.owner_cycle != owner_cycle:
-                continue
+        for candidate in local_candidates:
             machine.register_discovered(candidate)
 
-    now_ms = _now_ms()
-    if precheck:
-        current = state_store.preview_pending_candidates(
-            owner_cycle=owner_cycle, limit=5000, now_utc_ms=now_ms
-        )
-        current_ids = {candidate.candidate_id for candidate in current}
-        eligible_new = [
-            candidate for candidate in new_candidates
-            if candidate.owner_cycle == owner_cycle and candidate.candidate_id not in current_ids
-        ]
-        candidates = tuple(current) + tuple(eligible_new)
-        from rsi_evolution.state_store import _handoff_order
-
-        actionable_candidates = sorted(
-            candidates, key=lambda candidate: _handoff_order(candidate, now_ms)
-        )[:max(0, max_items)]
-    else:
+    now_ms = _now_ms() if now_utc_ms is None else now_utc_ms
+    recovery_baselines: dict[str, str] = {}
+    if not precheck:
         state_store.recover_candidate_handoff_claims(now_utc_ms=now_ms)
-        actionable_candidates = list(
-            state_store.preview_pending_candidates(
-                owner_cycle=owner_cycle,
-                limit=max(0, max_items),
-                now_utc_ms=now_ms,
+    if owner_cycle == "daily":
+        guard = guard or PrivacyGuard()
+        relays = {item["candidateId"]: item for item in state_store.list_relays()}
+        known_l1 = state_store.plan_daily_relay_lanes(limit=max_items, now_utc_ms=now_ms)["known_l1"]
+        for candidate in known_l1:
+            candidate_id = candidate.candidate_id
+            if (
+                candidate.status not in {"incomplete_evidence", "pending_eval"}
+                or candidate.next_action == "close_unprovable"
+                or "daily" not in state_store.candidate_handoff_cycles(candidate_id)
+            ):
+                continue
+            inspection = _inspect_same_domain_evidence(
+                wh, candidate, resolver, guard, state_store=state_store, cache=evidence_cache,
+                explicit_observation=(explicit_observations or {}).get(candidate_id),
+                scorer_available=scorer_available,
             )
-        )
-        if actionable_candidates:
-            candidate_ids = tuple(candidate.candidate_id for candidate in actionable_candidates)
-            batch_id = _handoff_batch_id(owner_cycle, candidate_ids)
+            plan.inspections[candidate_id] = inspection
+            fingerprint, actionable, _, _, _ = inspection
+            previous = relays.get(candidate_id, {}).get("lastEvidenceFingerprint")
+            if actionable and fingerprint != previous:
+                recovery_baselines[candidate_id] = previous or "legacy"
+
+    options = {
+        "limit": max_items,
+        "now_utc_ms": now_ms,
+        "recoverable_candidate_ids": frozenset(recovery_baselines),
+        "extra_candidates": local_candidates if precheck else (),
+    }
+    if owner_cycle == "daily":
+        plan.lanes = state_store.plan_daily_relay_lanes(**options)
+        selected = plan.lanes["selected"]
+    else:
+        selected = state_store.preview_pending_candidates(owner_cycle=owner_cycle, **options)
+    if selected:
+        candidate_ids = tuple(candidate.candidate_id for candidate in selected)
+        plan.batch_id = _handoff_batch_id(owner_cycle, candidate_ids, recovery_baselines)
+        if not precheck:
             state_store.claim_candidate_handoff_batch(
-                batch_id,
-                owner_cycle,
-                candidate_ids,
-                now_utc_ms=now_ms,
+                plan.batch_id, owner_cycle, candidate_ids, now_utc_ms=now_ms,
+                recoverable_candidate_ids=options["recoverable_candidate_ids"],
             )
-    return [candidate.to_wire_dict() for candidate in actionable_candidates], len(new_candidates)
+    return [candidate.to_wire_dict() for candidate in selected], len(new_candidates)
 
 
-def _handoff_batch_id(owner_cycle: str, candidate_ids: tuple[str, ...] | list[str]) -> str:
-    digest = hashlib.sha256(
-        (owner_cycle + "\x1f" + "\x1f".join(candidate_ids)).encode("utf-8")
-    ).hexdigest()[:24]
+def _handoff_batch_id(
+    owner_cycle: str, candidate_ids: tuple[str, ...], recovery_baselines: Mapping[str, str],
+) -> str:
+    parts = [owner_cycle, *candidate_ids]
+    # Use the previous attempt's fingerprint to distinguish retries without time-sensitive IDs.
+    parts.extend(f"{cid}:{recovery_baselines[cid]}" for cid in candidate_ids if cid in recovery_baselines)
+    digest = hashlib.sha256("\x1f".join(parts).encode("utf-8")).hexdigest()[:24]
     return f"handoff-{owner_cycle}-{digest}"
+
+
+def _session_event_ref(session_sk: int) -> str:
+    return "event-" + hashlib.sha256(f"obs-session-{session_sk}".encode()).hexdigest()[:16]
+
+
+_SESSION_EVIDENCE_COLUMNS = "s.session_sk, s.updated_at_utc_ms, s.byte_offset_end, s.excerpt_sha256"
+
+
+def _event_ref_sessions(
+    wh: RSIWarehouse, tier: str, scope: str, event_refs: tuple[str, ...], cache: _EvidenceLookupCache,
+) -> dict[str, dict[str, Any]]:
+    if not event_refs:
+        return {}
+    key = tier, scope
+    if key not in cache.sessions:
+        _, rows = wh.store.query_readonly(
+            f"SELECT {_SESSION_EVIDENCE_COLUMNS} FROM fact_session AS s "
+            "WHERE s.privacy_tier = ? AND s.scope_id = ? ORDER BY s.session_sk", key,
+        )
+        cache.sessions[key] = {_session_event_ref(row["session_sk"]): row for row in rows}
+    sessions = cache.sessions[key]
+    return {ref: sessions[ref] for ref in dict.fromkeys(event_refs) if ref in sessions}
+
+
+def _session_revision(row: Mapping[str, Any]) -> _SessionRevision:
+    return row["session_sk"], row["updated_at_utc_ms"], row["byte_offset_end"]
+
+
+def _session_observation_readiness(
+    wh: RSIWarehouse, row: Mapping[str, Any], resolver: Any, guard: PrivacyGuard, cache: _EvidenceLookupCache,
+) -> tuple[bool, bool]:
+    key = _session_revision(row)
+    if key not in cache.readiness:
+        resolvable, intent = False, None
+        if resolver is not None:
+            try:
+                draft = wh.export_evidence_draft(session_ref=key[0], assembled_at_utc_ms=0)
+                pointer = EvidenceRef.from_wire_dict(draft.to_wire_dict()["artifacts"]["rawPointers"][0])
+                resolvable = resolver.resolve(pointer).available
+                read_intent = getattr(resolver, "user_intent", None)
+                if resolvable and callable(read_intent):
+                    intent = read_intent(pointer, guard)
+            except (AttributeError, KeyError, IndexError, OSError, RuntimeError, TypeError, ValueError, sqlite3.Error):
+                resolvable, intent = False, None
+        cache.intents[key] = intent
+        cache.readiness[key] = (resolvable, intent is not None)
+    return cache.readiness[key]
+
+
+def _verified_failing_sessions(
+    wh: RSIWarehouse, tier: str, scope: str, slug: str, cache: _EvidenceLookupCache,
+) -> tuple[int, int, list[dict[str, Any]]]:
+    if cache.attribution_trust is None:
+        requires_trust = FastSQLDiscoveryAdapter(wh)._attribution_requires_trust()
+        cache.attribution_trust = (requires_trust, trusted_attribution_version(wh.store) if requires_trust else None)
+    requires_trust, version = cache.attribution_trust
+    if requires_trust and version is None:
+        return 0, 0, []
+    clean_live = """
+        {e}.attribution_version = 'v1'
+        AND NOT EXISTS (SELECT 1 FROM ods_generation_quarantine AS q
+                        WHERE q.generation_id = {e}.source_generation_id)
+        AND NOT EXISTS (SELECT 1 FROM fact_tool_event AS t WHERE t.session_sk = {e}.session_sk
+                        AND (t.attribution_version IS NOT 'v1' OR EXISTS (
+                            SELECT 1 FROM ods_generation_quarantine AS q WHERE q.generation_id = t.source_generation_id)))
+    """
+    live = clean_live.format(e="e")
+    snapshot_join = ""
+    verified = "1"
+    failed = "CASE WHEN e.attributable_error_count > 0 THEN 1 ELSE 0 END"
+    params: list[Any] = []
+    if requires_trust:
+        snapshot_join = """
+            LEFT JOIN rsi_attribution_rebuild_snapshot AS snapshot
+            ON snapshot.skill_exposure_sk = e.skill_exposure_sk AND snapshot.target_attribution_version = ?
+        """
+        params.append(version)
+        verified = f"COALESCE(snapshot.verified_execution_count, {verified})"
+        failed = f"COALESCE(snapshot.failed_execution_count, {failed})"
+        # Count snapshot executions once. Only clean DWS partitions may add live executions.
+        live += f"""
+            AND NOT EXISTS (SELECT 1 FROM fact_skill_exposure AS partition_exposure
+                            WHERE (partition_exposure.event_date_cst, partition_exposure.device_id,
+                                   partition_exposure.skill_version_sk, partition_exposure.model_harness_sk,
+                                   partition_exposure.privacy_tier, partition_exposure.scope_id) =
+                                  (e.event_date_cst, e.device_id, e.skill_version_sk, e.model_harness_sk,
+                                   e.privacy_tier, e.scope_id)
+                              AND NOT ({clean_live.format(e="partition_exposure")}))
+        """
+    trusted = f"snapshot.skill_exposure_sk IS NOT NULL OR ({live})" if requires_trust else live
+    rows = wh.store.query_readonly(
+        f"SELECT {_SESSION_EVIDENCE_COLUMNS}, e.skill_exposure_sk, "
+        f"{verified} AS verified_calls, {failed} AS failed_calls "
+        "FROM fact_skill_exposure AS e JOIN fact_session AS s ON s.session_sk = e.session_sk "
+        f"{snapshot_join} WHERE e.privacy_tier = ? AND e.scope_id = ? AND e.skill_slug = ? "
+        "AND s.privacy_tier = e.privacy_tier AND s.scope_id = e.scope_id "
+        "AND e.exposure_evidence_kind IN ('skill_invocation', 'script_execution') "
+        f"AND ({trusted}) ORDER BY e.session_sk, e.skill_exposure_sk", (*params, tier, scope, slug),
+    )[1]
+    return sum(row["verified_calls"] for row in rows), sum(row["failed_calls"] for row in rows), [
+        row for row in rows if row["failed_calls"] > 0
+    ]
+
+
+def _inspect_same_domain_evidence(
+    wh: RSIWarehouse,
+    candidate: CandidateRecord,
+    resolver: Any,
+    guard: PrivacyGuard,
+    *,
+    explicit_observation: Mapping[str, Any] | None = None,
+    scorer_available: bool = True,
+    state_store: StateStore | None = None,
+    cache: _EvidenceLookupCache | None = None,
+) -> _EvidenceInspection:
+    cache = cache if cache is not None else _EvidenceLookupCache()
+    tier, scope = candidate.privacy_tier, candidate.scope_id
+    event_refs = tuple((candidate.evidence_summary or {}).get("eventRefs", ()))
+    rows: list[dict[str, Any]] = []
+    refs: dict[str, dict[str, Any]] = {}
+    bundle_ready = False
+    verified_calls = failed_calls = 0
+    if candidate.status == "pending_eval":
+        if candidate.evidence_bundle_id is not None and state_store is not None:
+            bundle_ready = state_store.load_evidence_bundle(
+                candidate.evidence_bundle_id, privacy_tier=tier, scope_id=scope, guard=guard, resolver=resolver,
+            ) is not None
+    else:
+        normalized_ref = str(candidate.target_ref).replace("\\", "/").strip("/")
+        if (candidate.target_kind in {"public_skill", "private_work_skill"}
+                or normalized_ref.startswith("skills/") or "/skills/" in normalized_ref):
+            verified_calls, failed_calls, rows = _verified_failing_sessions(
+                wh, tier, scope, SQLiteStateStoreAdapter._skill_slug(str(candidate.target_ref)), cache,
+            )
+            if not (verified_calls > 0 and failed_calls > 0 and failed_calls / verified_calls >= 0.10):
+                rows = []
+        refs = _event_ref_sessions(wh, tier, scope, event_refs, cache)
+    readiness = {
+        row["session_sk"]: _session_observation_readiness(wh, row, resolver, guard, cache)
+        for row in (*rows, *refs.values())
+    }
+
+    def session_signature(row: Mapping[str, Any]) -> tuple[Any, ...]:
+        return (*_session_revision(row), row["excerpt_sha256"], *readiness[row["session_sk"]])
+
+    failing_sessions = tuple(dict.fromkeys(row["session_sk"] for row in rows))
+    matched = next((sk for sk in failing_sessions if all(readiness[sk])), None)
+    if matched is None and failing_sessions:
+        matched = failing_sessions[0]
+    summary = None if matched is None else {
+        "observationCount": 1,
+        "eventRefs": [_session_event_ref(matched)],
+        "sampleSize": verified_calls, "denominator": verified_calls, "errorEventCount": failed_calls,
+    }
+    if candidate.status == "pending_eval":
+        actionable = bundle_ready and scorer_available
+        recovery = ("ready_for_scoring" if actionable else "awaiting_scorer_configuration"
+                    if not scorer_available else "awaiting_same_domain_observation")
+    elif candidate.attribution_status == "confirmed":
+        actionable = any(all(readiness[sk]) for sk in readiness)
+        recovery = "same_domain_verified_evidence_available" if actionable else "awaiting_same_domain_observation"
+    else:
+        actionable = matched is not None and candidate.attribution_status in {"pending_verification", "legacy_unverified"}
+        recovery = "same_domain_verified_evidence_available" if actionable else "awaiting_confirmed_same_domain_attribution"
+    if explicit_observation is not None:
+        actionable = True
+        if candidate.status != "pending_eval":
+            recovery = "same_domain_verified_evidence_available"
+    payload = {
+        "privacyTier": tier, "scopeId": scope, "eventRefs": event_refs,
+        "sessions": [session_signature(row) for row in refs.values()],
+        "failingExposures": [(row["skill_exposure_sk"], *session_signature(row)) for row in rows],
+        "verifiedCalls": verified_calls, "failedCalls": failed_calls,
+        "bundle": (candidate.evidence_bundle_id, scorer_available) if bundle_ready else None,
+        "observation": explicit_observation,
+    }
+    return hashlib.sha256(_json_line(payload).encode()).hexdigest(), actionable, recovery, matched, summary
 
 
 def _process_candidate_evidence(
@@ -1160,46 +1381,36 @@ class _LocalWarehouseEvidenceResolver:
 def _assemble_candidate_observations(
     wh: RSIWarehouse,
     candidates: list[Mapping[str, Any]],
-    resolver: _LocalWarehouseEvidenceResolver,
+    resolver: Any,
     guard: PrivacyGuard,
     now_ms: int,
+    *,
+    matched_sessions: Mapping[str, int | None],
+    excluded_ids: frozenset[str],
+    cache: _EvidenceLookupCache,
 ) -> dict[str, Mapping[str, Any]]:
-    _, sessions = wh.store.query_readonly(
-        """
-        SELECT session_sk FROM fact_session
-        ORDER BY session_sk DESC LIMIT 5000
-        """
-    )
-    event_sessions = {
-        "event-" + hashlib.sha256(
-            f"obs-session-{int(row['session_sk'])}".encode("utf-8")
-        ).hexdigest()[:16]: int(row["session_sk"])
-        for row in sessions
-    }
     observations: dict[str, Mapping[str, Any]] = {}
     for candidate in candidates:
-        if candidate.get("attributionStatus") != "confirmed":
+        if candidate.get("attributionStatus") != "confirmed" or candidate.get("status") == "pending_eval":
             continue
         candidate_id = candidate.get("candidateId")
+        if not isinstance(candidate_id, str) or candidate_id in excluded_ids:
+            continue
         summary = candidate.get("evidenceSummary")
-        event_refs = summary.get("eventRefs", ()) if isinstance(summary, Mapping) else ()
-        session_sk = next(
-            (event_sessions[ref] for ref in event_refs if ref in event_sessions),
-            None,
-        )
-        if not isinstance(candidate_id, str) or session_sk is None:
+        event_refs = tuple(summary.get("eventRefs", ())) if isinstance(summary, Mapping) else ()
+        matched = matched_sessions.get(candidate_id)
+        if matched is not None:
+            event_refs = (_session_event_ref(matched), *event_refs)
+        sessions = _event_ref_sessions(wh, candidate["privacyTier"], candidate["scopeId"], event_refs, cache)
+        session = next((row for row in sessions.values() if all(
+            _session_observation_readiness(wh, row, resolver, guard, cache)
+        )), None)
+        if session is None:
             continue
         try:
-            initial = wh.export_evidence_draft(
-                session_ref=session_sk,
-                assembled_at_utc_ms=now_ms,
-            )
-            pointer_wire = initial.to_wire_dict()["artifacts"]["rawPointers"][0]
-            pointer = EvidenceRef.from_wire_dict(pointer_wire)
-            intent = resolver.user_intent(pointer, guard)
             draft = wh.export_evidence_draft(
-                session_ref=session_sk,
-                user_intent=intent,
+                session_ref=session["session_sk"],
+                user_intent=cache.intents[_session_revision(session)],
                 assembled_at_utc_ms=now_ms,
             )
         except (KeyError, IndexError, OSError, RuntimeError, TypeError, ValueError):
@@ -1517,6 +1728,148 @@ def _cycle_artifact(
     return artifact
 
 
+@contextmanager
+def _open_run_warehouse(manifest: HostRuntimeManifest, guard: PrivacyGuard) -> Iterator[RSIWarehouse]:
+    with RSIWarehouse.open_readonly(manifest.warehouse_path) as probe:
+        probe.run_query("dws_skill_daily", level="L0", limit=1)
+    with RSIWarehouse(manifest.warehouse_path, promotion_verifier=guard.verify_promotion_proof) as wh:
+        yield wh
+
+
+_RESOLVED_RELAY_STATUSES = frozenset({"scored_ready", "needs_owner_decision", "promoted_to_outcome"})
+
+
+def _relay_closed(candidate: CandidateRecord) -> bool:
+    return candidate.status in {"privacy_blocked", "rejected", "expired"} or candidate.next_action == "close_unprovable"
+
+
+def _relay_resolved(candidate: CandidateRecord) -> bool:
+    return candidate.status in _RESOLVED_RELAY_STATUSES and candidate.evidence_bundle_id is not None
+
+
+def _relay_incomplete(candidate: CandidateRecord) -> bool:
+    return candidate.status == "incomplete_evidence" and candidate.next_action != "close_unprovable"
+
+
+def _daily_relay_report(
+    lanes: Mapping[str, tuple[CandidateRecord, ...]],
+    current: Mapping[str, CandidateRecord],
+    records: Mapping[str, Mapping[str, Any]],
+    evidence: Mapping[str, Mapping[str, Any]],
+    inspections: Mapping[str, _EvidenceInspection],
+    source_batches: Mapping[str, str | None],
+    *,
+    precheck: bool,
+) -> dict[str, Any]:
+    known = tuple(current[c.candidate_id] for c in lanes["known_l1"])
+    selected = [c.candidate_id for c in lanes["selected_l1"]]
+    processed = [] if precheck else selected
+    deferred = [c.candidate_id for c in lanes["deferred_l1"]]
+    autonomous = [c.candidate_id for c in lanes["selected_autonomous"]]
+    incomplete = [c.candidate_id for c in known if _relay_incomplete(c)]
+    pending_eval = [c.candidate_id for c in known if c.status == "pending_eval"]
+    resolved = [c.candidate_id for c in known if _relay_resolved(c)]
+    closed = [c.candidate_id for c in known if _relay_closed(c)]
+    deferred_ids = set(deferred)
+    waiting = [c.candidate_id for c in known if c.candidate_id not in deferred_ids
+               and records.get(c.candidate_id, {}).get("status") == "waiting_new_evidence"]
+    remaining = len(deferred) + (len(selected) if precheck else 0)
+
+    def item(candidate_id: str, lane: str) -> dict[str, Any]:
+        candidate = current[candidate_id]
+        record = records.get(candidate_id, {})
+        result = evidence.get(candidate_id, {})
+        inspection = inspections.get(candidate_id)
+        return {
+            "lane": lane, "candidate_id": candidate_id,
+            "dedup_key": candidate.handoff_dedup_key or candidate_id,
+            "origin_source": candidate.origin_source, "privacy_tier": candidate.privacy_tier,
+            "scope_id": candidate.scope_id,
+            "source_batch_id": record.get("sourceBatchId") or source_batches.get(candidate_id),
+            "status": candidate.status,
+            "outcome": ("preview" if precheck else record.get("lastOutcome") or result.get("blocked_reason") or candidate.status),
+            "evidence_bundle_id": candidate.evidence_bundle_id,
+            "evidence_gaps": list(candidate.evidence_gaps), "blocked_reason": result.get("blocked_reason"),
+            "next_action": candidate.next_action,
+            "recovery_condition": (record.get("recoveryCondition") if not precheck and record else None)
+                or (inspection[2] if inspection else None),
+            "evidence_completed": _relay_resolved(candidate),
+        }
+
+    return {
+        "direction": "l1_to_l2",
+        "l1_transferred_total": len(known),
+        "l1_pending_before_run": len(selected) + len(deferred),
+        "l2_received_candidate_ids": selected, "l2_received_count": len(selected),
+        "l2_processed_candidate_ids": processed, "l2_processed_count": len(processed),
+        "l2_deferred_candidate_ids": deferred, "l2_deferred_count": len(deferred),
+        "l2_autonomous_candidate_ids": autonomous, "l2_autonomous_count": len(autonomous),
+        "l2_autonomous_deferred_count": len(lanes["deferred_autonomous"]),
+        "remaining_actionable_l1_count": remaining,
+        "still_incomplete_evidence_candidate_ids": incomplete, "still_incomplete_evidence_count": len(incomplete),
+        "pending_eval_candidate_ids": pending_eval, "pending_eval_count": len(pending_eval),
+        "resolved_candidate_ids": resolved, "resolved_count": len(resolved),
+        "closed_or_blocked_candidate_ids": closed, "closed_or_blocked_count": len(closed),
+        "waiting_new_evidence_candidate_ids": waiting, "waiting_new_evidence_count": len(waiting),
+        "results": [item(cid, "l1_relay") for cid in selected],
+        "autonomous_results": [item(cid, "daily_autonomous") for cid in autonomous],
+        "run_progress": {
+            "round_received_l1": len(selected), "round_processed_l1": len(processed),
+            "round_processed_autonomous": 0 if precheck else len(autonomous),
+            "round_resolved_l1": len(set(processed).intersection(resolved)),
+            "round_still_incomplete_l1": len(set(processed).intersection(incomplete)),
+            "remaining_pending_l1": remaining, "waiting_new_evidence_l1": len(waiting),
+        },
+    }
+
+
+def _fast_relay_report(
+    state_store: SQLiteStateStoreAdapter, *, transferred: list[str], now_ms: int,
+) -> dict[str, Any]:
+    lanes = state_store.plan_daily_relay_lanes(limit=1, now_utc_ms=now_ms)
+    pending = tuple(c for c in lanes["selected_l1"] + lanes["deferred_l1"]
+                    if "daily" not in state_store.candidate_handoff_cycles(c.candidate_id))
+    records = {record["candidateId"]: record for record in state_store.list_relays()}
+    known_ids = {c.candidate_id for c in lanes["known_l1"]}
+    items = []
+    for candidate_id in transferred or [c.candidate_id for c in pending]:
+        candidate = state_store.get_candidate(candidate_id)
+        if candidate is not None:
+            items.append({
+                "candidateId": candidate_id, "dedupKey": candidate.handoff_dedup_key or candidate_id,
+                "originSource": candidate.origin_source, "privacyTier": candidate.privacy_tier,
+                "scopeId": candidate.scope_id, "evidenceGaps": list(candidate.evidence_gaps),
+                "nextAction": candidate.next_action,
+                "sourceBatchId": records.get(candidate_id, {}).get("sourceBatchId")
+                    or state_store.candidate_l1_source_batch(candidate_id),
+                "status": records.get(candidate_id, {}).get("status", "pending"),
+            })
+    return {
+        "direction": "l1_to_l2", "transferred_candidate_ids": transferred,
+        "transferred_count": len(transferred), "pending_for_l2_count": len(pending),
+        "waiting_new_evidence_count": sum(records.get(cid, {}).get("status") == "waiting_new_evidence" for cid in known_ids),
+        "items": items,
+    }
+
+
+def _update_packet_relay(packet: dict[str, Any], relay: dict[str, Any]) -> None:
+    packet["handoff"]["relay"] = relay
+    metrics = packet["cycle_artifact"].setdefault("metrics", {})
+    if packet["mode"] == "fast-heal":
+        metrics.update({
+            "escalated_to_l2_count": relay["transferred_count"],
+            "pending_l1_to_l2_backlog": relay["pending_for_l2_count"],
+            "waiting_new_evidence_count": relay["waiting_new_evidence_count"],
+        })
+    else:
+        metrics["l1_to_l2_relay"] = {
+            "received": relay["l2_received_count"], "processed": relay["l2_processed_count"],
+            "deferred": relay["l2_deferred_count"],
+            **{key: value for key, value in relay.items() if isinstance(value, int)},
+            "run_progress": relay["run_progress"],
+        }
+
+
 def _run(
     manifest: HostRuntimeManifest,
     mode: str,
@@ -1536,90 +1889,84 @@ def _run(
     packet_dir = manifest.state_root / "work-packets"
     formal_packet = packet_dir / f"latest-{mode}.json"
     packet_path = packet_dir / f"latest-{mode}-precheck.json" if precheck else formal_packet
-    # Read-only preflight prevents an existing zero-byte or non-RSI file from being initialized implicitly.
-    with RSIWarehouse.open_readonly(manifest.warehouse_path) as probe:
-        probe.run_query("dws_skill_daily", level="L0", limit=1)
     guard = PrivacyGuard()
-    with RSIWarehouse(manifest.warehouse_path, promotion_verifier=guard.verify_promotion_proof) as wh:
+    active_scorers = tuple(scorer_specs) if scorer_specs is not None else (_CANDIDATE_ADMISSION_SCORER,)
+    explicit = evidence_observations or {}
+    with _open_run_warehouse(manifest, guard) as wh:
         coverage, new_records = _harvest(manifest, wh, max_files, now_ms)
-        state_store = SQLiteStateStoreAdapter(wh.store)
-        actionable, candidate_count = _discover(
-            wh,
-            host_role=manifest.host_role,
-            state_store=state_store,
-            max_items=max_items,
-            precheck=precheck,
-            owner_cycle=mode.replace("-", "_"),
-            state_root=manifest.state_root,
+        state_store = SQLiteStateStoreAdapter(wh.store, read_only=precheck)
+        local_resolver = _LocalWarehouseEvidenceResolver(manifest, wh)
+        active_resolver = evidence_resolver or local_resolver
+        evidence_cache = _EvidenceLookupCache()
+        discovery = _DiscoveryPlan()
+        actionable, _ = _discover(
+            wh, host_role=manifest.host_role, state_store=state_store,
+            max_items=max_items, precheck=precheck, owner_cycle=mode.replace("-", "_"),
+            state_root=manifest.state_root, now_utc_ms=now_ms, plan=discovery,
+            resolver=active_resolver, evidence_cache=evidence_cache,
+            guard=guard, explicit_observations=explicit, scorer_available=bool(active_scorers),
         )
         claimed_ids = tuple(str(candidate["candidateId"]) for candidate in actionable)
-        batch_id = (
-            _handoff_batch_id(mode.replace("-", "_"), claimed_ids)
-            if claimed_ids and not precheck
-            else None
-        )
+        batch_id = None if precheck else discovery.batch_id
+        original = {candidate["candidateId"]: CandidateRecord.from_wire_dict(candidate)
+                    for candidate in actionable} if batch_id else {}
+        confirmed = False
         try:
-            local_resolver = _LocalWarehouseEvidenceResolver(manifest, wh)
-            resolved_observations = (
-                _assemble_candidate_observations(
-                    wh, actionable, local_resolver, guard, now_ms,
-                )
-                if not precheck
-                else {}
+            inspections = discovery.inspections
+            matched_sessions: dict[str, int | None] = {}
+            if mode == "daily":
+                machine = EvolutionStateMachine(state_store)
+                for selected in discovery.lanes["selected"]:
+                    candidate_id = selected.candidate_id
+                    candidate = selected if precheck else state_store.get_candidate(candidate_id) or selected
+                    inspection = inspections.get(candidate_id) or _inspect_same_domain_evidence(
+                        wh, candidate, active_resolver, guard, state_store=state_store, cache=evidence_cache,
+                        explicit_observation=explicit.get(candidate_id), scorer_available=bool(active_scorers),
+                    )
+                    inspections[candidate_id] = inspection
+                    _, _, _, matched, summary = inspection
+                    matched_sessions[candidate_id] = matched
+                    if (
+                        not precheck and candidate.attribution_status in {"pending_verification", "legacy_unverified"}
+                        and candidate.status != "pending_eval" and matched is not None and summary is not None
+                        and explicit.get(candidate_id) is None
+                    ):
+                        machine.confirm_attribution_from_evidence(candidate_id, summary)
+                if not precheck:
+                    actionable = [state_store.get_candidate(cid).to_wire_dict() for cid in claimed_ids]
+            observations = {} if precheck else _assemble_candidate_observations(
+                wh, actionable, active_resolver, guard, now_ms,
+                matched_sessions=matched_sessions, excluded_ids=frozenset(explicit), cache=evidence_cache,
             )
-            if evidence_observations:
-                resolved_observations.update(evidence_observations)
-            active_resolver = evidence_resolver or local_resolver
-            active_scorers = (
-                tuple(scorer_specs)
-                if scorer_specs is not None
-                else (_CANDIDATE_ADMISSION_SCORER,)
-            )
+            observations.update(explicit)
             evidence_results = [] if precheck else _process_candidate_evidence(
-                state_store,
-                claimed_ids,
-                observations=resolved_observations,
-                evidence_resolver=active_resolver,
-                scorer_specs=active_scorers,
-                privacy_guard=guard,
+                state_store, claimed_ids, observations=observations,
+                evidence_resolver=active_resolver, scorer_specs=active_scorers, privacy_guard=guard,
             )
+            current = {
+                c.candidate_id: (c if precheck else state_store.get_candidate(c.candidate_id) or c)
+                for lane in ("known_l1", "selected") for c in discovery.lanes.get(lane, ())
+            }
             if evidence_results:
-                actionable = [
-                    candidate.to_wire_dict()
-                    for candidate_id in (str(item["candidate_id"]) for item in evidence_results)
-                    if (candidate := state_store.get_candidate(candidate_id)) is not None
-                ]
+                actionable = [state_store.get_candidate(cid).to_wire_dict() for cid in claimed_ids]
+            evidence_by_id = {item["candidate_id"]: item for item in evidence_results}
             ledger = _ledger_reconciliation(state_store, now_ms) if mode in {"daily", "weekly", "monthly"} else {
                 "open_count": 0, "evaluation_states": {}, "pending_verification_exposures": 0,
                 "trial_deadlines_reached": 0, "ready_for_verification": 0,
             }
             diagnostics = source_coverage_diagnostics(coverage, manifest.sources)
             candidate_ids = tuple(str(candidate["candidateId"]) for candidate in actionable)
-            handoff_candidate_ids = (
-                candidate_ids
-                if precheck
-                else tuple(
-                    candidate_id
-                    for candidate_id in candidate_ids
-                    if not any(
-                        previous_cycle != mode.replace("-", "_")
-                        for previous_cycle in state_store.candidate_handoff_cycles(candidate_id)
-                    )
+            handoff_candidate_ids = [
+                cid for cid in candidate_ids if not any(
+                    cycle != mode.replace("-", "_") for cycle in state_store.candidate_handoff_cycles(cid)
                 )
-            )
+            ]
             handoff = {
                 "status": "preview" if precheck else "claimed" if batch_id else "empty",
                 "owner_cycle": mode.replace("-", "_"),
-                "batch_id": (
-                    batch_id
-                    or (
-                        _handoff_batch_id(mode.replace("-", "_"), candidate_ids)
-                        if precheck and candidate_ids
-                        else None
-                    )
-                ),
+                "batch_id": discovery.batch_id,
                 "candidate_ids": list(handoff_candidate_ids),
-                "processed_candidate_ids": list(candidate_ids),
+                "processed_candidate_ids": [] if precheck else list(candidate_ids),
                 "claimed_candidate_ids": list(claimed_ids),
             }
             grey_zone_summary = _grey_zone_summary(wh)
@@ -1708,20 +2055,79 @@ def _run(
                     )
                     else last_audit_ms
                 )
+            records = {item["candidateId"]: item for item in state_store.list_relays()}
+            source_batches = {
+                c.candidate_id: state_store.candidate_l1_source_batch(c.candidate_id)
+                for c in discovery.lanes.get("selected_l1", ())
+            }
+            if mode == "daily":
+                _update_packet_relay(packet, _daily_relay_report(
+                    discovery.lanes, current, records, evidence_by_id, inspections, source_batches,
+                    precheck=precheck,
+                ))
+            elif mode == "fast-heal":
+                _update_packet_relay(packet, _fast_relay_report(state_store, transferred=[], now_ms=now_ms))
             if not guard.audit_payload(packet).ok:
                 raise ValueError("RG-01 work packet audit failed")
             _write_private_json(packet_path, packet)
             if batch_id is not None:
                 state_store.confirm_candidate_handoff_batch(batch_id, now_utc_ms=now_ms)
+                confirmed = True
                 packet["handoff"]["status"] = "confirmed"
+            relay_updated = False
+            if mode == "daily" and not precheck:
+                selected_l1 = {c.candidate_id for c in discovery.lanes["selected_l1"]}
+                deferred = frozenset(c.candidate_id for c in discovery.lanes["deferred_l1"])
+                baselines = frozenset(
+                    c.candidate_id for c in discovery.lanes["known_l1"]
+                    if c.candidate_id not in selected_l1 and c.candidate_id not in records
+                    and c.candidate_id in inspections and not inspections[c.candidate_id][1]
+                )
+                statuses = {cid: "waiting_new_evidence" for cid in baselines}
+                statuses.update(dict.fromkeys(deferred, "deferred"))
+                outcomes = {}
+                for cid in selected_l1:
+                    candidate = current[cid]
+                    statuses[cid] = ("closed" if _relay_closed(candidate) else "resolved" if _relay_resolved(candidate)
+                                     else "waiting_new_evidence")
+                    outcomes[cid] = evidence_by_id.get(cid, {}).get("blocked_reason") or candidate.status
+                    inspections[cid] = _inspect_same_domain_evidence(
+                        wh, candidate, active_resolver, guard, state_store=state_store, cache=evidence_cache,
+                        explicit_observation=explicit.get(cid), scorer_available=bool(active_scorers),
+                    )
+                if statuses:
+                    inspected = selected_l1 | baselines
+                    state_store.record_relay_updates(
+                        tuple(sorted(statuses)), status_by_candidate=statuses, now_utc_ms=now_ms,
+                        batch_id=batch_id, outcome_by_candidate=outcomes, baseline_candidate_ids=baselines,
+                        deferred_candidate_ids=deferred,
+                        fingerprint_by_candidate={cid: inspections[cid][0] for cid in inspected},
+                        recovery_by_candidate={cid: inspections[cid][2] for cid in inspected},
+                    )
+                    records = {item["candidateId"]: item for item in state_store.list_relays()}
+                    _update_packet_relay(packet, _daily_relay_report(
+                        discovery.lanes, current, records, evidence_by_id, inspections, source_batches,
+                        precheck=False,
+                    ))
+                    relay_updated = True
+            elif mode == "fast-heal" and batch_id is not None:
+                transferred = [item["candidateId"] for item in state_store.list_relays()
+                               if item.get("sourceBatchId") == batch_id]
+                _update_packet_relay(packet, _fast_relay_report(state_store, transferred=transferred, now_ms=now_ms))
+            if confirmed or relay_updated:
+                if not guard.audit_payload(packet).ok:
+                    raise ValueError("RG-01 work packet audit failed")
                 _write_private_json(packet_path, packet)
             return packet
         except BaseException:
-            if batch_id is not None:
+            if batch_id is not None and not confirmed:
                 try:
+                    # Restore the original selection when a packet was not published.
+                    for cid, candidate in original.items():
+                        if candidate is not None and state_store.get_candidate(cid) != candidate:
+                            state_store.save_candidate(candidate)
+                finally:
                     state_store.release_candidate_handoff_batch(batch_id)
-                except (KeyError, ValueError):
-                    pass
             raise
 
 
