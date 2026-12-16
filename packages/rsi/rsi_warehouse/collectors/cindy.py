@@ -9,7 +9,7 @@ from __future__ import annotations
 import json
 import os
 import sqlite3
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -157,9 +157,9 @@ class CindyCollectorAdapter:
                     tool_table = next(
                         (name for name in ("tool_events", "events", "tool_calls") if name in tables), None
                     )
-                    message_table = next(
-                        (name for name in ("turns", "messages") if name in tables), None
-                    )
+                    message_tables = [
+                        name for name in ("turns", "messages") if name in tables
+                    ]
                     all_sess_rows = (
                         [dict(r) for r in conn.execute(
                             f"SELECT rowid AS _rowid, * FROM {session_table} ORDER BY rowid ASC"
@@ -172,12 +172,24 @@ class CindyCollectorAdapter:
                         ).fetchall()]
                         if tool_table else []
                     )
-                    all_message_rows = (
-                        [dict(r) for r in conn.execute(
-                            f"SELECT rowid AS _rowid, * FROM {message_table} ORDER BY rowid ASC"
-                        ).fetchall()]
-                        if message_table else []
-                    )
+                    all_message_rows = []
+                    message_cursor_offset = 0
+                    for message_table in message_tables:
+                        table_rows = [
+                            dict(r)
+                            for r in conn.execute(
+                                f"SELECT rowid AS _rowid, * FROM {message_table} ORDER BY rowid ASC"
+                            ).fetchall()
+                        ]
+                        for row in table_rows:
+                            row["_rowid"] = message_cursor_offset + int(row["_rowid"])
+                            row["_source_msg_table"] = message_table
+                            row["_source_table"] = message_table
+                        all_message_rows.extend(table_rows)
+                        if table_rows:
+                            message_cursor_offset = max(
+                                int(row["_rowid"]) for row in table_rows
+                            )
                 finally:
                     if conn.in_transaction:
                         conn.execute("ROLLBACK")
@@ -237,6 +249,10 @@ class CindyCollectorAdapter:
         max_sess_cursor = int(all_sess_rows[-1]["_rowid"]) if all_sess_rows else 0
         max_tool_cursor = int(all_tool_rows[-1]["_rowid"]) if all_tool_rows else 0
         max_message_cursor = int(all_message_rows[-1]["_rowid"]) if all_message_rows else 0
+        for row in all_tool_rows:
+            row.setdefault("_source_table", "tool_events")
+        for row in all_message_rows:
+            row.setdefault("_source_table", row.get("_source_msg_table") or "messages")
         max_cursor = max_sess_cursor + max_tool_cursor + max_message_cursor
         snapshot_sha256 = (
             sha256_bytes(
@@ -369,7 +385,7 @@ class CindyCollectorAdapter:
             repo_id_val = str(row_dict["repo_id"]) if row_dict.get("repo_id") else None
             tier, scope = sess_scope_map[sess_id]
             started_ms = parse_timestamp_utc_ms(
-                row_dict.get("started_at_utc_ms") or row_dict.get("started_at") or row_dict.get("created_at") or row_dict.get("timestamp"),
+                row_dict.get("started_at_utc_ms") or row_dict.get("started_at") or row_dict.get("created_at") or row_dict.get("createdAt") or row_dict.get("timestamp"),
                 fallback_utc_ms=ingested_at,
             )
             ended_raw = row_dict.get("ended_at_utc_ms") or row_dict.get("ended_at")
@@ -409,6 +425,37 @@ class CindyCollectorAdapter:
             )
 
         exp_seq = 0
+        seen_sqlite_calls: dict[tuple[str, str], int] = {}
+        canonical_by_call = {(str(td.get("session_id") or td.get("sessionId") or td.get("session_uuid") or td.get("conversation_id") or ""), str(td.get("call_id") or td.get("tool_use_id") or td.get("toolUseId") or "")): td for td in all_tool_rows}
+        for msg in sorted(
+            all_message_rows,
+            key=lambda row: (row.get("role") != "tool_use", int(row["_rowid"])),
+        ):
+            if msg.get("role") not in {"tool_use", "tool_result"}: continue
+            content = msg.get("content")
+            if isinstance(content, str):
+                try: content = json.loads(content)
+                except json.JSONDecodeError: content = {}
+            if not isinstance(content, dict): content = {}
+            meta = msg.get("agentMeta")
+            if isinstance(meta, str):
+                try: meta = json.loads(meta)
+                except json.JSONDecodeError: meta = {}
+            if not isinstance(meta, dict): meta = {}
+            sid = str(msg.get("session_id") or msg.get("sessionId") or msg.get("session_uuid") or msg.get("conversation_id") or "")
+            call = content.get("toolUseId") or msg.get("toolUseId")
+            if call is None: continue
+            key=(sid,str(call)); target=canonical_by_call.get(key)
+            code = content.get("exitCode")
+            msg_is_error = 1 if (bool(content.get("isError")) or meta.get("agentTaskStatus") == "failed" or (isinstance(code, int) and code != 0)) else 0
+            if target is not None:
+                target["is_error"] = max(int(target.get("is_error") or 0), msg_is_error)
+                if target.get("exit_code") is None and isinstance(code, int): target["exit_code"] = int(code)
+                continue
+            if msg.get("role") == "tool_use":
+                inp=content.get("input") if isinstance(content.get("input"),dict) else {}
+                target={"session_id":sid,"call_id":str(call),"tool_name":content.get("toolName") or meta.get("toolName") or "unknown","arguments_json":json.dumps({k:v for k,v in inp.items() if k != "task"},sort_keys=True),"createdAt":msg.get("createdAt"),"is_error":msg_is_error,"exit_code":int(code) if isinstance(code, int) else None,"_rowid":max_tool_cursor + int(msg["_rowid"]),"_source_table":msg.get("_source_msg_table") or "messages"}
+                all_tool_rows.append(target); canonical_by_call[key]=target
         for td in all_tool_rows:
             sess_id = str(td.get("session_id") or td.get("sessionId") or td.get("session_uuid") or td.get("conversation_id") or "")
             if sess_id not in sess_scope_map:
@@ -416,20 +463,21 @@ class CindyCollectorAdapter:
             tier, scope = sess_scope_map[sess_id]
             t_cursor = int(td["_rowid"])
             ts_ms = parse_timestamp_utc_ms(
-                td.get("occurred_at_utc_ms") or td.get("occurred_at") or td.get("created_at") or td.get("timestamp") or td.get("ts"),
+                td.get("occurred_at_utc_ms") or td.get("occurred_at") or td.get("created_at") or td.get("createdAt") or td.get("timestamp") or td.get("ts"),
                 fallback_utc_ms=ingested_at,
             )
             tool_name = str(td.get("tool_name") or td.get("name") or td.get("tool") or "unknown")
             args_text = str(td.get("arguments_json") or td.get("arguments") or "")
-            row_bytes = canonical_sqlite_json_bytes(td)
+            row_bytes = canonical_sqlite_json_bytes({k: v for k, v in td.items() if k != "_source_table"})
             excerpt_sha = sha256_bytes(row_bytes)
             exit_code = td.get("exit_code")
             is_err = 1 if (td.get("is_error") or (isinstance(exit_code, int) and exit_code != 0)) else 0
             encoded_call_id = encode_tool_call_natural_id(
-                f"cindy_sqlite:tool_events:rowid:{t_cursor}",
+                f"cindy_sqlite:{td.get('_source_table', 'tool_events')}:rowid:{t_cursor}",
                 ("sqlite", "row"),
                 is_generated=False,
             )
+            seen_sqlite_calls[(sess_id, str(td.get("call_id") or td.get("tool_use_id") or td.get("toolUseId") or encoded_call_id))] = len(tool_events)
             tool_events.append(
                 ToolEventRecord(
                     device_id=device_id,
@@ -550,6 +598,7 @@ class CindyCollectorAdapter:
         file_bytes = b"".join(raw_line for _, _, raw_line in lines)
         line_scopes: list[tuple[int, int, tuple[str, str] | None, str | None]] = []
         seen_call_scopes: dict[tuple[str, bool, str], tuple[str, str]] = {}
+        event_index: dict[tuple[str, tuple[str, str], str], int] = {}
         quarantined_routing_ids: set[str] = set()
 
         for line_idx, (start_off, end_off, raw_line) in enumerate(lines):
@@ -565,6 +614,18 @@ class CindyCollectorAdapter:
             if not isinstance(obj, dict):
                 line_scopes.append((start_off, end_off, None, None))
                 continue
+
+            nested_content = obj.get("content") if isinstance(obj.get("content"), dict) else {}
+            nested_input = nested_content.get("input") if isinstance(nested_content.get("input"), dict) else {}
+            nested_meta = obj.get("agentMeta") if isinstance(obj.get("agentMeta"), dict) else {}
+            nested_tool = nested_content.get("toolName")
+            if nested_tool and not obj.get("tool_name"):
+                obj["tool_name"] = nested_tool
+                if nested_content.get("toolUseId") is not None: obj["call_id"] = nested_content["toolUseId"]
+                obj["arguments"] = {k: v for k, v in nested_input.items() if k != "task"}
+                obj["is_error"] = bool(nested_content.get("isError", False)) or nested_meta.get("agentTaskStatus") == "failed"
+                if "exitCode" in nested_content: obj["exit_code"] = nested_content["exitCode"]
+            if "createdAt" in obj and not any(obj.get(k) is not None for k in ("timestamp_utc_ms", "timestamp", "ts")): obj["timestamp"] = obj["createdAt"]
 
             routing_ids, has_malformed_routing = inspect_routing_session_ids(stripped)
             has_routing_conflict = len(routing_ids) > 1 or has_malformed_routing
@@ -691,10 +752,28 @@ class CindyCollectorAdapter:
                 acc.total_output_tokens += max(0, int(usage.get("output_tokens") or 0))
 
             exposure_call_id: str | None = None
-            if obj.get("tool_name"):
+            nested = obj.get("content") if isinstance(obj.get("content"), dict) else {}
+            nested_meta = obj.get("agentMeta") if isinstance(obj.get("agentMeta"), dict) else {}
+            nested_call = nested.get("toolUseId") or obj.get("toolUseId")
+            nested_tool = nested.get("toolName") or obj.get("tool_name")
+            if obj.get("role") == "tool_result" and nested_call is not None:
+                for key in ((sess_id, line_scope, str(nested_call)), (sess_id, line_scope, str(nested_call),)):
+                    prior_idx = event_index.get(key)
+                    if prior_idx is not None:
+                        prior = tool_events[prior_idx]
+                        code = nested.get("exitCode", obj.get("exitCode"))
+                        err = nested.get("isError", obj.get("isError"))
+                        failed = (
+                            bool(err)
+                            or nested_meta.get("agentTaskStatus") == "failed"
+                            or (type(code) is int and code != 0)
+                        )
+                        tool_events[prior_idx] = replace(prior, is_error=max(prior.is_error, int(failed)), exit_code=prior.exit_code if prior.exit_code is not None else (code if type(code) is int else None))
+                        break
+            if obj.get("tool_name") or nested_tool:
                 tool_seq += 1
-                tool_name = str(obj["tool_name"])
-                raw_call_val = obj.get("call_id")
+                tool_name = str(obj.get("tool_name") or nested_tool or "unknown")
+                raw_call_val = obj.get("call_id") or nested_call
                 has_real_call_id = raw_call_val is not None and str(raw_call_val) != ""
                 raw_call_id = str(raw_call_val) if has_real_call_id else f"cindy-call-{start_off}-{tool_seq}"
                 call_key = (sess_id, has_real_call_id, raw_call_id)
@@ -719,7 +798,20 @@ class CindyCollectorAdapter:
                 args_str = json.dumps(obj.get("arguments") or {}, sort_keys=True)
                 exit_code = obj.get("exit_code")
                 is_err = 1 if (obj.get("is_error") or (isinstance(exit_code, int) and exit_code != 0)) else 0
-                tool_events.append(
+                dedup_key = (sess_id, line_scope, raw_call_id)
+                prior_idx = event_index.get(dedup_key)
+                if prior_idx is not None:
+                    prior = tool_events[prior_idx]
+                    tool_events[prior_idx] = replace(
+                        prior,
+                        is_error=max(prior.is_error, is_err),
+                        exit_code=prior.exit_code if prior.exit_code is not None else (int(exit_code) if isinstance(exit_code, int) else None),
+                        duration_ms=prior.duration_ms if prior.duration_ms is not None else (max(0, int(obj["duration_ms"])) if isinstance(obj.get("duration_ms"), (int, float)) else None),
+                    )
+                    exposure_call_id = prior.tool_call_natural_id
+                else:
+                    event_index[dedup_key] = len(tool_events)
+                    tool_events.append(
                     ToolEventRecord(
                         device_id=device_id,
                         agent_host=self.agent_host,
@@ -743,7 +835,7 @@ class CindyCollectorAdapter:
                             command_text=str(obj.get("command") or ""),
                         ),
                     )
-                )
+                    )
 
             scan_blob = json.dumps(obj, sort_keys=True)
             for slug, exp_kind, rel_path in extract_skill_exposures_from_text(
