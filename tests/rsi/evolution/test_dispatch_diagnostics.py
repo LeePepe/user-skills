@@ -150,6 +150,48 @@ class DispatchDiagnosticsTests(unittest.TestCase):
             self.assertGreaterEqual(l2["warehouse_cycles"]["fast-heal"]["actionable_count"], 1)
             self.assertIn("EvidenceBridge.process", l2["apis_called"])
 
+    def test_same_call_steer_is_cut_off_by_index_and_timestamp(self):
+        rows = [
+            {"sessionId":"s","call_id":"c","tool_name":"x","timestamp_utc_ms":100,"task":"remote schema"},
+            {"sessionId":"s","call_id":"c","tool_name":"x","timestamp_utc_ms":200,"action":"steer","task":"local config"},
+        ]
+        event = extract_cindy_dispatch_records(rows)[0]
+        self.assertNotIn("local_config_or_mapping", screen_l1_point_in_time([event], cutoff_index=1)[0]["evidence_signals"]["planes"])
+        self.assertNotIn("local_config_or_mapping", screen_l1_point_in_time([event], cutoff_ts_ms=100)[0]["evidence_signals"]["planes"])
+        self.assertIn("local_config_or_mapping", screen_l1_point_in_time([event])[0]["evidence_signals"]["planes"])
+
+    def test_recovery_simulation_uses_slices(self):
+        from rsi_evolution.dispatch_planner import _run_controlled_recovery_simulation
+        self.assertEqual(_run_controlled_recovery_simulation([])["slices_tested"], 0)
+        result = _run_controlled_recovery_simulation([{"slice_id":"r","slice_kind":"remote","owned_write_surfaces":["remote_records"],"covered_clause_keys":["k"],"depends_on":[],"checkpoint_strategy":"plain"}])
+        self.assertGreater(result["duplicate_writes_on_replay"], 0)
+
+    def test_legacy_baseline_is_empirical_and_none_for_new_metrics(self):
+        from rsi_evolution.dispatch_diagnostics import _measure_legacy_collector_baseline
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "rows.jsonl"
+            path.write_text(json.dumps({"tool_name":"x"}) + "\n")
+            baseline = _measure_legacy_collector_baseline(path)
+            self.assertGreater(baseline["tool_events_ingested"], 0)
+            self.assertIsNone(baseline["l1_split_required"])
+            path.write_text(json.dumps({"role":"tool_use","content":{"toolName":"x"}}) + "\n")
+            self.assertEqual(_measure_legacy_collector_baseline(path)["tool_events_ingested"], 0)
+
+    def test_domain_neutral_multi_plane_taxonomy(self):
+        mixed = extract_cindy_dispatch_records([{"sessionId":"s","call_id":"c","task":"deploy remote service; update mobile settings"}])[0]
+        cohesive = extract_cindy_dispatch_records([{"sessionId":"s","call_id":"c","task":"deploy remote control plane; verify rollout"}])[0]
+        self.assertEqual(screen_l1_point_in_time([mixed])[0]["verdict"], "split_required")
+        self.assertEqual(screen_l1_point_in_time([cohesive])[0]["verdict"], "ok_cohesive")
+
+    def test_sqlite_agent_meta_string_status(self):
+        import sqlite3
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "messages_only.sqlite"
+            with sqlite3.connect(path) as conn:
+                conn.execute("create table messages (sessionId text, role text, content text, agentMeta text)")
+                conn.execute("insert into messages values (?, ?, ?, ?)", ("s", "tool_use", json.dumps({"toolName":"dispatch","toolUseId":"c","input":{"task":"verify"}}), json.dumps({"agentTaskStatus":"failed"})))
+            self.assertEqual(extract_cindy_dispatch_records(path)[0].outcome_status, "failed")
+
     def test_sqlite_input_runs_through_run_cli_without_read_text_crash(self):
         import sqlite3
         with tempfile.TemporaryDirectory() as d:
@@ -159,6 +201,6 @@ class DispatchDiagnosticsTests(unittest.TestCase):
                 conn.execute("insert into messages values (?, ?, ?)", ("s", "tool_use", json.dumps({"toolName":"dispatch", "toolUseId":"c", "input":{"task":"verify"}})))
             report = run_cli(["--input", str(path)])
             self.assertEqual(report["before_legacy"]["top_level_tool_name_rows"], 0)
-            self.assertEqual(report["before_legacy"]["nested_cindy_tool_events"], 0)
+            self.assertEqual(report["before_legacy"]["nested_cindy_tool_events"], 1)
 
 if __name__ == "__main__": unittest.main()

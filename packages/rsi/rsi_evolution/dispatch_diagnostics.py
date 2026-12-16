@@ -18,7 +18,7 @@ PLANES=("external_read_research","remote_state_write","remote_schema_or_view","b
 REMOTE=set(PLANES[:4]); LOCAL_MUTABLE=set(PLANES[4:7]); PRIMARY=set(PLANES)-{"verification_or_e2e","docs_and_guides"}
 _KEYWORDS={
  "docs_and_guides":r"readme|documentation|\bdocs?\b|guide|spec|文档|指南|说明|手册",
- "local_config_or_mapping":r"config|mapping|symlink|registry|dotfile|配置|映射|软链|链接|注册表",
+ "local_config_or_mapping":r"(?:local|client|app|native|mobile|desktop|user).*(?:config|setting|preference)|settings|config|mapping|symlink|registry|dotfile|配置|映射|软链|链接|注册表|设置",
  "local_cli_or_tooling":r"\bcli\b|command|wrapper|export|copy|命令行|封装|复制|导出",
  "local_automation_infra":r"patrol|precheck|scheduler|cron|runner|monitor|\bci\b|巡检|预检|运行器|调度|定时|监控",
  "code_module_and_tests":r"code|module|refactor|isolat|unit test|compile|build|lint|代码|模块|重构|隔离|单测|测试|编译|构建",
@@ -26,12 +26,12 @@ _KEYWORDS={
  "external_read_research":r"external|research|history|background|context|外部|协作|历史|背景|调研|查阅",
  "remote_schema_or_view":r"schema|board|field|view|column|permission|看板|字段|视图|表结构|权限",
  "batch_sync_or_import":r"batch|import|migration|backfill|\betl\b|incremental.*sync|sync.*script|批量|导入|迁移|回填|增量.*同步|同步脚本|首次同步|同步.*异常",
- "remote_state_write":r"(?:create|link|update|mutate|write).*(?:issue|ticket|parent|item|record)|(?:issue|ticket|parent|record).*(?:create|link|mutation)|新建.*(?:父项|事项|工单)|父项|关联.*事项|工单",
+ "remote_state_write":r"(?:create|link|update|mutate|write|rotate|provision|rebalance|cutover|deploy|publish|promote).*(?:issue|ticket|parent|item|record|policy|rule|route|routing|retention|certificate|secret|cluster|gateway|service|control[- ]plane|production|remote.*(?:state|service|config))|(?:issue|ticket|parent|record|policy|rule|route|routing|retention|certificate|secret|cluster|gateway|service|control[- ]plane|production).*(?:create|link|mutation|update|rotate|provision|deploy|publish|promote)|新建.*(?:父项|事项|工单)|父项|关联.*事项|工单",
 }
 _SURF={"remote_state_write":"remote_records","remote_schema_or_view":"remote_views_schema","batch_sync_or_import":"sync_pipeline","local_automation_infra":"patrol_automation","local_cli_or_tooling":"cli_tooling","local_config_or_mapping":"local_mapping_cfg","code_module_and_tests":"code_module","docs_and_guides":"documentation"}
 @dataclass(frozen=True)
 class DispatchEvent:
- call_id:str; session_id:str; timestamp_utc_ms:int; action:str="run"; role:str="tool_use"; requested_model:str|None=None; actual_model:str|None=None; is_async:bool=False; task_text_length:int=0; outcome_status:str="unknown"; has_exit_code:bool=False; exit_code:int|None=None; steer_updates:tuple[Mapping[str,Any],...]=(); planes:tuple[str,...]=(); write_surfaces:tuple[str,...]=(); privacy_tier:str="work"; scope_id:str="work_quarantine"; clause_index:int=0; updated_by_steer:bool=False; clause_facets:tuple[Mapping[str,Any],...]=(); has_failure_timestamp:bool=False; has_explicit_outcome_update:bool=False
+ call_id:str; session_id:str; timestamp_utc_ms:int; action:str="run"; source_ordinal:int=0; role:str="tool_use"; requested_model:str|None=None; actual_model:str|None=None; is_async:bool=False; task_text_length:int=0; outcome_status:str="unknown"; has_exit_code:bool=False; exit_code:int|None=None; steer_updates:tuple[Mapping[str,Any],...]=(); outcome_updates:tuple[Mapping[str,Any],...]=(); planes:tuple[str,...]=(); write_surfaces:tuple[str,...]=(); privacy_tier:str="work"; scope_id:str="work_quarantine"; clause_index:int=0; updated_by_steer:bool=False; clause_facets:tuple[Mapping[str,Any],...]=(); has_failure_timestamp:bool=False; has_explicit_outcome_update:bool=False
  def to_dict(self):
   d=asdict(self); d["steer_updates"]=[dict(x) for x in self.steer_updates]; d["clause_facets"]= [dict(x) for x in self.clause_facets]; return d
 
@@ -44,74 +44,71 @@ def _extract_clauses(text:str):
  if not facets: facets=[{"index":0,"planes":(),"write_surfaces":(),"has_slow_external_dep":False,"has_stateful_remote_write":False,"has_batch_live_run":False,"has_independent_verification":False}]
  return tuple(facets)
 
+def _decode_json_mapping(value):
+ if isinstance(value, Mapping): return value
+ if isinstance(value, str):
+  try:
+   decoded=json.loads(value)
+   return decoded if isinstance(decoded, Mapping) else {}
+  except json.JSONDecodeError: return {}
+ return {}
+
 def _status(o):
- c=o.get("content") if isinstance(o.get("content"),Mapping) else {}; m=o.get("agentMeta") if isinstance(o.get("agentMeta"),Mapping) else {}
+ c=_decode_json_mapping(o.get("content")); m=_decode_json_mapping(o.get("agentMeta")) or _decode_json_mapping(o.get("metadata"))
  code=o.get("exit_code",o.get("exitCode",c.get("exitCode"))); err=o.get("is_error",o.get("isError",c.get("isError")))
  st=m.get("agentTaskStatus",c.get("status",o.get("status")))
  if st=="failed" or err is True or (isinstance(code,int) and code!=0): return "failed"
  if st in {"completed","success","succeeded"} or (isinstance(code,int) and code==0): return "completed"
  return "unknown"
 def _event(o,ordinal=0):
- c=o.get("content") if isinstance(o.get("content"),Mapping) else {}
- if isinstance(o.get("content"),str):
-  try: c=json.loads(o["content"])
-  except json.JSONDecodeError: c={}
- if not isinstance(c,Mapping): c={}
- inp=c.get("input") if isinstance(c.get("input"),Mapping) else {}
+ c=_decode_json_mapping(o.get("content")); inp=_decode_json_mapping(c.get("input"));
  call=o.get("call_id") or o.get("toolUseId") or c.get("toolUseId"); tool=o.get("tool_name") or c.get("toolName"); role=o.get("role","tool_use")
  if not call or (not tool and role not in {"tool_use","tool_result"}): return None
- if role == "tool_result" and not tool:
-  tool = "unknown"
- task=inp.get("task") if isinstance(inp.get("task"),str) else o.get("task",""); facets=_extract_clauses(task); planes=tuple(sorted({p for f in facets for p in f["planes"]})); surfaces=tuple(sorted({s for f in facets for s in f["write_surfaces"]}))
+ task=inp.get("task") if isinstance(inp.get("task"),str) else o.get("task",""); facets=_extract_clauses(task); planes=tuple(sorted({p for f in facets for p in f["planes"]})); surfaces=tuple(sorted({x for f in facets for x in f["write_surfaces"]}))
  ts=o.get("timestamp_utc_ms",o.get("timestamp",o.get("ts",o.get("createdAt",ordinal))))
  if isinstance(ts,str):
   from datetime import datetime
   try: ts=int(datetime.fromisoformat(ts.replace("Z","+00:00")).timestamp()*1000)
   except ValueError: ts=ordinal
  code=o.get("exit_code",o.get("exitCode",c.get("exitCode"))); action="steer" if inp.get("action")=="steer" or o.get("action")=="steer" else ("update" if role=="tool_result" else "run")
- m=o.get("agentMeta") if isinstance(o.get("agentMeta"),Mapping) else {}
- return DispatchEvent(str(call),str(o.get("session_id") or o.get("sessionId") or "session-unknown"),int(ts),action,str(role),str(inp.get("model") or o.get("model")) if (inp.get("model") or o.get("model")) else None,str(m.get("actualModel") or m.get("resolvedModel")) if (m.get("actualModel") or m.get("resolvedModel")) else None,bool(inp.get("async",o.get("async",False))),len(task),_status(o),isinstance(code,int),code if isinstance(code,int) else None,(),planes,surfaces,str(o.get("privacy_tier","work")),str(o.get("scope_id","work_quarantine")),0,action=="steer",facets)
-def extract_cindy_dispatch_records(source,*,outcomes=(),row_limit=None,blind=False):
+ m=_decode_json_mapping(o.get("agentMeta")) or _decode_json_mapping(o.get("metadata"))
+ return DispatchEvent(call_id=str(call),session_id=str(o.get("session_id") or o.get("sessionId") or "session-unknown"),timestamp_utc_ms=int(ts),action=action,source_ordinal=ordinal,role=str(role),requested_model=str(inp.get("model") or o.get("model")) if (inp.get("model") or o.get("model")) else None,actual_model=str(m.get("actualModel") or m.get("resolvedModel")) if (m.get("actualModel") or m.get("resolvedModel")) else None,is_async=bool(inp.get("async",o.get("async",False))),task_text_length=len(task),outcome_status=_status(o),has_exit_code=isinstance(code,int),exit_code=code if isinstance(code,int) else None,planes=planes,write_surfaces=surfaces,privacy_tier=str(o.get("privacy_tier","work")),scope_id=str(o.get("scope_id","work_quarantine")),updated_by_steer=action=="steer",clause_facets=facets)
+
+def extract_cindy_dispatch_records(source,*,outcomes=(),row_limit=None,cutoff_ts_ms=None,blind=False):
  if isinstance(source,(str,Path)) and Path(source).suffix.lower() in {".db",".sqlite",".sqlite3"}:
   from rsi_warehouse.collectors.base import open_readonly_sqlite
   with open_readonly_sqlite(Path(source)) as conn:
    rows=[]
    for table in ("tool_events","messages"):
     try:
-     for row in conn.execute(f"SELECT * FROM {table}").fetchall():
-      d=dict(row); content=d.get("content")
-      if isinstance(content,str):
-       try: d["content"]=json.loads(content)
-       except json.JSONDecodeError: pass
+     for row in conn.execute(f"SELECT * FROM {table} ORDER BY rowid ASC").fetchall():
+      d=dict(row)
+      for key in ("content","agentMeta","metadata"):
+       if key in d: d[key]=_decode_json_mapping(d[key]) or d[key]
       rows.append(d)
     except Exception: pass
   objs=rows
- else:
-  objs=source if not isinstance(source,(str,Path)) else [json.loads(x) for x in Path(source).read_text().splitlines() if x.strip()]
+ else: objs=source if not isinstance(source,(str,Path)) else [json.loads(x) for x in Path(source).read_text().splitlines() if x.strip()]
  if row_limit is not None: objs=objs[:row_limit]
  merged={}
+ def add_update(base,e,external=False):
+  if e.action=="steer":
+   u={"timestamp_utc_ms":e.timestamp_utc_ms,"source_ordinal":e.source_ordinal,"planes":list(e.planes),"write_surfaces":list(e.write_surfaces),"clause_facets":[dict(f) for f in e.clause_facets]}; return replace(base,steer_updates=base.steer_updates+(u,),updated_by_steer=True)
+  u={"timestamp_utc_ms":e.timestamp_utc_ms,"source_ordinal":e.source_ordinal,"outcome_status":e.outcome_status,"has_exit_code":e.has_exit_code,"exit_code":e.exit_code,"has_failure_timestamp":e.outcome_status=="failed" and e.timestamp_utc_ms!=base.timestamp_utc_ms,"from_external_outcomes":external}
+  return replace(base,outcome_updates=base.outcome_updates+(u,),outcome_status=e.outcome_status if e.outcome_status != "unknown" else base.outcome_status,has_exit_code=e.has_exit_code or base.has_exit_code,exit_code=e.exit_code if e.has_exit_code else base.exit_code,has_failure_timestamp=base.has_failure_timestamp or u["has_failure_timestamp"],has_explicit_outcome_update=True)
  for i,o in enumerate(objs):
   e=_event(o,i)
   if not e: continue
-  k=(e.session_id,e.call_id); p=merged.get(k)
-  if p and e.action in {"update","steer"}:
-   facets = e.clause_facets if any(f["planes"] for f in e.clause_facets) else p.clause_facets
-   if e.action == "steer" and any(f["planes"] for f in e.clause_facets):
-    facets = p.clause_facets + tuple(dict(f, index=len(p.clause_facets) + i) for i, f in enumerate(e.clause_facets))
-   merged[k]=replace(p,outcome_status=e.outcome_status if e.outcome_status!="unknown" else p.outcome_status,has_exit_code=e.has_exit_code or p.has_exit_code,exit_code=e.exit_code if e.has_exit_code else p.exit_code,steer_updates=p.steer_updates+(({"timestamp_utc_ms":e.timestamp_utc_ms,"planes":list(e.planes),"clause_facets":[dict(f) for f in e.clause_facets]},) if e.action=="steer" else ()),updated_by_steer=p.updated_by_steer or e.action=="steer",has_failure_timestamp=p.has_failure_timestamp or (any(o.get(k) is not None for k in ("timestamp_utc_ms","timestamp","ts","createdAt")) and e.action=="update" and e.outcome_status=="failed" and e.timestamp_utc_ms!=p.timestamp_utc_ms),has_explicit_outcome_update=p.has_explicit_outcome_update or e.action=="update",clause_facets=facets)
-  else: merged[k]=e
- for o in outcomes:
-  e=_event(o)
-  if e and (e.session_id,e.call_id) in merged:
-   old=merged[(e.session_id,e.call_id)]
-   steer = {"timestamp_utc_ms":e.timestamp_utc_ms,"planes":list(e.planes),"clause_facets":[dict(f) for f in e.clause_facets]}
-   facets = e.clause_facets if any(f["planes"] for f in e.clause_facets) else old.clause_facets
-   if e.action == "steer" and any(f["planes"] for f in e.clause_facets):
-    facets = old.clause_facets + tuple(dict(f, index=len(old.clause_facets) + i) for i, f in enumerate(e.clause_facets))
-   merged[(e.session_id,e.call_id)]=replace(old, outcome_status=e.outcome_status if e.outcome_status != "unknown" else old.outcome_status, exit_code=e.exit_code if e.has_exit_code else old.exit_code, has_exit_code=e.has_exit_code or old.has_exit_code, has_failure_timestamp=old.has_failure_timestamp or (any(o.get(k) is not None for k in ("timestamp_utc_ms","timestamp","ts","createdAt")) and e.outcome_status == "failed" and e.timestamp_utc_ms != old.timestamp_utc_ms), steer_updates=old.steer_updates + ((steer,) if e.action == "steer" else ()), updated_by_steer=old.updated_by_steer or e.action == "steer", has_explicit_outcome_update=True, clause_facets=facets)
+  key=(e.session_id,e.call_id)
+  if key not in merged: merged[key]=e
+  else: merged[key]=add_update(merged[key],e)
+ for i,o in enumerate(outcomes):
+  e=_event(o, i)
+  if not e: continue
+  key=(e.session_id,e.call_id)
+  if key in merged: merged[key]=add_update(merged[key],e,True)
  result=sorted(merged.values(),key=lambda e:(e.timestamp_utc_ms,e.session_id,e.call_id))
- if blind:
-  result=[replace(e,outcome_status="unknown",has_exit_code=False,exit_code=None,has_failure_timestamp=False) for e in result]
+ if blind: result=[replace(e,outcome_status="unknown",has_exit_code=False,exit_code=None,has_failure_timestamp=False,outcome_updates=()) for e in result]
  return result
 
 _FORBIDDEN={"live-traces","live_traces","raw-traces","raw_traces","sessions","work-packets","cutover",".git"}
@@ -159,26 +156,33 @@ def isolated_runtime_env():
    else: os.environ["HOME"]=old
 
 def screen_l1_point_in_time(events,*,cutoff_index=None,cutoff_ts_ms=None,blind_to_outcomes=False):
- visible=list(events[:cutoff_index]) if cutoff_index is not None else list(events); visible=[e for e in visible if cutoff_ts_ms is None or e.timestamp_utc_ms<=cutoff_ts_ms]; prior={}; out=[]
+ visible=list(events[:cutoff_index]) if cutoff_index is not None else list(events)
+ visible=[e for e in visible if (cutoff_index is None or e.source_ordinal < cutoff_index or e.source_ordinal==0) and (cutoff_ts_ms is None or e.timestamp_utc_ms<=cutoff_ts_ms)]
+ prior={}; out=[]
  for e in visible:
-  planes=set(e.planes); steer=[u for u in e.steer_updates if cutoff_ts_ms is None or u.get("timestamp_utc_ms",0)<=cutoff_ts_ms]; planes.update(p for u in steer for p in u.get("planes",()))
-  sync_pair = planes & {"remote_schema_or_view", "batch_sync_or_import"} and not (planes & {"external_read_research", "remote_state_write"} | planes & LOCAL_MUTABLE)
-  local_pair = planes & {"local_cli_or_tooling", "local_config_or_mapping"} and not (planes & {"local_automation_infra"} | planes & REMOTE)
-  split=not (sync_pair or local_pair) and (bool(planes&REMOTE and planes&LOCAL_MUTABLE) or ("local_automation_infra" in planes and bool(planes&{"local_cli_or_tooling","local_config_or_mapping"})) or len(planes&PRIMARY)>=3)
-  dims=[]
+  steers=[u for u in e.steer_updates if (cutoff_index is None or u.get("source_ordinal",0)<cutoff_index) and (cutoff_ts_ms is None or u.get("timestamp_utc_ms",0)<=cutoff_ts_ms)]
+  facets=[dict(f) for f in e.clause_facets]
+  for u in steers:
+   for f in u.get("clause_facets",()): facets.append(dict(f,index=len(facets)))
+  planes=set(e.planes); surfaces=set(e.write_surfaces); planes.update(p for u in steers for p in u.get("planes",())); surfaces.update(x for u in steers for x in u.get("write_surfaces",()))
+  sync_pair=planes&{"remote_schema_or_view","batch_sync_or_import"} and not (planes&{"external_read_research","remote_state_write"}|planes&LOCAL_MUTABLE)
+  local_pair=planes&{"local_cli_or_tooling","local_config_or_mapping"} and not (planes&{"local_automation_infra"}|planes&REMOTE)
+  split=not(sync_pair or local_pair) and (bool(planes&REMOTE and planes&LOCAL_MUTABLE) or ("local_automation_infra" in planes and bool(planes&{"local_cli_or_tooling","local_config_or_mapping"})) or len(planes&PRIMARY)>=3)
+  dims=[];
   if split: dims.append("task_split_risk")
   if (planes&{"remote_state_write","batch_sync_or_import"}) and len(planes)>1 and "verification_or_e2e" not in planes: dims.append("verification_retry_boundary_risk")
   if planes&{"external_read_research","batch_sync_or_import"} and planes&LOCAL_MUTABLE: dims.append("slow_external_dependency_risk")
-  prior_key=(e.privacy_tier,e.scope_id,e.session_id)
-  prior_surfaces=prior.setdefault(prior_key,{})
-  overlap=set(e.write_surfaces)&set(prior_surfaces)
+  key=(e.privacy_tier,e.scope_id,e.session_id); prior_surfaces=prior.setdefault(key,set()); overlap=surfaces&prior_surfaces
   if overlap: dims.append("shared_write_surface_risk")
-  if steer: dims.append("midflight_scope_expansion_risk")
-  for surface in e.write_surfaces:
-   prior_surfaces.setdefault(surface,[]).append(e.call_id)
-  status="unknown" if blind_to_outcomes else e.outcome_status
-  out.append({"call_ref":hashlib.sha256(f"{e.session_id}:{e.call_id}".encode()).hexdigest()[:16],"verdict":"split_required" if split else ("dedup_or_serialize_only" if overlap else "ok_cohesive"),"risk_dimensions":dims,"parallelizable_local_facets":sorted(planes&LOCAL_MUTABLE),"evidence_signals":{"planes":sorted(planes),"write_surfaces":list(e.write_surfaces)},"updated_by_steer":bool(steer),"outcome_status":status,"has_exit_code":False if blind_to_outcomes else e.has_exit_code,"exit_code":None if blind_to_outcomes else e.exit_code,"session_id":e.session_id,"call_id":e.call_id,"clause_count":len(e.clause_facets),"clause_facets": [dict(f) for f in e.clause_facets]})
+  if steers: dims.append("midflight_scope_expansion_risk")
+  prior_surfaces.update(surfaces)
+  status="unknown" if blind_to_outcomes else e.outcome_status; has_exit=False if blind_to_outcomes else e.has_exit_code; exit_code=None if blind_to_outcomes else e.exit_code
+  if not blind_to_outcomes:
+   for u in sorted(e.outcome_updates,key=lambda x:(x.get("timestamp_utc_ms",0),x.get("source_ordinal",0))):
+    if (cutoff_index is None or u.get("source_ordinal",0)<cutoff_index) and (cutoff_ts_ms is None or u.get("timestamp_utc_ms",0)<=cutoff_ts_ms): status=u.get("outcome_status",status); has_exit=u.get("has_exit_code",has_exit); exit_code=u.get("exit_code",exit_code)
+  out.append({"call_ref":hashlib.sha256(f"{e.session_id}:{e.call_id}".encode()).hexdigest()[:16],"verdict":"split_required" if split else ("dedup_or_serialize_only" if overlap else "ok_cohesive"),"risk_dimensions":dims,"parallelizable_local_facets":sorted(planes&LOCAL_MUTABLE),"evidence_signals":{"planes":sorted(planes),"write_surfaces":sorted(surfaces)},"updated_by_steer":bool(steers),"outcome_status":status,"has_exit_code":has_exit,"exit_code":exit_code,"session_id":e.session_id,"call_id":e.call_id,"clause_count":len(facets),"clause_facets":facets})
  return out
+
 def analyze_l2_attribution(events,l1_results,*,warehouse_run=None):
  explicit=[]; inferred=[]; diagnoses=[]
  visible_events = list(events[:len(l1_results)])
@@ -210,7 +214,7 @@ def _run_isolated_rsi_cycles(input_path: Path | None, demo_rows: Sequence[Mappin
  from rsi_evolution import runner
  with isolated_runtime_env() as env:
   if input_path and input_path.suffix.lower() in {".sqlite", ".sqlite3", ".db"}:
-   iso_src=_copy_private(input_path, env.root / input_path.name)
+   iso_src=_copy_private(input_path, env.root / f"cindy-isolated{input_path.suffix.lower()}")
   else:
    rows=list(demo_rows) if input_path is None else [json.loads(x) for x in input_path.read_text().splitlines() if x.strip()]
    if prefix_limit is not None: rows=rows[:prefix_limit]
@@ -234,17 +238,31 @@ def _run_isolated_rsi_cycles(input_path: Path | None, demo_rows: Sequence[Mappin
     called += ["CindyCollectorAdapter.collect","RSIWarehouse.ingest",f"runner._run[{mode}]"]
     cycles[mode]={"recommended_action":packet["recommended_action"],"actionable_count":packet["actionable_count"],"candidate_evidence":packet["candidate_evidence"],"adapter_mode":packet.get("cycle_artifact",{}).get("adapter_mode","deterministic_packet_only"),"blocked_reasons":packet.get("source_diagnostics",{}).get("blocked_reasons",[])}
   coverage=packets["fast-heal"]["source_coverage"].get("cindy_session",{})
-  nested=sum(1 for r in extract_cindy_dispatch_records(rows) if False) if False else 0
-  before={"nested_cindy_tool_events":0,"top_level_tool_name_rows":0,"dispatch_split_outputs":0,"attribution_outputs":0,"replan_outputs":0}
-  if iso_src.suffix.lower() not in {".sqlite", ".sqlite3", ".db"}:
-   for line in iso_src.read_text().splitlines():
-    row=json.loads(line); before["top_level_tool_name_rows"] += int("tool_name" in row); before["nested_cindy_tool_events"] += int(isinstance(row.get("content"),Mapping) and "toolName" in row["content"])
+  before=_measure_legacy_collector_baseline(iso_src)
+  if input_path is not None and input_path.suffix.lower() in {".db",".sqlite",".sqlite3"} and (coverage.get("status") not in {"ok","enabled"} or coverage.get("files_processed",0) < 1): raise ValueError("isolated cindy collection failed or source unavailable")
   if any(c["candidate_evidence"] for c in cycles.values()):
    called.append("EvidenceBridge.process")
   if any(p.get("scorerResult") is not None for p in packets.values()):
    called.append("RSIEvalEngine.run_l2_scorers")
   not_reached=[x for x in ("EvidenceBridge.process","RSIEvalEngine.run_l2_scorers","RSIEvalEngine.promote_draft") if x not in called]
   return {"cindy_coverage":coverage,"cycles":cycles,"packets":packets,"apis_called":called,"apis_not_reached":not_reached,"why_not_reached":"attribution_not_confirmed_or_no_verified_evidence_bundle","before_legacy":before}
+def _measure_legacy_collector_baseline(iso_src: Path) -> dict[str, Any]:
+ parsed=skipped=0
+ if iso_src.suffix.lower() not in {".db",".sqlite",".sqlite3"}:
+  for line in iso_src.read_text().splitlines():
+   row=json.loads(line)
+   if any(k in row for k in ("tool_name","name","tool")): parsed+=1
+   content=_decode_json_mapping(row.get("content"))
+   if row.get("role")=="tool_use" and content.get("toolName"): skipped+=1
+ else:
+  from rsi_warehouse.collectors.base import open_readonly_sqlite
+  with open_readonly_sqlite(iso_src) as conn:
+   tables={r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+   for table in ("tool_events","events","tool_calls"):
+    if table in tables: parsed += conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+   if "messages" in tables: skipped=conn.execute("SELECT COUNT(*) FROM messages WHERE role='tool_use'").fetchone()[0]
+ return {"comparator_scope":"bounded_legacy_collector_parser_on_same_isolated_input","tool_events_ingested":parsed,"nested_cindy_tool_events_skipped_by_legacy":skipped,"top_level_tool_name_rows":parsed,"nested_cindy_tool_events":skipped,"l1_split_required":None,"l2_diagnoses":None,"l3_alternative_slices":None,"dispatch_diagnostics_legacy_status":"not_implemented_in_legacy"}
+
 def _atomic_write(path,text):
  path=_validate_path(path,is_output=True); path.parent.mkdir(parents=True,exist_ok=True)
  tmp=path.parent/f".dispatch-diag-{secrets.token_hex(8)}.tmp"
@@ -268,7 +286,7 @@ def _render_summary(report):
  after=report["after_new"]; cycles=after.get("warehouse_cycles",{})
  before=report.get("before_legacy",{}); l1_count=sum(x.get("verdict")=="split_required" for x in after.get("l1",[])); l2_count=len(after.get("l2",{}).get("diagnoses",[])); l3_count=len(after.get("l3",{}).get("alternative_slices",[]))
  lines=["# Dispatch Diagnostics","","## Overview",f"- runtime_version: `{report.get('runtime_version','unknown')}`",f"- input_fingerprint: `{report.get('input_fingerprint','redacted')}`","- preflight: isolated HOME, single Cindy source, private 0600 artifacts","","## Before vs After","","| Metric | Before (Legacy) | After (New) |","|---|---:|---:|"]
- for k,b,a in (("tool_events_ingested",before.get("tool_events_ingested",0),after.get("warehouse_coverage",{}).get("tool_events_ingested",0)),("l1_split_required",0,l1_count),("l2_diagnoses",0,l2_count),("l3_alternative_slices",0,l3_count)): lines.append(f"| {k} | {b} | {a} |")
+ for k,b,a in (("tool_events_ingested",before.get("tool_events_ingested"),after.get("warehouse_coverage",{}).get("tool_events_ingested",0)),("l1_split_required",before.get("l1_split_required"),l1_count),("l2_diagnoses",before.get("l2_diagnoses"),l2_count),("l3_alternative_slices",before.get("l3_alternative_slices"),l3_count)): lines.append(f"| {k} | {('N/A (not implemented in legacy)' if b is None else b)} | {a} |")
  lines += ["","## Real RSI Warehouse Cycles","","| Cycle | Action | Actionable | Adapter |","|---|---|---:|---|"]
  for mode,c in cycles.items(): lines.append(f"| {mode} | {c.get('recommended_action')} | {c.get('actionable_count',0)} | {c.get('adapter_mode')} |")
  lines += ["","## Per-Dispatch L1 Table","","| Call | Verdict | Planes | Outcome | Steered |","|---|---|---|---|---|"]
@@ -310,7 +328,6 @@ def _run_cli(argv=None):
  from .dispatch_planner import build_l3_recommendations
  l3=build_l3_recommendations(l1,l2,events)
  coverage=cycles["cindy_coverage"]; report={"runtime_version":subprocess.check_output(["git","rev-parse","HEAD"],text=True).strip(),"input_fingerprint":hashlib.sha256(json.dumps([e.to_dict() for e in events],sort_keys=True).encode()).hexdigest(),"before_legacy":cycles["before_legacy"],"after_new":{"events":[e.to_dict() for e in events],"l1":l1,"l2":l2,"l3":l3,"warehouse_coverage":coverage,"warehouse_cycles":cycles["cycles"]},"preflight":{"isolated_home":True,"enabled_collectors":["cindy_session"],"files_discovered":coverage.get("files_discovered",0),"files_processed":coverage.get("files_processed",0),"rejected_misconfigs":[]}}
- report["before_legacy"]["tool_events_ingested"]=0; report["before_legacy"]["l1_split_required"]=0; report["before_legacy"]["l2_diagnoses"]=0; report["before_legacy"]["l3_alternative_slices"]=0
  if a.json_out: _atomic_write(Path(a.json_out),json.dumps(report,ensure_ascii=False,indent=2))
  if a.summary_out: _atomic_write(Path(a.summary_out),_render_summary(report))
  if a.json: print(json.dumps(report,ensure_ascii=False,indent=2))
