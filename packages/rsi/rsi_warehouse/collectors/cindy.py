@@ -566,6 +566,19 @@ class CindyCollectorAdapter:
                 line_scopes.append((start_off, end_off, None, None))
                 continue
 
+            nested_content = obj.get("content") if isinstance(obj.get("content"), dict) else {}
+            nested_input = nested_content.get("input") if isinstance(nested_content.get("input"), dict) else {}
+            nested_meta = obj.get("agentMeta") if isinstance(obj.get("agentMeta"), dict) else {}
+            nested_tool = nested_content.get("toolName")
+            if nested_tool and not obj.get("tool_name"):
+                obj["tool_name"] = nested_tool
+                if nested_content.get("toolUseId") is not None: obj["call_id"] = nested_content["toolUseId"]
+                obj["arguments"] = {k: v for k, v in nested_input.items() if k != "task"}
+                obj["is_error"] = bool(nested_content.get("isError", False)) or nested_meta.get("agentTaskStatus") == "failed"
+                if "exitCode" in nested_content: obj["exit_code"] = nested_content["exitCode"]
+                if nested_meta.get("agentTaskStatus") == "completed" and "exit_code" not in obj: obj["exit_code"] = 0
+            if "createdAt" in obj and not any(obj.get(k) is not None for k in ("timestamp_utc_ms", "timestamp", "ts")): obj["timestamp"] = obj["createdAt"]
+
             routing_ids, has_malformed_routing = inspect_routing_session_ids(stripped)
             has_routing_conflict = len(routing_ids) > 1 or has_malformed_routing
             if routing_ids:
