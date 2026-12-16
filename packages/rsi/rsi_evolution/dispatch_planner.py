@@ -69,8 +69,9 @@ def verify_l3_plan(slices, expected_clause_keys, *, expected_responsibilities=()
   for i,a in enumerate(wave):
    for b in wave[i+1:]:
     sa=next(x for x in slices if x["slice_id"]==a); sb=next(x for x in slices if x["slice_id"]==b)
-    collisions += bool(set(sa.get("owned_write_surfaces",())) & set(sb.get("owned_write_surfaces",())))
- replacement=[DispatchEvent(s["slice_id"],"replacement",i,planes=tuple(s.get("planes",())),write_surfaces=tuple(s.get("owned_write_surfaces",()))) for i,s in enumerate(slices)]
+    same_scope=(sa.get("privacy_tier"),sa.get("scope_id"),sa.get("session_id"))==(sb.get("privacy_tier"),sb.get("scope_id"),sb.get("session_id"))
+    collisions += bool(same_scope and set(sa.get("owned_write_surfaces",())) & set(sb.get("owned_write_surfaces",())))
+ replacement=[DispatchEvent(s["slice_id"],s.get("session_id","replacement"),i,planes=tuple(s.get("planes",())),write_surfaces=tuple(s.get("owned_write_surfaces",())),privacy_tier=s.get("privacy_tier","work"),scope_id=s.get("scope_id","work_quarantine")) for i,s in enumerate(slices)]
  replay=screen_l1_point_in_time(replacement)
  duplicate_clause_owners={}
  for ck in set(owners):
@@ -88,8 +89,9 @@ def build_l3_recommendations(l1_results,l2_results,events):
  slices=[]; rules=set(); expected=set(); expected_responsibilities=set()
  for r in l1_results:
   if r.get("verdict") != "split_required": continue
-  e=next((x for x in events if x.call_id==r.get("call_id") and x.session_id==r.get("session_id")),None)
+  e=next((x for x in events if (x.privacy_tier,x.scope_id,x.session_id,x.call_id)==(r.get("privacy_tier",x.privacy_tier),r.get("scope_id",x.scope_id),r.get("session_id"),r.get("call_id"))),None)
   if not e: continue
+  dispatch_slices=[]
   facets=r.get("clause_facets") or e.clause_facets or ({"index":0,"planes":e.planes,"write_surfaces":e.write_surfaces},); expected.update(f"{r['call_ref']}:{f['index']}" for f in facets)
   expected_responsibilities.update(f"{r['call_ref']}:{f['index']}:{plane}" for f in facets for plane in f.get("planes",()) if plane in PRIMARY)
   groups=[("explorer","explorer",{"external_read_research"},(),"no-write"),("remote","writer",{"remote_state_write","remote_schema_or_view"},{"remote_records","remote_views_schema"},"idempotent read-before-write checkpoint"),("batch","writer",{"batch_sync_or_import"},{"sync_pipeline"},"dry-run and replay-idempotent import"),("local","writer",{"local_automation_infra"},{"patrol_automation"},"local completion receipt"),("tooling","writer",{"local_cli_or_tooling","local_config_or_mapping","docs_and_guides","verification_or_e2e"},{"cli_tooling","local_mapping_cfg","documentation"},"interface checkpoint"),("code","writer",{"code_module_and_tests"},{"code_module"},"test/build checkpoint")]
@@ -98,25 +100,26 @@ def build_l3_recommendations(l1_results,l2_results,events):
    idx=[f"{r['call_ref']}:{f['index']}" for f in matched]
    if not idx: continue
    matched_planes=[set(f.get("planes",()))&wanted for f in matched]
-   sid=f"{r['call_ref']}-{name}"; deps=[x["slice_id"] for x in slices if x["role"]=="explorer"]
-   if name in {"tooling","code"}: deps += [x["slice_id"] for x in slices if x["role"] in {"remote","batch"}]
-   if name == "local": deps=[]
-   elif name == "remote": deps=[x["slice_id"] for x in slices if x["slice_kind"] == "explorer"]
-   elif name == "batch": deps=[x["slice_id"] for x in slices if x["slice_kind"] in {"remote","explorer"}]
-   elif name == "tooling": deps=[x["slice_id"] for x in slices if x["slice_kind"] in {"remote","batch","local"}]
+   sid=f"{r['call_ref']}-{name}"
+   if name=="explorer" or name=="local": deps=[]
+   elif name=="remote": deps=[x["slice_id"] for x in dispatch_slices if x["slice_kind"]=="explorer"]
+   elif name=="batch": deps=[x["slice_id"] for x in dispatch_slices if x["slice_kind"] in {"explorer","remote"}]
+   elif name=="tooling": deps=[x["slice_id"] for x in dispatch_slices if x["slice_kind"] in {"explorer","remote","batch","local"}]
+   elif name=="code": deps=[x["slice_id"] for x in dispatch_slices if x["slice_kind"] in {"explorer","remote","batch"}]
    actual_surfaces=set()
    for f,planes in zip(matched,matched_planes):
     actual_surfaces.update({_SURF[p] for p in planes if p in _SURF} & set(f.get("write_surfaces",())))
    if name=="explorer": owned=[]
    else: owned=sorted(actual_surfaces)
    handled=sorted({f"{r['call_ref']}:{f['index']}:{plane}" for f,planes in zip(matched,matched_planes) for plane in planes if plane in PRIMARY})
-   s={"slice_id":sid,"slice_kind":name,"role":role,"planes":(["external_read_research"] if name=="explorer" else sorted(set().union(*matched_planes))),"owned_write_surfaces":owned,"depends_on":sorted(set(deps)),"checkpoint_strategy":("no-write" if name=="explorer" else checkpoint),"retry_policy":"bounded retry with exception handling","independent_acceptance":True,"covered_clause_indices":sorted(idx),"covered_clause_keys":sorted(idx),"covered_responsibilities":handled}; slices.append(s)
+   s={"slice_id":sid,"slice_kind":name,"role":role,"privacy_tier":e.privacy_tier,"scope_id":e.scope_id,"session_id":e.session_id,"planes":(["external_read_research"] if name=="explorer" else sorted(set().union(*matched_planes))),"owned_write_surfaces":owned,"depends_on":sorted(set(deps)),"checkpoint_strategy":("no-write" if name=="explorer" else checkpoint),"retry_policy":"bounded retry with exception handling","independent_acceptance":True,"covered_clause_indices":sorted(idx),"covered_clause_keys":sorted(idx),"covered_responsibilities":handled}; slices.append(s); dispatch_slices.append(s)
   rules.add("separate stateful workstreams with checkpoints")
  last_owner_by_surface={}
  for s in slices:
   for surface in s["owned_write_surfaces"]:
-   if surface in last_owner_by_surface: s["depends_on"]=sorted(set(s["depends_on"])|{last_owner_by_surface[surface]})
-   last_owner_by_surface[surface]=s["slice_id"]
+   owner_key=(s["privacy_tier"],s["scope_id"],s["session_id"],surface)
+   if owner_key in last_owner_by_surface: s["depends_on"]=sorted(set(s["depends_on"])|{last_owner_by_surface[owner_key]})
+   last_owner_by_surface[owner_key]=s["slice_id"]
  replay=verify_l3_plan(slices,expected,expected_responsibilities=expected_responsibilities,original_l1=l1_results)
  return {"dispatch_point_rules":sorted(rules),"alternative_slices":slices,"replay_verification":replay,"controlled_simulation":_run_controlled_recovery_simulation(slices),"external_model_invoked":False,"l3_mode":"deterministic_programmatic_only"}
 __all__=["build_l3_recommendations","verify_l3_plan","_run_controlled_recovery_simulation"]

@@ -426,4 +426,197 @@ class DispatchDiagnosticsTests(unittest.TestCase):
             self.assertIn("RSIEvalEngine.run_l2_scorers",l2["apis_called"])
             self.assertFalse(l2["warehouse_skill_bridge_status"]["promoted"])
 
+    def test_blind_jsonl_scrubs_tool_status_and_tool_results_end_to_end(self):
+        from rsi_evolution.dispatch_diagnostics import _scrub_blind_rows
+        with tempfile.TemporaryDirectory() as d:
+            source = Path(d) / "rows.jsonl"
+            base = {
+                "sessionId": "s",
+                "role": "tool_use",
+                "content": {"toolName": "dispatch", "toolUseId": "c", "input": {"task": "verify build"}},
+            }
+            source.write_text(json.dumps(base) + "\n")
+            clean = run_cli(["--input", str(source), "--blind"])
+            failed = dict(base)
+            failed["agentMeta"] = {"agentTaskStatus": "failed"}
+            source.write_text(json.dumps(failed) + "\n")
+            masked = run_cli(["--input", str(source), "--blind"])
+            for report in (clean, masked):
+                self.assertEqual(report["after_new"]["warehouse_cycles"]["fast-heal"]["actionable_count"], 0)
+                self.assertEqual(report["after_new"]["l2"]["warehouse_skill_bridge_status"], {"status": "source_observation_missing", "promoted": False})
+            self.assertEqual(clean["input_fingerprint"], masked["input_fingerprint"])
+
+            source.write_text(json.dumps(base) + "\n" + json.dumps({
+                "sessionId": "s",
+                "role": "tool_result",
+                "content": {"toolUseId": "c", "isError": True},
+                "agentMeta": {"agentTaskStatus": "failed"},
+            }) + "\n")
+            with_result = run_cli(["--input", str(source), "--blind"])
+            self.assertEqual(clean["input_fingerprint"], with_result["input_fingerprint"])
+            self.assertEqual(with_result["after_new"]["warehouse_cycles"]["fast-heal"]["actionable_count"], 0)
+            self.assertEqual(with_result["after_new"]["l2"]["explicit_links"], [])
+            event = extract_cindy_dispatch_records([
+                dict(base, agentMeta={"agentTaskStatus": "failed"}),
+                {"sessionId": "s", "role": "tool_result", "content": {"toolUseId": "c", "isError": True}},
+            ], blind=True)[0]
+            self.assertFalse(event.has_explicit_outcome_update)
+            self.assertEqual(event.outcome_updates, ())
+            original = [{
+                "role": "tool_use",
+                "status": "failed",
+                "content": {"exitCode": 9, "nested": {"is_error": True}},
+                "agentMeta": {"agentTaskStatus": "failed", "actualModel": "m"},
+            }]
+            scrubbed = _scrub_blind_rows(original)
+            self.assertEqual(scrubbed, [{"role": "tool_use", "content": {"nested": {}}, "agentMeta": {"actualModel": "m"}}])
+            self.assertEqual(original[0]["status"], "failed")
+            self.assertEqual(original[0]["content"]["exitCode"], 9)
+
+    def test_event_scope_classification_is_fail_closed(self):
+        rows = [
+            {"sessionId": "s", "call_id": "a", "tool_name": "x", "privacy_tier": "public", "scope_id": "global_public"},
+            {"sessionId": "s", "call_id": "b", "tool_name": "x", "privacy_tier": "public", "scope_id": "alpha"},
+        ]
+        events = extract_cindy_dispatch_records(rows)
+        self.assertEqual([(event.privacy_tier, event.scope_id) for event in events], [
+            ("work", "work_quarantine"),
+            ("work", "work_quarantine"),
+        ])
+
+    def test_sqlite_sessions_bind_domains_and_quarantine_conflicts(self):
+        import sqlite3
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "domains.sqlite"
+            with closing(sqlite3.connect(path)) as conn:
+                conn.execute("create table sessions (sessionId text, privacy_tier text, scope_id text, repo_id text)")
+                conn.executemany("insert into sessions values (?, ?, ?, ?)", [
+                    ("s", "work", "alpha", None),
+                    ("s", "single_repo", "beta", "owner/repo"),
+                    ("r", "single_repo", "repo-scope", "owner/repo"),
+                ])
+                conn.execute("create table messages (sessionId text, role text, content text)")
+                conn.executemany("insert into messages values (?, ?, ?)", [
+                    ("s", "tool_use", json.dumps({"toolName": "dispatch", "toolUseId": "c", "input": {"task": "update remote schema; local patrol"}})),
+                    ("r", "tool_use", json.dumps({"toolName": "dispatch", "toolUseId": "c", "input": {"task": "verify"}})),
+                ])
+                conn.commit()
+            events = extract_cindy_dispatch_records(path)
+            self.assertEqual((events[0].privacy_tier, events[0].scope_id), ("work", "work_quarantine"))
+            self.assertEqual((events[1].privacy_tier, events[1].scope_id), ("single_repo", "repo-scope"))
+
+    def test_call_ref_and_l3_match_include_dispatch_domain(self):
+        rows = [
+            {"sessionId": "s", "call_id": "c", "tool_name": "x", "privacy_tier": "work", "scope_id": "alpha", "task": "update remote schema; run local patrol"},
+            {"sessionId": "s", "call_id": "c", "tool_name": "x", "privacy_tier": "single_repo", "scope_id": "beta", "task": "update remote schema; run local patrol"},
+        ]
+        events = extract_cindy_dispatch_records(rows)
+        l1 = screen_l1_point_in_time(events)
+        self.assertNotEqual(l1[0]["call_ref"], l1[1]["call_ref"])
+        self.assertEqual({item["privacy_tier"] for item in l1}, {"work", "single_repo"})
+        plan = build_l3_recommendations(l1, {}, events)
+        self.assertEqual(
+            {(item["privacy_tier"], item["scope_id"]) for item in plan["alternative_slices"]},
+            {("work", "alpha"), ("single_repo", "beta")},
+        )
+
+    def test_l2_uses_only_point_in_time_outcomes(self):
+        events = extract_cindy_dispatch_records([
+            {"sessionId": "s", "timestamp_utc_ms": 100, "role": "tool_use", "content": {"toolName": "dispatch", "toolUseId": "c", "input": {"task": "verify build"}}},
+            {"sessionId": "s", "timestamp_utc_ms": 200, "role": "tool_result", "content": {"toolUseId": "c", "isError": True}, "agentMeta": {"agentTaskStatus": "failed"}},
+        ])
+        l1 = screen_l1_point_in_time(events, cutoff_ts_ms=100)
+        self.assertFalse(l1[0]["has_failure_timestamp"])
+        self.assertFalse(l1[0]["has_explicit_outcome_update"])
+        l2 = analyze_l2_attribution(events, l1)
+        self.assertEqual(l2["explicit_links"], [])
+        self.assertEqual(l2["diagnoses"], [])
+        self.assertEqual(screen_l1_point_in_time(events, blind_to_outcomes=True)[0]["has_explicit_outcome_update"], False)
+
+    def test_sqlite_prefix_blind_uses_only_messages_when_turns_exist(self):
+        import sqlite3
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "turns.sqlite"
+            with closing(sqlite3.connect(path)) as conn:
+                conn.execute("create table sessions (sessionId text, privacy_tier text, scope_id text)")
+                conn.execute("insert into sessions values ('s', 'work', 'alpha')")
+                conn.execute("create table turns (sessionId text, role text, content text, agentMeta text)")
+                conn.execute("insert into turns values ('s', 'tool_result', ?, ?)", (
+                    json.dumps({"toolUseId": "future"}),
+                    json.dumps({"agentTaskStatus": "failed"}),
+                ))
+                conn.execute("create table messages (sessionId text, role text, content text, agentMeta text)")
+                conn.execute("insert into messages values ('s', 'tool_use', ?, ?)", (
+                    json.dumps({"toolName": "dispatch", "toolUseId": "c", "input": {"task": "verify build"}}),
+                    "{}",
+                ))
+                conn.commit()
+            report = run_cli(["--input", str(path), "--prefix-limit", "1", "--blind"])
+            self.assertEqual([item["call_id"] for item in report["after_new"]["l1"]], ["c"])
+            self.assertEqual(report["after_new"]["events"][0]["scope_id"], "alpha")
+
+    def test_tool_use_merge_enriches_canonical_event_without_outcome_update(self):
+        import sqlite3
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "merge.sqlite"
+            with closing(sqlite3.connect(path)) as conn:
+                conn.execute("create table sessions (sessionId text, privacy_tier text, scope_id text)")
+                conn.execute("insert into sessions values ('s', 'work', 'alpha')")
+                conn.execute("create table tool_events (sessionId text, call_id text, tool_name text, is_error integer, exit_code integer)")
+                conn.execute("insert into tool_events values ('s', 'c', 'dispatch', 0, NULL)")
+                conn.execute("create table messages (sessionId text, role text, content text, agentMeta text, model text)")
+                content = json.dumps({"toolName": "dispatch", "toolUseId": "c", "input": {"task": "update remote schema; verify", "model": "requested", "async": True}})
+                conn.execute("insert into messages values ('s', 'tool_use', ?, ?, ?)", (
+                    content,
+                    json.dumps({"actualModel": "actual", "agentTaskStatus": "failed"}),
+                    None,
+                ))
+                conn.commit()
+            event = extract_cindy_dispatch_records(path)[0]
+            self.assertTrue(event.planes)
+            self.assertEqual((event.outcome_status, event.base_outcome_status), ("failed", "failed"))
+            self.assertEqual((event.requested_model, event.actual_model, event.is_async), ("requested", "actual", True))
+            self.assertEqual(event.outcome_updates, ())
+            self.assertFalse(event.has_explicit_outcome_update)
+
+    def test_l3_dependencies_and_shared_surfaces_are_dispatch_scoped(self):
+        planes = (
+            "external_read_research",
+            "remote_state_write",
+            "remote_schema_or_view",
+            "batch_sync_or_import",
+            "local_automation_infra",
+            "local_cli_or_tooling",
+            "local_config_or_mapping",
+            "code_module_and_tests",
+            "docs_and_guides",
+            "verification_or_e2e",
+        )
+        surfaces = ("remote_records", "remote_views_schema", "sync_pipeline", "patrol_automation", "cli_tooling", "local_mapping_cfg", "code_module", "documentation")
+        event = DispatchEvent("c", "s", 1, planes=planes, write_surfaces=surfaces, clause_facets=({"index": 0, "planes": planes, "write_surfaces": surfaces},))
+        plan = build_l3_recommendations(screen_l1_point_in_time([event]), {}, [event])
+        by_kind = {item["slice_kind"]: item for item in plan["alternative_slices"]}
+        ids = lambda kinds: {f"{by_kind[kind]['slice_id']}" for kind in kinds}
+        self.assertEqual(set(by_kind["explorer"]["depends_on"]), set())
+        self.assertEqual(set(by_kind["local"]["depends_on"]), set())
+        self.assertEqual(set(by_kind["remote"]["depends_on"]), ids({"explorer"}))
+        self.assertEqual(set(by_kind["batch"]["depends_on"]), ids({"explorer", "remote"}))
+        self.assertEqual(set(by_kind["tooling"]["depends_on"]), ids({"explorer", "remote", "batch", "local"}))
+        self.assertEqual(set(by_kind["code"]["depends_on"]), ids({"explorer", "remote", "batch"}))
+
+        events = [
+            DispatchEvent("shared", "s", 1, planes=("remote_state_write", "local_automation_infra"), write_surfaces=("remote_records", "patrol_automation"), privacy_tier="work", scope_id="alpha"),
+            DispatchEvent("shared", "s", 2, planes=("remote_state_write", "local_automation_infra"), write_surfaces=("remote_records", "patrol_automation"), privacy_tier="single_repo", scope_id="beta"),
+            DispatchEvent("shared", "other", 3, planes=("remote_state_write", "local_automation_infra"), write_surfaces=("remote_records", "patrol_automation"), privacy_tier="work", scope_id="alpha"),
+        ]
+        l1 = screen_l1_point_in_time(events)
+        scoped = build_l3_recommendations(l1, {}, events)
+        refs = {item["call_ref"] for item in l1}
+        for item in scoped["alternative_slices"]:
+            own_ref = next(ref for ref in refs if item["slice_id"].startswith(ref + "-"))
+            self.assertTrue(all(dep.startswith(own_ref + "-") for dep in item["depends_on"]))
+            self.assertTrue((item["privacy_tier"], item["scope_id"], item["session_id"]))
+        self.assertEqual(scoped["replay_verification"]["unordered_shared_write_collisions"], 0)
+        self.assertNotIn("shared_write_surface_risk", scoped["replay_verification"]["risk_comparison"]["new_risks_introduced"])
+
 if __name__ == "__main__": unittest.main()
