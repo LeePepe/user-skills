@@ -748,7 +748,12 @@ class CindyCollectorAdapter:
                         prior = tool_events[prior_idx]
                         code = nested.get("exitCode", obj.get("exitCode"))
                         err = nested.get("isError", obj.get("isError"))
-                        tool_events[prior_idx] = replace(prior, is_error=max(prior.is_error, int(bool(err))), exit_code=prior.exit_code if prior.exit_code is not None else (code if type(code) is int else None))
+                        failed = (
+                            bool(err)
+                            or nested_meta.get("agentTaskStatus") == "failed"
+                            or (type(code) is int and code != 0)
+                        )
+                        tool_events[prior_idx] = replace(prior, is_error=max(prior.is_error, int(failed)), exit_code=prior.exit_code if prior.exit_code is not None else (code if type(code) is int else None))
                         break
             if obj.get("tool_name") or nested_tool:
                 tool_seq += 1

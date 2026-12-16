@@ -2,7 +2,7 @@ import json
 import os
 import tempfile
 import unittest
-from contextlib import redirect_stderr
+from contextlib import closing, redirect_stderr
 from io import StringIO
 from pathlib import Path
 from rsi_evolution.dispatch_diagnostics import DispatchEvent, build_isolated_source_config, extract_cindy_dispatch_records, screen_l1_point_in_time, analyze_l2_attribution, main, run_cli
@@ -189,9 +189,10 @@ class DispatchDiagnosticsTests(unittest.TestCase):
         import sqlite3
         with tempfile.TemporaryDirectory() as d:
             path = Path(d) / "messages_only.sqlite"
-            with sqlite3.connect(path) as conn:
+            with closing(sqlite3.connect(path)) as conn:
                 conn.execute("create table messages (sessionId text, role text, content text, agentMeta text)")
                 conn.execute("insert into messages values (?, ?, ?, ?)", ("s", "tool_use", json.dumps({"toolName":"dispatch","toolUseId":"c","input":{"task":"verify"}}), json.dumps({"agentTaskStatus":"failed"})))
+                conn.commit()
             self.assertEqual(extract_cindy_dispatch_records(path)[0].outcome_status, "failed")
 
     def test_messages_only_sqlite_fails_closed_before_writing_outputs(self):
@@ -201,9 +202,10 @@ class DispatchDiagnosticsTests(unittest.TestCase):
             path = root / "messages_only.sqlite"
             json_out = root / "report.json"
             summary_out = root / "summary.md"
-            with sqlite3.connect(path) as conn:
+            with closing(sqlite3.connect(path)) as conn:
                 conn.execute("create table messages (sessionId text, role text, content text, agentMeta text)")
                 conn.execute("insert into messages values (?, ?, ?, ?)", ("s", "tool_use", json.dumps({"toolName":"dispatch","toolUseId":"c","input":{"task":"verify"}}), json.dumps({"agentTaskStatus":"failed"})))
+                conn.commit()
             self.assertEqual(len(extract_cindy_dispatch_records(path)), 1)
             with self.assertRaisesRegex(ValueError, "zero tool_events_ingested.*missing sessions table"):
                 run_cli(["--input", str(path), "--json-out", str(json_out), "--summary-out", str(summary_out)])
@@ -219,9 +221,10 @@ class DispatchDiagnosticsTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
             sqlite_path = root / "empty.sqlite"
-            with sqlite3.connect(sqlite_path) as conn:
+            with closing(sqlite3.connect(sqlite_path)) as conn:
                 conn.execute("create table sessions (sessionId text)")
                 conn.execute("create table messages (sessionId text, role text, content text, agentMeta text)")
+                conn.commit()
             jsonl_path = root / "empty.jsonl"
             jsonl_path.write_text("")
             for path in (sqlite_path, jsonl_path):
@@ -234,11 +237,12 @@ class DispatchDiagnosticsTests(unittest.TestCase):
         import sqlite3
         with tempfile.TemporaryDirectory() as d:
             path = Path(d) / "bound.sqlite"
-            with sqlite3.connect(path) as conn:
+            with closing(sqlite3.connect(path)) as conn:
                 conn.execute("create table sessions (sessionId text)")
                 conn.execute("insert into sessions values (?)", ("s",))
                 conn.execute("create table messages (sessionId text, role text, content text, agentMeta text)")
                 conn.execute("insert into messages values (?, ?, ?, ?)", ("s", "tool_use", json.dumps({"toolName":"dispatch","toolUseId":"c","input":{"task":"verify"}}), json.dumps({"agentTaskStatus":"failed"})))
+                conn.commit()
             report = run_cli(["--input", str(path)])
             coverage = report["after_new"]["warehouse_coverage"]
             event = report["after_new"]["events"][0]
@@ -253,13 +257,14 @@ class DispatchDiagnosticsTests(unittest.TestCase):
         from rsi_warehouse.collectors.cindy import CindyCollectorAdapter
         with tempfile.TemporaryDirectory() as d:
             path = Path(d) / "canonical.sqlite"
-            with sqlite3.connect(path) as conn:
+            with closing(sqlite3.connect(path)) as conn:
                 conn.execute("create table sessions (sessionId text)")
                 conn.execute("insert into sessions values (?)", ("s",))
                 conn.execute("create table tool_events (sessionId text, call_id text, tool_name text, is_error integer, exit_code integer)")
                 conn.execute("insert into tool_events values (?, ?, ?, ?, ?)", ("s", "c", "dispatch", 0, None))
                 conn.execute("create table messages (sessionId text, role text, content text, agentMeta text)")
                 conn.execute("insert into messages values (?, ?, ?, ?)", ("s", "tool_result", json.dumps({"toolName":"dispatch","toolUseId":"c"}), json.dumps({"agentTaskStatus":"failed"})))
+                conn.commit()
             report = run_cli(["--input", str(path)])
             coverage = report["after_new"]["warehouse_coverage"]
             events = report["after_new"]["events"]
@@ -272,5 +277,151 @@ class DispatchDiagnosticsTests(unittest.TestCase):
             self.assertEqual(collected.tool_events[0].is_error, 1)
             self.assertEqual(collected.tool_events[0].is_retry_loop, 0)
             self.assertIsNone(collected.tool_events[0].exit_code)
+
+    def test_privacy_audit_precedes_all_output_writes(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            source = root / "rows.jsonl"
+            rejected_session="synthetic.user@" + "example.invalid"
+            source.write_text(json.dumps({"sessionId":rejected_session,"role":"tool_use","content":{"toolName":"dispatch","toolUseId":"c","input":{"task":"verify build"}}}) + "\n")
+            json_out = root / "report.json"; summary_out = root / "summary.md"
+            with self.assertRaisesRegex(ValueError, "privacy audit failed"):
+                run_cli(["--input",str(source),"--json-out",str(json_out),"--summary-out",str(summary_out)])
+            self.assertFalse(json_out.exists()); self.assertFalse(summary_out.exists())
+            stderr = StringIO()
+            with redirect_stderr(stderr):
+                self.assertEqual(main(["--input",str(source),"--json-out",str(json_out)]), 1)
+            self.assertFalse(json_out.exists())
+
+    def test_base_outcome_state_survives_index_and_timestamp_cutoffs(self):
+        rows = [
+            {"sessionId":"s","timestamp_utc_ms":100,"role":"tool_use","content":{"toolName":"dispatch","toolUseId":"c","input":{"task":"verify build"}}},
+            {"sessionId":"s","timestamp_utc_ms":200,"role":"tool_result","content":{"toolUseId":"c","isError":True}},
+        ]
+        events = extract_cindy_dispatch_records(rows)
+        self.assertEqual(screen_l1_point_in_time(events,cutoff_index=1)[0]["outcome_status"],"unknown")
+        self.assertEqual(screen_l1_point_in_time(events,cutoff_ts_ms=100)[0]["outcome_status"],"unknown")
+        self.assertEqual(screen_l1_point_in_time(events)[0]["outcome_status"],"failed")
+
+    def test_domain_identity_prevents_merge_and_attribution_crossing(self):
+        rows = [
+            {"sessionId":"s","call_id":"c","tool_name":"x","privacy_tier":"work","scope_id":"alpha","task":"verify"},
+            {"sessionId":"s","call_id":"c","tool_name":"x","privacy_tier":"single_repo","scope_id":"beta","task":"verify"},
+        ]
+        events=extract_cindy_dispatch_records(rows)
+        self.assertEqual(len(events),2)
+        failed=[]
+        for index,(tier,scope) in enumerate((("work","alpha"),("single_repo","beta"))):
+            failed.append(DispatchEvent(f"c{index}","s",index+1,outcome_status="failed",write_surfaces=("shared",),privacy_tier=tier,scope_id=scope))
+        l1=screen_l1_point_in_time(failed)
+        self.assertEqual(analyze_l2_attribution(failed,l1)["same_scope_inferences"],[])
+
+    def test_sqlite_prefix_blind_materialization_is_invariant(self):
+        import sqlite3
+        with tempfile.TemporaryDirectory() as d:
+            path=Path(d)/"case.sqlite"
+            with closing(sqlite3.connect(path)) as conn:
+                conn.execute("create table sessions (sessionId text)")
+                conn.execute("insert into sessions values ('s')")
+                conn.execute("create table messages (sessionId text, role text, content text, agentMeta text, createdAt text)")
+                conn.execute("insert into messages values (?, ?, ?, ?, ?)",("s","tool_use",json.dumps({"toolName":"dispatch","toolUseId":"c","input":{"task":"verify build"}}),"{}", "2026-01-01T00:00:00Z"))
+                conn.commit()
+            before=run_cli(["--input",str(path),"--prefix-limit","1","--blind"])
+            with closing(sqlite3.connect(path)) as conn:
+                conn.execute("insert into messages values (?, ?, ?, ?, ?)",("s","tool_result",json.dumps({"toolUseId":"c","isError":True}),json.dumps({"agentTaskStatus":"failed"}),"2026-01-01T00:00:01Z"))
+                conn.commit()
+            after=run_cli(["--input",str(path),"--prefix-limit","1","--blind"])
+            for key in ("input_fingerprint",):
+                self.assertEqual(before[key],after[key])
+            self.assertEqual(before["after_new"]["l1"],after["after_new"]["l1"])
+            self.assertEqual(before["after_new"]["warehouse_cycles"]["fast-heal"]["actionable_count"],after["after_new"]["warehouse_cycles"]["fast-heal"]["actionable_count"])
+            self.assertEqual(before["after_new"]["warehouse_coverage"],after["after_new"]["warehouse_coverage"])
+
+    def test_compound_clause_planning_preserves_readonly_explorer_and_risk_delta(self):
+        event=extract_cindy_dispatch_records([{"sessionId":"s","call_id":"c","task":"external research and update remote schema and configure local patrol runner"}])[0]
+        l1=screen_l1_point_in_time([event]); plan=build_l3_recommendations(l1,{},[event])
+        slices=plan["alternative_slices"]; replay=plan["replay_verification"]
+        self.assertGreaterEqual(len(slices),3)
+        explorer=next(item for item in slices if item["role"]=="explorer")
+        self.assertEqual(explorer["planes"],["external_read_research"])
+        self.assertEqual(explorer["owned_write_surfaces"],[])
+        self.assertEqual(explorer["checkpoint_strategy"],"no-write")
+        self.assertEqual(replay["explorer_write_violations"],[])
+        self.assertEqual(replay["missing_responsibilities"],[])
+        self.assertEqual(replay["replacement_split_triggers"],0)
+        self.assertTrue(replay["risk_comparison"]["risks_removed"])
+
+    def test_recovery_pass_one_excludes_remote_dependent_local_work(self):
+        from rsi_evolution.dispatch_planner import _run_controlled_recovery_simulation
+        result=_run_controlled_recovery_simulation([
+            {"slice_id":"r","slice_kind":"remote","owned_write_surfaces":["remote_records"],"covered_clause_keys":["a"],"depends_on":[],"checkpoint_strategy":"idempotent"},
+            {"slice_id":"l","slice_kind":"local","owned_write_surfaces":["patrol_automation"],"covered_clause_keys":["b"],"depends_on":["r"],"checkpoint_strategy":"checkpoint"},
+        ])
+        self.assertEqual(result["local_slices_completed_under_remote_interrupt"],0)
+        self.assertFalse(result["local_work_completed_under_remote_interrupt"])
+
+    def test_canonical_sqlite_facets_are_enriched_without_raw_task_persistence(self):
+        import sqlite3
+        with tempfile.TemporaryDirectory() as d:
+            path=Path(d)/"canonical.sqlite"
+            with closing(sqlite3.connect(path)) as conn:
+                conn.execute("create table sessions (sessionId text)")
+                conn.execute("insert into sessions values ('s')")
+                conn.execute("create table tool_events (sessionId text, call_id text, tool_name text, is_error integer, exit_code integer)")
+                conn.execute("insert into tool_events values ('s','c','dispatch',0,NULL)")
+                conn.execute("create table messages (sessionId text, role text, content text, agentMeta text)")
+                conn.execute("insert into messages values (?, ?, ?, ?)",("s","tool_use",json.dumps({"toolName":"dispatch","toolUseId":"c","input":{"task":"update remote schema; run local patrol runner"}}),"{}"))
+                conn.commit()
+            events=extract_cindy_dispatch_records(path)
+            self.assertEqual(len(events),1)
+            self.assertTrue(events[0].planes)
+            self.assertNotIn("task",events[0].to_dict())
+            report=run_cli(["--input",str(path)])
+            self.assertEqual(report["after_new"]["warehouse_coverage"]["tool_events_ingested"],1)
+            self.assertEqual(screen_l1_point_in_time(events)[0]["verdict"],"split_required")
+            self.assertTrue(report["after_new"]["l3"]["alternative_slices"])
+
+    def test_jsonl_tool_result_without_tool_name_marks_matching_call_failed(self):
+        from rsi_warehouse.collectors.cindy import CindyCollectorAdapter
+        with tempfile.TemporaryDirectory() as d:
+            path=Path(d)/"rows.jsonl"
+            path.write_text("\n".join((
+                json.dumps({"sessionId":"s","role":"tool_use","content":{"toolName":"dispatch","toolUseId":"c","input":{"task":"verify"}}}),
+                json.dumps({"sessionId":"s","role":"tool_result","content":{"toolUseId":"c"},"agentMeta":{"agentTaskStatus":"failed"}}),
+            ))+"\n")
+            collected=CindyCollectorAdapter().collect(path,device_id="dispatch-test",now_utc_ms=1_775_800_000_000)
+            self.assertEqual(len(collected.tool_events),1)
+            event=collected.tool_events[0]
+            self.assertEqual(event.is_error,1)
+            self.assertEqual(event.is_retry_loop,0)
+            self.assertIsNone(event.exit_code)
+
+    def test_malformed_sqlite_main_returns_clean_database_error(self):
+        with tempfile.TemporaryDirectory() as d:
+            path=Path(d)/"broken.sqlite"; path.write_bytes(b"not a sqlite database")
+            stderr=StringIO()
+            with redirect_stderr(stderr):
+                self.assertEqual(main(["--input",str(path)]),1)
+            self.assertIn("dispatch_diagnostics_error:DatabaseError",stderr.getvalue())
+
+    def test_real_same_domain_bundle_scorer_is_honest(self):
+        event=DispatchEvent("c","s",1,planes=("remote_schema_or_view","local_automation_infra"),write_surfaces=("remote_views_schema","patrol_automation"),outcome_status="failed")
+        from rsi_evolution.dispatch_diagnostics import run_cli
+        with tempfile.TemporaryDirectory() as d:
+            source=Path(d)/"rows.jsonl"
+            source.write_text(json.dumps({"sessionId":"s","role":"tool_use","content":{"toolName":"dispatch","toolUseId":"c","input":{"task":"update remote schema; run local patrol runner"}}})+"\n")
+            outcomes=Path(d)/"outcomes.json"
+            outcomes.write_text(json.dumps([{"sessionId":"s","role":"tool_result","content":{"toolUseId":"c","isError":True}}]))
+            report=run_cli(["--input",str(source),"--outcomes-json",str(outcomes)])
+            l2=report["after_new"]["l2"]
+            self.assertEqual(len(l2["evidence_bundles"]),1)
+            bundle=l2["evidence_bundles"][0]
+            self.assertTrue(bundle["zero_pii_verified"]); self.assertTrue(bundle["evidence_complete"]); self.assertTrue(bundle["scorable"])
+            self.assertEqual(bundle["skill_exposures_count"],0)
+            self.assertEqual(l2["l2_scorer_evaluations"][0]["passing_score"],0.8)
+            self.assertEqual(l2["admission_score_scope"],"evidence_bundle_completeness_only_not_diagnosis_correctness")
+            self.assertIn("RSIEvalEngine.promote_draft",l2["apis_called"])
+            self.assertIn("RSIEvalEngine.run_l2_scorers",l2["apis_called"])
+            self.assertFalse(l2["warehouse_skill_bridge_status"]["promoted"])
 
 if __name__ == "__main__": unittest.main()
