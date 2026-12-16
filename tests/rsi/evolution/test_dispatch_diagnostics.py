@@ -2,8 +2,10 @@ import json
 import os
 import tempfile
 import unittest
+from contextlib import redirect_stderr
+from io import StringIO
 from pathlib import Path
-from rsi_evolution.dispatch_diagnostics import DispatchEvent, build_isolated_source_config, extract_cindy_dispatch_records, screen_l1_point_in_time, analyze_l2_attribution, run_cli
+from rsi_evolution.dispatch_diagnostics import DispatchEvent, build_isolated_source_config, extract_cindy_dispatch_records, screen_l1_point_in_time, analyze_l2_attribution, main, run_cli
 from rsi_evolution.dispatch_planner import build_l3_recommendations, verify_l3_plan
 
 class DispatchDiagnosticsTests(unittest.TestCase):
@@ -192,15 +194,83 @@ class DispatchDiagnosticsTests(unittest.TestCase):
                 conn.execute("insert into messages values (?, ?, ?, ?)", ("s", "tool_use", json.dumps({"toolName":"dispatch","toolUseId":"c","input":{"task":"verify"}}), json.dumps({"agentTaskStatus":"failed"})))
             self.assertEqual(extract_cindy_dispatch_records(path)[0].outcome_status, "failed")
 
-    def test_sqlite_input_runs_through_run_cli_without_read_text_crash(self):
+    def test_messages_only_sqlite_fails_closed_before_writing_outputs(self):
         import sqlite3
         with tempfile.TemporaryDirectory() as d:
-            path = Path(d) / "input.sqlite"
+            root = Path(d)
+            path = root / "messages_only.sqlite"
+            json_out = root / "report.json"
+            summary_out = root / "summary.md"
             with sqlite3.connect(path) as conn:
-                conn.execute("create table messages (sessionId text, role text, content text)")
-                conn.execute("insert into messages values (?, ?, ?)", ("s", "tool_use", json.dumps({"toolName":"dispatch", "toolUseId":"c", "input":{"task":"verify"}})))
+                conn.execute("create table messages (sessionId text, role text, content text, agentMeta text)")
+                conn.execute("insert into messages values (?, ?, ?, ?)", ("s", "tool_use", json.dumps({"toolName":"dispatch","toolUseId":"c","input":{"task":"verify"}}), json.dumps({"agentTaskStatus":"failed"})))
+            self.assertEqual(len(extract_cindy_dispatch_records(path)), 1)
+            with self.assertRaisesRegex(ValueError, "zero tool_events_ingested.*missing sessions table"):
+                run_cli(["--input", str(path), "--json-out", str(json_out), "--summary-out", str(summary_out)])
+            self.assertFalse(json_out.exists())
+            self.assertFalse(summary_out.exists())
+            stderr = StringIO()
+            with redirect_stderr(stderr):
+                self.assertEqual(main(["--input", str(path)]), 1)
+            self.assertIn("dispatch_diagnostics_error:ValueError", stderr.getvalue())
+
+    def test_empty_sqlite_and_jsonl_inputs_succeed(self):
+        import sqlite3
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            sqlite_path = root / "empty.sqlite"
+            with sqlite3.connect(sqlite_path) as conn:
+                conn.execute("create table sessions (sessionId text)")
+                conn.execute("create table messages (sessionId text, role text, content text, agentMeta text)")
+            jsonl_path = root / "empty.jsonl"
+            jsonl_path.write_text("")
+            for path in (sqlite_path, jsonl_path):
+                report = run_cli(["--input", str(path)])
+                self.assertEqual(len(report["after_new"]["events"]), 0)
+                self.assertEqual(report["after_new"]["warehouse_coverage"].get("tool_events_ingested", 0), 0)
+                self.assertEqual(main(["--input", str(path)]), 0)
+
+    def test_sessions_and_messages_sqlite_ingests_failed_dispatch(self):
+        import sqlite3
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "bound.sqlite"
+            with sqlite3.connect(path) as conn:
+                conn.execute("create table sessions (sessionId text)")
+                conn.execute("insert into sessions values (?)", ("s",))
+                conn.execute("create table messages (sessionId text, role text, content text, agentMeta text)")
+                conn.execute("insert into messages values (?, ?, ?, ?)", ("s", "tool_use", json.dumps({"toolName":"dispatch","toolUseId":"c","input":{"task":"verify"}}), json.dumps({"agentTaskStatus":"failed"})))
             report = run_cli(["--input", str(path)])
-            self.assertEqual(report["before_legacy"]["top_level_tool_name_rows"], 0)
-            self.assertEqual(report["before_legacy"]["nested_cindy_tool_events"], 1)
+            coverage = report["after_new"]["warehouse_coverage"]
+            event = report["after_new"]["events"][0]
+            self.assertEqual(coverage["files_processed"], 1)
+            self.assertGreaterEqual(coverage["tool_events_ingested"], 1)
+            self.assertEqual(event["outcome_status"], "failed")
+            self.assertFalse(event["has_exit_code"])
+            self.assertIsNone(event["exit_code"])
+
+    def test_canonical_tool_events_reconcile_with_messages(self):
+        import sqlite3
+        from rsi_warehouse.collectors.cindy import CindyCollectorAdapter
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "canonical.sqlite"
+            with sqlite3.connect(path) as conn:
+                conn.execute("create table sessions (sessionId text)")
+                conn.execute("insert into sessions values (?)", ("s",))
+                conn.execute("create table tool_events (sessionId text, call_id text, tool_name text, is_error integer, exit_code integer)")
+                conn.execute("insert into tool_events values (?, ?, ?, ?, ?)", ("s", "c", "dispatch", 0, None))
+                conn.execute("create table messages (sessionId text, role text, content text, agentMeta text)")
+                conn.execute("insert into messages values (?, ?, ?, ?)", ("s", "tool_result", json.dumps({"toolName":"dispatch","toolUseId":"c"}), json.dumps({"agentTaskStatus":"failed"})))
+            report = run_cli(["--input", str(path)])
+            coverage = report["after_new"]["warehouse_coverage"]
+            events = report["after_new"]["events"]
+            self.assertEqual(len(events), 1)
+            self.assertEqual(coverage["tool_events_ingested"], 1)
+            self.assertEqual(events[0]["outcome_status"], "failed")
+            self.assertIsNone(events[0]["exit_code"])
+            collected = CindyCollectorAdapter().collect(path, device_id="dispatch-test", now_utc_ms=1_775_800_000_000)
+            self.assertEqual(len(collected.tool_events), 1)
+            self.assertEqual(collected.tool_events[0].is_error, 1)
+            self.assertEqual(collected.tool_events[0].is_retry_loop, 0)
+            self.assertIsNone(collected.tool_events[0].exit_code)
 
 if __name__ == "__main__": unittest.main()

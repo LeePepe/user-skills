@@ -324,6 +324,9 @@ def _run_cli(argv=None):
  events=extract_cindy_dispatch_records(a.input,outcomes=[] if a.blind else outcomes,row_limit=a.prefix_limit,blind=a.blind) if a.input else _demo()
  l1=screen_l1_point_in_time(events,cutoff_index=a.prefix_limit,blind_to_outcomes=a.blind)
  cycles=_run_isolated_rsi_cycles(Path(a.input) if a.input else None,_demo_rows(),prefix_limit=a.prefix_limit,outcomes=outcomes,blind=a.blind)
+ if a.input and events and cycles["cindy_coverage"].get("tool_events_ingested",0)<1:
+  reason="missing sessions table or session binding" if Path(a.input).suffix.lower() in {".db",".sqlite",".sqlite3"} else "missing session binding"
+  raise ValueError(f"zero tool_events_ingested for parsed dispatch events: {reason}")
  l2=analyze_l2_attribution(events,l1,warehouse_run=cycles); l2["apis_called"]=cycles["apis_called"]; l2["apis_not_reached"]=cycles["apis_not_reached"]; l2["why_not_reached"]=cycles["why_not_reached"]; l2["warehouse_cycles"]=cycles["cycles"]
  from .dispatch_planner import build_l3_recommendations
  l3=build_l3_recommendations(l1,l2,events)
