@@ -409,6 +409,32 @@ class CindyCollectorAdapter:
             )
 
         exp_seq = 0
+        seen_sqlite_calls: dict[tuple[str, str], int] = {}
+        canonical_by_call = {(str(td.get("session_id") or td.get("sessionId") or td.get("session_uuid") or td.get("conversation_id") or ""), str(td.get("call_id") or td.get("tool_use_id") or td.get("toolUseId") or "")): td for td in all_tool_rows}
+        for msg in all_message_rows:
+            if msg.get("role") not in {"tool_use", "tool_result"}: continue
+            content = msg.get("content")
+            if isinstance(content, str):
+                try: content = json.loads(content)
+                except json.JSONDecodeError: content = {}
+            if not isinstance(content, dict): content = {}
+            meta = msg.get("agentMeta")
+            if isinstance(meta, str):
+                try: meta = json.loads(meta)
+                except json.JSONDecodeError: meta = {}
+            if not isinstance(meta, dict): meta = {}
+            sid = str(msg.get("session_id") or msg.get("sessionId") or msg.get("session_uuid") or msg.get("conversation_id") or "")
+            call = content.get("toolUseId") or msg.get("toolUseId")
+            if call is None: continue
+            key=(sid,str(call)); target=canonical_by_call.get(key)
+            if target is not None:
+                if target.get("is_error") is None: target["is_error"] = content.get("isError")
+                if target.get("exit_code") is None and type(content.get("exitCode")) is int: target["exit_code"] = content["exitCode"]
+                continue
+            if msg.get("role") == "tool_use":
+                inp=content.get("input") if isinstance(content.get("input"),dict) else {}
+                target={"session_id":sid,"call_id":str(call),"tool_name":content.get("toolName") or meta.get("toolName") or "unknown","arguments_json":json.dumps({k:v for k,v in inp.items() if k != "task"},sort_keys=True),"createdAt":msg.get("createdAt"),"is_error":content.get("isError"),"exit_code":content.get("exitCode")}
+                all_tool_rows.append(target); canonical_by_call[key]=target
         for td in all_tool_rows:
             sess_id = str(td.get("session_id") or td.get("sessionId") or td.get("session_uuid") or td.get("conversation_id") or "")
             if sess_id not in sess_scope_map:
@@ -430,6 +456,7 @@ class CindyCollectorAdapter:
                 ("sqlite", "row"),
                 is_generated=False,
             )
+            seen_sqlite_calls[(sess_id, str(td.get("call_id") or td.get("tool_use_id") or td.get("toolUseId") or encoded_call_id))] = len(tool_events)
             tool_events.append(
                 ToolEventRecord(
                     device_id=device_id,
@@ -704,10 +731,23 @@ class CindyCollectorAdapter:
                 acc.total_output_tokens += max(0, int(usage.get("output_tokens") or 0))
 
             exposure_call_id: str | None = None
-            if obj.get("tool_name"):
+            nested = obj.get("content") if isinstance(obj.get("content"), dict) else {}
+            nested_meta = obj.get("agentMeta") if isinstance(obj.get("agentMeta"), dict) else {}
+            nested_call = nested.get("toolUseId") or obj.get("toolUseId")
+            nested_tool = nested.get("toolName") or obj.get("tool_name")
+            if obj.get("role") == "tool_result" and nested_call is not None:
+                for key in ((sess_id, line_scope, str(nested_call)), (sess_id, line_scope, str(nested_call),)):
+                    prior_idx = event_index.get(key)
+                    if prior_idx is not None:
+                        prior = tool_events[prior_idx]
+                        code = nested.get("exitCode", obj.get("exitCode"))
+                        err = nested.get("isError", obj.get("isError"))
+                        tool_events[prior_idx] = replace(prior, is_error=max(prior.is_error, int(bool(err))), exit_code=prior.exit_code if prior.exit_code is not None else (code if type(code) is int else None))
+                        break
+            if obj.get("tool_name") or nested_tool:
                 tool_seq += 1
-                tool_name = str(obj["tool_name"])
-                raw_call_val = obj.get("call_id")
+                tool_name = str(obj.get("tool_name") or nested_tool or "unknown")
+                raw_call_val = obj.get("call_id") or nested_call
                 has_real_call_id = raw_call_val is not None and str(raw_call_val) != ""
                 raw_call_id = str(raw_call_val) if has_real_call_id else f"cindy-call-{start_off}-{tool_seq}"
                 call_key = (sess_id, has_real_call_id, raw_call_id)

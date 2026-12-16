@@ -7,7 +7,7 @@ from .dispatch_diagnostics import DispatchEvent, screen_l1_point_in_time
 def _run_controlled_recovery_simulation(slices):
  keys=set(); duplicate=0; local=0
  for s in slices:
-  if s["role"] in {"local","tooling","code"}: local+=1
+  if s.get("slice_kind") in {"local","code"} and not s.get("depends_on"): local+=1
  for k in [f"k{i}" for i in range(5)]: keys.add(k)
  for k in [f"k{i}" for i in range(10)]:
   if k in keys: duplicate+=1
@@ -24,7 +24,7 @@ def _waves(slices):
 def build_l3_recommendations(l1_results,l2_results,events):
  slices=[]; rules=set(); expected=set(); owners=defaultdict(list)
  for r in l1_results:
-  if r.get("verdict")=="ok_cohesive": continue
+  if r.get("verdict") != "split_required": continue
   e=next((x for x in events if x.call_id==r.get("call_id") and x.session_id==r.get("session_id")),None)
   if not e: continue
   facets=e.clause_facets or ({"index":0,"planes":e.planes,"write_surfaces":e.write_surfaces},); expected.update(f["index"] for f in facets)
@@ -34,7 +34,11 @@ def build_l3_recommendations(l1_results,l2_results,events):
    if not idx: continue
    sid=f"{r['call_ref']}-{name}"; deps=[x["slice_id"] for x in slices if x["role"]=="explorer"]
    if name in {"tooling","code"}: deps += [x["slice_id"] for x in slices if x["role"] in {"remote","batch"}]
-   s={"slice_id":sid,"role":role,"planes":sorted(set().union(*(set(f.get("planes",()))&wanted for f in facets))),"owned_write_surfaces":sorted(surfaces),"depends_on":sorted(set(deps)),"checkpoint_strategy":checkpoint,"retry_policy":"bounded retry with exception handling","independent_acceptance":True,"covered_clause_indices":sorted(idx)}; slices.append(s)
+   if name == "local": deps=[]
+   elif name == "remote": deps=[x["slice_id"] for x in slices if x["slice_kind"] == "explorer"]
+   elif name == "batch": deps=[x["slice_id"] for x in slices if x["slice_kind"] in {"remote","explorer"}]
+   elif name == "tooling": deps=[x["slice_id"] for x in slices if x["slice_kind"] in {"remote","batch","local"}]
+   s={"slice_id":sid,"slice_kind":name,"role":role,"planes":sorted(set().union(*(set(f.get("planes",()))&wanted for f in facets))),"owned_write_surfaces":sorted(surfaces),"depends_on":sorted(set(deps)),"checkpoint_strategy":checkpoint,"retry_policy":"bounded retry with exception handling","independent_acceptance":True,"covered_clause_indices":sorted(idx)}; slices.append(s)
    for i in idx: owners[i].append(sid)
   rules.add("separate stateful workstreams with checkpoints")
  waves,cycle=_waves(slices); dup={str(i):v for i,v in owners.items() if len(v)>1}; collisions=0
