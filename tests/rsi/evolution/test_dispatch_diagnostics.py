@@ -3,7 +3,7 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
-from rsi_evolution.dispatch_diagnostics import DispatchEvent, build_isolated_source_config, extract_cindy_dispatch_records, screen_l1_point_in_time
+from rsi_evolution.dispatch_diagnostics import DispatchEvent, build_isolated_source_config, extract_cindy_dispatch_records, screen_l1_point_in_time, analyze_l2_attribution
 from rsi_evolution.dispatch_planner import build_l3_recommendations
 
 class DispatchDiagnosticsTests(unittest.TestCase):
@@ -28,5 +28,48 @@ class DispatchDiagnosticsTests(unittest.TestCase):
         event=DispatchEvent("c","s",1,planes=("remote_schema_or_view","local_automation_infra"),write_surfaces=("remote_views_schema","patrol_automation"))
         l1=screen_l1_point_in_time([event]); plan=build_l3_recommendations(l1,{},[event])
         self.assertFalse(plan["replay_verification"]["has_cycle"]); self.assertEqual(plan["controlled_simulation"]["duplicate_writes_on_replay"],0)
+
+    def test_blind_masks_outcome(self):
+        e=DispatchEvent("c","s",1,outcome_status="failed",has_exit_code=True,exit_code=2)
+        r=screen_l1_point_in_time([e],blind_to_outcomes=True)[0]
+        self.assertEqual((r["outcome_status"],r["exit_code"]),("unknown",None))
+    def test_cutoff_timestamp_excludes_future(self):
+        es=[DispatchEvent("a","s",1),DispatchEvent("b","s",2)]
+        self.assertEqual(len(screen_l1_point_in_time(es,cutoff_ts_ms=1)),1)
+    def test_missing_evidence_is_bounded(self):
+        e=DispatchEvent("c","s",1,outcome_status="failed")
+        d=analyze_l2_attribution([e],screen_l1_point_in_time([e]))["diagnoses"][0]
+        self.assertIn("exit_code",d["missing_evidence"])
+    def test_cross_session_no_inference(self):
+        es=[DispatchEvent("a","s1",1,outcome_status="failed",write_surfaces=("x",)),DispatchEvent("b","s2",2,write_surfaces=("x",))]
+        self.assertFalse(analyze_l2_attribution(es,screen_l1_point_in_time(es))["same_scope_inferences"])
+    def test_shared_surface_serializes(self):
+        es=[DispatchEvent("a","s",1,write_surfaces=("x",)),DispatchEvent("b","s",2,write_surfaces=("x",))]
+        self.assertEqual(screen_l1_point_in_time(es)[1]["verdict"],"dedup_or_serialize_only")
+    def test_remote_local_retry_dimension(self):
+        e=DispatchEvent("c","s",1,planes=("remote_state_write","local_cli_or_tooling"))
+        self.assertIn("verification_retry_boundary_risk",screen_l1_point_in_time([e])[0]["risk_dimensions"])
+    def test_path_traversal_rejected(self):
+        from rsi_evolution.dispatch_diagnostics import validate_isolated_input
+        with self.assertRaises(ValueError): validate_isolated_input({"enabled":True,"paths":["../x"],"max_files_per_run":1})
+    def test_unknown_config_rejected(self):
+        from rsi_evolution.dispatch_diagnostics import validate_isolated_input
+        with self.assertRaises(ValueError): validate_isolated_input({"enabled":True,"paths":["x"],"max_files_per_run":1,"root":"x"})
+    def test_clause_facets_structural(self):
+        e=extract_cindy_dispatch_records([{"sessionId":"s","tool_name":"x","call_id":"c","task":"code module and tests; verify build"}])[0]
+        self.assertGreaterEqual(len(e.clause_facets),1); self.assertTrue(all("task" not in f for f in e.clause_facets))
+    def test_l3_unique_slice_ids(self):
+        e=DispatchEvent("c","s",1,planes=("remote_state_write","local_automation_infra"),write_surfaces=("remote_records","patrol_automation"))
+        p=build_l3_recommendations(screen_l1_point_in_time([e]),{},[e]); ids=[x["slice_id"] for x in p["alternative_slices"]]
+        self.assertEqual(len(ids),len(set(ids)))
+    def test_l3_replay_missing_is_computed(self):
+        e=DispatchEvent("c","s",1,planes=("remote_state_write","local_automation_infra"))
+        p=build_l3_recommendations(screen_l1_point_in_time([e]),{},[e]); self.assertIsInstance(p["replay_verification"]["missing_clauses"],list)
+    def test_simulation_scope_is_explicit(self):
+        e=DispatchEvent("c","s",1,planes=("remote_state_write","local_automation_infra"))
+        p=build_l3_recommendations(screen_l1_point_in_time([e]),{},[e]); self.assertEqual(p["controlled_simulation"]["simulation_scope"],"controlled_in_memory_simulation_not_real_benefit")
+    def test_demo_is_deidentified(self):
+        from rsi_evolution.dispatch_diagnostics import _demo
+        self.assertTrue(all(e.task_text_length >= 0 for e in _demo()))
 
 if __name__ == "__main__": unittest.main()

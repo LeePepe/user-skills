@@ -9,7 +9,7 @@ from __future__ import annotations
 import json
 import os
 import sqlite3
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -369,7 +369,7 @@ class CindyCollectorAdapter:
             repo_id_val = str(row_dict["repo_id"]) if row_dict.get("repo_id") else None
             tier, scope = sess_scope_map[sess_id]
             started_ms = parse_timestamp_utc_ms(
-                row_dict.get("started_at_utc_ms") or row_dict.get("started_at") or row_dict.get("created_at") or row_dict.get("timestamp"),
+                row_dict.get("started_at_utc_ms") or row_dict.get("started_at") or row_dict.get("created_at") or row_dict.get("createdAt") or row_dict.get("timestamp"),
                 fallback_utc_ms=ingested_at,
             )
             ended_raw = row_dict.get("ended_at_utc_ms") or row_dict.get("ended_at")
@@ -416,7 +416,7 @@ class CindyCollectorAdapter:
             tier, scope = sess_scope_map[sess_id]
             t_cursor = int(td["_rowid"])
             ts_ms = parse_timestamp_utc_ms(
-                td.get("occurred_at_utc_ms") or td.get("occurred_at") or td.get("created_at") or td.get("timestamp") or td.get("ts"),
+                td.get("occurred_at_utc_ms") or td.get("occurred_at") or td.get("created_at") or td.get("createdAt") or td.get("timestamp") or td.get("ts"),
                 fallback_utc_ms=ingested_at,
             )
             tool_name = str(td.get("tool_name") or td.get("name") or td.get("tool") or "unknown")
@@ -550,6 +550,7 @@ class CindyCollectorAdapter:
         file_bytes = b"".join(raw_line for _, _, raw_line in lines)
         line_scopes: list[tuple[int, int, tuple[str, str] | None, str | None]] = []
         seen_call_scopes: dict[tuple[str, bool, str], tuple[str, str]] = {}
+        event_index: dict[tuple[str, tuple[str, str], str], int] = {}
         quarantined_routing_ids: set[str] = set()
 
         for line_idx, (start_off, end_off, raw_line) in enumerate(lines):
@@ -576,7 +577,6 @@ class CindyCollectorAdapter:
                 obj["arguments"] = {k: v for k, v in nested_input.items() if k != "task"}
                 obj["is_error"] = bool(nested_content.get("isError", False)) or nested_meta.get("agentTaskStatus") == "failed"
                 if "exitCode" in nested_content: obj["exit_code"] = nested_content["exitCode"]
-                if nested_meta.get("agentTaskStatus") == "completed" and "exit_code" not in obj: obj["exit_code"] = 0
             if "createdAt" in obj and not any(obj.get(k) is not None for k in ("timestamp_utc_ms", "timestamp", "ts")): obj["timestamp"] = obj["createdAt"]
 
             routing_ids, has_malformed_routing = inspect_routing_session_ids(stripped)
@@ -732,7 +732,20 @@ class CindyCollectorAdapter:
                 args_str = json.dumps(obj.get("arguments") or {}, sort_keys=True)
                 exit_code = obj.get("exit_code")
                 is_err = 1 if (obj.get("is_error") or (isinstance(exit_code, int) and exit_code != 0)) else 0
-                tool_events.append(
+                dedup_key = (sess_id, line_scope, raw_call_id)
+                prior_idx = event_index.get(dedup_key)
+                if prior_idx is not None:
+                    prior = tool_events[prior_idx]
+                    tool_events[prior_idx] = replace(
+                        prior,
+                        is_error=max(prior.is_error, is_err),
+                        exit_code=prior.exit_code if prior.exit_code is not None else (int(exit_code) if isinstance(exit_code, int) else None),
+                        duration_ms=prior.duration_ms if prior.duration_ms is not None else (max(0, int(obj["duration_ms"])) if isinstance(obj.get("duration_ms"), (int, float)) else None),
+                    )
+                    exposure_call_id = prior.tool_call_natural_id
+                else:
+                    event_index[dedup_key] = len(tool_events)
+                    tool_events.append(
                     ToolEventRecord(
                         device_id=device_id,
                         agent_host=self.agent_host,
@@ -756,7 +769,7 @@ class CindyCollectorAdapter:
                             command_text=str(obj.get("command") or ""),
                         ),
                     )
-                )
+                    )
 
             scan_blob = json.dumps(obj, sort_keys=True)
             for slug, exp_kind, rel_path in extract_skill_exposures_from_text(
