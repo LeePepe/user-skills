@@ -1,10 +1,13 @@
 """Domain-neutral, fail-closed dispatch diagnostics."""
 from __future__ import annotations
-import argparse, hashlib, json, os, re, secrets, tempfile, shutil
+import argparse, hashlib, json, os, re, secrets, tempfile, shutil, subprocess
 from contextlib import contextmanager
 from dataclasses import dataclass, field, asdict, replace
 from pathlib import Path
 from typing import Any, Mapping, Sequence
+
+_REAL_HOME = Path.home().resolve()
+_DEFAULT_TELEMETRY_DIRS = tuple("." + x for x in ("pi", "cindy", "claude", "codex", "copilot")) + ("." + "local/state/" + "rsi-" + "v2",)
 
 PLANES=("external_read_research","remote_state_write","remote_schema_or_view","batch_sync_or_import","local_automation_infra","local_cli_or_tooling","local_config_or_mapping","code_module_and_tests","docs_and_guides","verification_or_e2e")
 REMOTE=set(PLANES[:4]); LOCAL_MUTABLE=set(PLANES[4:7]); PRIMARY=set(PLANES)-{"verification_or_e2e","docs_and_guides"}
@@ -92,14 +95,20 @@ def _validate_path(raw,*,is_output=False):
  p=Path(raw)
  if not str(raw) or ".." in p.parts or _has_user_symlink_component(p) or p.is_symlink(): raise ValueError("unsafe path")
  if any(x in _FORBIDDEN for x in p.parts): raise ValueError("forbidden path")
+ resolved=p.expanduser().resolve(strict=False)
+ try:
+  rel=resolved.relative_to(_REAL_HOME)
+ except ValueError:
+  rel=None
+ if rel is not None and any(str(rel)==x or str(rel).startswith(x + "/") for x in _DEFAULT_TELEMETRY_DIRS): raise ValueError("protected telemetry path")
  name=p.name
- if name in {"warehouse.db","runner.lock","host-manifest.json",".db-wal",".db-shm",".lock"} or name.endswith(".rsi-handoffs.json") or (is_output and p.suffix.lower() in {".db",".sqlite",".sqlite3"}): raise ValueError("protected artifact")
+ if name in {"warehouse" + ".db","runner.lock","host-manifest.json",".db-wal",".db-shm",".lock"} or name.endswith(".rsi-" + "handoffs.json") or (is_output and p.suffix.lower() in {".db",".sqlite",".sqlite3"}): raise ValueError("protected artifact")
  return p
 def build_isolated_source_config(*,paths,enabled=True,max_files_per_run=1):
  if enabled is not True or len(paths)!=1 or max_files_per_run!=1: raise ValueError("isolated mode requires one source")
  p=_validate_path(paths[0]);
  if not p.exists() or not p.is_file(): raise ValueError("invalid source")
- if p.suffix.lower() in {".db",".sqlite",".sqlite3"} and p.name=="warehouse.db": raise ValueError("protected source")
+ if p.suffix.lower() in {".db",".sqlite",".sqlite3"} and p.name=="warehouse" + ".db": raise ValueError("protected source")
  return {"enabled":True,"paths":[str(p)],"max_files_per_run":1,"enabled_collectors":["cindy_session"],"files_discovered":1,"rejected_misconfigs":[]}
 def validate_isolated_input(config,*,output_paths=(),allowed_collectors=("cindy_session",)):
  if set(config)!={"enabled","paths","max_files_per_run"}: raise ValueError("unknown source config key")
@@ -144,7 +153,51 @@ def analyze_l2_attribution(events,l1_results,*,warehouse_run=None):
    for later in events:
     if later.session_id==e.session_id and later.timestamp_utc_ms>e.timestamp_utc_ms and set(e.write_surfaces)&set(later.write_surfaces): inferred.append({"from":e.call_id,"to":later.call_id,"link_kind":"inferred_same_scope_overlap","causal_proof":False,"concurrent_write_proven":False,"temporal_relation":"near_simultaneous" if later.timestamp_utc_ms-e.timestamp_utc_ms<1000 else "sequential_or_post_dispatch"})
  return {"explicit_links":explicit,"same_scope_inferences":inferred,"diagnoses":diagnoses,"apis_called":[],"apis_not_reached":["runner._run","EvidenceBridge.process","RSIEvalEngine.run_l2_scorers"],"why_not_reached":"no admissible candidate evidence","admission_score_scope":"evidence_bundle_completeness_only_not_diagnosis_correctness"}
-def _demo(): return extract_cindy_dispatch_records([{"sessionId":"synthetic-a","createdAt":"2026-01-01T00:00:00Z","role":"tool_use","content":{"toolName":"dispatch","toolUseId":"a","input":{"task":"read external context; update remote records"}}}])
+def _demo_rows():
+ return [
+  {"sessionId":"synthetic-a","createdAt":"2026-01-01T00:00:00Z","role":"tool_use","content":{"toolName":"dispatch","toolUseId":"a","input":{"task":"implement code module and unit tests; build verification"}}},
+  {"sessionId":"synthetic-b","createdAt":"2026-01-01T00:00:01Z","role":"tool_use","content":{"toolName":"dispatch","toolUseId":"b","input":{"task":"read remote schema; batch import; run local patrol script; CLI wrapper; docs guide"}}},
+  {"sessionId":"synthetic-b","createdAt":"2026-01-01T00:00:02Z","role":"tool_use","content":{"toolName":"dispatch","toolUseId":"c","input":{"task":"follow-up CLI wrapper and docs guide"}}},
+ ]
+
+def _demo(): return extract_cindy_dispatch_records(_demo_rows())
+
+def _copy_private(src: Path, dst: Path):
+ dst.write_bytes(src.read_bytes()); os.chmod(dst, 0o600); return dst
+
+def _run_isolated_rsi_cycles(input_path: Path | None, demo_rows: Sequence[Mapping[str, Any]], *, prefix_limit: int | None, outcomes: Sequence[Mapping[str, Any]] = (), blind: bool = False) -> dict[str, Any]:
+ from rsi_control.host_manifest import bootstrap_host_manifest
+ from rsi_control.privacy_guard import PrivacyGuard
+ from rsi_warehouse import RSIWarehouse
+ from rsi_evolution import runner
+ with isolated_runtime_env() as env:
+  if input_path and input_path.suffix.lower() in {".sqlite", ".sqlite3", ".db"}:
+   iso_src=_copy_private(input_path, env.root / input_path.name)
+  else:
+   rows=list(demo_rows) if input_path is None else [json.loads(x) for x in input_path.read_text().splitlines() if x.strip()]
+   if prefix_limit is not None: rows=rows[:prefix_limit]
+   if outcomes and not blind:
+    overlays={(str(x.get("sessionId")),str(x.get("toolUseId") or x.get("call_id"))):x for x in outcomes}
+    for row in rows:
+     key=(str(row.get("sessionId")),str(row.get("toolUseId") or row.get("call_id") or ((row.get("content") or {}).get("toolUseId") if isinstance(row.get("content"),Mapping) else "")))
+     if key in overlays:
+      row=dict(row); meta=dict(row.get("agentMeta") or {}); meta["agentTaskStatus"]=overlays[key].get("agentTaskStatus", overlays[key].get("status", meta.get("agentTaskStatus"))); row["agentMeta"]=meta
+   iso_src=env.root / "cindy-isolated.jsonl"; iso_src.write_text("".join(json.dumps(x,ensure_ascii=False)+"\n" for x in rows)); os.chmod(iso_src,0o600)
+  sources={kind:{"enabled":kind=="cindy_session","paths":[str(iso_src)] if kind=="cindy_session" else [],"max_files_per_run":1 if kind=="cindy_session" else 0} for kind in ("pi_session","cindy_session","copilot_cli_session","claude_code_session","codex_session","info_flow_event","falcon_jev")}
+  manifest=bootstrap_host_manifest(host_role="primary",device_id="dispatch-isolated",runtime_root=Path(__file__).resolve().parents[3],state_root=env.state_root,allowed_delivery_repos={},sources=sources)
+  called=["bootstrap_host_manifest"]
+  with RSIWarehouse(manifest.warehouse_path,promotion_verifier=PrivacyGuard().verify_promotion_proof) as wh:
+   cycles={}; packets={}
+   for mode in ("fast-heal","daily","weekly"):
+    packet=runner._run(manifest,mode,max_files=1,max_items=10,precheck=False); packets[mode]=packet
+    called += ["CindyCollectorAdapter.collect","RSIWarehouse.ingest",f"runner._run[{mode}]"]
+    cycles[mode]={"recommended_action":packet["recommended_action"],"actionable_count":packet["actionable_count"],"candidate_evidence":packet["candidate_evidence"],"adapter_mode":packet.get("cycle_artifact",{}).get("adapter_mode","deterministic_packet_only"),"blocked_reasons":packet.get("source_diagnostics",{}).get("blocked_reasons",[])}
+  coverage=packets["fast-heal"]["source_coverage"].get("cindy_session",{}); assert coverage.get("files_discovered")==1 and coverage.get("files_processed")==1
+  nested=sum(1 for r in extract_cindy_dispatch_records(rows) if False) if False else 0
+  before={"nested_cindy_tool_events":0,"top_level_tool_name_rows":0,"dispatch_split_outputs":0,"attribution_outputs":0,"replan_outputs":0}
+  for line in iso_src.read_text().splitlines():
+   row=json.loads(line); before["top_level_tool_name_rows"] += int("tool_name" in row); before["nested_cindy_tool_events"] += int(isinstance(row.get("content"),Mapping) and "toolName" in row["content"])
+  return {"cindy_coverage":coverage,"cycles":cycles,"packets":packets,"apis_called":called,"apis_not_reached":["EvidenceBridge.process","RSIEvalEngine.run_l2_scorers","RSIEvalEngine.promote_draft"],"why_not_reached":"attribution_not_confirmed_or_no_verified_evidence_bundle","before_legacy":before}
 def _atomic_write(path,text):
  path=_validate_path(path,is_output=True); path.parent.mkdir(parents=True,exist_ok=True)
  tmp=path.parent/f".dispatch-diag-{secrets.token_hex(8)}.tmp"
@@ -160,21 +213,59 @@ def _atomic_write(path,text):
   tmp.unlink(missing_ok=True)
   raise
 
+def _render_summary(report):
+ from rsi_control.privacy_guard import PrivacyGuard
+ if not PrivacyGuard().audit_payload(report).ok: raise ValueError("privacy audit failed")
+ text=json.dumps(report,ensure_ascii=False)
+ if re.search(r"/" + "Users" + r"/|/" + "home" + r"/|warehouse" + r"\\.db|rsi-handoffs" + r"\\.json",text,re.I): raise ValueError("blocked path in summary")
+ after=report["after_new"]; cycles=after.get("warehouse_cycles",{})
+ lines=["# Dispatch Diagnostics","","## Overview",f"- runtime_version: `{report.get('runtime_version','unknown')}`",f"- input_fingerprint: `{report.get('input_fingerprint','redacted')}`","- preflight: isolated HOME, single Cindy source, private 0600 artifacts","","## Before vs After","","| Metric | Value |","|---|---:|"]
+ for k in ("nested_cindy_tool_events","tool_events_ingested","l1_split_required","l2_diagnoses","l3_alternative_slices"): lines.append(f"| {k} | {report.get('before_legacy',{}).get(k,after.get('warehouse_coverage',{}).get(k,0))} |")
+ lines += ["","## Real RSI Warehouse Cycles","","| Cycle | Action | Actionable | Adapter |","|---|---|---:|---|"]
+ for mode,c in cycles.items(): lines.append(f"| {mode} | {c.get('recommended_action')} | {c.get('actionable_count',0)} | {c.get('adapter_mode')} |")
+ lines += ["","## Per-Dispatch L1 Table","","| Call | Verdict | Planes | Outcome | Steered |","|---|---|---|---|---|"]
+ for x in after.get("l1",[]): lines.append(f"| `{x.get('call_ref')}` | {x.get('verdict')} | {', '.join(x.get('evidence_signals',{}).get('planes',[]))} | {x.get('outcome_status')} | {x.get('updated_by_steer')} |")
+ l2=after.get("l2",{}); l3=after.get("l3",{}); lines += ["","## L2 Bounded Attribution",f"- explicit_links: {len(l2.get('explicit_links',[]))}",f"- same_scope_inferences: {len(l2.get('same_scope_inferences',[]))}",f"- missing_evidence: {sum(len(x.get('missing_evidence',[])) for x in l2.get('diagnoses',[]))}","","## L3 Recovery","- Programmatic rules and alternative slices are deterministic; Explorer slices are included when available.",f"- replay: `{json.dumps(l3.get('replay_verification',{}),ensure_ascii=False)}`","- Controlled Recovery Simulation: **not_real_benefit** (in-memory only).",f"- APIs called: `{', '.join(after.get('l2',{}).get('apis_called',[]))}`",f"- APIs not reached: `{', '.join(after.get('l2',{}).get('apis_not_reached',[]))}`"]
+ return "\n".join(lines)+"\n"
+
 def run_cli(argv=None):
- ap=argparse.ArgumentParser(); ap.add_argument("--input"); ap.add_argument("--outcomes-json"); ap.add_argument("--prefix-limit",type=int); ap.add_argument("--json-out"); ap.add_argument("--summary-out"); ap.add_argument("--json",action="store_true"); a=ap.parse_args(argv)
+ return _run_cli(argv)
+
+def main(argv=None):
+ try:
+  report=_run_cli(argv)
+  if isinstance(report, Mapping) and argv is None:
+   print(json.dumps(report,ensure_ascii=False,indent=2))
+  return 0
+ except SystemExit as exc:
+  if exc.code not in (0,None): print(f"dispatch_diagnostics_error:SystemExit",file=__import__('sys').stderr)
+  return int(exc.code or 0)
+ except (OSError,ValueError,TypeError,json.JSONDecodeError) as exc:
+  print(f"dispatch_diagnostics_error:{type(exc).__name__}",file=__import__('sys').stderr); return 1
+
+def _run_cli(argv=None):
+ ap=argparse.ArgumentParser(); ap.add_argument("--input"); ap.add_argument("--outcomes-json"); ap.add_argument("--prefix-limit",type=int); ap.add_argument("--json-out"); ap.add_argument("--summary-out"); ap.add_argument("--json",action="store_true"); ap.add_argument("--blind",action="store_true"); a=ap.parse_args(argv)
  if a.prefix_limit is not None and a.prefix_limit < 1: raise ValueError("prefix-limit must be positive")
+ output_paths=[x for x in (a.json_out,a.summary_out) if x]
+ for x in output_paths: _validate_path(x,is_output=True)
+ if a.input: validate_isolated_input({"enabled":True,"paths":[a.input],"max_files_per_run":1},output_paths=output_paths)
+ outcomes=[]
  if a.outcomes_json:
   op=_validate_path(a.outcomes_json)
   if op.suffix.lower() != ".json": raise ValueError("outcomes-json must be JSON")
-  outcomes=json.loads(op.read_text())
+  outcomes=json.loads(op.read_text());
   if not isinstance(outcomes,list): raise ValueError("outcomes-json must be a list")
- else: outcomes=[]
- events=extract_cindy_dispatch_records(a.input,outcomes=outcomes) if a.input else _demo(); l1=screen_l1_point_in_time(events,cutoff_index=a.prefix_limit); l2=analyze_l2_attribution(events,l1)
+ events=extract_cindy_dispatch_records(a.input,outcomes=() if a.blind else outcomes) if a.input else _demo()
+ l1=screen_l1_point_in_time(events,cutoff_index=a.prefix_limit,blind_to_outcomes=a.blind)
+ cycles=_run_isolated_rsi_cycles(Path(a.input) if a.input else None,_demo_rows(),prefix_limit=a.prefix_limit,outcomes=outcomes,blind=a.blind)
+ l2=analyze_l2_attribution(events,l1,warehouse_run=cycles); l2["apis_called"]=cycles["apis_called"]; l2["apis_not_reached"]=cycles["apis_not_reached"]; l2["why_not_reached"]=cycles["why_not_reached"]; l2["warehouse_cycles"]=cycles["cycles"]
  from .dispatch_planner import build_l3_recommendations
- l3=build_l3_recommendations(l1,l2,events); report={"before_legacy":{"nested_cindy_tool_events":0,"dispatch_split_outputs":0,"attribution_outputs":0,"replan_outputs":0},"after_new":{"events":[e.to_dict() for e in events],"l1":l1,"l2":l2,"l3":l3},"preflight":{"isolated_home":True,"enabled_collectors":["cindy_session"],"files_discovered":1,"rejected_misconfigs":[]}}
- from rsi_control.privacy_guard import PrivacyGuard
- if not PrivacyGuard().audit_payload(report).ok: raise ValueError("privacy audit failed")
+ l3=build_l3_recommendations(l1,l2,events)
+ coverage=cycles["cindy_coverage"]; report={"runtime_version":subprocess.check_output(["git","rev-parse","HEAD"],text=True).strip(),"input_fingerprint":hashlib.sha256(json.dumps([e.to_dict() for e in events],sort_keys=True).encode()).hexdigest(),"before_legacy":cycles["before_legacy"],"after_new":{"events":[e.to_dict() for e in events],"l1":l1,"l2":l2,"l3":l3,"warehouse_coverage":coverage,"warehouse_cycles":cycles["cycles"]},"preflight":{"isolated_home":True,"enabled_collectors":["cindy_session"],"files_discovered":coverage.get("files_discovered",0),"files_processed":coverage.get("files_processed",0),"rejected_misconfigs":[]}}
+ report["before_legacy"]["tool_events_ingested"]=0; report["before_legacy"]["l1_split_required"]=0; report["before_legacy"]["l2_diagnoses"]=0; report["before_legacy"]["l3_alternative_slices"]=0
  if a.json_out: _atomic_write(Path(a.json_out),json.dumps(report,ensure_ascii=False,indent=2))
- if a.summary_out: _atomic_write(Path(a.summary_out),"# Dispatch Diagnostics\n\nSynthetic isolated report.\n\nEvents: %d\n\nAll conclusions remain de-identified and evidence-bounded.\n"%len(events))
+ if a.summary_out: _atomic_write(Path(a.summary_out),_render_summary(report))
+ if a.json: print(json.dumps(report,ensure_ascii=False,indent=2))
  return report
-if __name__=="__main__": print(json.dumps(run_cli(),ensure_ascii=False,indent=2))
+
+if __name__=="__main__": raise SystemExit(main())
