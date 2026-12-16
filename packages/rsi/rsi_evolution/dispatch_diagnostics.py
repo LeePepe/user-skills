@@ -346,6 +346,7 @@ def _evaluate_same_domain_l2(events, l1_results, l2, l3, cycles):
  guard=PrivacyGuard(); engine=RSIEvalEngine(privacy_guard=guard)
  for (privacy_tier,scope_id), pairs in sorted(domains.items()):
   ordered=sorted(pairs,key=lambda pair:(pair[0].timestamp_utc_ms,pair[0].source_ordinal,pair[0].call_id))
+  domain_diagnoses=ordered
   anchor=ordered[0][0]
   session_hash=hashlib.sha256(anchor.session_id.encode("utf-8")).hexdigest()[:16]
   external_session_id=f"sess-{session_hash}"
@@ -371,7 +372,7 @@ def _evaluate_same_domain_l2(events, l1_results, l2, l3, cycles):
   called.append("RSIEvalEngine.run_l2_scorers")
   summaries.append({"bundle_id":bundle.bundle_id,"privacy_tier":bundle.privacy_tier,"scope_id":bundle.scope_id,"zero_pii_verified":bundle.zero_pii_verified,"evidence_complete":bundle.evidence_complete,"scorable":bundle.scorable,"raw_pointer_sha256":pointer_hash,"skill_exposures_count":len(bundle.dossier.skill_exposures) if bundle.dossier else 0})
   for result in report.scorer_results:
-   evaluations.append({"scorer_slug":result.scorer_slug,"verdict":result.verdict,"score":result.score,"passing_score":result.passing_score,"passed":result.passed,"label":result.label,"rationale":result.rationale,"evaluated_at_utc_ms":result.evaluated_at_utc_ms,"scorer_target":"same_domain_dispatch_evidence_bundle","denominator":1,"evaluated_count":1,"misses":0 if result.passed else 1})
+   evaluations.append({"scorer_slug":result.scorer_slug,"verdict":result.verdict,"score":result.score,"passing_score":result.passing_score,"passed":result.passed,"label":result.label,"rationale":result.rationale,"evaluated_at_utc_ms":result.evaluated_at_utc_ms,"scorer_target":"same_domain_dispatch_evidence_bundle","denominator":1,"evaluated_count":1,"misses":0 if result.passed else 1,"diagnoses_covered":len(domain_diagnoses),"limitations":["deterministic_admission_check_only_not_diagnosis_correctness","no_external_llm_judge_invoked","zero_skill_exposures_in_dispatch_only_input"]})
  l2["evidence_bundles"]=summaries; l2["l2_scorer_evaluations"]=evaluations
  l2["warehouse_skill_bridge_status"]={"status":"source_observation_missing" if not any(cycles["cycles"][mode].get("candidate_evidence") for mode in cycles["cycles"]) else "attribution_not_confirmed","promoted":False}
  l2["requested_vs_actual_models"]=[{"call_ref":result.get("call_ref"),"requested_model":event.requested_model or "unknown","actual_model":event.actual_model or "unknown"} for event,result in zip(events,l1_results)]

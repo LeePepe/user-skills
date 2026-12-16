@@ -419,6 +419,8 @@ class DispatchDiagnosticsTests(unittest.TestCase):
             self.assertTrue(bundle["zero_pii_verified"]); self.assertTrue(bundle["evidence_complete"]); self.assertTrue(bundle["scorable"])
             self.assertEqual(bundle["skill_exposures_count"],0)
             self.assertEqual(l2["l2_scorer_evaluations"][0]["passing_score"],0.8)
+            self.assertGreaterEqual(l2["l2_scorer_evaluations"][0]["diagnoses_covered"],1)
+            self.assertTrue(l2["l2_scorer_evaluations"][0]["limitations"])
             self.assertEqual(l2["admission_score_scope"],"evidence_bundle_completeness_only_not_diagnosis_correctness")
             self.assertIn("RSIEvalEngine.promote_draft",l2["apis_called"])
             self.assertIn("RSIEvalEngine.run_l2_scorers",l2["apis_called"])
