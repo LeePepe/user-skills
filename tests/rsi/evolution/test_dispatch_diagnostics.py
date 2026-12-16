@@ -65,9 +65,21 @@ class DispatchDiagnosticsTests(unittest.TestCase):
     def test_l3_replay_missing_is_computed(self):
         e=DispatchEvent("c","s",1,planes=("remote_state_write","local_automation_infra"))
         p=build_l3_recommendations(screen_l1_point_in_time([e]),{},[e]); self.assertIsInstance(p["replay_verification"]["missing_clauses"],list)
+        self.assertEqual(p["replay_verification"]["duplicate_clauses"], {})
+        self.assertEqual(p["replay_verification"]["unordered_shared_write_collisions"], 0)
     def test_simulation_scope_is_explicit(self):
         e=DispatchEvent("c","s",1,planes=("remote_state_write","local_automation_infra"))
         p=build_l3_recommendations(screen_l1_point_in_time([e]),{},[e]); self.assertEqual(p["controlled_simulation"]["simulation_scope"],"controlled_in_memory_simulation_not_real_benefit")
+    def test_multilingual_local_clauses_and_cohesive_pairs(self):
+        for task in ("更新本地映射配置；更新相关说明", "同步巡检运行器；同步两份说明"):
+            event = extract_cindy_dispatch_records([{"sessionId":"s","call_id":"c","tool_name":"x","task":task}])[0]
+            planes = set(sum((list(f["planes"]) for f in event.clause_facets), []))
+            self.assertNotIn("remote_state_write", planes)
+            self.assertNotIn("batch_sync_or_import", planes)
+        for task in ("CLI wrapper; local mapping; E2E; docs", "create view; incremental sync; verify"):
+            event = extract_cindy_dispatch_records([{"sessionId":"s","call_id":"c","tool_name":"x","task":task}])[0]
+            self.assertEqual(screen_l1_point_in_time([event])[0]["verdict"], "ok_cohesive")
+
     def test_demo_is_deidentified(self):
         from rsi_evolution.dispatch_diagnostics import _demo
         self.assertTrue(all(e.task_text_length >= 0 for e in _demo()))

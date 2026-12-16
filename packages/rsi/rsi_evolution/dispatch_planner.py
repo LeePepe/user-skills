@@ -22,15 +22,15 @@ def _waves(slices):
   for x in wave: remaining.pop(x["slice_id"])
  return waves,False
 def build_l3_recommendations(l1_results,l2_results,events):
- slices=[]; rules=set(); expected=set(); owners=defaultdict(list)
+ slices=[]; rules=set(); expected=set(); owners=defaultdict(list); clause_keys=set()
  for r in l1_results:
   if r.get("verdict") != "split_required": continue
   e=next((x for x in events if x.call_id==r.get("call_id") and x.session_id==r.get("session_id")),None)
   if not e: continue
-  facets=e.clause_facets or ({"index":0,"planes":e.planes,"write_surfaces":e.write_surfaces},); expected.update(f["index"] for f in facets)
-  groups=[("explorer","explorer",{"external_read_research"},(),"no-write"),("remote","writer",{"remote_state_write","remote_schema_or_view"},{"remote_records","remote_views_schema"},"idempotent read-before-write checkpoint"),("batch","writer",{"batch_sync_or_import"},{"sync_pipeline"},"dry-run and replay-idempotent import"),("local","writer",{"local_automation_infra"},{"patrol_automation"},"local completion receipt"),("tooling","writer",{"local_cli_or_tooling","local_config_or_mapping","docs_and_guides"},{"cli_tooling","local_mapping_cfg","documentation"},"interface checkpoint"),("code","writer",{"code_module_and_tests"},{"code_module"},"test/build checkpoint")]
+  facets=e.clause_facets or ({"index":0,"planes":e.planes,"write_surfaces":e.write_surfaces},); expected.update(f"{r['call_ref']}:{f['index']}" for f in facets)
+  groups=[("explorer","explorer",{"external_read_research"},(),"no-write"),("remote","writer",{"remote_state_write","remote_schema_or_view"},{"remote_records","remote_views_schema"},"idempotent read-before-write checkpoint"),("batch","writer",{"batch_sync_or_import"},{"sync_pipeline"},"dry-run and replay-idempotent import"),("local","writer",{"local_automation_infra"},{"patrol_automation"},"local completion receipt"),("tooling","writer",{"local_cli_or_tooling","local_config_or_mapping","docs_and_guides","verification_or_e2e"},{"cli_tooling","local_mapping_cfg","documentation"},"interface checkpoint"),("code","writer",{"code_module_and_tests"},{"code_module"},"test/build checkpoint")]
   for name,role,wanted,surfaces,checkpoint in groups:
-   idx=[f["index"] for f in facets if set(f.get("planes",()))&wanted]
+   idx=[f"{r['call_ref']}:{f['index']}" for f in facets if set(f.get("planes",()))&wanted]
    if not idx: continue
    sid=f"{r['call_ref']}-{name}"; deps=[x["slice_id"] for x in slices if x["role"]=="explorer"]
    if name in {"tooling","code"}: deps += [x["slice_id"] for x in slices if x["role"] in {"remote","batch"}]
@@ -39,8 +39,14 @@ def build_l3_recommendations(l1_results,l2_results,events):
    elif name == "batch": deps=[x["slice_id"] for x in slices if x["slice_kind"] in {"remote","explorer"}]
    elif name == "tooling": deps=[x["slice_id"] for x in slices if x["slice_kind"] in {"remote","batch","local"}]
    s={"slice_id":sid,"slice_kind":name,"role":role,"planes":sorted(set().union(*(set(f.get("planes",()))&wanted for f in facets))),"owned_write_surfaces":sorted(surfaces),"depends_on":sorted(set(deps)),"checkpoint_strategy":checkpoint,"retry_policy":"bounded retry with exception handling","independent_acceptance":True,"covered_clause_indices":sorted(idx)}; slices.append(s)
-   for i in idx: owners[i].append(sid)
+   for i in idx:
+    if i not in clause_keys: clause_keys.add(i); owners[i].append(sid)
   rules.add("separate stateful workstreams with checkpoints")
+ last_owner_by_surface={}
+ for s in slices:
+  for surface in s["owned_write_surfaces"]:
+   if surface in last_owner_by_surface: s["depends_on"]=sorted(set(s["depends_on"])|{last_owner_by_surface[surface]})
+   last_owner_by_surface[surface]=s["slice_id"]
  waves,cycle=_waves(slices); dup={str(i):v for i,v in owners.items() if len(v)>1}; collisions=0
  for wave in waves:
   for i,a in enumerate(wave):

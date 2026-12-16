@@ -11,16 +11,27 @@ _DEFAULT_TELEMETRY_DIRS = tuple("." + x for x in ("pi", "cindy", "claude", "code
 
 PLANES=("external_read_research","remote_state_write","remote_schema_or_view","batch_sync_or_import","local_automation_infra","local_cli_or_tooling","local_config_or_mapping","code_module_and_tests","docs_and_guides","verification_or_e2e")
 REMOTE=set(PLANES[:4]); LOCAL_MUTABLE=set(PLANES[4:7]); PRIMARY=set(PLANES)-{"verification_or_e2e","docs_and_guides"}
-_KEYWORDS={"external_read_research":r"read|research|history|context|background|external|记录|历史|背景|查询","remote_state_write":r"create|link|update|issue|record|api|mutation|创建|更新|关联|工单|远程","remote_schema_or_view":r"schema|board|view|column|permission|字段|看板|视图|权限","batch_sync_or_import":r"batch|sync|import|migration|backfill|etl|批量|同步|导入|迁移|回填","local_automation_infra":r"patrol|scheduler|cron|runner|monitor|ci|巡检|调度|定时|监控","local_cli_or_tooling":r"cli|command|wrapper|export|copy|tool|命令|导出|复制|工具","local_config_or_mapping":r"config|mapping|symlink|registry|dotfile|配置|映射|软链|注册表","code_module_and_tests":r"code|module|refactor|unit test|compile|build|lint|代码|模块|重构|测试|编译|构建","docs_and_guides":r"readme|doc|guide|spec|documentation|文档|指南|说明|规范","verification_or_e2e":r"verify|verification|e2e|smoke|validation|验证|检查|回归|冒烟"}
+_KEYWORDS={
+ "docs_and_guides":r"readme|documentation|\bdocs?\b|guide|spec|文档|指南|说明|手册",
+ "local_config_or_mapping":r"config|mapping|symlink|registry|dotfile|配置|映射|软链|链接|注册表",
+ "local_cli_or_tooling":r"\bcli\b|command|wrapper|export|copy|命令行|封装|复制|导出",
+ "local_automation_infra":r"patrol|precheck|scheduler|cron|runner|monitor|\bci\b|巡检|预检|运行器|调度|定时|监控",
+ "code_module_and_tests":r"code|module|refactor|isolat|unit test|compile|build|lint|代码|模块|重构|隔离|单测|测试|编译|构建",
+ "verification_or_e2e":r"verify|verification|e2e|smoke|validation|端到端|验收|校验|验证|回归|冒烟",
+ "external_read_research":r"external|research|history|background|context|外部|协作|历史|背景|调研|查阅",
+ "remote_schema_or_view":r"schema|board|field|view|column|permission|看板|字段|视图|表结构|权限",
+ "batch_sync_or_import":r"batch|import|migration|backfill|\betl\b|incremental.*sync|sync.*script|批量|导入|迁移|回填|增量.*同步|同步脚本|首次同步|同步.*异常",
+ "remote_state_write":r"remote|issue|ticket|parent|link.*item|mutation|api.*write|远端|远程|父项|事项|工单|新建.*项|关联.*事项",
+}
 _SURF={"remote_state_write":"remote_records","remote_schema_or_view":"remote_views_schema","batch_sync_or_import":"sync_pipeline","local_automation_infra":"patrol_automation","local_cli_or_tooling":"cli_tooling","local_config_or_mapping":"local_mapping_cfg","code_module_and_tests":"code_module","docs_and_guides":"documentation"}
 @dataclass(frozen=True)
 class DispatchEvent:
- call_id:str; session_id:str; timestamp_utc_ms:int; action:str="run"; role:str="tool_use"; requested_model:str|None=None; actual_model:str|None=None; is_async:bool=False; task_text_length:int=0; outcome_status:str="unknown"; has_exit_code:bool=False; exit_code:int|None=None; steer_updates:tuple[Mapping[str,Any],...]=(); planes:tuple[str,...]=(); write_surfaces:tuple[str,...]=(); privacy_tier:str="work"; scope_id:str="work_quarantine"; clause_index:int=0; updated_by_steer:bool=False; clause_facets:tuple[Mapping[str,Any],...]=(); has_failure_timestamp:bool=False
+ call_id:str; session_id:str; timestamp_utc_ms:int; action:str="run"; role:str="tool_use"; requested_model:str|None=None; actual_model:str|None=None; is_async:bool=False; task_text_length:int=0; outcome_status:str="unknown"; has_exit_code:bool=False; exit_code:int|None=None; steer_updates:tuple[Mapping[str,Any],...]=(); planes:tuple[str,...]=(); write_surfaces:tuple[str,...]=(); privacy_tier:str="work"; scope_id:str="work_quarantine"; clause_index:int=0; updated_by_steer:bool=False; clause_facets:tuple[Mapping[str,Any],...]=(); has_failure_timestamp:bool=False; has_explicit_outcome_update:bool=False
  def to_dict(self):
   d=asdict(self); d["steer_updates"]=[dict(x) for x in self.steer_updates]; d["clause_facets"]= [dict(x) for x in self.clause_facets]; return d
 
 def _extract_clauses(text:str):
- parts=[x.strip() for x in re.split(r"[\n;。！？!?•·]|\d+[.)]",text) if x.strip()]
+ parts=[x.strip() for x in re.split(r"[\n;；。！？!?•·]|\d+[.)]",text) if x.strip()]
  facets=[]
  for i,c in enumerate(parts):
   planes=tuple(sorted(p for p,r in _KEYWORDS.items() if re.search(r,c,re.I)))
@@ -77,11 +88,14 @@ def extract_cindy_dispatch_records(source,*,outcomes=()):
   e=_event(o,i)
   if not e: continue
   k=(e.session_id,e.call_id); p=merged.get(k)
-  if p and e.action in {"update","steer"}: merged[k]=replace(p,outcome_status=e.outcome_status if e.outcome_status!="unknown" else p.outcome_status,has_exit_code=e.has_exit_code or p.has_exit_code,exit_code=e.exit_code if e.has_exit_code else p.exit_code,steer_updates=p.steer_updates+(({"timestamp_utc_ms":e.timestamp_utc_ms,"planes":list(e.planes)},) if e.action=="steer" else ()),updated_by_steer=p.updated_by_steer or e.action=="steer",has_failure_timestamp=p.has_failure_timestamp or (e.action=="update" and e.outcome_status=="failed" and e.timestamp_utc_ms!=p.timestamp_utc_ms))
+  if p and e.action in {"update","steer"}: merged[k]=replace(p,outcome_status=e.outcome_status if e.outcome_status!="unknown" else p.outcome_status,has_exit_code=e.has_exit_code or p.has_exit_code,exit_code=e.exit_code if e.has_exit_code else p.exit_code,steer_updates=p.steer_updates+(({"timestamp_utc_ms":e.timestamp_utc_ms,"planes":list(e.planes),"clause_facets":[dict(f) for f in e.clause_facets]},) if e.action=="steer" else ()),updated_by_steer=p.updated_by_steer or e.action=="steer",has_failure_timestamp=p.has_failure_timestamp or (e.action=="update" and e.outcome_status=="failed" and e.timestamp_utc_ms!=p.timestamp_utc_ms),has_explicit_outcome_update=p.has_explicit_outcome_update or e.action=="update",clause_facets=e.clause_facets or p.clause_facets)
   else: merged[k]=e
  for o in outcomes:
   e=_event(o)
-  if e and (e.session_id,e.call_id) in merged: merged[(e.session_id,e.call_id)]=replace(merged[(e.session_id,e.call_id)],outcome_status=e.outcome_status,exit_code=e.exit_code,has_exit_code=e.has_exit_code)
+  if e and (e.session_id,e.call_id) in merged:
+   old=merged[(e.session_id,e.call_id)]
+   steer = {"timestamp_utc_ms":e.timestamp_utc_ms,"planes":list(e.planes),"clause_facets":[dict(f) for f in e.clause_facets]}
+   merged[(e.session_id,e.call_id)]=replace(old, outcome_status=e.outcome_status if e.outcome_status != "unknown" else old.outcome_status, exit_code=e.exit_code if e.has_exit_code else old.exit_code, has_exit_code=e.has_exit_code or old.has_exit_code, has_failure_timestamp=old.has_failure_timestamp or (e.outcome_status == "failed" and e.timestamp_utc_ms != old.timestamp_utc_ms), steer_updates=old.steer_updates + ((steer,) if e.action == "steer" else ()), updated_by_steer=old.updated_by_steer or e.action == "steer", has_explicit_outcome_update=True, clause_facets=e.clause_facets or old.clause_facets)
  return sorted(merged.values(),key=lambda e:(e.timestamp_utc_ms,e.session_id,e.call_id))
 
 _FORBIDDEN={"live-traces","live_traces","raw-traces","raw_traces","sessions","work-packets","cutover",".git"}
@@ -128,7 +142,9 @@ def screen_l1_point_in_time(events,*,cutoff_index=None,cutoff_ts_ms=None,blind_t
  visible=list(events[:cutoff_index]) if cutoff_index is not None else list(events); visible=[e for e in visible if cutoff_ts_ms is None or e.timestamp_utc_ms<=cutoff_ts_ms]; prior={}; out=[]
  for e in visible:
   planes=set(e.planes); steer=[u for u in e.steer_updates if cutoff_ts_ms is None or u.get("timestamp_utc_ms",0)<=cutoff_ts_ms]; planes.update(p for u in steer for p in u.get("planes",()))
-  split=bool(planes&REMOTE and planes&LOCAL_MUTABLE) or ("local_automation_infra" in planes and bool(planes&{"local_cli_or_tooling","local_config_or_mapping"})) or len(planes&PRIMARY)>=3
+  sync_pair = planes & {"remote_schema_or_view", "batch_sync_or_import"} and not (planes & {"external_read_research", "remote_state_write"} | planes & LOCAL_MUTABLE)
+  local_pair = planes & {"local_cli_or_tooling", "local_config_or_mapping"} and not (planes & {"local_automation_infra"} | planes & REMOTE)
+  split=not (sync_pair or local_pair) and (bool(planes&REMOTE and planes&LOCAL_MUTABLE) or ("local_automation_infra" in planes and bool(planes&{"local_cli_or_tooling","local_config_or_mapping"})) or len(planes&PRIMARY)>=3)
   dims=[]
   if split: dims.append("task_split_risk")
   if (planes&{"remote_state_write","batch_sync_or_import"}) and len(planes)>1 and "verification_or_e2e" not in planes: dims.append("verification_retry_boundary_risk")
@@ -145,13 +161,15 @@ def screen_l1_point_in_time(events,*,cutoff_index=None,cutoff_ts_ms=None,blind_t
  return out
 def analyze_l2_attribution(events,l1_results,*,warehouse_run=None):
  explicit=[]; inferred=[]; diagnoses=[]
- for e,l1 in zip(events,l1_results):
-  if e.steer_updates or e.updated_by_steer: explicit.append({"session_id":e.session_id,"call_id":e.call_id,"link_kind":"explicit_call_update"})
+ visible_events = list(events[:len(l1_results)])
+ for e,l1 in zip(visible_events,l1_results):
+  if e.steer_updates or e.updated_by_steer or e.has_explicit_outcome_update: explicit.append({"session_id":e.session_id,"call_id":e.call_id,"link_kind":"explicit_call_update"})
   if e.outcome_status=="failed" or l1.get("verdict")=="split_required":
    missing=[k for k,v in (("exit_code",e.has_exit_code),("actual_backend_model",e.actual_model is not None),("exact_failure_timestamp",e.has_failure_timestamp),("explicit_parent_child_link",False),("parent_skill_load_evidence",False if warehouse_run is None else bool(getattr(warehouse_run,"skill_exposures",0)))) if not v]
    diagnoses.append({"call_ref":l1.get("call_ref"),"repairable_orchestration_risk":"disjoint work surfaces require separate checkpoints" if l1.get("verdict")=="split_required" else "execution outcome is insufficient to identify a causal fault","alternative_explanations":["remote latency/rate-limit/auth timeout","unverified routed backend behavior","missing timeout or retry guard"],"missing_evidence":missing})
-   for later in events:
+   for later in visible_events:
     if later.session_id==e.session_id and later.timestamp_utc_ms>e.timestamp_utc_ms and set(e.write_surfaces)&set(later.write_surfaces): inferred.append({"from":e.call_id,"to":later.call_id,"link_kind":"inferred_same_scope_overlap","causal_proof":False,"concurrent_write_proven":False,"temporal_relation":"near_simultaneous" if later.timestamp_utc_ms-e.timestamp_utc_ms<1000 else "sequential_or_post_dispatch"})
+ inferred = list({(x["from"], x["to"]): x for x in inferred}.values())
  return {"explicit_links":explicit,"same_scope_inferences":inferred,"diagnoses":diagnoses,"apis_called":[],"apis_not_reached":["runner._run","EvidenceBridge.process","RSIEvalEngine.run_l2_scorers"],"why_not_reached":"no admissible candidate evidence","admission_score_scope":"evidence_bundle_completeness_only_not_diagnosis_correctness"}
 def _demo_rows():
  return [
@@ -182,6 +200,8 @@ def _run_isolated_rsi_cycles(input_path: Path | None, demo_rows: Sequence[Mappin
      key=(str(row.get("sessionId")),str(row.get("toolUseId") or row.get("call_id") or ((row.get("content") or {}).get("toolUseId") if isinstance(row.get("content"),Mapping) else "")))
      if key in overlays:
       row=dict(row); meta=dict(row.get("agentMeta") or {}); meta["agentTaskStatus"]=overlays[key].get("agentTaskStatus", overlays[key].get("status", meta.get("agentTaskStatus"))); row["agentMeta"]=meta
+    if outcomes and not blind:
+     rows.extend(x for x in outcomes if any(str(x.get("sessionId")) == str(r.get("sessionId")) and str(x.get("toolUseId") or x.get("call_id")) == str(r.get("toolUseId") or r.get("call_id") or ((r.get("content") or {}).get("toolUseId") if isinstance(r.get("content"),Mapping) else "")) for r in rows))
    iso_src=env.root / "cindy-isolated.jsonl"; iso_src.write_text("".join(json.dumps(x,ensure_ascii=False)+"\n" for x in rows)); os.chmod(iso_src,0o600)
   sources={kind:{"enabled":kind=="cindy_session","paths":[str(iso_src)] if kind=="cindy_session" else [],"max_files_per_run":1 if kind=="cindy_session" else 0} for kind in ("pi_session","cindy_session","copilot_cli_session","claude_code_session","codex_session","info_flow_event","falcon_jev")}
   manifest=bootstrap_host_manifest(host_role="primary",device_id="dispatch-isolated",runtime_root=Path(__file__).resolve().parents[3],state_root=env.state_root,allowed_delivery_repos={},sources=sources)
@@ -219,8 +239,9 @@ def _render_summary(report):
  text=json.dumps(report,ensure_ascii=False)
  if re.search(r"/" + "Users" + r"/|/" + "home" + r"/|warehouse" + r"\\.db|rsi-handoffs" + r"\\.json",text,re.I): raise ValueError("blocked path in summary")
  after=report["after_new"]; cycles=after.get("warehouse_cycles",{})
- lines=["# Dispatch Diagnostics","","## Overview",f"- runtime_version: `{report.get('runtime_version','unknown')}`",f"- input_fingerprint: `{report.get('input_fingerprint','redacted')}`","- preflight: isolated HOME, single Cindy source, private 0600 artifacts","","## Before vs After","","| Metric | Value |","|---|---:|"]
- for k in ("nested_cindy_tool_events","tool_events_ingested","l1_split_required","l2_diagnoses","l3_alternative_slices"): lines.append(f"| {k} | {report.get('before_legacy',{}).get(k,after.get('warehouse_coverage',{}).get(k,0))} |")
+ before=report.get("before_legacy",{}); l1_count=sum(x.get("verdict")=="split_required" for x in after.get("l1",[])); l2_count=len(after.get("l2",{}).get("diagnoses",[])); l3_count=len(after.get("l3",{}).get("alternative_slices",[]))
+ lines=["# Dispatch Diagnostics","","## Overview",f"- runtime_version: `{report.get('runtime_version','unknown')}`",f"- input_fingerprint: `{report.get('input_fingerprint','redacted')}`","- preflight: isolated HOME, single Cindy source, private 0600 artifacts","","## Before vs After","","| Metric | Before (Legacy) | After (New) |","|---|---:|---:|"]
+ for k,b,a in (("tool_events_ingested",before.get("tool_events_ingested",0),after.get("warehouse_coverage",{}).get("tool_events_ingested",0)),("l1_split_required",0,l1_count),("l2_diagnoses",0,l2_count),("l3_alternative_slices",0,l3_count)): lines.append(f"| {k} | {b} | {a} |")
  lines += ["","## Real RSI Warehouse Cycles","","| Cycle | Action | Actionable | Adapter |","|---|---|---:|---|"]
  for mode,c in cycles.items(): lines.append(f"| {mode} | {c.get('recommended_action')} | {c.get('actionable_count',0)} | {c.get('adapter_mode')} |")
  lines += ["","## Per-Dispatch L1 Table","","| Call | Verdict | Planes | Outcome | Steered |","|---|---|---|---|---|"]
