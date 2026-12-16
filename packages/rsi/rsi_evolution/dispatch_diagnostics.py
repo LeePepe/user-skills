@@ -62,8 +62,10 @@ def _decode_json_mapping(value):
   except json.JSONDecodeError: return {}
  return {}
 
-def _row_session_id(row):
-  return str(row.get("session_id") or row.get("sessionId") or row.get("id") or row.get("session_uuid") or row.get("conversation_id") or "")
+def _row_session_id(row,*,allow_id=False):
+ keys=("session_id","sessionId","session_uuid","conversation_id")
+ if allow_id: keys=keys+("id",)
+ return str(next((row[key] for key in keys if row.get(key) not in (None,"")), ""))
 
 def _scrub_blind_rows(rows):
   def scrub(node, *, agent_meta=False):
@@ -79,33 +81,44 @@ def _scrub_blind_rows(rows):
   return [scrub(row) for row in rows if not (isinstance(row,Mapping) and str(row.get("role",""))=="tool_result")]
 
 def _resolve_sqlite_session_scopes(conn):
-  from rsi_warehouse.collectors.base import classify_privacy_scope
+  from rsi_warehouse.collectors.base import QUARANTINE_SCOPE, extract_row_explicit_scopes
   tables={str(row[0]) for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
   session_table=next((name for name in ("sessions","session","session_records") if name in tables),None)
   if session_table is None: return {}
   scopes={}
   for raw in conn.execute(f"SELECT * FROM {session_table} ORDER BY rowid ASC").fetchall():
-   row=dict(raw); session_id=_row_session_id(row)
+   row=dict(raw); session_id=_row_session_id(row,allow_id=True)
    if not session_id: continue
-   scope=classify_privacy_scope(privacy_tier=row.get("privacy_tier"),scope_id=row.get("scope_id"),repo_id=row.get("repo_id") or row.get("repoId"))
-   scopes.setdefault(session_id,set()).add(scope)
-  return {session_id:(next(iter(values)) if len(values)==1 else ("work","work_quarantine")) for session_id,values in scopes.items()}
+   scopes.setdefault(session_id,set()).update(extract_row_explicit_scopes(row,always_classify_top_level=True))
+  for table in ("tool_events","messages"):
+   if table not in tables: continue
+   for raw in conn.execute(f"SELECT * FROM {table} ORDER BY rowid ASC").fetchall():
+    row=dict(raw); session_id=_row_session_id(row)
+    if session_id in scopes:
+     scopes[session_id].update(extract_row_explicit_scopes(row,always_classify_top_level=False))
+  return {session_id:(next(iter(values)) if len(values)==1 else QUARANTINE_SCOPE) for session_id,values in scopes.items()}
 
 def _bind_sqlite_session_scope(row, session_scopes):
-  from rsi_warehouse.collectors.base import classify_privacy_scope
+  from rsi_warehouse.collectors.base import QUARANTINE_SCOPE, classify_privacy_scope
   session_id=_row_session_id(row)
-  resolved=session_scopes.get(session_id,classify_privacy_scope())
-  explicit=("privacy_tier" in row and row.get("privacy_tier") not in (None,"")) or ("scope_id" in row and row.get("scope_id") not in (None,""))
-  if resolved==("work","work_quarantine") or not explicit:
+  if session_id in session_scopes:
+   resolved=session_scopes[session_id]
    row["privacy_tier"],row["scope_id"]=resolved
+   if resolved==QUARANTINE_SCOPE:
+    row.pop("repo_id",None); row.pop("repoId",None)
+  else:
+   resolved=classify_privacy_scope()
+   explicit=("privacy_tier" in row and row.get("privacy_tier") not in (None,"")) or ("scope_id" in row and row.get("scope_id") not in (None,""))
+   if not explicit:
+    row["privacy_tier"],row["scope_id"]=resolved
   return row
 
 def _status(o):
  c=_decode_json_mapping(o.get("content")); m=_decode_json_mapping(o.get("agentMeta")) or _decode_json_mapping(o.get("metadata"))
  code=o.get("exit_code",o.get("exitCode",c.get("exitCode"))); err=o.get("is_error",o.get("isError",c.get("isError")))
  st=m.get("agentTaskStatus",c.get("status",o.get("status")))
- if st=="failed" or err is True or (isinstance(code,int) and code!=0): return "failed"
- if st in {"completed","success","succeeded"} or (isinstance(code,int) and code==0): return "completed"
+ if st=="failed" or err is True or (type(err) is int and err!=0) or (type(code) is int and code!=0): return "failed"
+ if st in {"completed","success","succeeded"} or (type(code) is int and code==0): return "completed"
  return "unknown"
 def _event(o,ordinal=0):
  c=_decode_json_mapping(o.get("content")); inp=_decode_json_mapping(c.get("input"));
@@ -119,7 +132,7 @@ def _event(o,ordinal=0):
   except ValueError: ts=ordinal
  code=o.get("exit_code",o.get("exitCode",c.get("exitCode"))); action="steer" if inp.get("action")=="steer" or o.get("action")=="steer" else ("update" if role=="tool_result" else "run")
  m=_decode_json_mapping(o.get("agentMeta")) or _decode_json_mapping(o.get("metadata"))
- status=_status(o); has_code=isinstance(code,int); code=code if has_code else None
+ status=_status(o); has_code=type(code) is int; code=code if has_code else None
  from rsi_warehouse.collectors.base import classify_privacy_scope
  privacy_tier,scope_id=classify_privacy_scope(privacy_tier=o.get("privacy_tier"),scope_id=o.get("scope_id"),repo_id=o.get("repo_id") or o.get("repoId"))
  return DispatchEvent(call_id=str(call),session_id=str(o.get("session_id") or o.get("sessionId") or o.get("session_uuid") or o.get("conversation_id") or "session-unknown"),timestamp_utc_ms=int(ts),action=action,source_ordinal=ordinal,role=str(role),requested_model=str(inp.get("model") or o.get("model")) if (inp.get("model") or o.get("model")) else None,actual_model=str(m.get("actualModel") or m.get("resolvedModel")) if (m.get("actualModel") or m.get("resolvedModel")) else None,is_async=bool(inp.get("async",o.get("async",False))),task_text_length=len(task),outcome_status=status,has_exit_code=has_code,exit_code=code,base_outcome_status=status,base_has_exit_code=has_code,base_exit_code=code,planes=planes,write_surfaces=surfaces,privacy_tier=privacy_tier,scope_id=scope_id,has_explicit_privacy_tier="privacy_tier" in o,has_explicit_scope_id="scope_id" in o,updated_by_steer=action=="steer",clause_facets=facets)
@@ -290,7 +303,7 @@ def _materialize_visible_sqlite_rows(input_path: Path, *, prefix_limit: int | No
   bound_sessions=set()
   if session_table:
    for row in conn.execute(f"SELECT * FROM {session_table} ORDER BY rowid ASC").fetchall():
-    session_id=_row_session_id(dict(row))
+    session_id=_row_session_id(dict(row),allow_id=True)
     if session_id: bound_sessions.add(session_id)
   rows=[]
   for table in ("tool_events","messages"):
@@ -305,7 +318,10 @@ def _materialize_visible_sqlite_rows(input_path: Path, *, prefix_limit: int | No
     if isinstance(row.get(key),str):
      try: row[key]=json.loads(row[key])
      except json.JSONDecodeError: pass
-   visible.append(_bind_sqlite_session_scope(row,session_scopes))
+   row=_bind_sqlite_session_scope(row,session_scopes)
+   session_id=_row_session_id(row)
+   if session_id: row["session_id"]=session_id
+   visible.append(row)
   if blind: visible=_scrub_blind_rows(visible)
  output_path.write_text("".join(json.dumps(row,ensure_ascii=False,sort_keys=True)+"\n" for row in visible))
  os.chmod(output_path,0o600)

@@ -505,6 +505,155 @@ class DispatchDiagnosticsTests(unittest.TestCase):
             self.assertEqual((events[0].privacy_tier, events[0].scope_id), ("work", "work_quarantine"))
             self.assertEqual((events[1].privacy_tier, events[1].scope_id), ("single_repo", "repo-scope"))
 
+    def test_sqlite_child_scope_conflict_quarantines_full_and_blind_paths(self):
+        import sqlite3
+        from rsi_evolution.dispatch_diagnostics import _materialize_visible_sqlite_rows
+        from rsi_warehouse.collectors.cindy import CindyCollectorAdapter
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            path = root / "scope-conflict.sqlite"
+            content = json.dumps({
+                "toolName": "dispatch",
+                "toolUseId": "c",
+                "input": {"task": "update remote schema; run local patrol"},
+            })
+            with closing(sqlite3.connect(path)) as conn:
+                conn.execute("create table sessions (sessionId text, privacy_tier text, scope_id text)")
+                conn.execute("insert into sessions values ('s-work', 'work', 'corp-secret')")
+                conn.execute("create table messages (sessionId text, role text, content text, agentMeta text, privacy_tier text, scope_id text, repo_id text)")
+                conn.execute("insert into messages values (?, ?, ?, ?, ?, ?, ?)", (
+                    "s-work", "tool_use", content, "{}", "single_repo", "oss-repo", "owner/oss",
+                ))
+                conn.commit()
+            for argv in (["--input", str(path)], ["--input", str(path), "--prefix-limit", "1", "--blind"]):
+                report = run_cli(argv)
+                event = report["after_new"]["events"][0]
+                bundle = report["after_new"]["l2"]["evidence_bundles"][0]
+                self.assertEqual((event["privacy_tier"], event["scope_id"]), ("work", "work_quarantine"))
+                self.assertEqual((bundle["privacy_tier"], bundle["scope_id"]), ("work", "work_quarantine"))
+                self.assertEqual(report["after_new"]["warehouse_coverage"]["tool_events_ingested"], 1)
+            collected = CindyCollectorAdapter().collect(path, device_id="dispatch-test", now_utc_ms=1_775_800_000_000)
+            self.assertEqual(
+                {(session.privacy_tier, session.scope_id) for session in collected.sessions},
+                {("work", "work_quarantine")},
+            )
+            visible = _materialize_visible_sqlite_rows(
+                path, prefix_limit=1, blind=True, output_path=root / "visible.jsonl",
+            )
+            visible_collected = CindyCollectorAdapter().collect(
+                visible, device_id="dispatch-test", now_utc_ms=1_775_800_000_001,
+            )
+            self.assertEqual(
+                {(session.privacy_tier, session.scope_id) for session in visible_collected.sessions},
+                {("work", "work_quarantine")},
+            )
+
+    def test_sqlite_child_id_does_not_replace_session_uuid_full_and_blind(self):
+        import sqlite3
+        from rsi_evolution.dispatch_diagnostics import _materialize_visible_sqlite_rows
+        from rsi_warehouse.collectors.cindy import CindyCollectorAdapter
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            path = root / "id-collision.sqlite"
+            content = json.dumps({
+                "toolName": "dispatch",
+                "toolUseId": "c",
+                "input": {"task": "verify build"},
+            })
+            with closing(sqlite3.connect(path)) as conn:
+                conn.execute("create table sessions (id text, privacy_tier text, scope_id text)")
+                conn.execute("insert into sessions values ('sess-abc', 'single_repo', 'repo-x')")
+                conn.execute("create table messages (id integer, session_uuid text, role text, content text, agentMeta text)")
+                conn.execute("insert into messages values (1, 'sess-abc', 'tool_use', ?, '{}')", (content,))
+                conn.commit()
+            for argv in (["--input", str(path)], ["--input", str(path), "--prefix-limit", "1", "--blind"]):
+                report = run_cli(argv)
+                event = report["after_new"]["events"][0]
+                self.assertEqual(event["session_id"], "sess-abc")
+                self.assertEqual((event["privacy_tier"], event["scope_id"]), ("single_repo", "repo-x"))
+                self.assertEqual(report["after_new"]["warehouse_coverage"]["tool_events_ingested"], 1)
+            collected = CindyCollectorAdapter().collect(path, device_id="dispatch-test", now_utc_ms=1_775_800_000_000)
+            self.assertEqual(
+                {(session.external_session_id, session.privacy_tier, session.scope_id) for session in collected.sessions},
+                {("sess-abc", "single_repo", "repo-x")},
+            )
+            visible = _materialize_visible_sqlite_rows(
+                path, prefix_limit=1, blind=True, output_path=root / "visible.jsonl",
+            )
+            visible_collected = CindyCollectorAdapter().collect(
+                visible, device_id="dispatch-test", now_utc_ms=1_775_800_000_001,
+            )
+            self.assertEqual(
+                {(session.external_session_id, session.privacy_tier, session.scope_id) for session in visible_collected.sessions},
+                {("sess-abc", "single_repo", "repo-x")},
+            )
+
+    def test_sqlite_cindy_collects_turns_and_messages_full_and_blind(self):
+        import sqlite3
+        from rsi_warehouse.collectors.cindy import CindyCollectorAdapter
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "turns-and-messages.sqlite"
+            content = json.dumps({
+                "toolName": "dispatch",
+                "toolUseId": "c",
+                "input": {"task": "verify build"},
+            })
+            with closing(sqlite3.connect(path)) as conn:
+                conn.execute("create table sessions (sessionId text, privacy_tier text, scope_id text)")
+                conn.execute("insert into sessions values ('s', 'work', 'alpha')")
+                conn.execute("create table turns (sessionId text, role text, content text)")
+                conn.execute("insert into turns values ('s', 'user', '{}')")
+                conn.execute("create table messages (sessionId text, role text, content text, agentMeta text)")
+                conn.execute("insert into messages values ('s', 'tool_use', ?, '{}')", (content,))
+                conn.commit()
+            for argv in (["--input", str(path)], ["--input", str(path), "--prefix-limit", "1", "--blind"]):
+                report = run_cli(argv)
+                self.assertEqual([event["call_id"] for event in report["after_new"]["events"]], ["c"])
+                self.assertEqual(report["after_new"]["warehouse_coverage"]["tool_events_ingested"], 1)
+            collected = CindyCollectorAdapter().collect(
+                path, device_id="dispatch-test", now_utc_ms=1_775_800_000_000,
+            )
+            self.assertEqual(len(collected.tool_events), 1)
+            self.assertEqual(collected.sessions[0].turn_count, 2)
+
+    def test_sqlite_integer_is_error_and_boolean_exit_codes_are_strict(self):
+        import sqlite3
+        from rsi_evolution.dispatch_diagnostics import _event, _status
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "integer-error.sqlite"
+            with closing(sqlite3.connect(path)) as conn:
+                conn.execute("create table sessions (sessionId text)")
+                conn.execute("insert into sessions values ('s')")
+                conn.execute("create table tool_events (sessionId text, call_id text, tool_name text, is_error integer, exit_code integer)")
+                conn.execute("insert into tool_events values ('s', 'c', 'dispatch', 1, NULL)")
+                conn.execute("create table messages (sessionId text, role text, content text, agentMeta text)")
+                content = json.dumps({
+                    "toolName": "dispatch",
+                    "toolUseId": "c",
+                    "input": {"task": "verify build"},
+                })
+                conn.execute("insert into messages values ('s', 'tool_use', ?, '{}')", (content,))
+                conn.commit()
+            event = extract_cindy_dispatch_records(path)[0]
+            self.assertEqual(event.outcome_status, "failed")
+            report = run_cli(["--input", str(path)])
+            self.assertEqual(report["after_new"]["events"][0]["outcome_status"], "failed")
+            self.assertTrue(report["after_new"]["l2"]["diagnoses"])
+        self.assertEqual(_status({"exit_code": False}), "unknown")
+        self.assertEqual(_status({"exit_code": True}), "unknown")
+        self.assertFalse(_event({
+            "sessionId": "s",
+            "call_id": "c",
+            "tool_name": "dispatch",
+            "exit_code": False,
+        }).has_exit_code)
+        self.assertFalse(_event({
+            "sessionId": "s",
+            "call_id": "c",
+            "tool_name": "dispatch",
+            "exit_code": True,
+        }).has_exit_code)
+
     def test_call_ref_and_l3_match_include_dispatch_domain(self):
         rows = [
             {"sessionId": "s", "call_id": "c", "tool_name": "x", "privacy_tier": "work", "scope_id": "alpha", "task": "update remote schema; run local patrol"},

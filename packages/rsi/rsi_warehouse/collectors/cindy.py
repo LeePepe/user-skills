@@ -157,9 +157,9 @@ class CindyCollectorAdapter:
                     tool_table = next(
                         (name for name in ("tool_events", "events", "tool_calls") if name in tables), None
                     )
-                    message_table = next(
-                        (name for name in ("turns", "messages") if name in tables), None
-                    )
+                    message_tables = [
+                        name for name in ("turns", "messages") if name in tables
+                    ]
                     all_sess_rows = (
                         [dict(r) for r in conn.execute(
                             f"SELECT rowid AS _rowid, * FROM {session_table} ORDER BY rowid ASC"
@@ -172,12 +172,24 @@ class CindyCollectorAdapter:
                         ).fetchall()]
                         if tool_table else []
                     )
-                    all_message_rows = (
-                        [dict(r) for r in conn.execute(
-                            f"SELECT rowid AS _rowid, * FROM {message_table} ORDER BY rowid ASC"
-                        ).fetchall()]
-                        if message_table else []
-                    )
+                    all_message_rows = []
+                    message_cursor_offset = 0
+                    for message_table in message_tables:
+                        table_rows = [
+                            dict(r)
+                            for r in conn.execute(
+                                f"SELECT rowid AS _rowid, * FROM {message_table} ORDER BY rowid ASC"
+                            ).fetchall()
+                        ]
+                        for row in table_rows:
+                            row["_rowid"] = message_cursor_offset + int(row["_rowid"])
+                            row["_source_msg_table"] = message_table
+                            row["_source_table"] = message_table
+                        all_message_rows.extend(table_rows)
+                        if table_rows:
+                            message_cursor_offset = max(
+                                int(row["_rowid"]) for row in table_rows
+                            )
                 finally:
                     if conn.in_transaction:
                         conn.execute("ROLLBACK")
@@ -240,7 +252,7 @@ class CindyCollectorAdapter:
         for row in all_tool_rows:
             row.setdefault("_source_table", "tool_events")
         for row in all_message_rows:
-            row.setdefault("_source_table", "messages")
+            row.setdefault("_source_table", row.get("_source_msg_table") or "messages")
         max_cursor = max_sess_cursor + max_tool_cursor + max_message_cursor
         snapshot_sha256 = (
             sha256_bytes(
@@ -415,7 +427,10 @@ class CindyCollectorAdapter:
         exp_seq = 0
         seen_sqlite_calls: dict[tuple[str, str], int] = {}
         canonical_by_call = {(str(td.get("session_id") or td.get("sessionId") or td.get("session_uuid") or td.get("conversation_id") or ""), str(td.get("call_id") or td.get("tool_use_id") or td.get("toolUseId") or "")): td for td in all_tool_rows}
-        for msg in all_message_rows:
+        for msg in sorted(
+            all_message_rows,
+            key=lambda row: (row.get("role") != "tool_use", int(row["_rowid"])),
+        ):
             if msg.get("role") not in {"tool_use", "tool_result"}: continue
             content = msg.get("content")
             if isinstance(content, str):
@@ -439,7 +454,7 @@ class CindyCollectorAdapter:
                 continue
             if msg.get("role") == "tool_use":
                 inp=content.get("input") if isinstance(content.get("input"),dict) else {}
-                target={"session_id":sid,"call_id":str(call),"tool_name":content.get("toolName") or meta.get("toolName") or "unknown","arguments_json":json.dumps({k:v for k,v in inp.items() if k != "task"},sort_keys=True),"createdAt":msg.get("createdAt"),"is_error":msg_is_error,"exit_code":int(code) if isinstance(code, int) else None,"_rowid":max_tool_cursor + int(msg["_rowid"]),"_source_table":"messages"}
+                target={"session_id":sid,"call_id":str(call),"tool_name":content.get("toolName") or meta.get("toolName") or "unknown","arguments_json":json.dumps({k:v for k,v in inp.items() if k != "task"},sort_keys=True),"createdAt":msg.get("createdAt"),"is_error":msg_is_error,"exit_code":int(code) if isinstance(code, int) else None,"_rowid":max_tool_cursor + int(msg["_rowid"]),"_source_table":msg.get("_source_msg_table") or "messages"}
                 all_tool_rows.append(target); canonical_by_call[key]=target
         for td in all_tool_rows:
             sess_id = str(td.get("session_id") or td.get("sessionId") or td.get("session_uuid") or td.get("conversation_id") or "")
