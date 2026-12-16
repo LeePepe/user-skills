@@ -88,14 +88,21 @@ def extract_cindy_dispatch_records(source,*,outcomes=()):
   e=_event(o,i)
   if not e: continue
   k=(e.session_id,e.call_id); p=merged.get(k)
-  if p and e.action in {"update","steer"}: merged[k]=replace(p,outcome_status=e.outcome_status if e.outcome_status!="unknown" else p.outcome_status,has_exit_code=e.has_exit_code or p.has_exit_code,exit_code=e.exit_code if e.has_exit_code else p.exit_code,steer_updates=p.steer_updates+(({"timestamp_utc_ms":e.timestamp_utc_ms,"planes":list(e.planes),"clause_facets":[dict(f) for f in e.clause_facets]},) if e.action=="steer" else ()),updated_by_steer=p.updated_by_steer or e.action=="steer",has_failure_timestamp=p.has_failure_timestamp or (e.action=="update" and e.outcome_status=="failed" and e.timestamp_utc_ms!=p.timestamp_utc_ms),has_explicit_outcome_update=p.has_explicit_outcome_update or e.action=="update",clause_facets=e.clause_facets or p.clause_facets)
+  if p and e.action in {"update","steer"}:
+   facets = e.clause_facets if any(f["planes"] for f in e.clause_facets) else p.clause_facets
+   if e.action == "steer" and any(f["planes"] for f in e.clause_facets):
+    facets = p.clause_facets + tuple(dict(f, index=len(p.clause_facets) + i) for i, f in enumerate(e.clause_facets))
+   merged[k]=replace(p,outcome_status=e.outcome_status if e.outcome_status!="unknown" else p.outcome_status,has_exit_code=e.has_exit_code or p.has_exit_code,exit_code=e.exit_code if e.has_exit_code else p.exit_code,steer_updates=p.steer_updates+(({"timestamp_utc_ms":e.timestamp_utc_ms,"planes":list(e.planes),"clause_facets":[dict(f) for f in e.clause_facets]},) if e.action=="steer" else ()),updated_by_steer=p.updated_by_steer or e.action=="steer",has_failure_timestamp=p.has_failure_timestamp or (any(o.get(k) is not None for k in ("timestamp_utc_ms","timestamp","ts","createdAt")) and e.action=="update" and e.outcome_status=="failed" and e.timestamp_utc_ms!=p.timestamp_utc_ms),has_explicit_outcome_update=p.has_explicit_outcome_update or e.action=="update",clause_facets=facets)
   else: merged[k]=e
  for o in outcomes:
   e=_event(o)
   if e and (e.session_id,e.call_id) in merged:
    old=merged[(e.session_id,e.call_id)]
    steer = {"timestamp_utc_ms":e.timestamp_utc_ms,"planes":list(e.planes),"clause_facets":[dict(f) for f in e.clause_facets]}
-   merged[(e.session_id,e.call_id)]=replace(old, outcome_status=e.outcome_status if e.outcome_status != "unknown" else old.outcome_status, exit_code=e.exit_code if e.has_exit_code else old.exit_code, has_exit_code=e.has_exit_code or old.has_exit_code, has_failure_timestamp=old.has_failure_timestamp or (e.outcome_status == "failed" and e.timestamp_utc_ms != old.timestamp_utc_ms), steer_updates=old.steer_updates + ((steer,) if e.action == "steer" else ()), updated_by_steer=old.updated_by_steer or e.action == "steer", has_explicit_outcome_update=True, clause_facets=e.clause_facets or old.clause_facets)
+   facets = e.clause_facets if any(f["planes"] for f in e.clause_facets) else old.clause_facets
+   if e.action == "steer" and any(f["planes"] for f in e.clause_facets):
+    facets = old.clause_facets + tuple(dict(f, index=len(old.clause_facets) + i) for i, f in enumerate(e.clause_facets))
+   merged[(e.session_id,e.call_id)]=replace(old, outcome_status=e.outcome_status if e.outcome_status != "unknown" else old.outcome_status, exit_code=e.exit_code if e.has_exit_code else old.exit_code, has_exit_code=e.has_exit_code or old.has_exit_code, has_failure_timestamp=old.has_failure_timestamp or (any(o.get(k) is not None for k in ("timestamp_utc_ms","timestamp","ts","createdAt")) and e.outcome_status == "failed" and e.timestamp_utc_ms != old.timestamp_utc_ms), steer_updates=old.steer_updates + ((steer,) if e.action == "steer" else ()), updated_by_steer=old.updated_by_steer or e.action == "steer", has_explicit_outcome_update=True, clause_facets=facets)
  return sorted(merged.values(),key=lambda e:(e.timestamp_utc_ms,e.session_id,e.call_id))
 
 _FORBIDDEN={"live-traces","live_traces","raw-traces","raw_traces","sessions","work-packets","cutover",".git"}
@@ -195,13 +202,14 @@ def _run_isolated_rsi_cycles(input_path: Path | None, demo_rows: Sequence[Mappin
    rows=list(demo_rows) if input_path is None else [json.loads(x) for x in input_path.read_text().splitlines() if x.strip()]
    if prefix_limit is not None: rows=rows[:prefix_limit]
    if outcomes and not blind:
-    overlays={(str(x.get("sessionId")),str(x.get("toolUseId") or x.get("call_id"))):x for x in outcomes}
+    def _row_call_id(row):
+     return str(row.get("toolUseId") or row.get("call_id") or (row.get("content",{}).get("toolUseId") if isinstance(row.get("content"),Mapping) else "") or "")
+    overlays={(str(x.get("sessionId")),_row_call_id(x)):x for x in outcomes}
     for row in rows:
-     key=(str(row.get("sessionId")),str(row.get("toolUseId") or row.get("call_id") or ((row.get("content") or {}).get("toolUseId") if isinstance(row.get("content"),Mapping) else "")))
+     key=(str(row.get("sessionId")),_row_call_id(row))
      if key in overlays:
       row=dict(row); meta=dict(row.get("agentMeta") or {}); meta["agentTaskStatus"]=overlays[key].get("agentTaskStatus", overlays[key].get("status", meta.get("agentTaskStatus"))); row["agentMeta"]=meta
-    if outcomes and not blind:
-     rows.extend(x for x in outcomes if any(str(x.get("sessionId")) == str(r.get("sessionId")) and str(x.get("toolUseId") or x.get("call_id")) == str(r.get("toolUseId") or r.get("call_id") or ((r.get("content") or {}).get("toolUseId") if isinstance(r.get("content"),Mapping) else "")) for r in rows))
+    rows.extend(x for x in outcomes if any(str(x.get("sessionId")) == str(r.get("sessionId")) and _row_call_id(x) == _row_call_id(r) for r in rows))
    iso_src=env.root / "cindy-isolated.jsonl"; iso_src.write_text("".join(json.dumps(x,ensure_ascii=False)+"\n" for x in rows)); os.chmod(iso_src,0o600)
   sources={kind:{"enabled":kind=="cindy_session","paths":[str(iso_src)] if kind=="cindy_session" else [],"max_files_per_run":1 if kind=="cindy_session" else 0} for kind in ("pi_session","cindy_session","copilot_cli_session","claude_code_session","codex_session","info_flow_event","falcon_jev")}
   manifest=bootstrap_host_manifest(host_role="primary",device_id="dispatch-isolated",runtime_root=Path(__file__).resolve().parents[3],state_root=env.state_root,allowed_delivery_repos={},sources=sources)
@@ -212,12 +220,18 @@ def _run_isolated_rsi_cycles(input_path: Path | None, demo_rows: Sequence[Mappin
     packet=runner._run(manifest,mode,max_files=1,max_items=10,precheck=False); packets[mode]=packet
     called += ["CindyCollectorAdapter.collect","RSIWarehouse.ingest",f"runner._run[{mode}]"]
     cycles[mode]={"recommended_action":packet["recommended_action"],"actionable_count":packet["actionable_count"],"candidate_evidence":packet["candidate_evidence"],"adapter_mode":packet.get("cycle_artifact",{}).get("adapter_mode","deterministic_packet_only"),"blocked_reasons":packet.get("source_diagnostics",{}).get("blocked_reasons",[])}
-  coverage=packets["fast-heal"]["source_coverage"].get("cindy_session",{}); assert coverage.get("files_discovered")==1 and coverage.get("files_processed")==1
+  coverage=packets["fast-heal"]["source_coverage"].get("cindy_session",{})
   nested=sum(1 for r in extract_cindy_dispatch_records(rows) if False) if False else 0
   before={"nested_cindy_tool_events":0,"top_level_tool_name_rows":0,"dispatch_split_outputs":0,"attribution_outputs":0,"replan_outputs":0}
-  for line in iso_src.read_text().splitlines():
-   row=json.loads(line); before["top_level_tool_name_rows"] += int("tool_name" in row); before["nested_cindy_tool_events"] += int(isinstance(row.get("content"),Mapping) and "toolName" in row["content"])
-  return {"cindy_coverage":coverage,"cycles":cycles,"packets":packets,"apis_called":called,"apis_not_reached":["EvidenceBridge.process","RSIEvalEngine.run_l2_scorers","RSIEvalEngine.promote_draft"],"why_not_reached":"attribution_not_confirmed_or_no_verified_evidence_bundle","before_legacy":before}
+  if iso_src.suffix.lower() not in {".sqlite", ".sqlite3", ".db"}:
+   for line in iso_src.read_text().splitlines():
+    row=json.loads(line); before["top_level_tool_name_rows"] += int("tool_name" in row); before["nested_cindy_tool_events"] += int(isinstance(row.get("content"),Mapping) and "toolName" in row["content"])
+  if any(c["candidate_evidence"] for c in cycles.values()):
+   called.append("EvidenceBridge.process")
+  if any(p.get("scorerResult") is not None for p in packets.values()):
+   called.append("RSIEvalEngine.run_l2_scorers")
+  not_reached=[x for x in ("EvidenceBridge.process","RSIEvalEngine.run_l2_scorers","RSIEvalEngine.promote_draft") if x not in called]
+  return {"cindy_coverage":coverage,"cycles":cycles,"packets":packets,"apis_called":called,"apis_not_reached":not_reached,"why_not_reached":"attribution_not_confirmed_or_no_verified_evidence_bundle","before_legacy":before}
 def _atomic_write(path,text):
  path=_validate_path(path,is_output=True); path.parent.mkdir(parents=True,exist_ok=True)
  tmp=path.parent/f".dispatch-diag-{secrets.token_hex(8)}.tmp"

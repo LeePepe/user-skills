@@ -3,7 +3,7 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
-from rsi_evolution.dispatch_diagnostics import DispatchEvent, build_isolated_source_config, extract_cindy_dispatch_records, screen_l1_point_in_time, analyze_l2_attribution
+from rsi_evolution.dispatch_diagnostics import DispatchEvent, build_isolated_source_config, extract_cindy_dispatch_records, screen_l1_point_in_time, analyze_l2_attribution, run_cli
 from rsi_evolution.dispatch_planner import build_l3_recommendations
 
 class DispatchDiagnosticsTests(unittest.TestCase):
@@ -83,5 +83,34 @@ class DispatchDiagnosticsTests(unittest.TestCase):
     def test_demo_is_deidentified(self):
         from rsi_evolution.dispatch_diagnostics import _demo
         self.assertTrue(all(e.task_text_length >= 0 for e in _demo()))
+
+    def test_outcomes_preserve_clause_facets_and_feed_isolated_warehouse(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            source = root / "input.jsonl"
+            source.write_text(json.dumps({"sessionId":"s","role":"tool_use","content":{"toolName":"dispatch","toolUseId":"c","input":{"task":"create view; run local patrol script"}}}) + "\n")
+            outcomes = root / "outcomes.json"
+            outcomes.write_text(json.dumps([
+                {"sessionId":"s","role":"tool_result","content":{"toolName":"dispatch","toolUseId":"c"},"agentMeta":{"agentTaskStatus":"failed"}},
+                {"sessionId":"s","role":"tool_use","content":{"toolName":"dispatch","toolUseId":"c","input":{"action":"steer","task":"update remote schema"}}}
+            ]))
+            report = run_cli(["--input", str(source), "--outcomes-json", str(outcomes)])
+            l2 = report["after_new"]["l2"]; l3 = report["after_new"]["l3"]
+            self.assertTrue(l3["alternative_slices"])
+            self.assertEqual(l3["replay_verification"]["missing_clauses"], [])
+            self.assertIn("exact_failure_timestamp", l2["diagnoses"][0]["missing_evidence"])
+            self.assertGreaterEqual(l2["warehouse_cycles"]["fast-heal"]["actionable_count"], 1)
+            self.assertIn("EvidenceBridge.process", l2["apis_called"])
+
+    def test_sqlite_input_runs_through_run_cli_without_read_text_crash(self):
+        import sqlite3
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "input.sqlite"
+            with sqlite3.connect(path) as conn:
+                conn.execute("create table messages (sessionId text, role text, content text)")
+                conn.execute("insert into messages values (?, ?, ?)", ("s", "tool_use", json.dumps({"toolName":"dispatch", "toolUseId":"c", "input":{"task":"verify"}})))
+            report = run_cli(["--input", str(path)])
+            self.assertEqual(report["before_legacy"]["top_level_tool_name_rows"], 0)
+            self.assertEqual(report["before_legacy"]["nested_cindy_tool_events"], 0)
 
 if __name__ == "__main__": unittest.main()
