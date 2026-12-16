@@ -113,6 +113,13 @@ def _bind_sqlite_session_scope(row, session_scopes):
     row["privacy_tier"],row["scope_id"]=resolved
   return row
 
+def _require_sqlite_sessions_table(path: Path) -> None:
+ from rsi_warehouse.collectors.base import open_readonly_sqlite
+ with closing(open_readonly_sqlite(path)) as conn:
+  tables={str(r[0]) for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'").fetchall()}
+ if not any(name in tables for name in ("sessions","session","session_records")):
+  raise ValueError("zero tool_events_ingested for SQLite input: missing sessions table")
+
 def _status(o):
  c=_decode_json_mapping(o.get("content")); m=_decode_json_mapping(o.get("agentMeta")) or _decode_json_mapping(o.get("metadata"))
  code=o.get("exit_code",o.get("exitCode",c.get("exitCode"))); err=o.get("is_error",o.get("isError",c.get("isError")))
@@ -499,6 +506,7 @@ def _run_cli(argv=None):
   if op.suffix.lower() != ".json": raise ValueError("outcomes-json must be JSON")
   outcomes=json.loads(op.read_text());
   if not isinstance(outcomes,list): raise ValueError("outcomes-json must be a list")
+ if a.input and Path(a.input).suffix.lower() in {".db",".sqlite",".sqlite3"}: _require_sqlite_sessions_table(Path(a.input))
  events=extract_cindy_dispatch_records(a.input,outcomes=[] if a.blind else outcomes,row_limit=a.prefix_limit,blind=a.blind) if a.input else _demo()
  l1=screen_l1_point_in_time(events,cutoff_index=a.prefix_limit,blind_to_outcomes=a.blind)
  cycles=_run_isolated_rsi_cycles(Path(a.input) if a.input else None,_demo_rows(),prefix_limit=a.prefix_limit,outcomes=outcomes,blind=a.blind)

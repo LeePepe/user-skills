@@ -2,7 +2,7 @@ import json
 import os
 import tempfile
 import unittest
-from contextlib import closing, redirect_stderr
+from contextlib import closing, redirect_stderr, redirect_stdout
 from io import StringIO
 from pathlib import Path
 from rsi_evolution.dispatch_diagnostics import DispatchEvent, build_isolated_source_config, extract_cindy_dispatch_records, screen_l1_point_in_time, analyze_l2_attribution, main, run_cli
@@ -214,6 +214,29 @@ class DispatchDiagnosticsTests(unittest.TestCase):
             stderr = StringIO()
             with redirect_stderr(stderr):
                 self.assertEqual(main(["--input", str(path)]), 1)
+            self.assertIn("dispatch_diagnostics_error:ValueError", stderr.getvalue())
+
+    def test_messages_only_sqlite_without_native_keys_fails_closed(self):
+        import sqlite3
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            path = root / "messages_only.sqlite"
+            json_out = root / "report.json"
+            summary_out = root / "summary.md"
+            with closing(sqlite3.connect(path)) as conn:
+                conn.execute("create table messages (id INTEGER PRIMARY KEY, session_id TEXT, role TEXT, content TEXT, agentMeta TEXT, timestamp_utc_ms INTEGER)")
+                content = {"session_id":"s","timestamp_utc_ms":100,"tool_name":"agent","call_id":"c","action":"run","task":"verify dispatch"}
+                conn.execute("insert into messages (session_id, role, content, timestamp_utc_ms) values (?, ?, ?, ?)", ("s", "tool_use", json.dumps(content), 100))
+                conn.commit()
+            with self.assertRaisesRegex(ValueError, "missing sessions table"):
+                run_cli(["--input", str(path), "--json-out", str(json_out), "--summary-out", str(summary_out)])
+            self.assertFalse(json_out.exists())
+            self.assertFalse(summary_out.exists())
+            stdout = StringIO()
+            stderr = StringIO()
+            with redirect_stdout(stdout), redirect_stderr(stderr):
+                self.assertEqual(main(["--input", str(path), "--json"]), 1)
+            self.assertEqual(stdout.getvalue(), "")
             self.assertIn("dispatch_diagnostics_error:ValueError", stderr.getvalue())
 
     def test_empty_sqlite_and_jsonl_inputs_succeed(self):
