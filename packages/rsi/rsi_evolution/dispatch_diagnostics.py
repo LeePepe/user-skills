@@ -1,13 +1,18 @@
 """Domain-neutral, fail-closed dispatch diagnostics."""
 from __future__ import annotations
-import argparse, hashlib, json, os, re, secrets, tempfile, shutil, subprocess
+import argparse, hashlib, json, os, re, secrets, tempfile, shutil, subprocess, pwd
 from contextlib import contextmanager
 from dataclasses import dataclass, field, asdict, replace
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
-_REAL_HOME = Path.home().resolve()
+try:
+ _REAL_HOME = Path(pwd.getpwuid(os.getuid()).pw_dir).resolve()
+except (AttributeError, KeyError, OSError):
+ _REAL_HOME = None
+_CURRENT_HOME = Path.home().resolve()
 _DEFAULT_TELEMETRY_DIRS = tuple("." + x for x in ("pi", "cindy", "claude", "codex", "copilot")) + ("." + "local/state/" + "rsi-" + "v2",)
+_PROTECTED_COMPONENTS = {".pi", ".cindy", ".claude", ".codex", ".copilot"}
 
 PLANES=("external_read_research","remote_state_write","remote_schema_or_view","batch_sync_or_import","local_automation_infra","local_cli_or_tooling","local_config_or_mapping","code_module_and_tests","docs_and_guides","verification_or_e2e")
 REMOTE=set(PLANES[:4]); LOCAL_MUTABLE=set(PLANES[4:7]); PRIMARY=set(PLANES)-{"verification_or_e2e","docs_and_guides"}
@@ -21,7 +26,7 @@ _KEYWORDS={
  "external_read_research":r"external|research|history|background|context|外部|协作|历史|背景|调研|查阅",
  "remote_schema_or_view":r"schema|board|field|view|column|permission|看板|字段|视图|表结构|权限",
  "batch_sync_or_import":r"batch|import|migration|backfill|\betl\b|incremental.*sync|sync.*script|批量|导入|迁移|回填|增量.*同步|同步脚本|首次同步|同步.*异常",
- "remote_state_write":r"remote|issue|ticket|parent|link.*item|mutation|api.*write|远端|远程|父项|事项|工单|新建.*项|关联.*事项",
+ "remote_state_write":r"(?:create|link|update|mutate|write).*(?:issue|ticket|parent|item|record)|(?:issue|ticket|parent|record).*(?:create|link|mutation)|新建.*(?:父项|事项|工单)|父项|关联.*事项|工单",
 }
 _SURF={"remote_state_write":"remote_records","remote_schema_or_view":"remote_views_schema","batch_sync_or_import":"sync_pipeline","local_automation_infra":"patrol_automation","local_cli_or_tooling":"cli_tooling","local_config_or_mapping":"local_mapping_cfg","code_module_and_tests":"code_module","docs_and_guides":"documentation"}
 @dataclass(frozen=True)
@@ -66,7 +71,7 @@ def _event(o,ordinal=0):
  code=o.get("exit_code",o.get("exitCode",c.get("exitCode"))); action="steer" if inp.get("action")=="steer" or o.get("action")=="steer" else ("update" if role=="tool_result" else "run")
  m=o.get("agentMeta") if isinstance(o.get("agentMeta"),Mapping) else {}
  return DispatchEvent(str(call),str(o.get("session_id") or o.get("sessionId") or "session-unknown"),int(ts),action,str(role),str(inp.get("model") or o.get("model")) if (inp.get("model") or o.get("model")) else None,str(m.get("actualModel") or m.get("resolvedModel")) if (m.get("actualModel") or m.get("resolvedModel")) else None,bool(inp.get("async",o.get("async",False))),len(task),_status(o),isinstance(code,int),code if isinstance(code,int) else None,(),planes,surfaces,str(o.get("privacy_tier","work")),str(o.get("scope_id","work_quarantine")),0,action=="steer",facets)
-def extract_cindy_dispatch_records(source,*,outcomes=()):
+def extract_cindy_dispatch_records(source,*,outcomes=(),row_limit=None,blind=False):
  if isinstance(source,(str,Path)) and Path(source).suffix.lower() in {".db",".sqlite",".sqlite3"}:
   from rsi_warehouse.collectors.base import open_readonly_sqlite
   with open_readonly_sqlite(Path(source)) as conn:
@@ -83,6 +88,7 @@ def extract_cindy_dispatch_records(source,*,outcomes=()):
   objs=rows
  else:
   objs=source if not isinstance(source,(str,Path)) else [json.loads(x) for x in Path(source).read_text().splitlines() if x.strip()]
+ if row_limit is not None: objs=objs[:row_limit]
  merged={}
  for i,o in enumerate(objs):
   e=_event(o,i)
@@ -103,7 +109,10 @@ def extract_cindy_dispatch_records(source,*,outcomes=()):
    if e.action == "steer" and any(f["planes"] for f in e.clause_facets):
     facets = old.clause_facets + tuple(dict(f, index=len(old.clause_facets) + i) for i, f in enumerate(e.clause_facets))
    merged[(e.session_id,e.call_id)]=replace(old, outcome_status=e.outcome_status if e.outcome_status != "unknown" else old.outcome_status, exit_code=e.exit_code if e.has_exit_code else old.exit_code, has_exit_code=e.has_exit_code or old.has_exit_code, has_failure_timestamp=old.has_failure_timestamp or (any(o.get(k) is not None for k in ("timestamp_utc_ms","timestamp","ts","createdAt")) and e.outcome_status == "failed" and e.timestamp_utc_ms != old.timestamp_utc_ms), steer_updates=old.steer_updates + ((steer,) if e.action == "steer" else ()), updated_by_steer=old.updated_by_steer or e.action == "steer", has_explicit_outcome_update=True, clause_facets=facets)
- return sorted(merged.values(),key=lambda e:(e.timestamp_utc_ms,e.session_id,e.call_id))
+ result=sorted(merged.values(),key=lambda e:(e.timestamp_utc_ms,e.session_id,e.call_id))
+ if blind:
+  result=[replace(e,outcome_status="unknown",has_exit_code=False,exit_code=None,has_failure_timestamp=False) for e in result]
+ return result
 
 _FORBIDDEN={"live-traces","live_traces","raw-traces","raw_traces","sessions","work-packets","cutover",".git"}
 def _has_user_symlink_component(path:Path):
@@ -117,11 +126,15 @@ def _validate_path(raw,*,is_output=False):
  if not str(raw) or ".." in p.parts or _has_user_symlink_component(p) or p.is_symlink(): raise ValueError("unsafe path")
  if any(x in _FORBIDDEN for x in p.parts): raise ValueError("forbidden path")
  resolved=p.expanduser().resolve(strict=False)
- try:
-  rel=resolved.relative_to(_REAL_HOME)
- except ValueError:
-  rel=None
- if rel is not None and any(str(rel)==x or str(rel).startswith(x + "/") for x in _DEFAULT_TELEMETRY_DIRS): raise ValueError("protected telemetry path")
+ for candidate in (p, resolved):
+  parts=set(candidate.parts)
+  if parts & _PROTECTED_COMPONENTS or any(tuple(candidate.parts[i:i+3]) == (".local", "state", "rsi-v2") for i in range(len(candidate.parts)-2)):
+   raise ValueError("protected telemetry path")
+  for home in (_REAL_HOME, _CURRENT_HOME):
+   if home is None: continue
+   try: rel=candidate.relative_to(home)
+   except ValueError: continue
+   if any(str(rel)==x or str(rel).startswith(x + "/") for x in _DEFAULT_TELEMETRY_DIRS): raise ValueError("protected telemetry path")
  name=p.name
  if name in {"warehouse" + ".db","runner.lock","host-manifest.json",".db-wal",".db-shm",".lock"} or name.endswith(".rsi-" + "handoffs.json") or (is_output and p.suffix.lower() in {".db",".sqlite",".sqlite3"}): raise ValueError("protected artifact")
  return p
@@ -290,7 +303,7 @@ def _run_cli(argv=None):
   if op.suffix.lower() != ".json": raise ValueError("outcomes-json must be JSON")
   outcomes=json.loads(op.read_text());
   if not isinstance(outcomes,list): raise ValueError("outcomes-json must be a list")
- events=extract_cindy_dispatch_records(a.input,outcomes=() if a.blind else outcomes) if a.input else _demo()
+ events=extract_cindy_dispatch_records(a.input,outcomes=[] if a.blind else outcomes,row_limit=a.prefix_limit,blind=a.blind) if a.input else _demo()
  l1=screen_l1_point_in_time(events,cutoff_index=a.prefix_limit,blind_to_outcomes=a.blind)
  cycles=_run_isolated_rsi_cycles(Path(a.input) if a.input else None,_demo_rows(),prefix_limit=a.prefix_limit,outcomes=outcomes,blind=a.blind)
  l2=analyze_l2_attribution(events,l1,warehouse_run=cycles); l2["apis_called"]=cycles["apis_called"]; l2["apis_not_reached"]=cycles["apis_not_reached"]; l2["why_not_reached"]=cycles["why_not_reached"]; l2["warehouse_cycles"]=cycles["cycles"]

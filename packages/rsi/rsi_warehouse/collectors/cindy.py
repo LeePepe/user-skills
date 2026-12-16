@@ -237,6 +237,10 @@ class CindyCollectorAdapter:
         max_sess_cursor = int(all_sess_rows[-1]["_rowid"]) if all_sess_rows else 0
         max_tool_cursor = int(all_tool_rows[-1]["_rowid"]) if all_tool_rows else 0
         max_message_cursor = int(all_message_rows[-1]["_rowid"]) if all_message_rows else 0
+        for row in all_tool_rows:
+            row.setdefault("_source_table", "tool_events")
+        for row in all_message_rows:
+            row.setdefault("_source_table", "messages")
         max_cursor = max_sess_cursor + max_tool_cursor + max_message_cursor
         snapshot_sha256 = (
             sha256_bytes(
@@ -427,13 +431,15 @@ class CindyCollectorAdapter:
             call = content.get("toolUseId") or msg.get("toolUseId")
             if call is None: continue
             key=(sid,str(call)); target=canonical_by_call.get(key)
+            code = content.get("exitCode")
+            msg_is_error = 1 if (bool(content.get("isError")) or meta.get("agentTaskStatus") == "failed" or (isinstance(code, int) and code != 0)) else 0
             if target is not None:
-                if target.get("is_error") is None: target["is_error"] = content.get("isError")
-                if target.get("exit_code") is None and type(content.get("exitCode")) is int: target["exit_code"] = content["exitCode"]
+                target["is_error"] = max(int(target.get("is_error") or 0), msg_is_error)
+                if target.get("exit_code") is None and isinstance(code, int): target["exit_code"] = int(code)
                 continue
             if msg.get("role") == "tool_use":
                 inp=content.get("input") if isinstance(content.get("input"),dict) else {}
-                target={"session_id":sid,"call_id":str(call),"tool_name":content.get("toolName") or meta.get("toolName") or "unknown","arguments_json":json.dumps({k:v for k,v in inp.items() if k != "task"},sort_keys=True),"createdAt":msg.get("createdAt"),"is_error":content.get("isError"),"exit_code":content.get("exitCode")}
+                target={"session_id":sid,"call_id":str(call),"tool_name":content.get("toolName") or meta.get("toolName") or "unknown","arguments_json":json.dumps({k:v for k,v in inp.items() if k != "task"},sort_keys=True),"createdAt":msg.get("createdAt"),"is_error":msg_is_error,"exit_code":int(code) if isinstance(code, int) else None,"_rowid":max_tool_cursor + int(msg["_rowid"]),"_source_table":"messages"}
                 all_tool_rows.append(target); canonical_by_call[key]=target
         for td in all_tool_rows:
             sess_id = str(td.get("session_id") or td.get("sessionId") or td.get("session_uuid") or td.get("conversation_id") or "")
@@ -447,12 +453,12 @@ class CindyCollectorAdapter:
             )
             tool_name = str(td.get("tool_name") or td.get("name") or td.get("tool") or "unknown")
             args_text = str(td.get("arguments_json") or td.get("arguments") or "")
-            row_bytes = canonical_sqlite_json_bytes(td)
+            row_bytes = canonical_sqlite_json_bytes({k: v for k, v in td.items() if k != "_source_table"})
             excerpt_sha = sha256_bytes(row_bytes)
             exit_code = td.get("exit_code")
             is_err = 1 if (td.get("is_error") or (isinstance(exit_code, int) and exit_code != 0)) else 0
             encoded_call_id = encode_tool_call_natural_id(
-                f"cindy_sqlite:tool_events:rowid:{t_cursor}",
+                f"cindy_sqlite:{td.get('_source_table', 'tool_events')}:rowid:{t_cursor}",
                 ("sqlite", "row"),
                 is_generated=False,
             )

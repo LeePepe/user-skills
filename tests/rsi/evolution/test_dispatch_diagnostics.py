@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from rsi_evolution.dispatch_diagnostics import DispatchEvent, build_isolated_source_config, extract_cindy_dispatch_records, screen_l1_point_in_time, analyze_l2_attribution, run_cli
-from rsi_evolution.dispatch_planner import build_l3_recommendations
+from rsi_evolution.dispatch_planner import build_l3_recommendations, verify_l3_plan
 
 class DispatchDiagnosticsTests(unittest.TestCase):
     def test_nested_and_status_dedup(self):
@@ -67,6 +67,54 @@ class DispatchDiagnosticsTests(unittest.TestCase):
         p=build_l3_recommendations(screen_l1_point_in_time([e]),{},[e]); self.assertIsInstance(p["replay_verification"]["missing_clauses"],list)
         self.assertEqual(p["replay_verification"]["duplicate_clauses"], {})
         self.assertEqual(p["replay_verification"]["unordered_shared_write_collisions"], 0)
+    def test_l3_verifier_reports_duplicate_ownership(self):
+        replay = verify_l3_plan([
+            {"slice_id": "a", "covered_clause_keys": ["c:0"], "depends_on": [], "owned_write_surfaces": [], "checkpoint_strategy": "x"},
+            {"slice_id": "b", "covered_clause_keys": ["c:0"], "depends_on": [], "owned_write_surfaces": [], "checkpoint_strategy": "x"},
+        ], {"c:0"})
+        self.assertEqual(replay["duplicate_clauses"], {"c:0": ["a", "b"]})
+
+    def test_real_host_and_prefix_blind_guards(self):
+        from rsi_evolution.dispatch_diagnostics import _validate_path
+        import pwd
+        with tempfile.TemporaryDirectory() as d:
+            old = os.environ.get("HOME")
+            os.environ["HOME"] = d
+            try:
+                real_home = Path(pwd.getpwuid(os.getuid()).pw_dir)
+                for name in (".pi", ".cindy"):
+                    for output in (False, True):
+                        with self.assertRaises(ValueError): _validate_path(real_home / name / "x.jsonl", is_output=output)
+                source = Path(d) / "rows.jsonl"
+                rows = [
+                    {"sessionId": "s", "role": "tool_use", "content": {"toolName": "x", "toolUseId": "t1", "input": {"task": "verify"}}},
+                    {"sessionId": "s", "role": "tool_use", "content": {"toolName": "x", "toolUseId": "t1", "input": {"action": "steer", "task": "create remote issue; local patrol"}}},
+                ]
+                source.write_text("".join(json.dumps(row) + "\n" for row in rows))
+                report = run_cli(["--input", str(source), "--prefix-limit", "1", "--blind"])
+                l1 = report["after_new"]["l1"]
+                self.assertEqual(len(l1), 1)
+                self.assertFalse(l1[0]["updated_by_steer"])
+                self.assertEqual(l1[0]["verdict"], "ok_cohesive")
+            finally:
+                if old is None: os.environ.pop("HOME", None)
+                else: os.environ["HOME"] = old
+
+    def test_cohesive_remote_migration_and_disjoint_planes(self):
+        cohesive = extract_cindy_dispatch_records([{"sessionId": "s", "call_id": "c", "task": "remote release schema migration; backfill records; verify rollout"}])[0]
+        self.assertEqual(screen_l1_point_in_time([cohesive])[0]["verdict"], "ok_cohesive")
+        disjoint = extract_cindy_dispatch_records([{"sessionId": "s", "call_id": "c", "task": "external research; create remote issue; remote schema view; batch import"}])[0]
+        self.assertEqual(screen_l1_point_in_time([disjoint])[0]["verdict"], "split_required")
+
+    def test_l3_surfaces_come_from_facets(self):
+        event = extract_cindy_dispatch_records([{"sessionId": "s", "call_id": "c", "task": "create remote issue"}])[0]
+        plan = build_l3_recommendations(screen_l1_point_in_time([event]), {}, [event])
+        source = set(event.write_surfaces)
+        self.assertEqual(plan["replay_verification"]["missing_clauses"], [])
+        self.assertEqual(plan["replay_verification"]["duplicate_clauses"], {})
+        self.assertEqual(plan["replay_verification"]["unordered_shared_write_collisions"], 0)
+        self.assertTrue(all(set(s["owned_write_surfaces"]) <= source for s in plan["alternative_slices"]))
+
     def test_simulation_scope_is_explicit(self):
         e=DispatchEvent("c","s",1,planes=("remote_state_write","local_automation_infra"))
         p=build_l3_recommendations(screen_l1_point_in_time([e]),{},[e]); self.assertEqual(p["controlled_simulation"]["simulation_scope"],"controlled_in_memory_simulation_not_real_benefit")
