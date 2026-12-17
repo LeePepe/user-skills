@@ -21,6 +21,14 @@
     "foreground_command_max_seconds": 5,
     "out_of_scope_followup_action": "handback"
   },
+  "orchestration_policy": {
+    "policy_version": "tl-orchestration-v2",
+    "separate_slow_external_from_independent_local": true,
+    "explorer_before_plan_on_context_gap": true,
+    "serialize_shared_write_resources": true,
+    "preserve_cohesive_small_tasks": true,
+    "queue_midflight_scope_expansion_as_followup": true
+  },
   "delivery_requirements": {
     "commit_coauthor_trailer": "Co-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>",
     "require_cross_vendor_review": true,

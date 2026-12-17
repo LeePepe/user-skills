@@ -52,7 +52,7 @@ description: "Goal/Task 多智能体编排、独立 Worktree 修 Bug、pre-revie
 
 ### 任务收集与批量／热追加队列（Batch Mode 姿势 1 & Hot-Append 姿势 3 — Bot 与 TL 协同）
 
-`skills/team-lead/scripts/goal-queue.py` 以 `.queue.lock` 原子同步 queue 与 ledger，按 `(repo, paths)` 推导波次：Batch 走 `enqueue --batch-json` → `next-wave --mark-in-progress` → `set-status --status done` 至 `drained: true`；Hot-Append `enqueue` 记 `EVT=HOT_APPEND`，TL `idle`/`done` 时唤醒，收口前重跑 `next-wave`。Feedback 传 schema 1 manifest，见 [`ledger.md`](references/ledger.md)。
+`goal-queue.py` 以 `.queue.lock` 同步：`plan --request-json <json-or-file> [--apply]` 隔离慢依赖、共享写与本地工作，内聚任务保留单 Writer；缺口先派只读 Explorer。兼容 `enqueue` → `next-wave --mark-in-progress` → `set-status --status done`；新增用 `steer --queue-followup` 串在资源 Owner 后，禁改在途任务。Feedback 见 [`ledger.md`](references/ledger.md)。
 
 ### 会话粘性、上下文阈值与原生 Goal
 

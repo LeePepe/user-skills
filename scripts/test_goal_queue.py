@@ -936,6 +936,241 @@ class GoalQueueFeedbackGuardTests(unittest.TestCase):
             )
             self.assertEqual(missing_selector["disposition"], "needs_tl_eval")
 
+    def test_plan_preserves_parallel_local_and_structural_dependencies(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            handoff_dir = Path(tmp_dir) / "plan"
+            request = {
+                "goal_id": "MIXED",
+                "work_units": [
+                    {
+                        "unit_id": "research",
+                        "title": "Read local design",
+                        "context_insufficient": True,
+                        "requires_research_topics": ["protocol"],
+                        "independent_acceptance": True,
+                    },
+                    {
+                        "unit_id": "remote",
+                        "title": "Remote registry",
+                        "owned_resources": ["remote_registry"],
+                        "has_slow_external_dep": True,
+                        "independent_acceptance": True,
+                        "depends_on_units": ["research"],
+                    },
+                    {
+                        "unit_id": "local",
+                        "title": "Local patrol",
+                        "paths": ["tools/patrol.py"],
+                        "independent_acceptance": True,
+                    },
+                    {
+                        "unit_id": "batch",
+                        "title": "Batch import",
+                        "owned_resources": ["remote_registry"],
+                        "depends_on_units": ["remote"],
+                        "independent_acceptance": True,
+                    },
+                ],
+            }
+            planned = json.loads(
+                self.run_queue(
+                    handoff_dir,
+                    "plan",
+                    "--request-json",
+                    json.dumps(request),
+                    "--apply",
+                ).stdout
+            )
+            self.assertTrue(planned["explorer_planned"])
+            self.assertEqual(len(planned["tasks"]), 4)
+            wave = json.loads(
+                self.run_queue(handoff_dir, "next-wave", "--max-workers", "2").stdout
+            )["wave"]
+            self.assertEqual(
+                {task["task_id"] for task in wave},
+                {"EXPLORE-PLAN", "local"},
+            )
+            explorer = next(task for task in wave if task["role"] == "explorer")
+            self.assertEqual(explorer["paths"], [])
+            self.assertEqual(explorer["owned_resources"], [])
+            self.assertEqual(explorer["unit_ids"], ["research"])
+            queue_tasks = {
+                task["task_id"]: task
+                for task in json.loads((handoff_dir / "queue.json").read_text())["tasks"]
+            }
+            self.assertNotIn("research", queue_tasks)
+            self.assertIn("EXPLORE-PLAN", queue_tasks["remote"]["depends_on"])
+            self.assertIn("remote", queue_tasks["batch"]["depends_on"])
+            self.assertNotIn("EXPLORE-PLAN", queue_tasks["EXPLORE-PLAN"]["depends_on"])
+
+    def test_writing_context_gap_keeps_writer_behind_explorer(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            handoff_dir = Path(tmp_dir) / "writer-context-gap"
+            request = {
+                "goal_id": "WRITE-RESEARCH",
+                "work_units": [
+                    {
+                        "unit_id": "research",
+                        "context_insufficient": True,
+                        "requires_research_topics": ["protocol"],
+                        "paths": ["docs/protocol.md"],
+                    },
+                    {
+                        "unit_id": "implementation",
+                        "paths": ["src/protocol.py"],
+                        "independent_acceptance": False,
+                        "depends_on_units": ["research"],
+                    },
+                ],
+            }
+            planned = json.loads(
+                self.run_queue(
+                    handoff_dir,
+                    "plan",
+                    "--request-json",
+                    json.dumps(request),
+                ).stdout
+            )
+            task_ids = {task["task_id"] for task in planned["tasks"]}
+            self.assertEqual(
+                task_ids,
+                {"EXPLORE-PLAN", "research", "implementation"},
+            )
+            research = next(
+                task for task in planned["tasks"] if task["task_id"] == "research"
+            )
+            self.assertIn("EXPLORE-PLAN", research["depends_on"])
+
+    def test_plan_preserves_cohesive_small_task(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            handoff_dir = Path(tmp_dir) / "cohesive"
+            request = {
+                "title": "Cohesive module update",
+                "acceptance": "one verified outcome",
+                "work_units": [
+                    {
+                        "unit_id": step,
+                        "paths": [f"src/{step}.py"],
+                        "independent_acceptance": False,
+                        "acceptance": "one verified outcome",
+                    }
+                    for step in ("implementation", "tests", "lint", "docs")
+                ],
+            }
+            planned = json.loads(
+                self.run_queue(
+                    handoff_dir,
+                    "plan",
+                    "--request-json",
+                    json.dumps(request),
+                ).stdout
+            )
+            self.assertTrue(planned["cohesive_single_task"])
+            self.assertFalse(planned["explorer_planned"])
+            self.assertEqual(len(planned["tasks"]), 1)
+            self.assertEqual(planned["tasks"][0]["role"], "writer")
+
+    def test_enqueue_rejects_explorer_write_surfaces(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            handoff_dir = Path(tmp_dir) / "explorer"
+            for index, fields in enumerate(
+                (
+                    {"paths": ["src/read.py"]},
+                    {"owned_resources": ["remote_registry"]},
+                )
+            ):
+                result = self.run_queue(
+                    handoff_dir,
+                    "enqueue",
+                    "--batch-json",
+                    json.dumps(
+                        [
+                            {
+                                "task_id": f"EXP-{index}",
+                                "role": "explorer",
+                                **fields,
+                            }
+                        ]
+                    ),
+                    check=False,
+                )
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("read-only", result.stderr)
+
+    def test_next_wave_serializes_shared_resources_without_shared_paths(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            handoff_dir = Path(tmp_dir) / "resources"
+            self.run_queue(
+                handoff_dir,
+                "enqueue",
+                "--batch-json",
+                json.dumps(
+                    [
+                        {
+                            "task_id": "REMOTE-A",
+                            "repo": "one",
+                            "paths": ["remote/schema.py"],
+                            "owned_resources": ["shared_registry"],
+                        },
+                        {
+                            "task_id": "REMOTE-B",
+                            "repo": "two",
+                            "paths": ["local/import.py"],
+                            "owned_resources": ["shared_registry"],
+                        },
+                    ]
+                ),
+            )
+            first = json.loads(self.run_queue(handoff_dir, "next-wave").stdout)
+            self.assertEqual([task["task_id"] for task in first["wave"]], ["REMOTE-A"])
+
+    def test_steer_queue_followup_preserves_active_task(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            handoff_dir = Path(tmp_dir) / "followup"
+            self.run_queue(
+                handoff_dir,
+                "enqueue",
+                "--task-id",
+                "ACTIVE",
+                "--paths",
+                "sync/import.py",
+                "--owned-resources",
+                "sync_pipeline",
+                "--checkpoint-strategy",
+                "idempotent_checkpoint_replay",
+            )
+            self.run_queue(handoff_dir, "next-wave", "--mark-in-progress")
+            result = json.loads(
+                self.run_queue(
+                    handoff_dir,
+                    "steer",
+                    "--queue-followup",
+                    "--followup-task-id",
+                    "FOLLOWUP",
+                    "--followup-title",
+                    "Add timeout handling",
+                    "--owned-resources",
+                    "sync_pipeline",
+                    "--checkpoint-strategy",
+                    "idempotent_checkpoint_replay",
+                    "--message",
+                    "scope addition",
+                ).stdout
+            )
+            self.assertEqual(result["disposition"], "queued_followup")
+            queue = json.loads((handoff_dir / "queue.json").read_text())
+            active, followup = queue["tasks"]
+            self.assertEqual(active["status"], "in_progress")
+            self.assertNotIn("inputs", active)
+            self.assertEqual(followup["depends_on"], ["ACTIVE"])
+            self.assertEqual(
+                followup["checkpoint_strategy"],
+                "idempotent_checkpoint_replay",
+            )
+            ledger = (handoff_dir / "ledger.md").read_text()
+            self.assertIn("EVT=HOT_APPEND", ledger)
+            self.assertIn("EVT=STEER_FOLLOWUP", ledger)
+
     def test_state_sqlite_tables_effect_coalescing_and_later(self) -> None:
         with tempfile.TemporaryDirectory() as tmp_dir:
             handoff_dir = Path(tmp_dir) / "state"

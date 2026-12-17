@@ -29,6 +29,16 @@ from typing import Any, Iterator, Mapping, Sequence
 _SCRIPT_DIR = Path(__file__).resolve().parent
 if str(_SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPT_DIR))
+from orchestration_policy import (  # noqa: E402
+    add_enqueue_policy_options,
+    add_followup_policy_options,
+    add_structural_plan_parser,
+    build_followup_task,
+    normalize_path_pattern as _normalize_path_pattern,
+    queue_wave_payload,
+    run_plan_command,
+    tasks_conflict,
+)
 from skill_runtime.cli_contract import SelfDisclosingArgumentParser  # noqa: E402
 from workflow_state import (authorization_budget, stable_problem_id, admit_replan, start_task_round,
                             apply_callback, goal_seed, init_authorization, resource_decision, ledger_metadata, refresh_queue_state, validate_callback_context)  # noqa: E402
@@ -389,105 +399,8 @@ def _normalize_list(value: str | Sequence[str] | None) -> list[str]:
     return result
 
 
-def _normalize_path_pattern(pattern: str) -> str:
-    cleaned = pattern.strip()
-    while cleaned.startswith("./"):
-        cleaned = cleaned[2:]
-    cleaned = cleaned.strip("/")
-    return cleaned or "*"
-
-
-def _static_prefix_segments(pattern: str) -> tuple[list[str], bool]:
-    """Return path segments before the first glob metacharacter and whether globbing exists."""
-    norm = _normalize_path_pattern(pattern)
-    if norm in ("*", "**"):
-        return ([], True)
-    segments = [seg for seg in norm.split("/") if seg]
-    static: list[str] = []
-    has_glob = False
-    for seg in segments:
-        if GLOB_META_RE.search(seg):
-            has_glob = True
-            break
-        static.append(seg)
-    return (static, has_glob)
-
-
-def _single_path_overlap(pat_a: str, pat_b: str) -> bool:
-    norm_a = _normalize_path_pattern(pat_a)
-    norm_b = _normalize_path_pattern(pat_b)
-    if norm_a in ("*", "**") or norm_b in ("*", "**"):
-        return True
-    if norm_a == norm_b:
-        return True
-    if fnmatch.fnmatchcase(norm_a, norm_b) or fnmatch.fnmatchcase(norm_b, norm_a):
-        return True
-
-    static_a, glob_a = _static_prefix_segments(norm_a)
-    static_b, glob_b = _static_prefix_segments(norm_b)
-
-    if not glob_a and not glob_b:
-        min_len = min(len(static_a), len(static_b))
-        return static_a[:min_len] == static_b[:min_len]
-
-    if not static_a or not static_b:
-        if (not static_a and norm_a.startswith("**/")) or (not static_b and norm_b.startswith("**/")):
-            tail_a = norm_a.removeprefix("**/")
-            tail_b = norm_b.removeprefix("**/")
-            return (
-                fnmatch.fnmatchcase(norm_b.split("/")[-1], tail_a)
-                or fnmatch.fnmatchcase(norm_a.split("/")[-1], tail_b)
-                or fnmatch.fnmatchcase(norm_b, tail_a)
-                or fnmatch.fnmatchcase(norm_a, tail_b)
-            )
-        return not static_a or not static_b
-
-    min_static = min(len(static_a), len(static_b))
-    if static_a[:min_static] != static_b[:min_static]:
-        return False
-
-    if len(static_a) < len(static_b) and glob_a:
-        suffix_a = "/".join(norm_a.split("/")[len(static_a) :])
-        rem_b = "/".join(norm_b.split("/")[len(static_a) :])
-        if suffix_a in ("*", "**") or suffix_a.startswith("**/"):
-            return True
-        return fnmatch.fnmatchcase(rem_b, suffix_a)
-
-    if len(static_b) < len(static_a) and glob_b:
-        suffix_b = "/".join(norm_b.split("/")[len(static_b) :])
-        rem_a = "/".join(norm_a.split("/")[len(static_b) :])
-        if suffix_b in ("*", "**") or suffix_b.startswith("**/"):
-            return True
-        return fnmatch.fnmatchcase(rem_a, suffix_b)
-
-    if len(static_a) == len(static_b) and glob_a and glob_b:
-        rem_a = "/".join(norm_a.split("/")[len(static_a) :])
-        rem_b = "/".join(norm_b.split("/")[len(static_b) :])
-        if rem_a in ("*", "**") or rem_b in ("*", "**"):
-            return True
-        return fnmatch.fnmatchcase(rem_a, rem_b) or fnmatch.fnmatchcase(rem_b, rem_a)
-
-    return True
-
-
-def _paths_overlap(paths_a: Sequence[str], paths_b: Sequence[str]) -> bool:
-    eff_a = [_normalize_path_pattern(p) for p in paths_a if p.strip()] or ["*"]
-    eff_b = [_normalize_path_pattern(p) for p in paths_b if p.strip()] or ["*"]
-    for pat_a in eff_a:
-        for pat_b in eff_b:
-            if _single_path_overlap(pat_a, pat_b):
-                return True
-    return False
-
-
 def _tasks_conflict(task_a: dict[str, Any], task_b: dict[str, Any]) -> bool:
-    repo_a = str(task_a.get("repo") or "").strip()
-    repo_b = str(task_b.get("repo") or "").strip()
-    if repo_a != repo_b:
-        return False
-    paths_a = task_a.get("paths") or []
-    paths_b = task_b.get("paths") or []
-    return _paths_overlap(paths_a, paths_b)
+    return tasks_conflict(task_a, task_b)
 
 
 def _load_queue(handoff_dir: Path) -> dict[str, Any]:
@@ -795,6 +708,10 @@ def cmd_enqueue(args: argparse.Namespace) -> dict[str, Any]:
                 "brief": args.brief or "",
                 "owner": args.owner or "",
                 "priority": args.priority,
+                "role": args.role,
+                "owned_resources": _normalize_list(args.owned_resources),
+                "checkpoint_strategy": args.checkpoint_strategy,
+                "has_slow_external_dep": args.has_slow_external_dep,
             }
         )
     if not raw_specs:
@@ -846,6 +763,12 @@ def cmd_enqueue(args: argparse.Namespace) -> dict[str, Any]:
             title = str(spec.get("title") or task_id).strip()
             repo = str(spec.get("repo") or "").strip()
             paths = _normalize_list(spec.get("paths"))
+            owned_resources = _normalize_list(spec.get("owned_resources"))
+            role = str(spec.get("role") or "writer").strip().lower()
+            if role == "explorer" and (paths or owned_resources):
+                raise ValueError(
+                    "explorer tasks must be read-only with empty paths and owned_resources"
+                )
             explicit_deps = _normalize_list(spec.get("depends_on"))
             brief = str(spec.get("brief") or f"briefs/{task_id}.md").strip()
             owner = str(spec.get("owner") or "—").strip()
@@ -890,6 +813,14 @@ def cmd_enqueue(args: argparse.Namespace) -> dict[str, Any]:
                 "pr": "—",
                 "priority": str(spec.get("priority") or "normal"),
                 }
+            )
+            candidate["role"] = role
+            candidate["owned_resources"] = owned_resources
+            candidate["checkpoint_strategy"] = str(
+                spec.get("checkpoint_strategy") or ""
+            ).strip()
+            candidate["has_slow_external_dep"] = bool(
+                spec.get("has_slow_external_dep", False)
             )
             if candidate["priority"] not in {"normal", "human"}:
                 raise ValueError("priority must be normal or human")
@@ -991,6 +922,33 @@ def cmd_enqueue(args: argparse.Namespace) -> dict[str, Any]:
         "drained": drained,
         "feedback_validation": feedback_validation,
     }
+
+
+def cmd_plan(args: argparse.Namespace) -> dict[str, Any]:
+    handoff_dir = _ensure_safe_dir(args.handoff_dir)
+    args.handoff_dir = str(handoff_dir)
+
+    def record(plan: dict[str, Any], result: dict[str, Any]) -> None:
+        with _queue_lock(handoff_dir):
+            queue_data = _load_queue(handoff_dir)
+            queue_data["orchestration_policy"] = {
+                key: plan[key]
+                for key in ("policy_version", "policy_fingerprint", "decisions")
+            }
+            events = [
+                {"evt": "PLAN_GENERATED", "note": f"policy_version={plan['policy_version']};policy_fingerprint={plan['policy_fingerprint']}"},
+                *[{"evt": "READY", "task": task_id, "note": "plan generated"} for task_id in result["enqueued_ids"]],
+            ]
+            _save_queue(handoff_dir, queue_data)
+            _sync_ledger(handoff_dir, queue_data["tasks"], events)
+            sync_to_sqlite(handoff_dir, queue_data, events)
+
+    return run_plan_command(
+        args,
+        parse_request=parse_json_argument,
+        enqueue=cmd_enqueue,
+        record_applied=record,
+    )
 
 
 def cmd_next_wave(args: argparse.Namespace) -> dict[str, Any]:
@@ -1115,19 +1073,7 @@ def cmd_next_wave(args: argparse.Namespace) -> dict[str, Any]:
             sync_to_sqlite(handoff_dir, queue_data, new_events)
 
         in_progress_count, pending_count, drained = _queue_metrics(tasks)
-        wave_payload = [
-            {
-                "task_id": str(t["task_id"]),
-                "title": str(t.get("title") or t["task_id"]),
-                "repo": str(t.get("repo") or ""),
-                "paths": list(t.get("paths") or []),
-                "depends_on": list(t.get("depends_on") or []),
-                "brief": str(t.get("brief") or ""),
-                "status": str(t.get("status") or "ready"),
-                "priority": str(t.get("priority") or "normal"),
-            }
-            for t in selected_wave
-        ]
+        wave_payload = [queue_wave_payload(task) for task in selected_wave]
 
     payload = {
         "ok": True,
@@ -1492,6 +1438,49 @@ def cmd_steer(args: argparse.Namespace) -> dict[str, Any]:
     handoff_dir = _ensure_safe_dir(args.handoff_dir)
     trigger_id = str(args.trigger_id or f"manual-{int(time.time() * 1000)}")
     requested_paths = _normalize_list(args.paths)
+    if getattr(args, "queue_followup", False):
+        with _queue_lock(handoff_dir):
+            queue_data = _load_queue(handoff_dir)
+            followup = build_followup_task(
+                queue_data,
+                args,
+                normalize=_normalize_list,
+                task_matches_paths=_task_matches_paths,
+                mandate_for=_mandate_for,
+                handoff_dir=handoff_dir,
+            )
+            task_id = str(followup["task_id"])
+            queue_data["tasks"].append(followup)
+            _refresh_ready_statuses(queue_data["tasks"])
+            events = [
+                {"evt": "HOT_APPEND", "task": task_id, "ref": followup["brief"], "note": args.message},
+                {
+                    "evt": "STEER_FOLLOWUP",
+                    "task": task_id,
+                    "ref": trigger_id,
+                    "note": (
+                        "depends_on="
+                        + ",".join(followup["depends_on"])
+                        + ";checkpoint="
+                        + str(followup["checkpoint_strategy"])
+                    ),
+                },
+            ]
+            _save_queue(handoff_dir, queue_data)
+            _sync_ledger(handoff_dir, queue_data["tasks"], events)
+            sync_to_sqlite(handoff_dir, queue_data, events)
+        in_progress_count, pending_count, drained = _queue_metrics(queue_data["tasks"])
+        return {
+            "ok": True,
+            "trigger_id": trigger_id,
+            "disposition": "queued_followup",
+            "followup_task_id": task_id,
+            "depends_on": list(followup["depends_on"]),
+            "checkpoint_strategy": followup["checkpoint_strategy"],
+            "in_progress_count": in_progress_count,
+            "pending_count": pending_count,
+            "drained": drained,
+        }
     if not args.task_id and not requested_paths:
         return {
             "ok": True,
@@ -1729,6 +1718,7 @@ def cmd_receive(args: argparse.Namespace) -> dict[str, Any]:
 SUBCOMMAND_ALIASES: dict[str, str] = {
     "enqueue": "enqueue",
     "add": "enqueue",
+    "plan": "plan",
     "next-wave": "next-wave",
     "wave": "next-wave",
     "status": "next-wave",
@@ -1844,6 +1834,13 @@ def _normalize_argv(argv: Sequence[str] | None) -> list[str]:
         "--file",
         "--allowed-actors",
         "--authorized-rounds",
+        "--request-json",
+        "--policy-version",
+        "--role",
+        "--owned-resources",
+        "--checkpoint-strategy",
+        "--followup-task-id",
+        "--followup-title",
     }
     while i < len(cleaned):
         tok = cleaned[i]
@@ -1944,6 +1941,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--priority", choices=("normal", "human"), default="normal",
         help="Scheduling priority for the task.",
     )
+    add_enqueue_policy_options(enqueue_parser)
     enqueue_parser.add_argument(
         "--explicit-owner-request",
         "--Explicit-owner-request",
@@ -1951,6 +1949,8 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         default=False,
     )
+
+    add_structural_plan_parser(subparsers, _add_handoff_dir_arg)
 
     wave_parser = subparsers.add_parser(
         "next-wave",
@@ -2071,6 +2071,7 @@ def build_parser() -> argparse.ArgumentParser:
     steer_parser.add_argument("--trigger-id", default="")
     steer_parser.add_argument("--action", choices=("auto", "steer", "after_run", "restart"), default="auto")
     steer_parser.add_argument("--deliver-herdr", action="store_true", help="Deliver this input now; otherwise warn that it was saved only (no effects replay).")
+    add_followup_policy_options(steer_parser)
 
     init_parser = subparsers.add_parser("init-goal", aliases=["init"], help="Initialize goal intent and budget.")
     _add_handoff_dir_arg(init_parser)
@@ -2115,6 +2116,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         subcmd = SUBCOMMAND_ALIASES.get(args.subcommand, args.subcommand)
         if subcmd == "enqueue":
             payload = cmd_enqueue(args)
+        elif subcmd == "plan":
+            payload = cmd_plan(args)
         elif subcmd == "next-wave":
             payload = cmd_next_wave(args)
         elif subcmd == "set-status":

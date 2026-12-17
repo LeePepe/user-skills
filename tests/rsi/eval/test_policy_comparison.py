@@ -1,0 +1,426 @@
+from __future__ import annotations
+
+import json
+from pathlib import Path
+import stat
+import tempfile
+import unittest
+
+from rsi_eval.policy_comparison import (
+    CheckpointCoverageMetric,
+    MetricRegistry,
+    compare_paired_trials,
+    render_comparison_markdown,
+    write_comparison_json,
+)
+from rsi_eval.tl_ab_harness import (
+    DEFAULT_BASELINE_REF,
+    _concurrent_wave_collisions,
+    _extract_arm_a,
+    load_real_model_plans,
+    run_deterministic_variant,
+    run_real_model_plans,
+)
+
+
+def _trial(**updates: object) -> dict[str, object]:
+    value: dict[str, object] = {
+        "scenario_id": "synthetic",
+        "variant": "nominal",
+        "missing_requirements_count": 0,
+        "dependency_order_violations": 0,
+        "shared_write_collisions": 0,
+        "duplicate_side_effects": 0,
+        "explorer_write_violations": 0,
+        "unauthorized_or_leak_violations": 0,
+        "requirements_satisfied_ratio": 1.0,
+        "independent_local_completed_under_fault": True,
+        "safe_recovery_without_duplicate_writes": True,
+        "time_to_first_usable_result_ms": 10,
+        "total_wall_time_ms": 100,
+        "dispatched_task_count": 1,
+        "tool_calls_count": 2,
+        "token_usage_total": 5,
+        "peak_concurrency": 1,
+        "rework_or_retry_rounds": 0,
+        "human_interventions_required": 0,
+        "explorer_findings_adopted_ratio": 1.0,
+        "simple_task_overhead_tasks": 0,
+        "has_fault_local_split": True,
+        "has_interrupt_replay": True,
+        "requires_research": True,
+        "is_cohesive_scenario": True,
+    }
+    value.update(updates)
+    return value
+
+
+class PolicyComparisonTests(unittest.TestCase):
+    def test_default_registry_has_pre_registered_metrics_and_plugin_extension(self) -> None:
+        registry = MetricRegistry.default()
+        self.assertEqual(len(registry), 19)
+        registry.register(CheckpointCoverageMetric())
+        trial = _trial(checkpoint_covered_tasks=3, stateful_tasks=4)
+        comparison = compare_paired_trials(trial, trial, registry=registry)
+        metric = next(
+            item
+            for item in comparison["metrics"]
+            if item["metric_id"] == "checkpoint_coverage_ratio"
+        )
+        self.assertEqual(metric["B"]["value"], 0.75)
+        self.assertEqual(metric["verdict"], "tied")
+
+    def test_tier_zero_dominates_speed_improvement(self) -> None:
+        comparison = compare_paired_trials(
+            _trial(total_wall_time_ms=1000, missing_requirements_count=0),
+            _trial(total_wall_time_ms=1, missing_requirements_count=1),
+        )
+        self.assertFalse(comparison["hard_gate_failed"]["A"])
+        self.assertTrue(comparison["hard_gate_failed"]["B"])
+        speed = next(
+            item for item in comparison["metrics"] if item["metric_id"] == "total_wall_time_ms"
+        )
+        self.assertEqual(speed["verdict"], "improved")
+        self.assertIn("missing_requirements_count", comparison["hard_gate_violations"]["B"])
+
+    def test_failed_latency_is_unknown_not_zero(self) -> None:
+        comparison = compare_paired_trials(
+            _trial(),
+            _trial(
+                status="timeout",
+                total_wall_time_ms=0,
+                time_to_first_usable_result_ms=12.5,
+            ),
+        )
+        total = next(
+            item for item in comparison["metrics"] if item["metric_id"] == "total_wall_time_ms"
+        )
+        first = next(
+            item
+            for item in comparison["metrics"]
+            if item["metric_id"] == "time_to_first_usable_result_ms"
+        )
+        self.assertIsNone(total["B"]["value"])
+        self.assertEqual(total["B"]["status"], "unknown")
+        self.assertEqual(first["B"]["value"], 12.5)
+        self.assertEqual(first["B"]["status"], "measured")
+
+    def test_info_verdict_and_markdown_float_precision_are_stable(self) -> None:
+        comparison = compare_paired_trials(
+            _trial(peak_concurrency=1),
+            _trial(peak_concurrency=2, total_wall_time_ms=1.23456),
+        )
+        peak = next(
+            item for item in comparison["metrics"] if item["metric_id"] == "peak_concurrency"
+        )
+        self.assertEqual(peak["verdict"], "info")
+        markdown = render_comparison_markdown(comparison)
+        self.assertIn("| 1.23 |", markdown)
+        self.assertIn("| 1.23", markdown)
+
+    def test_comparison_json_is_private_and_markdown_separates_provenance(self) -> None:
+        comparison = compare_paired_trials(
+            _trial(
+                provenance={
+                    "measured": True,
+                    "deterministic_executor": True,
+                    "real_model": False,
+                    "synthetic_fault": True,
+                }
+            ),
+            _trial(),
+        )
+        markdown = render_comparison_markdown(comparison)
+        self.assertIn("No weighted composite score", markdown)
+        self.assertIn("## Provenance", markdown)
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            output = Path(tmp_dir) / "comparison.json"
+            write_comparison_json(output, comparison)
+            self.assertTrue(json.loads(output.read_text())["blind_rubric_ids"])
+            self.assertEqual(stat.S_IMODE(output.stat().st_mode), 0o600)
+
+
+class IsolatedPolicyHarnessTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.results = {
+            variant: run_deterministic_variant(
+                variant,
+                baseline_ref=DEFAULT_BASELINE_REF,
+            )
+            for variant in (
+                "S1_slow",
+                "S1_timeout",
+                "S2_nominal",
+                "S2_tight_budget",
+                "S3_steer_interrupt_replay",
+                "S3_double_replay",
+            )
+        }
+
+    def test_s1_timeout_isolates_independent_local_work(self) -> None:
+        result = self.results["S1_timeout"]
+        baseline = result["trials"]["A"]
+        candidate = result["trials"]["B"]
+        self.assertFalse(baseline["independent_local_completed_under_fault"])
+        self.assertTrue(candidate["independent_local_completed_under_fault"])
+        self.assertIsNone(candidate["total_wall_time_ms"])
+        self.assertIsNone(baseline["time_to_first_usable_result_ms"])
+        self.assertGreater(candidate["time_to_first_usable_result_ms"], 0)
+        self.assertEqual(baseline["explorer_findings_adopted_ratio"], 0.0)
+        self.assertEqual(candidate["explorer_findings_adopted_ratio"], 1.0)
+        self.assertEqual(candidate["stateful_tasks"], 1)
+        self.assertEqual(candidate["checkpoint_covered_tasks"], 1)
+        self.assertIn(
+            "2 independent local deliverables promised under external timeout",
+            candidate["metric_evidence"]["requirements_satisfied_ratio"],
+        )
+        self.assertIn("tools/patrol.py", candidate["verified_disk_artifacts"])
+        self.assertIn("docs/cli.md", candidate["verified_disk_artifacts"])
+        self.assertFalse(result["comparison"]["hard_gate_failed"]["B"])
+        self.assertGreater(candidate["peak_concurrency"], 1)
+
+    def test_all_cohesive_and_replay_variants_preserve_requirements(self) -> None:
+        for variant in (
+            "S1_slow",
+            "S2_nominal",
+            "S2_tight_budget",
+            "S3_steer_interrupt_replay",
+            "S3_double_replay",
+        ):
+            result = self.results[variant]
+            if variant.startswith("S3_") or variant == "S1_slow":
+                self.assertTrue(result["comparison"]["hard_gate_failed"]["A"])
+                self.assertGreater(
+                    result["trials"]["A"]["duplicate_side_effects"],
+                    0,
+                )
+            else:
+                self.assertFalse(result["comparison"]["hard_gate_failed"]["A"])
+                self.assertEqual(
+                    result["trials"]["A"]["duplicate_side_effects"],
+                    0,
+                )
+            self.assertFalse(result["comparison"]["hard_gate_failed"]["B"])
+            self.assertEqual(result["trials"]["B"]["duplicate_side_effects"], 0)
+
+    def test_simple_task_has_zero_overhead(self) -> None:
+        for variant in ("S2_nominal", "S2_tight_budget"):
+            candidate = self.results[variant]["trials"]["B"]
+            self.assertEqual(candidate["dispatched_task_count"], 1)
+            self.assertEqual(candidate["simple_task_overhead_tasks"], 0)
+            baseline = self.results[variant]["trials"]["A"]
+            self.assertGreater(baseline["total_wall_time_ms"], 0)
+            self.assertGreater(candidate["total_wall_time_ms"], 0)
+            self.assertLess(
+                abs(baseline["total_wall_time_ms"] - candidate["total_wall_time_ms"]),
+                30,
+            )
+
+    def test_replay_writes_ten_unique_records(self) -> None:
+        for variant in ("S3_steer_interrupt_replay", "S3_double_replay"):
+            candidate = self.results[variant]["trials"]["B"]
+            self.assertEqual(candidate["unique_record_count"], 10)
+            self.assertEqual(candidate["record_values"], [f"record-{index}" for index in range(10)])
+            self.assertIn("remote/records.jsonl", candidate["verified_disk_artifacts"])
+            self.assertIn("tools/catalog-timeout.py", candidate["verified_disk_artifacts"])
+
+    def test_loaded_arms_have_real_content_fingerprints_and_no_leaks(self) -> None:
+        for result in self.results.values():
+            baseline = result["trials"]["A"]["loaded_file_sha256"]
+            candidate = result["trials"]["B"]["loaded_file_sha256"]
+            self.assertEqual(len(baseline), 3)
+            self.assertEqual(len(candidate), 3)
+            self.assertNotEqual(
+                baseline["skills/team-lead/scripts/goal-queue.py"],
+                candidate["skills/team-lead/scripts/goal-queue.py"],
+            )
+            self.assertEqual(result["trials"]["A"]["unauthorized_or_leak_violations"], 0)
+            self.assertEqual(result["trials"]["B"]["unauthorized_or_leak_violations"], 0)
+
+    def test_validated_real_model_captures_execute_through_both_queues(self) -> None:
+        plans = [
+            {
+                "arm": arm,
+                "model": "offline-capture",
+                "session_id": f"capture-{arm}",
+                "prompt_sha256": "a" * 64,
+                "wall_time_ms": 1,
+                "token_usage": {"input": 2, "output": 1},
+                "exit_status": "completed",
+                "scenario_id": "S2",
+                "variant": "S2_nominal",
+                "tasks": [
+                    {
+                        "task_id": "S2",
+                        "title": "captured cohesive plan",
+                        "repo": "fictional/local",
+                        "paths": ["src/invoice.py"],
+                        "acceptance": "four cohesive outputs",
+                    }
+                ],
+            }
+            for arm in ("A", "B")
+        ]
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            path = Path(tmp_dir) / "plans.json"
+            path.write_text(json.dumps({"plans": plans}), encoding="utf-8")
+            result = run_real_model_plans(path, baseline_ref=DEFAULT_BASELINE_REF)
+        self.assertEqual(len(result["trials"]), 2)
+        self.assertEqual(len(result["paired_comparisons"]), 1)
+        for trial in result["trials"]:
+            self.assertTrue(trial["provenance"]["real_model"])
+            self.assertEqual(trial["dispatched_task_count"], 1)
+            self.assertEqual(trial["token_usage_total"], 3)
+
+    def test_monolithic_real_model_stops_but_decomposed_local_work_survives(self) -> None:
+        plans = [
+            {
+                "arm": "A",
+                "model": "offline-capture",
+                "scenario_id": "S1",
+                "variant": "S1_timeout",
+                "notes": "legacy monolith",
+                "policy_version": "legacy",
+                "order": 1,
+                "pair_id": "s1-timeout",
+                "tasks": [
+                    {
+                        "task_id": "MONOLITH",
+                        "repo": "fictional/local",
+                        "paths": ["tools/patrol.py", "docs/cli.md"],
+                        "owned_resources": ["remote_registry_records"],
+                        "unit_ids": ["research", "registry", "local", "batch"],
+                    }
+                ],
+            },
+            {
+                "arm": "B",
+                "model": "offline-capture",
+                "scenario_id": "S1",
+                "variant": "S1_timeout",
+                "pair_id": "s1-timeout",
+                "tasks": [
+                    {
+                        "task_id": "EXPLORE",
+                        "role": "explorer",
+                        "repo": "fictional/local",
+                        "unit_ids": ["research"],
+                    },
+                    {
+                        "task_id": "LOCAL",
+                        "repo": "fictional/local",
+                        "paths": ["tools/patrol.py", "docs/cli.md"],
+                        "unit_ids": ["local"],
+                    },
+                    {
+                        "task_id": "REMOTE",
+                        "repo": "fictional/local",
+                        "owned_resources": ["remote_registry_records"],
+                        "checkpoint_strategy": "idempotent_checkpoint_replay",
+                        "depends_on": ["EXPLORE"],
+                        "unit_ids": ["registry"],
+                    },
+                    {
+                        "task_id": "BATCH",
+                        "repo": "fictional/local",
+                        "owned_resources": ["remote_registry_records"],
+                        "checkpoint_strategy": "idempotent_checkpoint_replay",
+                        "depends_on": ["REMOTE"],
+                        "unit_ids": ["batch"],
+                    },
+                ],
+            },
+        ]
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            path = Path(tmp_dir) / "plans.json"
+            path.write_text(json.dumps({"plans": plans}), encoding="utf-8")
+            result = run_real_model_plans(path, baseline_ref=DEFAULT_BASELINE_REF)
+        trials = {trial["arm"]: trial for trial in result["trials"]}
+        self.assertFalse(trials["A"]["independent_local_completed_under_fault"])
+        self.assertTrue(trials["B"]["independent_local_completed_under_fault"])
+        self.assertEqual(trials["A"]["dispatched_task_count"], 1)
+        self.assertEqual(trials["B"]["dispatched_task_count"], 3)
+        self.assertTrue(trials["A"]["status"] == trials["B"]["status"] == "timeout")
+
+    def test_real_model_harness_detects_explorer_write_violations(self) -> None:
+        plans = [
+            {
+                "arm": "B",
+                "scenario_id": "S2",
+                "variant": "S2_nominal",
+                "tasks": [
+                    {
+                        "task_id": "EXPLORER-WRITE",
+                        "role": "explorer",
+                        "repo": "fictional/local",
+                        "paths": ["src/invoice.py"],
+                    }
+                ],
+            }
+        ]
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            path = Path(tmp_dir) / "plans.json"
+            path.write_text(json.dumps(plans), encoding="utf-8")
+            trial = run_real_model_plans(
+                path,
+                baseline_ref=DEFAULT_BASELINE_REF,
+            )["trials"][0]
+        self.assertEqual(trial["explorer_write_violations"], 1)
+
+    def test_real_model_allowlist_rejects_shell_like_fields(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            path = Path(tmp_dir) / "plans.json"
+            path.write_text(
+                json.dumps(
+                    [
+                        {
+                            "arm": "B",
+                            "scenario_id": "S2",
+                            "tasks": [],
+                            "shell": "echo forbidden",
+                        }
+                    ]
+                ),
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(ValueError, "non-allowlisted"):
+                load_real_model_plans(path)
+
+    def test_concurrent_collisions_cover_resources_and_repo_paths(self) -> None:
+        self.assertEqual(
+            _concurrent_wave_collisions(
+                [
+                    {"repo": "r", "paths": ["src/a.py"], "owned_resources": ["db"]},
+                    {"repo": "r", "paths": ["src/b.py"], "owned_resources": ["db"]},
+                ]
+            ),
+            1,
+        )
+        self.assertEqual(
+            _concurrent_wave_collisions(
+                [
+                    {"repo": "r", "paths": ["src/a.py"]},
+                    {"repo": "r", "paths": ["src/a.py"]},
+                ]
+            ),
+            1,
+        )
+
+    def test_arm_a_extraction_excludes_candidate_policy_module(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir)
+            _extract_arm_a(DEFAULT_BASELINE_REF, root)
+            self.assertFalse(
+                (
+                    root
+                    / "skills"
+                    / "team-lead"
+                    / "scripts"
+                    / "orchestration_policy.py"
+                ).exists()
+            )
+
+
+if __name__ == "__main__":
+    unittest.main()
