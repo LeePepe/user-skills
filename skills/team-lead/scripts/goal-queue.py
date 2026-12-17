@@ -37,7 +37,9 @@ from orchestration_policy import (  # noqa: E402
     normalize_path_pattern as _normalize_path_pattern,
     queue_wave_payload,
     run_plan_command,
+    task_depends_on,
     tasks_conflict,
+    validate_queue_dependency_graph,
 )
 from skill_runtime.cli_contract import SelfDisclosingArgumentParser  # noqa: E402
 from workflow_state import (authorization_budget, stable_problem_id, admit_replan, start_task_round,
@@ -845,12 +847,19 @@ def cmd_enqueue(args: argparse.Namespace) -> dict[str, Any]:
                     admit_replan(queue_data, candidate, source)
 
             auto_deps_for_task: list[str] = []
+            dependency_graph = {
+                str(task["task_id"]): task
+                for task in tasks
+            }
+            dependency_graph[task_id] = candidate
             for earlier in tasks:
                 earlier_status = str(earlier.get("status", "planned"))
                 if earlier_status in TERMINAL_STATUSES:
                     continue
                 earlier_id = str(earlier["task_id"])
                 if _tasks_conflict(earlier, candidate):
+                    if task_depends_on(dependency_graph, earlier_id, task_id):
+                        continue
                     if earlier_id not in candidate["depends_on"]:
                         candidate["depends_on"].append(earlier_id)
                     if earlier_id not in explicit_deps and earlier_id not in auto_deps_for_task:
@@ -862,6 +871,7 @@ def cmd_enqueue(args: argparse.Namespace) -> dict[str, Any]:
             auto_dependencies[task_id] = auto_deps_for_task
             enqueued_tasks.append(candidate)
 
+        validate_queue_dependency_graph(tasks, TERMINAL_STATUSES)
         _refresh_ready_statuses(tasks)
         if supplied_manifest is not None:
             pending_replacements = {

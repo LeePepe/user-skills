@@ -315,6 +315,61 @@ def _tasks_share_write_surface(left: Mapping[str, Any], right: Mapping[str, Any]
     return tasks_conflict(dict(left), dict(right))
 
 
+def _task_dependency_ids(task: Mapping[str, Any]) -> list[str]:
+    values = list(task.get("depends_on") or []) + list(task.get("auto_depends_on") or [])
+    return list(dict.fromkeys(str(value) for value in values if str(value).strip()))
+
+
+def task_depends_on(
+    tasks_by_id: Mapping[str, Mapping[str, Any]],
+    task_id: str,
+    ancestor_id: str,
+) -> bool:
+    pending = [task_id]
+    seen: set[str] = set()
+    while pending:
+        current_id = pending.pop()
+        if current_id in seen:
+            continue
+        seen.add(current_id)
+        current = tasks_by_id.get(current_id)
+        if current is None:
+            continue
+        dependencies = _task_dependency_ids(current)
+        if ancestor_id in dependencies:
+            return True
+        pending.extend(dependencies)
+    return False
+
+
+def validate_queue_dependency_graph(
+    tasks: Sequence[Mapping[str, Any]],
+    terminal_statuses: set[str] | frozenset[str],
+) -> None:
+    by_id = {
+        str(task["task_id"]): task
+        for task in tasks
+        if str(task.get("status")) not in terminal_statuses
+    }
+    visiting: set[str] = set()
+    visited: set[str] = set()
+
+    def visit(task_id: str) -> None:
+        if task_id in visiting:
+            raise ValueError("queue dependency graph contains a cycle")
+        if task_id in visited:
+            return
+        visiting.add(task_id)
+        for dependency_id in _task_dependency_ids(by_id[task_id]):
+            if dependency_id in by_id:
+                visit(dependency_id)
+        visiting.remove(task_id)
+        visited.add(task_id)
+
+    for task_id in by_id:
+        visit(task_id)
+
+
 def _topological_waves(tasks: Sequence[Mapping[str, Any]]) -> list[list[str]]:
     by_id = {str(task["task_id"]): task for task in tasks}
     remaining = list(by_id)
@@ -520,13 +575,20 @@ def plan_goal_tasks(
         if task["role"] == "writer"
     ):
         decisions.append("shared_write_resources_serialized")
+    waves = _topological_waves(tasks)
+    tasks_by_id = {str(task["task_id"]): task for task in tasks}
+    tasks = [
+        tasks_by_id[task_id]
+        for wave in waves
+        for task_id in wave
+    ]
     return {
         "policy_version": policy_version,
         "policy_fingerprint": POLICY_FINGERPRINT,
         "cohesive_single_task": False,
         "explorer_planned": explorer is not None,
         "tasks": tasks,
-        "waves": _topological_waves(tasks),
+        "waves": waves,
         "decisions": decisions,
     }
 
@@ -638,7 +700,29 @@ def run_plan_command(
     )
     result = enqueue(enqueue_args)
     record_applied(plan, result)
-    return {"ok": True, **plan, "applied": True, "enqueued_ids": result["enqueued_ids"]}
+    persisted_tasks = list(result["enqueued"])
+    persisted_ids = {str(task["task_id"]) for task in persisted_tasks}
+    persisted_subgraph = [
+        {
+            **task,
+            "depends_on": [
+                str(dependency)
+                for dependency in (task.get("depends_on") or [])
+                if str(dependency) in persisted_ids
+            ],
+        }
+        for task in persisted_tasks
+    ]
+    applied_waves = _topological_waves(persisted_subgraph)
+    if applied_waves != plan["waves"]:
+        raise ValueError("applied queue waves differ from planned task waves")
+    return {
+        "ok": True,
+        **plan,
+        "waves": applied_waves,
+        "applied": True,
+        "enqueued_ids": result["enqueued_ids"],
+    }
 
 
 def build_followup_task(
@@ -656,23 +740,41 @@ def build_followup_task(
         )
     requested_paths = normalize(args.paths)
     requested_resources = set(normalize(args.owned_resources))
+    parent_id = str(getattr(args, "task_id", "") or "").strip()
+    parent_task = None
+    if parent_id:
+        parent_task = next(
+            (
+                task
+                for task in queue_data["tasks"]
+                if str(task.get("task_id")) == parent_id
+            ),
+            None,
+        )
+        if parent_task is None:
+            raise ValueError(f"parent task not found for followup: {parent_id}")
     explicit_repo = getattr(args, "repo", None)
     resolved_repo = str(explicit_repo or "").strip()
     if explicit_repo is None:
-        matching_repos = {
-            str(task.get("repo") or "").strip()
-            for task in queue_data["tasks"]
-            if str(task.get("status")) not in {"cancelled", "done"}
-            and str(task.get("repo") or "").strip()
-            and (
-                requested_resources
-                & set(_strings(task.get("owned_resources")))
-                or (requested_paths and paths_overlap(task.get("paths") or [], requested_paths))
-            )
-        }
-        if len(matching_repos) == 1:
-            resolved_repo = next(iter(matching_repos))
+        if parent_task is not None:
+            resolved_repo = str(parent_task.get("repo") or "").strip()
+        if resolved_repo:
+            matching_repos: set[str] = set()
         else:
+            matching_repos = {
+                str(task.get("repo") or "").strip()
+                for task in queue_data["tasks"]
+                if str(task.get("status")) not in {"cancelled", "done"}
+                and str(task.get("repo") or "").strip()
+                and (
+                    requested_resources
+                    & set(_strings(task.get("owned_resources")))
+                    or (requested_paths and paths_overlap(task.get("paths") or [], requested_paths))
+                )
+            }
+        if not resolved_repo and len(matching_repos) == 1:
+            resolved_repo = next(iter(matching_repos))
+        elif not resolved_repo:
             existing_repos = {
                 str(task.get("repo") or "").strip()
                 for task in queue_data["tasks"]
@@ -689,6 +791,7 @@ def build_followup_task(
             "paths": requested_paths,
             "owned_resources": sorted(requested_resources),
             "checkpoint_strategy": args.checkpoint_strategy,
+            "depends_on_tasks": [parent_id] if parent_id else [],
         },
     )["task"]
     task_id = str(planned["task_id"])
@@ -767,5 +870,7 @@ __all__ = [
     "normalize_path_pattern",
     "queue_wave_payload",
     "run_plan_command",
+    "task_depends_on",
     "tasks_conflict",
+    "validate_queue_dependency_graph",
 ]

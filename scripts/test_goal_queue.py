@@ -1003,6 +1003,237 @@ class GoalQueueFeedbackGuardTests(unittest.TestCase):
             self.assertIn("remote", queue_tasks["batch"]["depends_on"])
             self.assertNotIn("EXPLORE-PLAN", queue_tasks["EXPLORE-PLAN"]["depends_on"])
 
+    def test_plan_apply_reverse_resource_dependency_drains(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            handoff_dir = Path(tmp_dir) / "reverse-plan"
+            request = {
+                "goal_id": "SOL-REVERSE",
+                "repo": "fictional/copper",
+                "work_units": [
+                    {
+                        "unit_id": "consume",
+                        "owned_resources": ["copper-store"],
+                        "depends_on_units": ["produce"],
+                        "acceptance": "consume accepted",
+                    },
+                    {
+                        "unit_id": "produce",
+                        "owned_resources": ["copper-store"],
+                        "acceptance": "produce accepted",
+                    },
+                ],
+            }
+            dry = json.loads(
+                self.run_queue(
+                    handoff_dir,
+                    "plan",
+                    "--request-json",
+                    json.dumps(request),
+                ).stdout
+            )
+            applied = json.loads(
+                self.run_queue(
+                    handoff_dir,
+                    "plan",
+                    "--apply",
+                    "--request-json",
+                    json.dumps(request),
+                ).stdout
+            )
+            self.assertEqual(dry["tasks"][0]["task_id"], "produce")
+            self.assertEqual(applied["waves"], [["produce"], ["consume"]])
+
+            first = json.loads(
+                self.run_queue(
+                    handoff_dir,
+                    "next-wave",
+                    "--mark-in-progress",
+                ).stdout
+            )
+            self.assertEqual(
+                [task["task_id"] for task in first["wave"]],
+                ["produce"],
+            )
+            self.run_queue(
+                handoff_dir,
+                "set-status",
+                "--task-id",
+                "produce",
+                "--status",
+                "done",
+            )
+            second = json.loads(
+                self.run_queue(
+                    handoff_dir,
+                    "next-wave",
+                    "--mark-in-progress",
+                ).stdout
+            )
+            self.assertEqual(
+                [task["task_id"] for task in second["wave"]],
+                ["consume"],
+            )
+            self.run_queue(
+                handoff_dir,
+                "set-status",
+                "--task-id",
+                "consume",
+                "--status",
+                "done",
+            )
+            self.assertTrue(
+                json.loads(self.run_queue(handoff_dir, "next-wave").stdout)["drained"]
+            )
+
+    def test_plan_apply_mixed_reverse_batch_drains_all_tasks(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            handoff_dir = Path(tmp_dir) / "mixed-reverse-plan"
+            request = {
+                "goal_id": "SOL-MIXED",
+                "repo": "fictional/copper",
+                "work_units": [
+                    {
+                        "unit_id": "batch",
+                        "owned_resources": ["remote-schema"],
+                        "depends_on_units": ["schema"],
+                        "independent_acceptance": True,
+                    },
+                    {
+                        "unit_id": "schema",
+                        "owned_resources": ["remote-schema"],
+                        "depends_on_units": ["research"],
+                        "has_slow_external_dep": True,
+                        "independent_acceptance": True,
+                    },
+                    {
+                        "unit_id": "research",
+                        "context_insufficient": True,
+                        "requires_research_topics": ["schema"],
+                        "independent_acceptance": True,
+                    },
+                    {
+                        "unit_id": "local",
+                        "paths": ["tools/local.py"],
+                        "independent_acceptance": True,
+                    },
+                ],
+            }
+            applied = json.loads(
+                self.run_queue(
+                    handoff_dir,
+                    "plan",
+                    "--apply",
+                    "--request-json",
+                    json.dumps(request),
+                ).stdout
+            )
+            self.assertEqual(
+                [task_id for wave in applied["waves"] for task_id in wave],
+                ["EXPLORE-PLAN", "local", "schema", "batch"],
+            )
+            while True:
+                wave = json.loads(
+                    self.run_queue(
+                        handoff_dir,
+                        "next-wave",
+                        "--mark-in-progress",
+                        "--max-workers",
+                        "2",
+                    ).stdout
+                )
+                if wave["drained"]:
+                    break
+                self.assertTrue(wave["wave"])
+                for task in wave["wave"]:
+                    self.run_queue(
+                        handoff_dir,
+                        "set-status",
+                        "--task-id",
+                        task["task_id"],
+                        "--status",
+                        "done",
+                    )
+
+    def test_enqueue_reverse_conflict_batch_is_acyclic_and_cycle_fails_closed(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            handoff_dir = Path(tmp_dir) / "reverse-batch"
+            result = json.loads(
+                self.run_queue(
+                    handoff_dir,
+                    "enqueue",
+                    "--batch-json",
+                    json.dumps(
+                        [
+                            {
+                                "task_id": "consume",
+                                "owned_resources": ["copper-store"],
+                                "depends_on": ["produce"],
+                            },
+                            {
+                                "task_id": "produce",
+                                "owned_resources": ["copper-store"],
+                            },
+                        ]
+                    ),
+                ).stdout
+            )
+            self.assertEqual(result["auto_dependencies"]["produce"], [])
+            first = json.loads(
+                self.run_queue(
+                    handoff_dir,
+                    "next-wave",
+                    "--mark-in-progress",
+                ).stdout
+            )
+            self.assertEqual([task["task_id"] for task in first["wave"]], ["produce"])
+            self.run_queue(
+                handoff_dir,
+                "set-status",
+                "--task-id",
+                "produce",
+                "--status",
+                "done",
+            )
+            second = json.loads(
+                self.run_queue(
+                    handoff_dir,
+                    "next-wave",
+                    "--mark-in-progress",
+                ).stdout
+            )
+            self.assertEqual([task["task_id"] for task in second["wave"]], ["consume"])
+            self.run_queue(
+                handoff_dir,
+                "set-status",
+                "--task-id",
+                "consume",
+                "--status",
+                "done",
+            )
+            self.assertTrue(
+                json.loads(self.run_queue(handoff_dir, "next-wave").stdout)["drained"]
+            )
+
+            cyclic_dir = Path(tmp_dir) / "cyclic-batch"
+            failed = self.run_queue(
+                cyclic_dir,
+                "enqueue",
+                "--batch-json",
+                json.dumps(
+                    [
+                        {"task_id": "A", "depends_on": ["B"]},
+                        {"task_id": "B", "depends_on": ["A"]},
+                    ]
+                ),
+                check=False,
+            )
+            self.assertNotEqual(failed.returncode, 0)
+            self.assertIn(
+                "queue dependency graph contains a cycle",
+                failed.stderr,
+            )
+            self.assertFalse((cyclic_dir / "queue.json").exists())
+
     def test_writing_context_gap_keeps_writer_behind_explorer(self) -> None:
         with tempfile.TemporaryDirectory() as tmp_dir:
             handoff_dir = Path(tmp_dir) / "writer-context-gap"
@@ -1228,6 +1459,111 @@ class GoalQueueFeedbackGuardTests(unittest.TestCase):
             self.assertEqual(
                 json.loads(self.run_queue(handoff_dir, "next-wave").stdout)["wave"],
                 [],
+            )
+
+    def test_explicit_parent_followup_waits_and_preserves_parent(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            handoff_dir = Path(tmp_dir) / "explicit-parent-followup"
+            self.run_queue(
+                handoff_dir,
+                "enqueue",
+                "--task-id",
+                "PARENT",
+                "--repo",
+                "fictional/copper",
+                "--paths",
+                "src/current.py",
+            )
+            self.run_queue(
+                handoff_dir,
+                "next-wave",
+                "--mark-in-progress",
+            )
+            parent_before = json.loads(
+                (handoff_dir / "queue.json").read_text()
+            )["tasks"][0]
+            steered = json.loads(
+                self.run_queue(
+                    handoff_dir,
+                    "steer",
+                    "--task-id",
+                    "PARENT",
+                    "--queue-followup",
+                    "--followup-task-id",
+                    "AFTER-PARENT",
+                    "--paths",
+                    "src/new_timeout.py",
+                    "--message",
+                    "Add timeout handling after the parent completes",
+                ).stdout
+            )
+            self.assertEqual(steered["disposition"], "queued_followup")
+            queue = json.loads((handoff_dir / "queue.json").read_text())
+            parent = next(task for task in queue["tasks"] if task["task_id"] == "PARENT")
+            followup = next(
+                task for task in queue["tasks"] if task["task_id"] == "AFTER-PARENT"
+            )
+            self.assertEqual(parent, parent_before)
+            self.assertEqual(followup["repo"], "fictional/copper")
+            self.assertEqual(followup["depends_on"], ["PARENT"])
+            self.assertEqual(
+                json.loads(self.run_queue(handoff_dir, "next-wave").stdout)["wave"],
+                [],
+            )
+            self.run_queue(
+                handoff_dir,
+                "set-status",
+                "--task-id",
+                "PARENT",
+                "--status",
+                "done",
+            )
+            ready = json.loads(
+                self.run_queue(
+                    handoff_dir,
+                    "next-wave",
+                    "--mark-in-progress",
+                ).stdout
+            )
+            self.assertEqual(
+                [task["task_id"] for task in ready["wave"]],
+                ["AFTER-PARENT"],
+            )
+            self.run_queue(
+                handoff_dir,
+                "set-status",
+                "--task-id",
+                "AFTER-PARENT",
+                "--status",
+                "done",
+            )
+            self.assertTrue(
+                json.loads(self.run_queue(handoff_dir, "next-wave").stdout)["drained"]
+            )
+
+            missing = self.run_queue(
+                handoff_dir,
+                "steer",
+                "--task-id",
+                "MISSING",
+                "--queue-followup",
+                "--followup-task-id",
+                "SHOULD-NOT-EXIST",
+                "--paths",
+                "src/missing.py",
+                "--message",
+                "Reject an unknown parent",
+                check=False,
+            )
+            self.assertNotEqual(missing.returncode, 0)
+            self.assertIn(
+                "parent task not found for followup: MISSING",
+                missing.stderr,
+            )
+            remaining = json.loads((handoff_dir / "queue.json").read_text())
+            self.assertNotIn(
+                "SHOULD-NOT-EXIST",
+                [task["task_id"] for task in remaining["tasks"]],
             )
 
     def test_dependent_research_is_not_folded_before_upstream(self) -> None:
