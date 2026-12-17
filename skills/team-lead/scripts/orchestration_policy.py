@@ -808,6 +808,10 @@ def build_followup_task(
             "follow-up references unknown task(s): " + ", ".join(unknown_dependencies)
         )
     brief = f"briefs/{task_id}.md"
+    explicit_parents = {parent_id} if parent_id else set()
+    auto_deps = [
+        dep for dep in planned["depends_on"] if dep not in explicit_parents
+    ]
     followup = {
         **planned,
         "brief": brief,
@@ -815,7 +819,7 @@ def build_followup_task(
         "status": "planned",
         "pr": "—",
         "priority": "normal",
-        "auto_depends_on": list(planned["depends_on"]),
+        "auto_depends_on": auto_deps,
     }
     followup["mandate"] = mandate_for(
         handoff_dir, task_id, brief, followup["paths"], followup
