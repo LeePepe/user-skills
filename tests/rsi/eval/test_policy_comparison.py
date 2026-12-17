@@ -17,6 +17,7 @@ from rsi_eval.tl_ab_harness import (
     DEFAULT_BASELINE_REF,
     _concurrent_wave_collisions,
     _extract_arm_a,
+    _render_suite_markdown,
     load_real_model_plans,
     run_deterministic_variant,
     run_real_model_plans,
@@ -246,7 +247,7 @@ class IsolatedPolicyHarnessTests(unittest.TestCase):
                 "session_id": f"capture-{arm}",
                 "prompt_sha256": "a" * 64,
                 "wall_time_ms": 1,
-                "token_usage": {"input": 2, "output": 1},
+                "token_usage": {"input_tokens": 2, "output_tokens": 1},
                 "exit_status": "completed",
                 "scenario_id": "S2",
                 "variant": "S2_nominal",
@@ -272,6 +273,89 @@ class IsolatedPolicyHarnessTests(unittest.TestCase):
             self.assertTrue(trial["provenance"]["real_model"])
             self.assertEqual(trial["dispatched_task_count"], 1)
             self.assertEqual(trial["token_usage_total"], 3)
+
+    def test_real_model_cli_usage_metadata_is_not_misreported_as_tokens(self) -> None:
+        usage = {
+            "premiumRequests": 1,
+            "sessionDurationMs": 26694,
+            "totalApiDurationMs": 21383,
+        }
+        plan = {
+            "arm": "B",
+            "scenario_id": "S2",
+            "variant": "S2_nominal",
+            "token_usage": usage,
+            "tasks": [
+                {
+                    "task_id": "S2",
+                    "repo": "fictional/local",
+                    "paths": ["src/invoice.py"],
+                    "acceptance": "four cohesive outputs",
+                }
+            ],
+        }
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            path = Path(tmp_dir) / "plans.json"
+            path.write_text(json.dumps({"plans": [plan]}), encoding="utf-8")
+            trial = run_real_model_plans(path, baseline_ref=DEFAULT_BASELINE_REF)["trials"][0]
+        self.assertIsNone(trial["token_usage_total"])
+        self.assertEqual(trial["metric_statuses"]["token_usage_total"], "unknown")
+        self.assertEqual(trial["capture"]["cli_usage"], usage)
+
+    def test_real_model_recognized_token_components_are_measured(self) -> None:
+        plan = {
+            "arm": "B",
+            "scenario_id": "S2",
+            "variant": "S2_nominal",
+            "token_usage": {"input_tokens": 1200, "output_tokens": 300},
+            "tasks": [
+                {
+                    "task_id": "S2",
+                    "repo": "fictional/local",
+                    "paths": ["src/invoice.py"],
+                    "acceptance": "four cohesive outputs",
+                }
+            ],
+        }
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            path = Path(tmp_dir) / "plans.json"
+            path.write_text(json.dumps({"plans": [plan]}), encoding="utf-8")
+            trial = run_real_model_plans(path, baseline_ref=DEFAULT_BASELINE_REF)["trials"][0]
+        self.assertEqual(trial["token_usage_total"], 1500)
+        self.assertEqual(trial["metric_statuses"]["token_usage_total"], "measured")
+
+    def test_real_model_paired_comparisons_render_in_suite_markdown(self) -> None:
+        plans = [
+            {
+                "arm": arm,
+                "scenario_id": "S2",
+                "variant": "S2_nominal",
+                "token_usage": {"input_tokens": 2, "output_tokens": 1},
+                "tasks": [
+                    {
+                        "task_id": "S2",
+                        "repo": "fictional/local",
+                        "paths": ["src/invoice.py"],
+                        "acceptance": "four cohesive outputs",
+                    }
+                ],
+            }
+            for arm in ("A", "B")
+        ]
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            path = Path(tmp_dir) / "plans.json"
+            path.write_text(json.dumps({"plans": plans}), encoding="utf-8")
+            result = run_real_model_plans(path, baseline_ref=DEFAULT_BASELINE_REF)
+        markdown = _render_suite_markdown(
+            {
+                "deterministic_trials": [],
+                "real_model_trials": result["trials"],
+                "real_model_paired_comparisons": result["paired_comparisons"],
+            }
+        )
+        self.assertIn("### Real-Model Pair: S2_nominal", markdown)
+        self.assertIn("# Policy Comparison: S2", markdown)
+        self.assertIn("| `token_usage_total` |", markdown)
 
     def test_monolithic_real_model_stops_but_decomposed_local_work_survives(self) -> None:
         plans = [

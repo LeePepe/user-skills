@@ -9,6 +9,7 @@ import hashlib
 import importlib
 import io
 import json
+import math
 import os
 from pathlib import Path
 import shutil
@@ -52,10 +53,29 @@ _FORBIDDEN_HOME_KEYS = {
     "CINDY_PI_MCP_BRIDGE",
     "M2_SOURCE_CINDY_SESSION_ID",
 }
+_TOKEN_USAGE_KEYS = {
+    "input_tokens",
+    "output_tokens",
+    "prompt_tokens",
+    "completion_tokens",
+    "cached_tokens",
+    "reasoning_tokens",
+    "inputTokens",
+    "outputTokens",
+    "promptTokens",
+    "completionTokens",
+}
 
 
 def _digest(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
+
+
+def _is_safe_number(value: Any) -> bool:
+    return (
+        isinstance(value, int)
+        and not isinstance(value, bool)
+    ) or (isinstance(value, float) and math.isfinite(value))
 
 
 def _git_show(ref: str, path: str) -> bytes:
@@ -1129,17 +1149,36 @@ def _run_real_model_trial(
             "synthetic_fault": variant.startswith(("S1_", "S3_")),
         }
         token_usage = plan.get("token_usage")
-        if token_usage is not None:
-            if isinstance(token_usage, Mapping):
-                trial["token_usage_total"] = sum(
-                    int(value)
-                    for value in token_usage.values()
-                    if isinstance(value, (int, float))
-                )
-            else:
-                trial["token_usage_total"] = int(token_usage)
+        cli_usage: dict[str, int | float] = {}
+        if isinstance(token_usage, Mapping):
+            cli_usage = {
+                str(key): value
+                for key, value in token_usage.items()
+                if _is_safe_number(value)
+            }
+            declared_total = next(
+                (
+                    token_usage[key]
+                    for key in ("total_tokens", "totalTokens")
+                    if _is_safe_number(token_usage.get(key))
+                ),
+                None,
+            )
+            token_values = [
+                token_usage[key]
+                for key in _TOKEN_USAGE_KEYS
+                if key in token_usage and _is_safe_number(token_usage[key])
+            ]
+            if declared_total is not None:
+                trial["token_usage_total"] = int(declared_total)
+                trial["metric_statuses"]["token_usage_total"] = "measured"
+            elif token_values:
+                trial["token_usage_total"] = sum(int(value) for value in token_values)
+                trial["metric_statuses"]["token_usage_total"] = "measured"
+        elif isinstance(token_usage, int) and not isinstance(token_usage, bool):
+            trial["token_usage_total"] = int(token_usage)
             trial["metric_statuses"]["token_usage_total"] = "measured"
-        trial["capture"] = {
+        capture = {
             "model": str(plan.get("model") or "unknown"),
             "session_ref_sha256": _digest(
                 str(plan.get("session_id") or "").encode("utf-8")
@@ -1147,6 +1186,9 @@ def _run_real_model_trial(
             "prompt_sha256": str(plan.get("prompt_sha256") or ""),
             "exit_status": str(plan.get("exit_status") or "unknown"),
         }
+        if cli_usage:
+            capture["cli_usage"] = cli_usage
+        trial["capture"] = capture
         return trial
 
 
@@ -1224,7 +1266,7 @@ def _render_suite_markdown(report: Mapping[str, Any]) -> str:
     chunks = ["# TL Policy A/B Deterministic Suite", ""]
     for trial in report.get("deterministic_trials", []):
         chunks.append(render_comparison_markdown(trial["comparison"]))
-    if report.get("real_model_trials"):
+    if report.get("real_model_trials") or report.get("real_model_paired_comparisons"):
         chunks.extend(
             [
                 "## Real-model captures",
@@ -1233,6 +1275,15 @@ def _render_suite_markdown(report: Mapping[str, Any]) -> str:
                 "- Captures are data; the harness did not call an LLM.",
             ]
         )
+        for item in report.get("real_model_paired_comparisons", []):
+            chunks.extend(
+                [
+                    "",
+                    f"### Real-Model Pair: {item['variant']}",
+                    "",
+                    render_comparison_markdown(item["comparison"]),
+                ]
+            )
     return "\n".join(chunks)
 
 
