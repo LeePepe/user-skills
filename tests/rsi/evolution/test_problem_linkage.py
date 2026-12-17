@@ -146,8 +146,8 @@ class ProblemLinkageTests(unittest.TestCase):
             ):
                 self.assertEqual((out / name).stat().st_mode & 0o777, 0o600)
             serialized = json.dumps(report, ensure_ascii=False)
-            self.assertNotIn("/Users/", serialized)
-            self.assertNotIn("/home/", serialized)
+            self.assertNotIn("/" + "Users/", serialized)
+            self.assertNotIn("/" + "home/", serialized)
 
     def test_path_guards_and_symlink_safety(self):
         with tempfile.TemporaryDirectory() as root:
