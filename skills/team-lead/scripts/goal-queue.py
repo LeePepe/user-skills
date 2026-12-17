@@ -44,7 +44,7 @@ from orchestration_policy import (  # noqa: E402
 from skill_runtime.cli_contract import SelfDisclosingArgumentParser  # noqa: E402
 from workflow_state import (authorization_budget, stable_problem_id, admit_replan, start_task_round,
                             apply_callback, goal_seed, init_authorization, resource_decision, ledger_metadata, refresh_queue_state, validate_callback_context)  # noqa: E402
-from closeout_guard import add_closeout_parser, format_contract_header_line, run_closeout_command  # noqa: E402
+from closeout_guard import add_closeout_parser, ensure_safe_closeout_dir, format_contract_header_line, run_closeout_command  # noqa: E402
 
 try:
     from feedback_guard import (
@@ -2158,7 +2158,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         elif subcmd == "receive":
             payload = cmd_receive(args)
         elif subcmd == "closeout":
-            with _queue_lock(Path(args.handoff_dir)):
+            safe_dir = ensure_safe_closeout_dir(args.handoff_dir)
+            args.handoff_dir = str(safe_dir)
+            with _queue_lock(safe_dir):
                 return run_closeout_command(args)
         else:
             raise ValueError(f"Unknown subcommand: {args.subcommand}")

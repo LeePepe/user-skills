@@ -82,22 +82,32 @@ def _repo_root(path: Path) -> Path | None:
 
 
 def resolve_team_lead_contract_stamp(
-    skill_dir: Path | None = None, *, allow_subprocess: bool = False
+    skill_dir: Path | None = None, *, allow_subprocess: bool = True
 ) -> dict[str, Any]:
     skill = (skill_dir or _SCRIPT_DIR.parent).resolve()
     skill_file = skill / "SKILL.md"
     runtime_sha = hashlib.sha256(skill_file.read_bytes()).hexdigest() if skill_file.is_file() else None
     baseline, full = _read_git_head_from_fs(skill)
     version = f"content@{runtime_sha[:12]}" if runtime_sha else "unknown"
-    if allow_subprocess:
-        root = _repo_root(skill)
-        if root:
-            try:
-                resolved = resolve_skill_version(root, "team-lead")
-                if resolved and resolved.version:
-                    version = resolved.version
-            except (OSError, AttributeError, TypeError):
-                pass
+    root = _repo_root(skill)
+    real_skill_dirs = set()
+    if root is not None:
+        real_skill_dirs = {
+            (root / "skills" / "team-lead").resolve(),
+            (root / ".agents" / "skills" / "team-lead").resolve(),
+        }
+    if (
+        allow_subprocess
+        and getattr(subprocess.run, "__module__", "") == "subprocess"
+        and root is not None
+        and skill in real_skill_dirs
+    ):
+        try:
+            resolved = resolve_skill_version(root, "team-lead")
+            if resolved and resolved.version:
+                version = resolved.version
+        except (OSError, AttributeError, TypeError):
+            pass
     declared = (
         f"team-lead@{baseline}"
         if baseline
@@ -138,8 +148,29 @@ def parse_contract_stamp(lines: Iterable[str]) -> dict[str, Any]:
             "skill_version": values.get("skill_version", "unknown"), "exact": bool(runtime and re.fullmatch(r"[0-9a-f]{64}", runtime, re.I))}
 
 
+def ensure_safe_closeout_dir(raw_dir: str | Path) -> Path:
+    candidate = Path(raw_dir).expanduser()
+    if ".." in candidate.parts:
+        raise ValueError("Refusing path traversal in closeout directory")
+    if candidate.is_symlink():
+        raise ValueError(f"Refusing symlinked closeout directory: {candidate}")
+    current = Path(candidate.anchor) if candidate.is_absolute() else Path.cwd()
+    for component in candidate.parts[1:] if candidate.is_absolute() else candidate.parts:
+        current /= component
+        if current.is_symlink() and str(current) not in {"/var", "/tmp", "/etc"}:
+            raise ValueError(f"Refusing symlinked closeout path: {current}")
+    resolved = candidate.resolve()
+    if not resolved.is_dir():
+        raise ValueError(f"Closeout directory does not exist: {resolved}")
+    for name in (".queue.lock", "ledger.md", "queue.json", "state.sqlite"):
+        if (resolved / name).is_symlink():
+            raise ValueError(f"Refusing symlinked closeout artifact: {name}")
+    return resolved
+
+
 def _safe_read(path: Path) -> str:
-    if path.is_symlink(): raise ValueError(f"Refusing symlinked closeout artifact: {path}")
+    if path.is_symlink():
+        raise ValueError(f"Refusing symlinked closeout artifact: {path}")
     return path.read_text(encoding="utf-8") if path.is_file() else ""
 
 
@@ -147,21 +178,37 @@ def _event_has_pr(item: dict[str, Any]) -> bool:
     return bool(_PR_RE.search(f"{item.get('ref','')} {item.get('note','')}")) and "local_only_not_pushed" not in str(item).lower()
 
 
+def _review_pass_is_valid(note: str) -> bool:
+    cleaned = str(note)
+    cleaned = re.sub(
+        r"\b(?:no|zero|0|without)\s+(?:p[01]\s+)?(?:blocking|block(?:ed|ers?)?|fail(?:ed|ures?|s)?|findings?)\b",
+        "",
+        cleaned,
+        flags=re.I,
+    )
+    cleaned = re.sub(
+        r"\b(?:non[-_ ]?blocking|unblock(?:ed|ing)?|fail[-_ ]closed|clear(?:s|ed|ing)?\s+review[-_ ]fail)\b",
+        "",
+        cleaned,
+        flags=re.I,
+    )
+    return not bool(
+        re.search(r"\b(?:v5\s*[:=]\s*fail|verdict\s*[:=]\s*fail|review[-_ ]fail|fail(?:ed)?|blocked)\b", cleaned, re.I)
+    )
+
+
 def evaluate_closeout_gate(handoff_dir: Path, *, require_review: bool | None = None, require_ci: bool | None = None,
                            allow_authorized_hold: bool = True, skill_dir: Path | None = None) -> dict[str, Any]:
-    handoff_dir = Path(handoff_dir)
-    if handoff_dir.is_symlink():
-        raise ValueError(f"Refusing symlinked closeout directory: {handoff_dir}")
-    handoff_dir = handoff_dir.resolve()
-    ledger_path, queue_path = handoff_dir / "ledger.md", handoff_dir / "queue.json"
-    ledger_text = _safe_read(ledger_path)
+    safe_dir = ensure_safe_closeout_dir(handoff_dir)
+    ledger_path, queue_path = safe_dir / "ledger.md", safe_dir / "queue.json"
+    _safe_read(ledger_path)
     queue = json.loads(_safe_read(queue_path)) if queue_path.is_file() else {}
     if queue and (
         not isinstance(queue, dict)
         or not isinstance(queue.get("tasks", []), list)
     ):
         raise ValueError("invalid queue.json")
-    reduced = workflow_state.reduce_ledger(handoff_dir)
+    reduced = workflow_state.reduce_ledger(safe_dir)
     reasons: list[str] = []
     details: dict[str, Any] = {}
     gate = reduced.diagnostics.get("queue", {})
@@ -180,23 +227,25 @@ def evaluate_closeout_gate(handoff_dir: Path, *, require_review: bool | None = N
         details["unresolved_failures"] = sorted(
             {x.get("event") for x in reduced.unresolved_events}
         )
+    if reduced.status == "needs_verification":
+        reasons.append("unverified_reopen_closeout")
+    epoch_events = [x for x in reduced.events if x.get("epoch") == reduced.epoch]
     authorized = any(
         x.get("event") in {"OWNER_DECISION", "GO_RECORDED", "DECISION"}
         and _HOLD_RE.search(x.get("note", ""))
-        for x in reduced.events
+        for x in epoch_events
     )
     authorized_hold = bool(authorized and allow_authorized_hold)
     effective_review = True if require_review is None else bool(require_review)
     passes = [
         x["event_seq"]
-        for x in reduced.events
-        if x.get("event") == "REVIEW_PASS"
-        and not re.search(r"fail|block", x.get("note", ""), re.I)
+        for x in epoch_events
+        if x.get("event") == "REVIEW_PASS" and _review_pass_is_valid(x.get("note", ""))
     ]
     fails = [
         x["event_seq"]
-        for x in reduced.events
-        if x.get("event") == "REVIEW_FAIL"
+        for x in epoch_events
+        if (x.get("event") == "REVIEW_FAIL" or x.get("EVT") == "REVIEW_FAIL")
         and workflow_state.review_is_blocking(
             x.get("note"), x.get("severity"), x.get("blocking")
         )
@@ -206,21 +255,17 @@ def evaluate_closeout_gate(handoff_dir: Path, *, require_review: bool | None = N
     ):
         reasons.append("missing_required_review_pass")
     blocked = False
-    for item in reduced.events:
+    for item in epoch_events:
         note = item.get("note", "")
-        if _PRE_REVIEW_FAIL.search(note) and not re.search(
-            r"exit\s*[=:]\s*0", note, re.I
-        ):
+        if _PRE_REVIEW_FAIL.search(note) and not re.search(r"exit\s*[=:]\s*0", note, re.I):
             blocked = True
-        if item.get("event") in {"RESOLVED", "REVIEW_PASS", "DONE", "TASK_DONE"} and (
-            _PRE_REVIEW_OK.search(note)
-            or (
+        elif item.get("event") in {"RESOLVED", "REVIEW_PASS", "DONE", "TASK_DONE"}:
+            if _PRE_REVIEW_OK.search(note) or (
                 item.get("event") == "REVIEW_PASS"
-                and "pre-review" not in note.lower()
-                and "pre_review" not in note.lower()
-            )
-        ):
-            blocked = False
+                and _review_pass_is_valid(note)
+                and not re.search(r"pre[-_ ]review", note, re.I)
+            ):
+                blocked = False
     if blocked:
         reasons.append("pre_review_blocked")
     has_pr = any(
@@ -228,7 +273,7 @@ def evaluate_closeout_gate(handoff_dir: Path, *, require_review: bool | None = N
         and "local_only_not_pushed" not in str(t.get("pr", "")).lower()
         and t.get("pr") not in {"—", ""}
         for t in queue.get("tasks", [])
-    ) or any(_event_has_pr(x) for x in reduced.events)
+    ) or any(_event_has_pr(x) for x in epoch_events)
     effective_ci = has_pr if require_ci is None else bool(require_ci)
     if effective_ci and not authorized_hold:
         if reduced.diagnostics.get("pr_monitor_pending"):
@@ -251,7 +296,8 @@ def evaluate_closeout_gate(handoff_dir: Path, *, require_review: bool | None = N
 
 
 def _append_goal_done(
-    handoff_dir: Path, gate: dict[str, Any], *, note: str, ref: str, model: str
+    handoff_dir: Path, gate: dict[str, Any], *, note: str, ref: str, model: str,
+    problem_id: str, execution_epoch: int
 ) -> None:
     path = handoff_dir / "ledger.md"
     text = _safe_read(path)
@@ -262,6 +308,8 @@ def _append_goal_done(
     fields = [
         "EVT=GOAL_DONE",
         f"id=E{_next_id(text)}",
+        f"problem_id={problem_id}",
+        f"execution_epoch={execution_epoch}",
         f"ref={ref}",
         f"contract={stamp['declared_contract']}",
         f"runtime_skill_sha256={stamp['runtime_skill_sha256'] or 'unknown'}",
@@ -287,11 +335,21 @@ def _next_id(text: str) -> int:
 def perform_goal_closeout(handoff_dir: Path, *, require_review: bool | None = None, require_ci: bool | None = None,
                           allow_authorized_hold: bool = True, note: str = "", ref: str = "receipt.md", model: str = "",
                           dry_run: bool = False, skill_dir: Path | None = None, **_: Any) -> dict[str, Any]:
-    gate = evaluate_closeout_gate(handoff_dir, require_review=require_review, require_ci=require_ci, allow_authorized_hold=allow_authorized_hold, skill_dir=skill_dir)
+    safe_dir = ensure_safe_closeout_dir(handoff_dir)
+    gate = evaluate_closeout_gate(safe_dir, require_review=require_review, require_ci=require_ci, allow_authorized_hold=allow_authorized_hold, skill_dir=skill_dir)
     result = {**gate, "goal_done_written": False, "dry_run": dry_run}
-    if not gate["ok"] or dry_run: return result
-    _append_goal_done(Path(handoff_dir), gate, note=note, ref=ref, model=model)
-    queue_path = Path(handoff_dir) / "queue.json"
+    if not gate["ok"] or dry_run:
+        return result
+    _append_goal_done(
+        safe_dir,
+        gate,
+        note=note,
+        ref=ref,
+        model=model,
+        problem_id=workflow_state.reduce_ledger(safe_dir).problem_id,
+        execution_epoch=workflow_state.reduce_ledger(safe_dir).epoch,
+    )
+    queue_path = safe_dir / "queue.json"
     if queue_path.is_file():
         queue = json.loads(_safe_read(queue_path))
         queue["status"] = "done"
@@ -301,8 +359,9 @@ def perform_goal_closeout(handoff_dir: Path, *, require_review: bool | None = No
         )
         try:
             from state_store import sync_to_sqlite
-            sync_to_sqlite(Path(handoff_dir), queue, [{"evt": "GOAL_DONE", "ref": ref, "note": note}])
-        except (ImportError, OSError): pass
+            sync_to_sqlite(safe_dir, queue, [{"evt": "GOAL_DONE", "ref": ref, "note": note}])
+        except (ImportError, OSError):
+            pass
     result["goal_done_written"] = True
     return result
 

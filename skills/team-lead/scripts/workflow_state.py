@@ -198,7 +198,9 @@ def _matches(prior, item):
         if prior.get("spec_sha") and item.get("spec_sha") not in {"", prior.get("spec_sha")}:
             return False
         return True
-    if item["event"] == "REVIEW_PASS" and prior["event"] == "REVIEW_FAIL" and not prior["task_id"]:
+    if item["event"] == "REVIEW_PASS" and (
+        prior["event"] == "REVIEW_FAIL" or prior.get("EVT") == "REVIEW_FAIL"
+    ) and not prior["task_id"]:
         return (not prior.get("spec_sha") or item.get("spec_sha") in {"", prior.get("spec_sha")})
     return bool(reference and prior["event_id"] == reference)
 
