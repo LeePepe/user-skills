@@ -144,10 +144,7 @@ def tasks_conflict(left: Mapping[str, Any], right: Mapping[str, Any]) -> bool:
         return False
     paths_left = left.get("paths") or []
     paths_right = right.get("paths") or []
-    if (
-        ("unit_ids" in left or "unit_ids" in right)
-        and (not paths_left or not paths_right)
-    ):
+    if (not paths_left and resources_left) or (not paths_right and resources_right):
         return False
     return paths_overlap(paths_left, paths_right)
 
@@ -363,6 +360,7 @@ def _is_pure_read_only_research(unit: Mapping[str, Any]) -> bool:
         and not unit["paths"]
         and not unit["owned_resources"]
         and not unit["has_slow_external_dep"]
+        and not unit["depends_on_units"]
     )
 
 
@@ -467,7 +465,27 @@ def plan_goal_tasks(
                 else task["checkpoint_strategy"]
             )
 
-    ordered_units = [unit for unit in units]
+    unit_by_id = {str(unit["unit_id"]): unit for unit in units}
+    remaining_units = [str(unit["unit_id"]) for unit in units]
+    ordered_unit_ids: list[str] = []
+    ordered_done: set[str] = set()
+    while remaining_units:
+        ready = [
+            unit_id
+            for unit_id in remaining_units
+            if all(
+                dependency in ordered_done
+                for dependency in unit_by_id[unit_id]["depends_on_units"]
+            )
+        ]
+        if not ready:
+            raise ValueError("work unit dependency graph contains a cycle")
+        ordered_unit_ids.extend(ready)
+        ordered_done.update(ready)
+        remaining_units = [
+            unit_id for unit_id in remaining_units if unit_id not in ordered_done
+        ]
+    ordered_units = [unit_by_id[unit_id] for unit_id in ordered_unit_ids]
     for index, unit in enumerate(ordered_units):
         if str(unit["unit_id"]) in pure_research_ids:
             continue
@@ -637,23 +655,39 @@ def build_followup_task(
             "queue-followup requires a tracked feedback replacement manifest"
         )
     requested_paths = normalize(args.paths)
-    active_repo = next(
-        (
-            str(task.get("repo") or "")
-            for task in reversed(queue_data["tasks"])
-            if str(task.get("status")) in {"in_progress", "in_review", "changes_requested"}
-            and (not requested_paths or task_matches_paths(task, requested_paths))
-        ),
-        "",
-    )
+    requested_resources = set(normalize(args.owned_resources))
+    explicit_repo = getattr(args, "repo", None)
+    resolved_repo = str(explicit_repo or "").strip()
+    if explicit_repo is None:
+        matching_repos = {
+            str(task.get("repo") or "").strip()
+            for task in queue_data["tasks"]
+            if str(task.get("status")) not in {"cancelled", "done"}
+            and str(task.get("repo") or "").strip()
+            and (
+                requested_resources
+                & set(_strings(task.get("owned_resources")))
+                or (requested_paths and paths_overlap(task.get("paths") or [], requested_paths))
+            )
+        }
+        if len(matching_repos) == 1:
+            resolved_repo = next(iter(matching_repos))
+        else:
+            existing_repos = {
+                str(task.get("repo") or "").strip()
+                for task in queue_data["tasks"]
+                if str(task.get("repo") or "").strip()
+            }
+            if len(existing_repos) == 1:
+                resolved_repo = next(iter(existing_repos))
     planned = plan_midflight_expansion(
         queue_data,
         {
             "followup_task_id": args.followup_task_id,
             "followup_title": args.followup_title,
-            "repo": active_repo,
+            "repo": resolved_repo,
             "paths": requested_paths,
-            "owned_resources": normalize(args.owned_resources),
+            "owned_resources": sorted(requested_resources),
             "checkpoint_strategy": args.checkpoint_strategy,
         },
     )["task"]
@@ -709,6 +743,7 @@ def add_enqueue_policy_options(parser: argparse.ArgumentParser) -> None:
 
 def add_followup_policy_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--queue-followup", action="store_true")
+    parser.add_argument("--repo", default=None)
     parser.add_argument("--followup-task-id", default="FOLLOWUP")
     parser.add_argument("--followup-title", default="Scope follow-up")
     parser.add_argument("--owned-resources", default="")

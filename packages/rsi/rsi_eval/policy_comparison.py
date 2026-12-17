@@ -442,8 +442,9 @@ def compare_paired_trials(
     evaluated: dict[str, dict[str, Any]] = {}
     for blind_id, trial in blinded.items():
         results: dict[str, dict[str, Any]] = {}
+        blind_trial = {key: value for key, value in trial.items() if key != "arm"}
         for plugin in registry.plugins():
-            computed = dict(plugin.compute(trial))
+            computed = dict(plugin.compute(blind_trial))
             if computed.get("status") not in {
                 "measured",
                 "estimated",
@@ -593,6 +594,15 @@ def write_comparison_json(path: Path, comparison: Mapping[str, Any]) -> str:
     return hashlib.sha256(content.encode("utf-8")).hexdigest()
 
 
+def write_comparison_markdown(path: Path, markdown: str) -> str:
+    """Privacy-audit and atomically write a 0600 human-readable report."""
+    audit = PrivacyGuard().audit_payload(markdown)
+    if not audit.ok:
+        raise ValueError("privacy audit failed: " + ", ".join(audit.violations))
+    _atomic_private_write(path, markdown)
+    return hashlib.sha256(markdown.encode("utf-8")).hexdigest()
+
+
 __all__ = [
     "CheckpointCoverageMetric",
     "MetricPlugin",
@@ -601,4 +611,5 @@ __all__ = [
     "compare_paired_trials",
     "render_comparison_markdown",
     "write_comparison_json",
+    "write_comparison_markdown",
 ]

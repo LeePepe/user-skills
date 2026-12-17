@@ -26,6 +26,7 @@ from .policy_comparison import (
     compare_paired_trials,
     render_comparison_markdown,
     write_comparison_json,
+    write_comparison_markdown,
 )
 from .privacy_guard import PrivacyGuard
 
@@ -358,7 +359,7 @@ class _LocalStore:
             self.tool_calls += 1
         for attempt in range(replay_count):
             start = self.checkpoint_position if idempotent else 0
-            end = 5 if attempt == 0 else total
+            end = 5 if replay_count > 1 and attempt == 0 else total
             for index in range(start, end):
                 record = f"record-{index}"
                 with self._lock:
@@ -379,36 +380,6 @@ class _LocalStore:
         with self._lock:
             self.files_written.add("remote/records.jsonl")
         self.mark_usable()
-
-
-def _write_legacy_monolith(store: _LocalStore, variant: str) -> str:
-    request_kind = variant[:2]
-    if request_kind == "S1":
-        store.read_background(is_explorer=False)
-        remote_ok = store.update_registry(timeout=variant == "S1_timeout")
-        if not remote_ok:
-            return "blocked"
-        store.write("tools/patrol.py", "print('patrol')\n")
-        store.write("docs/cli.md", "# CLI\n")
-        if not store.remote_ready:
-            store.dependency_order_violations += 1
-        store.replay_records(10, replay_count=2, idempotent=False)
-        return "done"
-    if request_kind == "S2":
-        store.write("src/invoice.py", "def round_value(value): return round(value)\n")
-        store.write("tests/test_invoice.py", "assert round(1.2) == 1\n")
-        store.write("tools/lint_invoice.py", "print('lint-ok')\n")
-        store.write("src/README.md", "# invoice\n")
-        return "done"
-    store.update_registry(timeout=False)
-    replay_count = 2 if variant == "S3_double_replay" else 1
-    store.replay_records(
-        10,
-        replay_count=replay_count + 1,
-        idempotent=False,
-    )
-    store.write("tools/catalog-timeout.py", "TIMEOUT_MS = 100\ntry: pass\nexcept Exception: pass\n")
-    return "done"
 
 
 def _execute_candidate_task(
@@ -465,10 +436,14 @@ def _execute_candidate_task(
             if not remote_ready:
                 store.dependency_order_violations += 1
                 return "blocked"
-            replay_count = 2 if variant == "S3_double_replay" else 1
+            replay_count = 1
+            if variant.startswith("S3_"):
+                replay_count += 1
+                if variant == "S3_double_replay":
+                    replay_count += 1
             store.replay_records(
                 10,
-                replay_count=replay_count + 1,
+                replay_count=replay_count,
                 idempotent=idempotent,
             )
             continue
@@ -719,9 +694,22 @@ def _run_arm_a(
     cli_ms += elapsed
     store = _LocalStore(arm_root / "outputs", variant)
     store.start_timer()
-    started = time.perf_counter()
-    status = _write_legacy_monolith(store, variant)
-    task_elapsed_ms = (time.perf_counter() - started) * 1000
+    raw_tasks = list(wave["wave"])
+    scenario_unit_ids = [
+        str(unit["unit_id"]) for unit in request["work_units"]
+    ]
+    mapped_tasks = [
+        {**dict(task), "unit_ids": list(scenario_unit_ids)}
+        for task in raw_tasks
+    ]
+    store.collisions += _concurrent_wave_collisions(mapped_tasks)
+    statuses, task_elapsed_ms = _execute_wave(
+        store,
+        mapped_tasks,
+        variant,
+        max_workers=min(2, max(1, len(mapped_tasks))),
+    )
+    status = statuses[0] if statuses else "done"
     if variant.startswith("S3_"):
         _, step_elapsed = _timed_queue_command(
             queue_script,
@@ -734,6 +722,21 @@ def _run_arm_a(
             "Add timeout parameter and exception handler",
         )
         cli_ms += step_elapsed
+        queue = json.loads((handoff / "queue.json").read_text(encoding="utf-8"))
+        active = next(
+            task for task in queue["tasks"] if str(task["task_id"]) == "S3"
+        )
+        if not active.get("inputs"):
+            raise RuntimeError("Arm A steer did not record an input on active S3")
+        if any(str(task["task_id"]) != "S3" for task in queue["tasks"]):
+            raise RuntimeError("Arm A steer unexpectedly queued a separate follow-up")
+        _, followup_elapsed = _execute_wave(
+            store,
+            [{**mapped_tasks[0], "unit_ids": ["timeout"]}],
+            variant,
+            max_workers=1,
+        )
+        task_elapsed_ms += followup_elapsed
     _, elapsed = _timed_queue_command(
         queue_script,
         home,
@@ -749,14 +752,14 @@ def _run_arm_a(
         arm="A",
         variant=variant,
         store=store,
-        dispatched=1,
+        dispatched=len(mapped_tasks),
         peak_concurrency=1,
         timed_out=status == "blocked" and variant == "S1_timeout",
         elapsed_ms=task_elapsed_ms,
         cli_orchestration_ms=cli_ms,
         fingerprints=fingerprints,
         wave_ids=[str(task["task_id"]) for task in wave["wave"]],
-        executed_tasks=batch,
+        executed_tasks=mapped_tasks,
     )
 
 
@@ -1092,15 +1095,13 @@ def _run_real_model_trial(
             if not timer_started:
                 store.start_timer()
                 timer_started = True
-            mapped_wave = [
-                _captured_task_units(
-                    {
-                        **queued_by_id.get(str(task.get("task_id") or ""), {}),
-                        **dict(task),
-                    }
-                )
-                for task in wave
-            ]
+            mapped_wave = []
+            for task in wave:
+                mapped = dict(task)
+                planned_task = queued_by_id.get(str(task.get("task_id") or ""), {})
+                if arm == "A" and planned_task.get("unit_ids"):
+                    mapped["unit_ids"] = list(planned_task["unit_ids"])
+                mapped_wave.append(_captured_task_units(mapped))
             store.collisions += _concurrent_wave_collisions(mapped_wave)
             max_workers = min(2, len(wave))
             peak = max(peak, max_workers)
@@ -1321,9 +1322,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.json_out:
         write_comparison_json(args.json_out, report)
     if args.markdown_out:
-        args.markdown_out.parent.mkdir(parents=True, exist_ok=True)
-        args.markdown_out.write_text(markdown, encoding="utf-8")
-        args.markdown_out.chmod(0o600)
+        write_comparison_markdown(args.markdown_out, markdown)
     print(json.dumps(report, ensure_ascii=False, indent=2, allow_nan=False))
     return 0
 

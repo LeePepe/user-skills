@@ -30,8 +30,10 @@ metric, reports `B - A`, keeps failed/timed-out latency as `null`/`unknown`,
 and never emits a weighted pass score. Provenance keeps measured,
 deterministic-executor, real-model, and synthetic-fault tracks explicit.
 
-JSON output is audited by `PrivacyGuard` before an atomic `0600` write.
-Markdown is a separate human-readable report.
+JSON and Markdown outputs are audited by `PrivacyGuard` before atomic `0600`
+writes. Both arms execute captured queue task payloads through the same offline
+executor; Arm A receives only the scenario `unit_ids` annotation that its frozen
+`next-wave` format omits.
 
 ## Add a metric without changing policy code
 

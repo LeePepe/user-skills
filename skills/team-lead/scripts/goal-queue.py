@@ -1412,10 +1412,17 @@ def cmd_ruling(args: argparse.Namespace) -> dict[str, Any]:
         task = next((item for item in queue_data["tasks"] if str(item.get("task_id")) == args.task_id), None)
         if task is None:
             raise ValueError(f"Task '{args.task_id}' not found")
+        add_paths = _normalize_list(args.add_paths)
+        if (
+            str(task.get("role") or "").lower() == "explorer"
+            and add_paths
+        ):
+            raise ValueError(
+                "explorer tasks must remain read-only; cannot add write paths via ruling"
+            )
         mandate = task.setdefault("mandate", _mandate_for(
             handoff_dir, args.task_id, str(task.get("brief") or ""), task.get("paths") or [], task
         ))
-        add_paths = _normalize_list(args.add_paths)
         task["paths"] = list(dict.fromkeys(list(task.get("paths") or []) + add_paths))
         mandate["owned_paths"] = list(dict.fromkeys(list(mandate.get("owned_paths") or []) + add_paths))
         mandate.setdefault("rulings", []).append(

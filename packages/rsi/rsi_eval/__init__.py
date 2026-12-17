@@ -23,6 +23,8 @@ from .policy_comparison import (
     MetricRegistry,
     compare_paired_trials,
     render_comparison_markdown,
+    write_comparison_json,
+    write_comparison_markdown,
 )
 from .privacy_guard import PrivacyGuard
 from .scorer_port import (
@@ -66,4 +68,6 @@ __all__ = [
     "MetricRegistry",
     "compare_paired_trials",
     "render_comparison_markdown",
+    "write_comparison_json",
+    "write_comparison_markdown",
 ]

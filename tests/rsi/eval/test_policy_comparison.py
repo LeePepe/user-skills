@@ -6,12 +6,14 @@ import stat
 import tempfile
 import unittest
 
+import rsi_eval.tl_ab_harness as tl_ab_harness
 from rsi_eval.policy_comparison import (
     CheckpointCoverageMetric,
     MetricRegistry,
     compare_paired_trials,
     render_comparison_markdown,
     write_comparison_json,
+    write_comparison_markdown,
 )
 from rsi_eval.tl_ab_harness import (
     DEFAULT_BASELINE_REF,
@@ -140,6 +142,47 @@ class PolicyComparisonTests(unittest.TestCase):
             self.assertTrue(json.loads(output.read_text())["blind_rubric_ids"])
             self.assertEqual(stat.S_IMODE(output.stat().st_mode), 0o600)
 
+    def test_comparison_markdown_rejects_pii_and_writes_private(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            output = Path(tmp_dir) / "comparison.md"
+            with self.assertRaisesRegex(ValueError, "privacy audit failed"):
+                private_path = "/" + "Users" + "/alice/private/report\n"
+                write_comparison_markdown(output, private_path)
+            self.assertFalse(output.exists())
+            write_comparison_markdown(output, "# Safe synthetic comparison\n")
+            self.assertEqual(stat.S_IMODE(output.stat().st_mode), 0o600)
+
+    def test_plugins_cannot_inspect_arm_during_blind_scoring(self) -> None:
+        seen: list[bool] = []
+
+        class ProbePlugin:
+            metric_id = "arm_visibility_probe"
+            category = "Tier 2 Diagnostic"
+            unit = "boolean"
+            direction = "info"
+            denominator_desc = "blind trial payloads"
+            evidence_source = "probe"
+            verdict_rule = "informational"
+            missing_policy = "not applicable"
+
+            def compute(self, trial: object) -> dict[str, object]:
+                self_test = dict(trial)
+                seen.append("arm" in self_test)
+                return {
+                    "value": 0,
+                    "status": "measured",
+                    "evidence": "blind",
+                }
+
+        registry = MetricRegistry.default()
+        registry.register(ProbePlugin())
+        compare_paired_trials(
+            _trial(arm="A"),
+            _trial(arm="B"),
+            registry=registry,
+        )
+        self.assertEqual(seen, [False, False])
+
 
 class IsolatedPolicyHarnessTests(unittest.TestCase):
     @classmethod
@@ -190,7 +233,7 @@ class IsolatedPolicyHarnessTests(unittest.TestCase):
             "S3_double_replay",
         ):
             result = self.results[variant]
-            if variant.startswith("S3_") or variant == "S1_slow":
+            if variant.startswith("S3_"):
                 self.assertTrue(result["comparison"]["hard_gate_failed"]["A"])
                 self.assertGreater(
                     result["trials"]["A"]["duplicate_side_effects"],
@@ -204,6 +247,21 @@ class IsolatedPolicyHarnessTests(unittest.TestCase):
                 )
             self.assertFalse(result["comparison"]["hard_gate_failed"]["B"])
             self.assertEqual(result["trials"]["B"]["duplicate_side_effects"], 0)
+
+    def test_arm_a_uses_shared_executor_without_s1_replay_fault(self) -> None:
+        self.assertFalse(hasattr(tl_ab_harness, "_write_legacy_monolith"))
+        slow = self.results["S1_slow"]["trials"]
+        for arm in ("A", "B"):
+            self.assertEqual(slow[arm]["duplicate_side_effects"], 0)
+            self.assertEqual(slow[arm]["unique_record_count"], 10)
+        self.assertFalse(self.results["S1_slow"]["comparison"]["hard_gate_failed"]["A"])
+        timeout = self.results["S1_timeout"]["trials"]
+        self.assertFalse(timeout["A"]["independent_local_completed_under_fault"])
+        self.assertTrue(timeout["B"]["independent_local_completed_under_fault"])
+        for variant in ("S3_steer_interrupt_replay", "S3_double_replay"):
+            replay = self.results[variant]
+            self.assertGreater(replay["trials"]["A"]["duplicate_side_effects"], 0)
+            self.assertEqual(replay["trials"]["B"]["duplicate_side_effects"], 0)
 
     def test_simple_task_has_zero_overhead(self) -> None:
         for variant in ("S2_nominal", "S2_tight_budget"):
