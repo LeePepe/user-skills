@@ -36,6 +36,42 @@ def event_timestamp(row: dict[str, Any], fallback: int = 0) -> int:
         return fallback
 
 
+def parse_ledger_metadata(lines: Iterable[str], *, fallback_goal_id: str | None = None) -> dict[str, Any]:
+    """Extract structured ledger header attribution without interpreting prose."""
+    goal_id = contract_raw = baseline_sha = spec_sha = None
+    in_header = True
+    sha = r"[0-9a-fA-F]{7,40}"
+    for raw in lines:
+        line = str(raw).rstrip("\r\n")
+        if line.strip().lower().startswith("## events"):
+            in_header = False
+            continue
+        if in_header:
+            goal = re.match(r"^\s*#\s*Goal\s*:\s*(.*?)\s*$", line, re.IGNORECASE)
+            if goal: goal_id = goal.group(1).strip() or goal_id
+            contract = re.search(r"(?:合同版本|contract)\s*:\s*(.*?)\s*$", line, re.IGNORECASE)
+            if contract: contract_raw = contract.group(1).strip() or contract_raw
+            base = re.search(r"(?:Baseline|基线)\s*:\s*(%s)\b" % sha, line, re.IGNORECASE)
+            if base: baseline_sha = base.group(1).lower()
+        if (not in_header and not re.search(r"\bEVT=", line, re.IGNORECASE)):
+            continue
+        for key, value in re.findall(r"\b(spec_sha|contract|model)=([^\s|]+)", line, re.IGNORECASE):
+            if key.lower() == "spec_sha" and re.fullmatch(r"[0-9a-fA-F]{64}", value.strip("'\"")):
+                spec_sha = value.strip("'\"").lower()
+            elif key.lower() == "contract" and not contract_raw:
+                contract_raw = value.strip("'\"")
+    goal_id = goal_id or fallback_goal_id or "unknown"
+    skill_slug = None; skill_version = "unknown"
+    if contract_raw:
+        raw = contract_raw.strip()
+        match = re.match(r"(?:skills/)?([^@/]+)(?:/SKILL\.md)?(?:@(.+))?$", raw, re.IGNORECASE)
+        if match:
+            skill_slug, skill_version = match.group(1) or None, match.group(2) or "unknown"
+    exact = bool(re.fullmatch(r"(?:[0-9a-fA-F]{7,40}|v?\d+\.\d+(?:\.\d+)?(?:[-+][0-9A-Za-z.-]+)?)", skill_version))
+    return {"goal_id": goal_id, "contract_raw": contract_raw, "skill_slug": skill_slug,
+            "skill_version": skill_version, "skill_version_exact": exact,
+            "baseline_sha": baseline_sha, "spec_sha": spec_sha}
+
 def parse_ledger_line(text: str) -> dict[str, Any] | None:
     """Read only key=value facts; never turn free-form prose into observations."""
     if not re.search(r"\bEVT=", text, re.IGNORECASE):
