@@ -79,10 +79,27 @@ def _is_safe_number(value: Any) -> bool:
     ) or (isinstance(value, float) and math.isfinite(value))
 
 
-def _git_show(ref: str, path: str) -> bytes:
+def has_git_tree(ref: str, *, repo_root: Path | None = None) -> bool:
+    root = repo_root if repo_root is not None else _REPO_ROOT
+    process = subprocess.run(
+        ["git", "cat-file", "-e", f"{ref}^{{tree}}"],
+        cwd=root,
+        capture_output=True,
+        check=False,
+    )
+    return process.returncode == 0
+
+
+def _git_show(
+    ref: str,
+    path: str,
+    *,
+    baseline_repo: Path | None = None,
+) -> bytes:
+    root = baseline_repo if baseline_repo is not None else _REPO_ROOT
     process = subprocess.run(
         ["git", "show", f"{ref}:{path}"],
-        cwd=_REPO_ROOT,
+        cwd=root,
         capture_output=True,
         check=False,
     )
@@ -238,18 +255,42 @@ def _scenario_request(variant: str) -> dict[str, Any]:
     }
 
 
-def _extract_arm_a(ref: str, target: Path) -> dict[str, str]:
+def _extract_arm_a(
+    ref: str,
+    target: Path,
+    *,
+    baseline_repo: Path | None = None,
+) -> dict[str, str]:
+    root = baseline_repo if baseline_repo is not None else _REPO_ROOT
     scripts = target / "skills" / "team-lead" / "scripts"
+    archive_paths = [
+        "skills/team-lead/scripts",
+    ]
+    runtime = subprocess.run(
+        [
+            "git",
+            "ls-tree",
+            "-d",
+            "-z",
+            ref,
+            "--",
+            "skills/skill-contract/scripts/skill_runtime",
+        ],
+        cwd=root,
+        capture_output=True,
+        check=False,
+    )
+    if runtime.returncode == 0 and runtime.stdout:
+        archive_paths.append("skills/skill-contract/scripts/skill_runtime")
     archive = subprocess.run(
         [
             "git",
             "archive",
             ref,
             "--",
-            "skills/team-lead/scripts",
-            "skills/skill-contract/scripts/skill_runtime",
+            *archive_paths,
         ],
-        cwd=_REPO_ROOT,
+        cwd=root,
         capture_output=True,
         check=False,
     )
@@ -263,7 +304,7 @@ def _extract_arm_a(ref: str, target: Path) -> dict[str, str]:
         stream.extractall(target, filter="data")
     fingerprints: dict[str, str] = {}
     for relative in _BASELINE_FILES:
-        content = _git_show(ref, relative)
+        content = _git_show(ref, relative, baseline_repo=root)
         destination = target / relative
         destination.parent.mkdir(parents=True, exist_ok=True)
         destination.write_bytes(content)
@@ -878,6 +919,7 @@ def run_deterministic_variant(
     variant: str,
     *,
     baseline_ref: str = DEFAULT_BASELINE_REF,
+    baseline_repo: Path | None = None,
     registry: MetricRegistry | None = None,
 ) -> dict[str, Any]:
     if variant not in _VARIANTS:
@@ -893,7 +935,11 @@ def run_deterministic_variant(
         arm_b_root.mkdir(mode=0o700)
         (home / "a").mkdir(mode=0o700)
         (home / "b").mkdir(mode=0o700)
-        fingerprints_a = _extract_arm_a(baseline_ref, arm_a_root)
+        fingerprints_a = _extract_arm_a(
+            baseline_ref,
+            arm_a_root,
+            baseline_repo=baseline_repo,
+        )
         fingerprints_b = _candidate_fingerprints()
         trial_a = _run_arm_a(
             variant,
@@ -1001,6 +1047,7 @@ def _run_real_model_trial(
     plan: Mapping[str, Any],
     *,
     baseline_ref: str,
+    baseline_repo: Path | None = None,
 ) -> dict[str, Any]:
     arm = str(plan.get("arm") or "").upper()
     if arm not in {"A", "B"}:
@@ -1023,7 +1070,11 @@ def _run_real_model_trial(
         root = isolated / f"arm-{arm.lower()}"
         root.mkdir(mode=0o700)
         if arm == "A":
-            fingerprints = _extract_arm_a(baseline_ref, root)
+            fingerprints = _extract_arm_a(
+                baseline_ref,
+                root,
+                baseline_repo=baseline_repo,
+            )
             queue_script = (
                 root
                 / "skills"
@@ -1197,11 +1248,16 @@ def run_real_model_plans(
     path: Path,
     *,
     baseline_ref: str = DEFAULT_BASELINE_REF,
+    baseline_repo: Path | None = None,
     registry: MetricRegistry | None = None,
 ) -> dict[str, Any]:
     plans = load_real_model_plans(path)
     trials = [
-        _run_real_model_trial(plan, baseline_ref=baseline_ref)
+        _run_real_model_trial(
+            plan,
+            baseline_ref=baseline_ref,
+            baseline_repo=baseline_repo,
+        )
         for plan in plans
     ]
     by_variant: dict[str, dict[str, dict[str, Any]]] = {}
@@ -1227,9 +1283,10 @@ def _load_extra_metric(spec: str) -> Any:
     return plugin
 
 
-def run_suite(
+def run_deterministic_suite(
     *,
     baseline_ref: str = DEFAULT_BASELINE_REF,
+    baseline_repo: Path | None = None,
     extra_metric_factory: str | None = None,
     real_model_plans_path: Path | None = None,
 ) -> dict[str, Any]:
@@ -1237,7 +1294,12 @@ def run_suite(
     if extra_metric_factory:
         registry.register(_load_extra_metric(extra_metric_factory))
     comparisons = [
-        run_deterministic_variant(variant, baseline_ref=baseline_ref, registry=registry)
+        run_deterministic_variant(
+            variant,
+            baseline_ref=baseline_ref,
+            baseline_repo=baseline_repo,
+            registry=registry,
+        )
         for variant in _VARIANTS
     ]
     real_model_results: dict[str, Any] = {"trials": [], "paired_comparisons": []}
@@ -1245,6 +1307,7 @@ def run_suite(
         real_model_results = run_real_model_plans(
             real_model_plans_path,
             baseline_ref=baseline_ref,
+            baseline_repo=baseline_repo,
             registry=registry,
         )
     payload: dict[str, Any] = {
@@ -1261,6 +1324,21 @@ def run_suite(
         ),
     }
     return payload
+
+
+def run_suite(
+    *,
+    baseline_ref: str = DEFAULT_BASELINE_REF,
+    baseline_repo: Path | None = None,
+    extra_metric_factory: str | None = None,
+    real_model_plans_path: Path | None = None,
+) -> dict[str, Any]:
+    return run_deterministic_suite(
+        baseline_ref=baseline_ref,
+        baseline_repo=baseline_repo,
+        extra_metric_factory=extra_metric_factory,
+        real_model_plans_path=real_model_plans_path,
+    )
 
 
 def _render_suite_markdown(report: Mapping[str, Any]) -> str:
@@ -1291,6 +1369,7 @@ def _render_suite_markdown(report: Mapping[str, Any]) -> str:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--baseline-ref", default=DEFAULT_BASELINE_REF)
+    parser.add_argument("--baseline-repo", type=Path)
     parser.add_argument("--variant", choices=_VARIANTS, default=None)
     parser.add_argument("--real-model-plans-json", type=Path)
     parser.add_argument("--extra-metric-module")
@@ -1308,13 +1387,15 @@ def main(argv: Sequence[str] | None = None) -> int:
         result = run_deterministic_variant(
             args.variant,
             baseline_ref=args.baseline_ref,
+            baseline_repo=args.baseline_repo,
             registry=registry,
         )
         report = result["comparison"]
         markdown = render_comparison_markdown(report)
     else:
-        report = run_suite(
+        report = run_deterministic_suite(
             baseline_ref=args.baseline_ref,
+            baseline_repo=args.baseline_repo,
             extra_metric_factory=args.extra_metric_module,
             real_model_plans_path=args.real_model_plans_json,
         )

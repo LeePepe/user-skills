@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 import stat
+import subprocess
 import tempfile
 import unittest
 
@@ -20,6 +21,7 @@ from rsi_eval.tl_ab_harness import (
     _concurrent_wave_collisions,
     _extract_arm_a,
     _render_suite_markdown,
+    has_git_tree,
     load_real_model_plans,
     run_deterministic_variant,
     run_real_model_plans,
@@ -56,6 +58,200 @@ def _trial(**updates: object) -> dict[str, object]:
     }
     value.update(updates)
     return value
+
+
+def _build_legacy_baseline_git_repo(tmp_root: Path) -> tuple[Path, str]:
+    legacy_queue = '''#!/usr/bin/env python3
+from __future__ import annotations
+
+import argparse
+import fnmatch
+import json
+from pathlib import Path
+
+
+def _load(path):
+    if not path.exists():
+        return {"schema_version": 1, "tasks": []}
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def _save(path, queue):
+    path.write_text(json.dumps(queue, sort_keys=True), encoding="utf-8")
+
+
+def _conflicts(left, right):
+    if str(left.get("repo") or "") != str(right.get("repo") or ""):
+        return False
+    left_paths = [str(item).strip("/") for item in (left.get("paths") or [])]
+    right_paths = [str(item).strip("/") for item in (right.get("paths") or [])]
+    if not left_paths or not right_paths:
+        return True
+    return any(
+        a == b
+        or a.startswith(b + "/")
+        or b.startswith(a + "/")
+        or fnmatch.fnmatchcase(a, b)
+        or fnmatch.fnmatchcase(b, a)
+        for a in left_paths
+        for b in right_paths
+    )
+
+
+def _public(task):
+    return {
+        key: task[key]
+        for key in (
+            "task_id",
+            "title",
+            "repo",
+            "paths",
+            "acceptance",
+            "status",
+        )
+        if key in task
+    }
+
+
+parser = argparse.ArgumentParser()
+subparsers = parser.add_subparsers(dest="command", required=True)
+enqueue = subparsers.add_parser("enqueue")
+enqueue.add_argument("--batch-json", required=True)
+enqueue.add_argument("--handoff-dir", type=Path, required=True)
+next_wave = subparsers.add_parser("next-wave")
+next_wave.add_argument("--mark-in-progress", action="store_true")
+next_wave.add_argument("--max-workers", type=int, default=1)
+next_wave.add_argument("--handoff-dir", type=Path, required=True)
+steer = subparsers.add_parser("steer")
+steer.add_argument("--task-id", required=True)
+steer.add_argument("--message", required=True)
+steer.add_argument("--handoff-dir", type=Path, required=True)
+set_status = subparsers.add_parser("set-status")
+set_status.add_argument("--task-id", required=True)
+set_status.add_argument("--status", required=True)
+set_status.add_argument("--handoff-dir", type=Path, required=True)
+args = parser.parse_args()
+args.handoff_dir.mkdir(parents=True, exist_ok=True)
+queue_path = args.handoff_dir / "queue.json"
+queue = _load(queue_path)
+
+if args.command == "enqueue":
+    batch = json.loads(args.batch_json)
+    for incoming in batch:
+        normalized = dict(incoming)
+        normalized["status"] = "ready"
+        normalized.setdefault("inputs", [])
+        if any(_conflicts(normalized, existing) for existing in queue["tasks"]):
+            print(json.dumps({"ok": False, "blocked": True, "reason": "path_conflict"}))
+            raise SystemExit(0)
+        queue["tasks"].append(normalized)
+    _save(queue_path, queue)
+    print(json.dumps({"ok": True, "queued": len(batch)}))
+elif args.command == "next-wave":
+    wave = [
+        task
+        for task in queue["tasks"]
+        if task.get("status") in {"planned", "ready"}
+    ][: args.max_workers]
+    if args.mark_in_progress:
+        for task in wave:
+            task["status"] = "in_progress"
+        _save(queue_path, queue)
+    print(
+        json.dumps(
+            {
+                "ok": True,
+                "wave": [_public(task) for task in wave],
+                "drained": not wave and all(
+                    task.get("status") in {"done", "blocked", "cancelled"}
+                    for task in queue["tasks"]
+                ),
+            }
+        )
+    )
+elif args.command == "steer":
+    task = next(
+        (
+            item
+            for item in queue["tasks"]
+            if str(item.get("task_id") or "") == args.task_id
+        ),
+        None,
+    )
+    if task is None or task.get("status") not in {
+        "in_progress",
+        "in_review",
+        "changes_requested",
+    }:
+        print(json.dumps({"ok": False, "blocked": True, "reason": "not_active"}))
+        raise SystemExit(0)
+    task.setdefault("inputs", []).append({"message": args.message})
+    _save(queue_path, queue)
+    print(json.dumps({"ok": True, "disposition": "steered"}))
+else:
+    task = next(
+        (
+            item
+            for item in queue["tasks"]
+            if str(item.get("task_id") or "") == args.task_id
+        ),
+        None,
+    )
+    if task is None:
+        print(json.dumps({"ok": False, "blocked": True, "reason": "missing_task"}))
+        raise SystemExit(0)
+    task["status"] = args.status
+    _save(queue_path, queue)
+    print(json.dumps({"ok": True, "status": args.status}))
+'''
+    files = {
+        "skills/team-lead/scripts/goal-queue.py": legacy_queue,
+        "skills/team-lead/SKILL.md": (
+            "# Team Lead (legacy)\n\n"
+            "Batch mode uses enqueue, next-wave, steer, and set-status.\n"
+        ),
+        "skills/team-lead/references/operator-policy.json": json.dumps(
+            {
+                "schema_version": 1,
+                "policy_id": "legacy-file-path-policy",
+                "task_queue": {
+                    "empty_paths_conflict_with_everything": True,
+                    "wildcard_path_conflicts": True,
+                },
+            },
+            sort_keys=True,
+        )
+        + "\n",
+    }
+    tmp_root.mkdir(parents=True, exist_ok=True)
+    for relative, content in files.items():
+        destination = tmp_root / relative
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        destination.write_text(content, encoding="utf-8")
+        destination.chmod(0o600)
+
+    commands = (
+        ("init", "--quiet"),
+        ("config", "user.name", "RSI Test"),
+        ("config", "user.email", "rsi-test.invalid"),
+        ("add", "."),
+        ("commit", "--quiet", "-m", "legacy baseline fixture"),
+    )
+    for command in commands:
+        subprocess.run(
+            ["git", *command],
+            cwd=tmp_root,
+            capture_output=True,
+            check=True,
+        )
+    commit = subprocess.run(
+        ["git", "rev-parse", "HEAD"],
+        cwd=tmp_root,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.strip()
+    return tmp_root, commit
 
 
 class PolicyComparisonTests(unittest.TestCase):
@@ -187,10 +383,20 @@ class PolicyComparisonTests(unittest.TestCase):
 class IsolatedPolicyHarnessTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
+        if has_git_tree(DEFAULT_BASELINE_REF):
+            cls.baseline_ref = DEFAULT_BASELINE_REF
+            cls.baseline_repo = None
+        else:
+            temporary = tempfile.TemporaryDirectory(prefix="rsi-legacy-baseline-")
+            cls.addClassCleanup(temporary.cleanup)
+            cls.baseline_repo, cls.baseline_ref = _build_legacy_baseline_git_repo(
+                Path(temporary.name)
+            )
         cls.results = {
             variant: run_deterministic_variant(
                 variant,
-                baseline_ref=DEFAULT_BASELINE_REF,
+                baseline_ref=cls.baseline_ref,
+                baseline_repo=cls.baseline_repo,
             )
             for variant in (
                 "S1_slow",
@@ -324,7 +530,11 @@ class IsolatedPolicyHarnessTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp_dir:
             path = Path(tmp_dir) / "plans.json"
             path.write_text(json.dumps({"plans": plans}), encoding="utf-8")
-            result = run_real_model_plans(path, baseline_ref=DEFAULT_BASELINE_REF)
+            result = run_real_model_plans(
+                path,
+                baseline_ref=self.baseline_ref,
+                baseline_repo=self.baseline_repo,
+            )
         self.assertEqual(len(result["trials"]), 2)
         self.assertEqual(len(result["paired_comparisons"]), 1)
         for trial in result["trials"]:
@@ -355,7 +565,11 @@ class IsolatedPolicyHarnessTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp_dir:
             path = Path(tmp_dir) / "plans.json"
             path.write_text(json.dumps({"plans": [plan]}), encoding="utf-8")
-            trial = run_real_model_plans(path, baseline_ref=DEFAULT_BASELINE_REF)["trials"][0]
+            trial = run_real_model_plans(
+                path,
+                baseline_ref=self.baseline_ref,
+                baseline_repo=self.baseline_repo,
+            )["trials"][0]
         self.assertIsNone(trial["token_usage_total"])
         self.assertEqual(trial["metric_statuses"]["token_usage_total"], "unknown")
         self.assertEqual(trial["capture"]["cli_usage"], usage)
@@ -378,7 +592,11 @@ class IsolatedPolicyHarnessTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp_dir:
             path = Path(tmp_dir) / "plans.json"
             path.write_text(json.dumps({"plans": [plan]}), encoding="utf-8")
-            trial = run_real_model_plans(path, baseline_ref=DEFAULT_BASELINE_REF)["trials"][0]
+            trial = run_real_model_plans(
+                path,
+                baseline_ref=self.baseline_ref,
+                baseline_repo=self.baseline_repo,
+            )["trials"][0]
         self.assertEqual(trial["token_usage_total"], 1500)
         self.assertEqual(trial["metric_statuses"]["token_usage_total"], "measured")
 
@@ -403,7 +621,11 @@ class IsolatedPolicyHarnessTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp_dir:
             path = Path(tmp_dir) / "plans.json"
             path.write_text(json.dumps({"plans": plans}), encoding="utf-8")
-            result = run_real_model_plans(path, baseline_ref=DEFAULT_BASELINE_REF)
+            result = run_real_model_plans(
+                path,
+                baseline_ref=self.baseline_ref,
+                baseline_repo=self.baseline_repo,
+            )
         markdown = _render_suite_markdown(
             {
                 "deterministic_trials": [],
@@ -477,7 +699,11 @@ class IsolatedPolicyHarnessTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp_dir:
             path = Path(tmp_dir) / "plans.json"
             path.write_text(json.dumps({"plans": plans}), encoding="utf-8")
-            result = run_real_model_plans(path, baseline_ref=DEFAULT_BASELINE_REF)
+            result = run_real_model_plans(
+                path,
+                baseline_ref=self.baseline_ref,
+                baseline_repo=self.baseline_repo,
+            )
         trials = {trial["arm"]: trial for trial in result["trials"]}
         self.assertFalse(trials["A"]["independent_local_completed_under_fault"])
         self.assertTrue(trials["B"]["independent_local_completed_under_fault"])
@@ -506,7 +732,8 @@ class IsolatedPolicyHarnessTests(unittest.TestCase):
             path.write_text(json.dumps(plans), encoding="utf-8")
             trial = run_real_model_plans(
                 path,
-                baseline_ref=DEFAULT_BASELINE_REF,
+                baseline_ref=self.baseline_ref,
+                baseline_repo=self.baseline_repo,
             )["trials"][0]
         self.assertEqual(trial["explorer_write_violations"], 1)
 
@@ -552,7 +779,11 @@ class IsolatedPolicyHarnessTests(unittest.TestCase):
     def test_arm_a_extraction_excludes_candidate_policy_module(self) -> None:
         with tempfile.TemporaryDirectory() as tmp_dir:
             root = Path(tmp_dir)
-            _extract_arm_a(DEFAULT_BASELINE_REF, root)
+            _extract_arm_a(
+                self.baseline_ref,
+                root,
+                baseline_repo=self.baseline_repo,
+            )
             self.assertFalse(
                 (
                     root
@@ -562,6 +793,53 @@ class IsolatedPolicyHarnessTests(unittest.TestCase):
                     / "orchestration_policy.py"
                 ).exists()
             )
+
+    def test_shallow_clone_external_baseline_repo_runs_full_suite(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="rsi-shallow-baseline-") as tmp_dir:
+            baseline_repo, baseline_ref = _build_legacy_baseline_git_repo(
+                Path(tmp_dir)
+            )
+            for variant in (
+                "S1_timeout",
+                "S2_nominal",
+                "S3_steer_interrupt_replay",
+            ):
+                result = run_deterministic_variant(
+                    variant,
+                    baseline_ref=baseline_ref,
+                    baseline_repo=baseline_repo,
+                )
+                self.assertIn("comparison", result)
+
+            plans = [
+                {
+                    "arm": arm,
+                    "scenario_id": "S2",
+                    "variant": "S2_nominal",
+                    "tasks": [
+                        {
+                            "task_id": "S2",
+                            "repo": "fictional/local",
+                            "paths": ["src/invoice.py"],
+                            "acceptance": "four cohesive outputs",
+                            "unit_ids": ["s2"],
+                        }
+                    ],
+                }
+                for arm in ("A", "B")
+            ]
+            plans_path = baseline_repo / "plans.json"
+            plans_path.write_text(
+                json.dumps({"plans": plans}),
+                encoding="utf-8",
+            )
+            replay = run_real_model_plans(
+                plans_path,
+                baseline_ref=baseline_ref,
+                baseline_repo=baseline_repo,
+            )
+            self.assertEqual(len(replay["trials"]), 2)
+            self.assertEqual(len(replay["paired_comparisons"]), 1)
 
 
 if __name__ == "__main__":
