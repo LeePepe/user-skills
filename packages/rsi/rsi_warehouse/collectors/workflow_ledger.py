@@ -43,16 +43,27 @@ def parse_ledger_metadata(lines: Iterable[str], *, fallback_goal_id: str | None 
     sha = r"[0-9a-fA-F]{7,40}"
     for raw in lines:
         line = str(raw).rstrip("\r\n")
-        if line.strip().lower().startswith("## events"):
+        if re.match(r"^\s*##\s+", line, re.IGNORECASE):
             in_header = False
             continue
         if in_header:
             goal = re.match(r"^\s*#\s*Goal\s*:\s*(.*?)\s*$", line, re.IGNORECASE)
-            if goal: goal_id = goal.group(1).strip() or goal_id
-            contract = re.search(r"(?:合同版本|contract)\s*:\s*(.*?)\s*$", line, re.IGNORECASE)
-            if contract: contract_raw = contract.group(1).strip() or contract_raw
-            base = re.search(r"(?:Baseline|基线)\s*:\s*(%s)\b" % sha, line, re.IGNORECASE)
-            if base: baseline_sha = base.group(1).lower()
+            if goal:
+                goal_id = goal.group(1).strip() or goal_id
+            contract = re.search(
+                r"(?:合同版本|contract)\s*:\s*[`'\"]?([^\s·|`'\"]+)",
+                line,
+                re.IGNORECASE,
+            )
+            if contract:
+                contract_raw = contract.group(1).strip("'\\\"`.,;:") or contract_raw
+            base = re.search(
+                r"(?:Baseline|基线)\s*:.*?\b(%s)\b" % sha,
+                line,
+                re.IGNORECASE,
+            )
+            if base:
+                baseline_sha = base.group(1).lower()
         if (not in_header and not re.search(r"\bEVT=", line, re.IGNORECASE)):
             continue
         for key, value in re.findall(r"\b(spec_sha|contract|model)=([^\s|]+)", line, re.IGNORECASE):

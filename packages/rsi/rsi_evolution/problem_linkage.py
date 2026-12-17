@@ -14,29 +14,46 @@ from typing import Any, Iterable, Mapping
 from rsi_control.host_manifest import SOURCE_KINDS, bootstrap_host_manifest
 from rsi_control.privacy_guard import PrivacyGuard
 from rsi_evolution.runner import _run
+from rsi_evolution.discovery.fast_sql import _handoff_dedup_key
+from rsi_warehouse.collectors.workflow_ledger import event_timestamp
 from rsi_warehouse import RSIWarehouse
 from rsi_warehouse.collectors.base import build_logical_source_key
 from rsi_warehouse.collectors.workflow_ledger import parse_ledger_line, parse_ledger_metadata
 
 SCHEMA_VERSION = "rsi-problem-linkage/v1"
-_LIVE_MARKERS = (".local/state/rsi-v2", ".copilot", ".claude", ".codex", ".pi", "CindyGlobal", "Falcon")
+_LIVE_MARKERS = (".copilot", ".claude", ".codex", ".pi", "CindyGlobal", "Falcon")
+_EXPECTED_CONTRACTS = {
+    "goal_reopen_after_done": "GOAL_DONE must not reopen into TASK_BLOCKED.",
+    "review_fail_storm": "Review failures must be bounded and resolved.",
+    "authorization_overrun": "Review conclusions must respect authorization limits.",
+    "simple_request_missing_intent": "Simple requests must preserve required intent.",
+    "ci_startup_failure": "CI startup must produce executable jobs.",
+    "full_review_fallback": "Review fallback must remain exceptional and bounded.",
+}
+
 _SHA = re.compile(r"^[0-9a-fA-F]{7,40}$")
 
 
 def _reject_path(path: Path, *, label: str) -> Path:
-    raw = str(path)
-    if any(part == ".." for part in path.parts):
+    candidate = Path(path).expanduser()
+    if ".." in candidate.parts:
         raise ValueError(f"unsafe {label} path")
-    if any(marker in raw for marker in _LIVE_MARKERS):
-        raise ValueError(f"unsafe {label} path")
-    current = path
+    current = candidate
     while True:
         if current.is_symlink():
             raise ValueError(f"unsafe {label} symlink")
         if current.parent == current:
             break
         current = current.parent
-    return path.expanduser().resolve()
+    resolved = candidate.resolve()
+    parts = resolved.parts
+    if ".local" in parts:
+        for i in range(len(parts) - 2):
+            if parts[i:i + 3] == (".local", "state", "rsi-v2"):
+                raise ValueError(f"unsafe {label} path")
+    if any(marker in parts for marker in _LIVE_MARKERS):
+        raise ValueError(f"unsafe {label} path")
+    return resolved
 
 
 def _safe_json(path: Path, value: Mapping[str, Any]) -> None:
@@ -83,84 +100,104 @@ def _source_key(kind: str, path: Path) -> str:
     return build_logical_source_key(kind, path)
 
 
-def build_linked_problem_report(wh: RSIWarehouse, *, corpus_dir: Path, corpus_id: str,
-                                 replay_mode: str, corpus_manifest_sha256: str | None,
-                                 runtime_root: Path, source_paths: list[Path],
-                                 fast: Mapping[str, Any], daily: Mapping[str, Any]) -> dict[str, Any]:
+def build_linked_problem_report(
+    wh: RSIWarehouse, *, corpus_dir: Path, corpus_id: str, replay_mode: str,
+    corpus_manifest_sha256: str | None, runtime_root: Path,
+    source_paths: list[Path], fast: Mapping[str, Any], daily: Mapping[str, Any],
+) -> dict[str, Any]:
     generations = _rows(wh, "SELECT * FROM ods_source_generation WHERE source_kind='info_flow_event'")
     events = _rows(wh, "SELECT * FROM fact_info_flow_event ORDER BY occurred_at_utc_ms, info_flow_event_sk")
     candidates = _rows(wh, "SELECT * FROM fact_candidate")
     jev = _rows(wh, "SELECT * FROM fact_jev_observation")
     outcomes = _rows(wh, "SELECT * FROM fact_evolution_outcome")
-    generation_by_key = {str(r["source_natural_key"]): r for r in generations}
-    metadata: dict[str, dict[str, Any]] = {}
-    parsed: dict[str, list[dict[str, Any]]] = {}
-    for path in source_paths:
-        key = _source_key("info_flow_event", path)
-        metadata[key] = parse_ledger_metadata(path.read_text(encoding="utf-8").splitlines(), fallback_goal_id=path.parent.name)
-        parsed[key] = _events_for(path)
-    grouped: dict[tuple[Any, str], list[dict[str, Any]]] = {}
+    metadata = {}
+    parsed = {}
+    for src in source_paths:
+        key = _source_key("info_flow_event", src)
+        metadata[key] = parse_ledger_metadata(src.read_text(encoding="utf-8").splitlines(), fallback_goal_id=src.parent.name)
+        parsed[key] = _events_for(src)
+    grouped = {}
     for event in events:
         grouped.setdefault((event.get("source_generation_id"), event.get("anomaly_kind")), []).append(event)
-    records = []
-    hit_gens = set()
-    for (gid, anomaly), group in sorted(grouped.items(), key=lambda x: (str(x[0][0]), x[0][1])):
-        gen = next((g for g in generations if g["generation_id"] == gid), None)
-        if not gen: continue
+    records, hit_gens = [], set()
+    for (gid, anomaly), group in sorted(grouped.items(), key=lambda item: (str(item[0][0]), item[0][1])):
+        gen = next((row for row in generations if row["generation_id"] == gid), None)
+        if not gen:
+            continue
         hit_gens.add(gid)
         key = str(gen["source_natural_key"])
-        meta = metadata.get(key, {"goal_id": "unknown", "skill_slug": None, "skill_version": "unknown", "skill_version_exact": False, "baseline_sha": None, "spec_sha": None})
-        src = next((p for p in source_paths if _source_key("info_flow_event", p) == key), None)
-        rel = str(src.relative_to(corpus_dir)) if src else str(gen.get("pointer_uri", "")).replace(str(corpus_dir), "")
-        natural_ids = sorted({str(e["flow_event_natural_id"]) for e in group})
-        task_ids = sorted({str(x) for e in group for x in parsed.get(key, []) if x.get("event") == "TASK_BLOCKED" for x in [x.get("task_id")] if x})
+        meta = metadata.get(key, {"goal_id": "unknown", "skill_slug": None, "skill_version": "unknown", "skill_version_exact": False})
+        src = next((path for path in source_paths if _source_key("info_flow_event", path) == key), None)
+        timeline = sorted(parsed.get(key, []), key=lambda row: (event_timestamp(row), int(row.get("_line", 0))))
+        names = [str(row.get("event", "")).upper() for row in timeline]
+        done_idx = next((i for i, name in enumerate(names) if name == "GOAL_DONE"), None)
+        pre_done = timeline[:done_idx] if done_idx is not None else timeline
+        post_done = timeline[done_idx + 1:] if done_idx is not None else []
+        reopen_idx = next((i for i, row in enumerate(post_done) if str(row.get("event", "")).upper() in {"DISPATCHED", "GOAL_REOPENED", "REOPENED"}), None)
+        reopen = post_done[reopen_idx] if reopen_idx is not None else None
+        post_reopen = post_done[reopen_idx:] if reopen_idx is not None else []
+        blocked = [row for row in post_reopen if str(row.get("event", "")).upper() == "TASK_BLOCKED"]
+        pre_blocked = [row for row in pre_done if str(row.get("event", "")).upper() == "TASK_BLOCKED"]
+        scope = group[0]
+        tier, scope_id = scope.get("privacy_tier"), scope.get("scope_id")
+        natural_ids = sorted({str(row["flow_event_natural_id"]) for row in group})
+        exact_keys = {_handoff_dedup_key("workflow", anomaly, natural_id, scope.get("device_id"), scope.get("channel_name"), tier, scope_id) for natural_id in natural_ids}
         linked = []
-        for c in candidates:
-            wire = c.get("wire_payload_json") or ""
-            if any(n in wire for n in natural_ids) or c.get("skill_slug") == meta.get("skill_slug"):
-                linked.append(str(c["candidate_id"]))
+        for candidate in candidates:
+            try:
+                wire = json.loads(candidate.get("wire_payload_json") or "{}")
+            except (TypeError, ValueError):
+                wire = {}
+            if wire.get("handoffDedupKey") in exact_keys or wire.get("flow_event_natural_id") in natural_ids:
+                linked.append(str(candidate["candidate_id"]))
+        task_ids = sorted({str(row.get("task_id")) for row in blocked if row.get("task_id")})
+        fact_task_ids = sorted({str(row.get("task_id")) for row in group if row.get("task_id")})
+        trace_task_ids = fact_task_ids or task_ids
+        def minutes(a, b):
+            if a is None or b is None:
+                return None
+            ta, tb = event_timestamp(a), event_timestamp(b)
+            return round((tb - ta) / 60000.0, 2) if ta > 0 and tb > 0 else None
+        feedback_rows = [row for row in jev if row.get("skill_slug") == meta.get("skill_slug") and row.get("privacy_tier") == tier and row.get("scope_id") == scope_id]
+        feedback = {"status": "recorded", "synthetic_preference_used": False, "record_count": len(feedback_rows), "records": [{"id": row.get("jev_request_id"), "status": row.get("owner_review_status")} for row in feedback_rows]} if feedback_rows else {"status": "missing", "reason": "no_owner_feedback_recorded_in_scope", "synthetic_preference_used": False, "record_count": 0, "records": []}
+        scorer_verdicts = []
+        for candidate in candidates:
+            if str(candidate.get("candidate_id")) not in linked:
+                continue
+            try:
+                result = json.loads(candidate.get("wire_payload_json") or "{}").get("scorerResult")
+            except (TypeError, ValueError):
+                result = None
+            if isinstance(result, Mapping) and result.get("verdict") is not None:
+                scorer_verdicts.append(result["verdict"])
+        eval_rows = [row for row in outcomes if str(row.get("candidate_id")) in linked]
+        evaluation = {"status": "recorded" if eval_rows else "unassessed", "outcome_ids": [row.get("outcome_id") for row in eval_rows], "scorer_verdicts": scorer_verdicts, "evalopt_compatible": True}
         problem_id = "prob-" + hashlib.sha256(f"{key}|{anomaly}".encode()).hexdigest()[:24]
         trace_id = "trace-" + hashlib.sha256(key.encode()).hexdigest()[:24]
-        timeline = parsed.get(key, [])
-        done = next((x for x in timeline if str(x.get("event", "")).upper() == "GOAL_DONE"), None)
-        reopen = next((x for x in timeline if str(x.get("event", "")).upper() in {"DISPATCHED", "GOAL_REOPENED", "REOPENED"}), None)
-        blocked = [x for x in timeline if str(x.get("event", "")).upper() == "TASK_BLOCKED"]
-        delay = None
-        if done and reopen and done.get("timestamp") and reopen.get("timestamp"):
-            try:
-                from rsi_warehouse.collectors.workflow_ledger import event_timestamp
-                delay = round((event_timestamp(reopen) - event_timestamp(done)) / 60000, 2)
-            except Exception: pass
-        role = "m1_team_lead" if meta.get("skill_slug") in {"team-lead", "goal-task"} else "unknown"
-        feedback_rows = [r for r in jev if r.get("skill_slug") == meta.get("skill_slug") and r.get("scope_id")]
-        feedback = {"status": "recorded", "synthetic_preference_used": False, "record_count": len(feedback_rows), "records": [{"id": r.get("jev_request_id"), "status": r.get("status")} for r in feedback_rows]} if feedback_rows else {"status": "missing", "reason": "no_owner_feedback_recorded_in_scope", "synthetic_preference_used": False, "record_count": 0, "records": []}
-        eval_rows = [o for o in outcomes if o.get("candidate_id") in linked]
-        evaluation = {"status": "recorded", "outcome_ids": [o.get("outcome_id") for o in eval_rows], "scorer_verdicts": [], "evalopt_compatible": True} if eval_rows else {"status": "unassessed", "reason": "discovery_only_no_post_intervention_evaluation", "outcome_ids": [], "scorer_verdicts": [], "evalopt_compatible": True}
-        records.append({"task_key": meta.get("goal_id", "unknown"), "problem_id": problem_id, "trace": {"trace_id": trace_id, "goal_id": meta.get("goal_id"), "task_ids": task_ids, "source_generation_id": gid, "source_natural_key": key, "source_relpath": rel, "source_sha256": gen.get("first_line_sha256"), "event_count": len(group), "hit_event_ids": natural_ids, "byte_spans": [{"start": e.get("byte_offset_start"), "end": e.get("byte_offset_end"), "excerpt_sha256": e.get("excerpt_sha256")} for e in group], "spec_sha": meta.get("spec_sha"), "data_scope": {"privacy_tier": "public", "scope_id": "global_public", "corpus_id": corpus_id, "corpus_manifest_sha256": corpus_manifest_sha256, "replay_mode": replay_mode}, "context": {"role": role, "orchestration": "goal_task_ledger", "scenario": "engineering_goal_execution", "personalization_profile": None}}, "problem": {"problem_id": problem_id, "dedup_key": f"{key}|{anomaly}", "anomaly_kind": anomaly, "linked_candidate_ids": sorted(linked), "raw_event_count": len(group), "object": {"target_kind": "skill" if meta.get("skill_slug") else "workflow_boundary", "skill_slug": meta.get("skill_slug"), "skill_version": meta.get("skill_version", "unknown"), "skill_version_exact": meta.get("skill_version_exact", False), "baseline_sha": meta.get("baseline_sha"), "runtime_skill_present": bool(meta.get("skill_slug") and (runtime_root / "skills" / str(meta["skill_slug"]) / "SKILL.md").is_file())}, "expected_contract": "GOAL_DONE must only be emitted after verification, review pass, and terminal closeout gates succeed; a done goal must not reopen into TASK_BLOCKED.", "observed_deviation": {"goal_done_timestamp": done.get("timestamp") if done else None, "first_reopen_timestamp": reopen.get("timestamp") if reopen else None, "first_post_reopen_blocked_timestamp": blocked[0].get("timestamp") if blocked else None, "has_review_pass_before_goal_done": any(str(x.get("event", "")).upper() == "REVIEW_PASS" for x in timeline), "pre_goal_done_blocked_count": 0, "post_reopen_blocked_task_ids": task_ids}, "impact_signals": {"reopen_delay_minutes": delay, "post_reopen_dispatch_count": sum(str(x.get("event", "")).upper() == "DISPATCHED" for x in timeline), "post_reopen_review_fail_count": sum(str(x.get("event", "")).upper() == "REVIEW_FAIL" for x in timeline), "post_reopen_blocked_event_count": len(blocked), "post_reopen_blocked_tasks_count": len(task_ids), "post_reopen_duration_minutes": None}, "attribution_status": "skill_contract_attributed" if meta.get("skill_slug") else "unattributed_runtime_anomaly"}, "feedback": feedback, "evaluation": evaluation})
-    hit_keys = {str(next((g for g in generations if g.get("generation_id") == gid), {}).get("source_natural_key")) for gid in hit_gens}
-    counters = []
-    counts = {"normal_clean_closeout": 0, "adjacent_churn_no_incident": 0, "other_non_hit": 0}
+        source_sha = hashlib.sha256(src.read_bytes()).hexdigest() if src else None
+        records.append({"task_key": meta.get("goal_id", "unknown"), "problem_id": problem_id, "trace": {"trace_id": trace_id, "goal_id": meta.get("goal_id"), "task_ids": trace_task_ids, "source_generation_id": gid, "source_natural_key": key, "source_relpath": str(src.relative_to(corpus_dir)) if src else "unknown", "source_sha256": source_sha, "event_count": len(group), "hit_event_ids": natural_ids, "byte_spans": [{"start": row.get("byte_offset_start"), "end": row.get("byte_offset_end"), "excerpt_sha256": row.get("excerpt_sha256")} for row in group], "spec_sha": meta.get("spec_sha"), "data_scope": {"privacy_tier": tier, "scope_id": scope_id, "corpus_id": corpus_id, "corpus_manifest_sha256": corpus_manifest_sha256, "replay_mode": replay_mode}, "context": {"role": "m1_team_lead" if meta.get("skill_slug") in {"team-lead", "goal-task"} else "unknown", "orchestration": "goal_task_ledger", "scenario": "engineering_goal_execution", "personalization_profile": None}}, "problem": {"problem_id": problem_id, "dedup_key": f"{key}|{anomaly}", "anomaly_kind": anomaly, "linked_candidate_ids": sorted(linked), "raw_event_count": len(group), "object": {"target_kind": "skill" if meta.get("skill_slug") else "workflow_boundary", "skill_slug": meta.get("skill_slug"), "skill_version": meta.get("skill_version", "unknown"), "skill_version_exact": meta.get("skill_version_exact", False), "baseline_sha": meta.get("baseline_sha"), "runtime_skill_present": bool(meta.get("skill_slug") and (runtime_root / "skills" / str(meta["skill_slug"]) / "SKILL.md").is_file())}, "expected_contract": _EXPECTED_CONTRACTS.get(anomaly, "Workflow contract must hold through terminal closeout."), "observed_deviation": {"goal_done_timestamp": timeline[done_idx].get("timestamp") if done_idx is not None else None, "first_reopen_timestamp": reopen.get("timestamp") if reopen else None, "first_post_reopen_blocked_timestamp": blocked[0].get("timestamp") if blocked else None, "has_review_pass_before_goal_done": any(str(row.get("event", "")).upper() == "REVIEW_PASS" for row in pre_done), "pre_goal_done_blocked_count": len(pre_blocked), "post_reopen_blocked_task_ids": task_ids}, "impact_signals": {"reopen_delay_minutes": minutes(timeline[done_idx] if done_idx is not None else None, reopen), "post_reopen_dispatch_count": sum(str(row.get("event", "")).upper() == "DISPATCHED" for row in post_reopen), "post_reopen_review_fail_count": sum(str(row.get("event", "")).upper() in {"REVIEW_FAIL", "REVIEW_FAILED"} for row in post_reopen), "post_reopen_blocked_event_count": len(blocked), "post_reopen_blocked_tasks_count": len(task_ids), "post_reopen_duration_minutes": minutes(reopen, post_reopen[-1]) if post_reopen else None}, "attribution_status": "skill_contract_attributed" if meta.get("skill_slug") else "unattributed_runtime_anomaly"}, "feedback": feedback, "evaluation": evaluation})
+    hit_keys = {str(next((row for row in generations if row.get("generation_id") == gid), {}).get("source_natural_key")) for gid in hit_gens}
+    counters, counts = [], {"normal_clean_closeout": 0, "adjacent_churn_no_incident": 0, "other_non_hit": 0}
     for gen in generations:
         key = str(gen["source_natural_key"])
-        if key in hit_keys: continue
+        if key in hit_keys:
+            continue
         timeline = parsed.get(key, [])
-        names = [str(x.get("event", "")).upper() for x in timeline]
-        ec = {n: names.count(n) for n in sorted(set(names))}
+        names = [str(row.get("event", "")).upper() for row in timeline]
         done = "GOAL_DONE" in names
-        post = any(n in {"PR_MONITOR", "DISPATCHED"} for n in names[names.index("GOAL_DONE") + 1:]) if done else False
-        category = "normal_clean_closeout" if done and ec.get("REVIEW_FAIL", 0) == 0 and ec.get("TASK_BLOCKED", 0) == 0 else ("adjacent_churn_no_incident" if ec.get("REVIEW_FAIL", 0) or ec.get("TASK_BLOCKED", 0) or post else "other_non_hit")
+        post = any(name in {"PR_MONITOR", "DISPATCHED"} for name in names[names.index("GOAL_DONE") + 1:]) if done else False
+        category = "normal_clean_closeout" if done and names.count("REVIEW_FAIL") == 0 and names.count("TASK_BLOCKED") == 0 else ("adjacent_churn_no_incident" if names.count("REVIEW_FAIL") or names.count("TASK_BLOCKED") or post else "other_non_hit")
         counts[category] += 1
-        p = next((p for p in source_paths if _source_key("info_flow_event", p) == key), None)
-        m = metadata.get(key, {})
-        counters.append({"goal_id": m.get("goal_id", "unknown"), "source_relpath": str(p.relative_to(corpus_dir)) if p else "unknown", "source_sha256": gen.get("first_line_sha256"), "skill_slug": m.get("skill_slug"), "skill_version": m.get("skill_version", "unknown"), "category": category, "event_counts": ec, "has_goal_done": done, "had_post_done_activity": post})
-    missing = []
-    if not jev: missing.append("feedback")
-    if not outcomes: missing.append("evaluation")
-    missing.append("token_cost")
-    elapsed = 0
-    report = {"schema_version": SCHEMA_VERSION, "run_metadata": {"schema_version": SCHEMA_VERSION, "corpus_id": corpus_id, "replay_mode": replay_mode, "runner_modes": ["fast-heal", "daily"], "fast_heal_actionable_count": int(fast.get("actionable_count", 0)), "daily_actionable_count": int(daily.get("actionable_count", 0)), "elapsed_ms": elapsed, "extra_llm_tokens": 0}, "records": records, "counterexamples": counters, "denominator": {"sources_total": len(generations), "sources_hit": len(hit_gens), "sources_non_hit": len(generations) - len(hit_gens), "raw_info_flow_events": len(events), "raw_candidates": len(candidates), "deduplicated_problems": len(records), "counterexample_counts": counts, "missing_measurements": missing}}
+        src = next((path for path in source_paths if _source_key("info_flow_event", path) == key), None)
+        meta = metadata.get(key, {})
+        counters.append({"goal_id": meta.get("goal_id", "unknown"), "source_relpath": str(src.relative_to(corpus_dir)) if src else "unknown", "source_sha256": hashlib.sha256(src.read_bytes()).hexdigest() if src else None, "skill_slug": meta.get("skill_slug"), "skill_version": meta.get("skill_version", "unknown"), "category": category, "event_counts": {name: names.count(name) for name in sorted(set(names))}, "has_goal_done": done, "had_post_done_activity": post})
+    report = {"schema_version": SCHEMA_VERSION, "run_metadata": {"schema_version": SCHEMA_VERSION, "corpus_id": corpus_id, "replay_mode": replay_mode, "runner_modes": ["fast-heal", "daily"], "fast_heal_actionable_count": int(fast.get("actionable_count", 0)), "daily_actionable_count": int(daily.get("actionable_count", 0)), "elapsed_ms": 0, "extra_llm_tokens": 0}, "records": records, "counterexamples": counters, "denominator": {"sources_total": len(generations), "sources_hit": len(hit_gens), "sources_non_hit": len(generations) - len(hit_gens), "raw_info_flow_events": len(events), "raw_candidates": len(candidates), "deduplicated_problems": len(records), "counterexample_counts": counts, "missing_measurements": (["feedback"] if not jev else []) + (["evaluation"] if not outcomes else []) + ["token_cost"]}}
     return report
 
+
+def _initialize_warehouse(path: Path) -> None:
+    with RSIWarehouse(path):
+        pass
 
 def run_isolated_problem_discovery(corpus_dir: Path, *, runtime_root: Path, out_dir: Path, corpus_id: str, replay_mode: str = "historical_replay", corpus_manifest_sha256: str | None = None, device_id: str = "rsi-isolated-eval") -> dict[str, Any]:
     if replay_mode not in {"historical_replay", "live_new_usage"}: raise ValueError("invalid replay mode")
@@ -170,7 +207,7 @@ def run_isolated_problem_discovery(corpus_dir: Path, *, runtime_root: Path, out_
     ledgers = _discover_ledgers(corpus)
     state = out / "state"; db = state / "warehouse.sqlite"
     sources = {kind: {"enabled": kind == "info_flow_event", "paths": [str(corpus / "goals" if (corpus / "goals").is_dir() else corpus)] if kind == "info_flow_event" else [], "max_files_per_run": max(50, len(ledgers)) if kind == "info_flow_event" else 0} for kind in SOURCE_KINDS}
-    manifest = bootstrap_host_manifest("primary", device_id=device_id, runtime_root=runtime, state_root=state, warehouse_path=db, sources=sources, warehouse_initializer=lambda p: RSIWarehouse(p).close())
+    manifest = bootstrap_host_manifest("primary", device_id=device_id, runtime_root=runtime, state_root=state, warehouse_path=db, sources=sources, warehouse_initializer=lambda p: _initialize_warehouse(p))
     started = time.monotonic()
     fast = _run(manifest, "fast-heal", max(50, len(ledgers)))
     _safe_json(out / "raw-fast-heal.json", fast)
