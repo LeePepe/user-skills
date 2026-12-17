@@ -29,6 +29,24 @@ TASK_REACTIVATION_EVENTS = {"READY", "DISPATCHED", "HOT_APPEND", "ENQUEUED", "RE
 CALLBACK_EVENTS = RESOLUTION_EVENTS | {"GOAL_DONE"}
 TERMINAL = {"done", "cancelled", "canceled"}
 TIME_RE = re.compile(r"\d{4}-\d\d-\d\d(?:T\d\d:\d\d(?::\d\d(?:\.\d+)?)?(?:Z|[+-]\d\d:?\d\d)?)?")
+_NEGATED_HOLD_RE = re.compile(
+    r"\b(?:no|not|never|do\s+not|don't|without|refus\w*|den(?:y|ied)|disallow\w*|unauthoriz\w*|unapprov\w*)\b[^|;.\n]{0,40}\bhold\b"
+    r"|\bhold\b[^|;.\n]{0,40}\b(?:not|never|denied|refused|disallowed|unauthorized|unapproved)\b",
+    re.I,
+)
+_AUTHORIZED_HOLD_RE = re.compile(
+    r"\b(?:HOLD_CLOSEOUT_AUTHORIZED|HOLD_AUTHORIZED|AUTHORIZED_HOLD|OWNER_HOLD)\b"
+    r"|\bhold\b[^|;.\n]{0,40}\b(?:authorized|approved)\b"
+    r"|\b(?:authorized|approved|authorize|approve)\s+(?:closeout\s+)?hold\b",
+    re.I,
+)
+
+
+def is_authorized_hold_note(note: str) -> bool:
+    text = str(note or "")
+    if _NEGATED_HOLD_RE.search(text):
+        return False
+    return bool(_AUTHORIZED_HOLD_RE.search(text))
 
 
 @dataclass
@@ -264,10 +282,7 @@ def reduce_events(goal_dir: Path, lines: Iterable[str], now=None, stall_seconds=
         if event in TASK_REACTIVATION_EVENTS:
             pre_reopen_tasks.difference_update(task_ids)
             unverified_tasks.difference_update(task_ids)
-        if event in {"OWNER_DECISION", "GO_RECORDED", "DECISION"} and re.search(
-            r"(?:\b(?:HOLD_CLOSEOUT_AUTHORIZED|HOLD_AUTHORIZED|AUTHORIZED_HOLD|OWNER_HOLD)\b|\bhold\b.*(?:authorized|approved|closeout)|(?:authorized|approved)\s+hold)",
-            item.get("note", ""), re.I,
-        ):
+        if event in {"OWNER_DECISION", "GO_RECORDED", "DECISION"} and is_authorized_hold_note(item.get("note", "")):
             authorized_hold = True
         if spec and event not in CALLBACK_EVENTS:
             state.spec_sha = spec

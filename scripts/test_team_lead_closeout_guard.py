@@ -84,6 +84,49 @@ class CloseoutGuardTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertTrue(json.loads(result.stdout)["goal_done_written"])
 
+    def test_owner_repo_and_hyphenated_pr_monitor_block_pending_ci(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = make_goal(directory, [
+                "- 2026-01-01T00:00:00Z | EVT=REVIEW_PASS | id=E1 | note=PASS",
+                "- 2026-01-01T00:01:00Z | EVT=PR_MONITOR | id=E2 | pr=example/replay#423 | note=workflow_timeout",
+            ])
+            payload = json.loads(run_closeout(root).stdout)
+            self.assertEqual(run_closeout(root).returncode, 1)
+            self.assertFalse(payload["ok"])
+            self.assertFalse(payload["goal_done_written"])
+            self.assertIn("ci_pending_or_timeout", payload["reasons"])
+            self.assertNotIn("EVT=GOAL_DONE", (root / "ledger.md").read_text())
+        with tempfile.TemporaryDirectory() as directory:
+            root = make_goal(directory, [
+                "- 2026-01-01T00:00:00Z | EVT=REVIEW_PASS | id=E1 | note=PASS",
+                "- 2026-01-01T00:01:00Z | EVT=PR_MONITOR | id=E2 | ref=receipts/ci-monitor-pr-407.md | note=workflow_timeout",
+            ])
+            root.joinpath("queue.json").write_text(json.dumps({"goal": "synthetic", "problem_id": "problem-test", "tasks": [{"task_id": "TK1", "status": "done", "pr": "—"}]}))
+            payload = json.loads(run_closeout(root).stdout)
+            self.assertEqual(run_closeout(root).returncode, 1)
+            self.assertIn("ci_pending_or_timeout", payload["reasons"])
+        with tempfile.TemporaryDirectory() as directory:
+            root = make_goal(directory, ["- 2026-01-01T00:00:00Z | EVT=REVIEW_PASS | id=E1 | note=PASS"], pr=False)
+            root.joinpath("queue.json").write_text(json.dumps({"goal": "synthetic", "problem_id": "problem-test", "tasks": [{"task_id": "TK1", "status": "done", "pr": "1d4575b"}]}))
+            payload = json.loads(run_closeout(root).stdout)
+            self.assertEqual(run_closeout(root).returncode, 0)
+            self.assertFalse(payload["has_pr"])
+
+    def test_negated_hold_notes_do_not_bypass_pending_ci(self):
+        for note in ("Owner decision: do not hold; wait for CI before closeout", "hold not authorized", "no hold before closeout"):
+            with self.subTest(note=note), tempfile.TemporaryDirectory() as directory:
+                root = make_goal(directory, [
+                    "- 2026-01-01T00:00:00Z | EVT=REVIEW_PASS | id=E1 | note=PASS",
+                    "- 2026-01-01T00:01:00Z | EVT=PR_MONITOR | id=E2 | ref=https://example.test/pull/42 | note=workflow_timeout",
+                    f"- 2026-01-01T00:02:00Z | EVT=OWNER_DECISION | id=E3 | note={note}",
+                ])
+                payload = json.loads(run_closeout(root).stdout)
+                self.assertEqual(run_closeout(root).returncode, 1)
+                self.assertFalse(payload["ok"])
+                self.assertFalse(payload["authorized_hold"])
+                self.assertIn("ci_pending_or_timeout", payload["reasons"])
+                self.assertNotIn("EVT=GOAL_DONE", (root / "ledger.md").read_text())
+
     def test_no_pr_local_only_and_no_review_required_paths(self):
         with tempfile.TemporaryDirectory() as directory:
             root = make_goal(directory, ["- 2026-01-01T00:01:00Z | EVT=REVIEW_PASS | id=E1 | note=PASS"], pr=False)

@@ -18,10 +18,16 @@ if str(_SCRIPT_DIR) not in sys.path:
 from skill_runtime.git_version import resolve_skill_version
 import workflow_state
 
-_HOLD_RE = re.compile(r"(?:\b(?:HOLD_CLOSEOUT_AUTHORIZED|HOLD_AUTHORIZED|AUTHORIZED_HOLD|OWNER_HOLD)\b|\bhold\b.*(?:authorized|approved|closeout)|(?:authorized|approved)\s+hold)", re.I)
 _PRE_REVIEW_FAIL = re.compile(r"pre[-_ ]review(?:[-_ ]check)?[^|;.\n]*(?:exit\s*[=:]\s*1|remains?\s+blocked|\bblocked\b|\bfail(?:ed)?\b)", re.I)
 _PRE_REVIEW_OK = re.compile(r"pre[-_ ]review(?:[-_ ]check)?[^|;.\n]*(?:exit\s*[=:]\s*0|\bok\b|\bpass(?:ed)?\b)", re.I)
-_PR_RE = re.compile(r"(?:/pull/\d+|\bPR[_ ]?#?\d+\b)", re.I)
+_PR_RE = re.compile(r"(?:/pull/\d+|[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#\d+|\bpr[-_ ]?#?\d+\b)", re.I)
+
+
+def _is_pr_field_value(value: object) -> bool:
+    text = str(value or "").strip()
+    if not text or text in {"—", "-"} or "local_only_not_pushed" in text.lower():
+        return False
+    return bool(_PR_RE.search(text) or re.fullmatch(r"#?\d+", text))
 
 
 def _git_dir(skill_dir: Path) -> tuple[Path, Path] | None:
@@ -175,7 +181,13 @@ def _safe_read(path: Path) -> str:
 
 
 def _event_has_pr(item: dict[str, Any]) -> bool:
-    return bool(_PR_RE.search(f"{item.get('ref','')} {item.get('note','')}")) and "local_only_not_pushed" not in str(item).lower()
+    if "local_only_not_pushed" in str(item).lower():
+        return False
+    return bool(
+        _is_pr_field_value(item.get("pr", ""))
+        or _PR_RE.search(f"{item.get('ref', '')} {item.get('note', '')}")
+        or item.get("event") in {"PR_MONITOR", "PR_CHECKS_GREEN", "PR_MERGED", "PR_CHECK_FAILED"}
+    )
 
 
 def _review_pass_is_valid(note: str) -> bool:
@@ -232,7 +244,7 @@ def evaluate_closeout_gate(handoff_dir: Path, *, require_review: bool | None = N
     epoch_events = [x for x in reduced.events if x.get("epoch") == reduced.epoch]
     authorized = any(
         x.get("event") in {"OWNER_DECISION", "GO_RECORDED", "DECISION"}
-        and _HOLD_RE.search(x.get("note", ""))
+        and workflow_state.is_authorized_hold_note(x.get("note", ""))
         for x in epoch_events
     )
     authorized_hold = bool(authorized and allow_authorized_hold)
@@ -268,13 +280,13 @@ def evaluate_closeout_gate(handoff_dir: Path, *, require_review: bool | None = N
                 blocked = False
     if blocked:
         reasons.append("pre_review_blocked")
-    has_pr = any(
-        _PR_RE.search(str(t.get("pr", "")))
-        and "local_only_not_pushed" not in str(t.get("pr", "")).lower()
-        and t.get("pr") not in {"—", ""}
-        for t in queue.get("tasks", [])
-    ) or any(_event_has_pr(x) for x in epoch_events)
-    effective_ci = has_pr if require_ci is None else bool(require_ci)
+    has_pr = any(_is_pr_field_value(t.get("pr", "")) for t in queue.get("tasks", [])) or any(
+        _event_has_pr(x) for x in epoch_events
+    )
+    effective_ci = (
+        bool(has_pr or reduced.diagnostics.get("pr_monitor_pending") or "PR_CHECK_FAILED" in reduced.failures)
+        if require_ci is None else bool(require_ci)
+    )
     if effective_ci and not authorized_hold:
         if reduced.diagnostics.get("pr_monitor_pending"):
             reasons.append("ci_pending_or_timeout")
