@@ -41,8 +41,8 @@
 ### 任务收集与批量／热追加队列（Batch Mode 姿势 1 & Hot-Append 姿势 3 — Bot 与 TL 协同）
 
 通过 [`scripts/goal-queue.py`](../scripts/goal-queue.py) 在 `~/Development/handoff/<goal>/.queue.lock` 排他锁下同步维护 `queue.json` 与 `ledger.md`：
-1. **姿势 1（Batch Mode）**：`goal-queue.py enqueue --handoff-dir ~/Development/handoff/<goal> --batch-json <json>` 自动推导 `(repo, paths)` 并行/串行波次（`EVT=READY`）；TL 循环 `next-wave --mark-in-progress` 派发并 `set-status --status done` 直至 `drained: true`。
-2. **姿势 3（Hot-Append Mode）**：运行中追加任务绝不开第二个 TL，直接 `enqueue` 记 `EVT=HOT_APPEND`；若 `<goal>-goal-tl-r1` 处于 `idle` 则 `herdr agent prompt` 唤醒，波次退出前重跑 `next-wave`。
+1. **姿势 1（Plan + Batch）**：`goal-queue.py plan --request-json <json-or-file> --apply` 按 `owned_resources`、`(repo, paths)`、真依赖与独立验收生成 DAG：慢外部依赖不阻塞独立本地 Writer，共享写串行，内聚小任务不强拆；计划所需信息不足时先排只读 Explorer（不只受 `>8` 文件阈值控制）。传统 `enqueue --batch-json` 继续兼容；TL 循环 `next-wave --mark-in-progress` 并在完成时 `set-status --status done`。
+2. **姿势 3（Hot-Append）**：运行中扩 scope 用 `steer --queue-followup` 记 `EVT=HOT_APPEND` / `EVT=STEER_FOLLOWUP`，带 checkpoint 并串在重叠资源当前 Owner 后；不可静默改写进行中任务。普通追加仍可 `enqueue`，收口前重跑 `next-wave`。
 
 ### 1.5 CLI/Herdr 7-step SOP（摘要与按需展开）
 

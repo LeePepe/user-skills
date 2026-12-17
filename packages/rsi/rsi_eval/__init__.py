@@ -19,6 +19,13 @@ from .open_factory_profile import (
     OpenFactoryProfileError,
     load_and_validate_tuning_config,
 )
+from .policy_comparison import (
+    MetricRegistry,
+    compare_paired_trials,
+    render_comparison_markdown,
+    write_comparison_json,
+    write_comparison_markdown,
+)
 from .privacy_guard import PrivacyGuard
 from .scorer_port import (
     CalibrationReplayJudgeAdapter,
@@ -58,4 +65,9 @@ __all__ = [
     "ShadowTrialDecision",
     "WarehouseShadowTrialEvaluator",
     "RSIEvalEngine",
+    "MetricRegistry",
+    "compare_paired_trials",
+    "render_comparison_markdown",
+    "write_comparison_json",
+    "write_comparison_markdown",
 ]
