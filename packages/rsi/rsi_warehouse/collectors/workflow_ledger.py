@@ -67,7 +67,7 @@ def parse_ledger_metadata(lines: Iterable[str], *, fallback_goal_id: str | None 
             )
             if base:
                 baseline_sha = base.group(1).lower()
-        if not re.search(r"\bEVT=", line, re.IGNORECASE):
+        if not in_header and not re.search(r"\bEVT=", line, re.IGNORECASE):
             continue
         event_line = line.split("| note=", 1)[0]
         for key, value in re.findall(
