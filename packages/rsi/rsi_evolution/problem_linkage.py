@@ -38,21 +38,25 @@ def _reject_path(path: Path, *, label: str) -> Path:
     candidate = Path(path).expanduser()
     if ".." in candidate.parts:
         raise ValueError(f"unsafe {label} path")
-    current = candidate
-    while True:
-        if current.is_symlink():
-            raise ValueError(f"unsafe {label} symlink")
-        if current.parent == current:
-            break
-        current = current.parent
-    resolved = candidate.resolve()
-    parts = resolved.parts
-    if ".local" in parts:
-        for i in range(len(parts) - 2):
-            if parts[i:i + 3] == (".local", "state", "rsi-v2"):
-                raise ValueError(f"unsafe {label} path")
-    if any(marker in parts for marker in _LIVE_MARKERS):
+
+    def live(parts: tuple[str, ...]) -> bool:
+        return any(marker in parts for marker in _LIVE_MARKERS) or any(
+            parts[i:i + 3] == (".local", "state", "rsi-v2")
+            for i in range(len(parts) - 2)
+        )
+
+    if live(candidate.parts):
         raise ValueError(f"unsafe {label} path")
+    resolved = candidate.resolve()
+    if live(resolved.parts):
+        raise ValueError(f"unsafe {label} path")
+    if candidate.is_symlink():
+        raise ValueError(f"unsafe {label} symlink")
+    current = Path(candidate.root) if candidate.is_absolute() else Path.cwd()
+    for component in candidate.parts[1:] if candidate.is_absolute() else candidate.parts:
+        current /= component
+        if current.is_symlink() and str(current) not in {"/var", "/tmp", "/etc"}:
+            raise ValueError(f"unsafe {label} symlink")
     return resolved
 
 
@@ -89,8 +93,20 @@ def _events_for(path: Path) -> list[dict[str, Any]]:
 
 
 def _discover_ledgers(corpus: Path) -> list[Path]:
-    root = corpus / "goals" if (corpus / "goals").is_dir() else corpus
-    paths = sorted(p for p in root.rglob("ledger.md") if p.is_file() and not p.is_symlink())
+    goals_dir = corpus / "goals"
+    if goals_dir.is_symlink():
+        raise ValueError("unsafe corpus symlink")
+    root = goals_dir if goals_dir.is_dir() else corpus
+    paths = []
+    for path in sorted(root.rglob("ledger.md")):
+        relative = path.relative_to(corpus)
+        current = corpus
+        for component in relative.parts:
+            current /= component
+            if current.is_symlink():
+                raise ValueError("unsafe corpus symlink")
+        if path.is_file():
+            paths.append(path)
     if not paths:
         raise ValueError("corpus has no ledger files")
     return paths
@@ -118,9 +134,19 @@ def build_linked_problem_report(
         parsed[key] = _events_for(src)
     grouped = {}
     for event in events:
-        grouped.setdefault((event.get("source_generation_id"), event.get("anomaly_kind")), []).append(event)
+        grouped.setdefault(
+            (
+                event.get("source_generation_id"),
+                event.get("anomaly_kind"),
+                event.get("privacy_tier"),
+                event.get("scope_id"),
+            ),
+            [],
+        ).append(event)
     records, hit_gens = [], set()
-    for (gid, anomaly), group in sorted(grouped.items(), key=lambda item: (str(item[0][0]), item[0][1])):
+    for (gid, anomaly, tier, scope_id), group in sorted(
+        grouped.items(), key=lambda item: (str(item[0][0]), item[0][1], str(item[0][2]), str(item[0][3]))
+    ):
         gen = next((row for row in generations if row["generation_id"] == gid), None)
         if not gen:
             continue
@@ -128,8 +154,11 @@ def build_linked_problem_report(
         key = str(gen["source_natural_key"])
         meta = metadata.get(key, {"goal_id": "unknown", "skill_slug": None, "skill_version": "unknown", "skill_version_exact": False})
         src = next((path for path in source_paths if _source_key("info_flow_event", path) == key), None)
-        timeline = sorted(parsed.get(key, []), key=lambda row: (event_timestamp(row), int(row.get("_line", 0))))
-        names = [str(row.get("event", "")).upper() for row in timeline]
+        timeline = sorted(
+            parsed.get(key, []),
+            key=lambda row: (event_timestamp(row), int(row.get("_line", 0))),
+        )
+        names = [str(row.get("event", "")).strip("`'\"").upper() for row in timeline]
         done_idx = next((i for i, name in enumerate(names) if name == "GOAL_DONE"), None)
         pre_done = timeline[:done_idx] if done_idx is not None else timeline
         post_done = timeline[done_idx + 1:] if done_idx is not None else []
@@ -141,7 +170,18 @@ def build_linked_problem_report(
         scope = group[0]
         tier, scope_id = scope.get("privacy_tier"), scope.get("scope_id")
         natural_ids = sorted({str(row["flow_event_natural_id"]) for row in group})
-        exact_keys = {_handoff_dedup_key("workflow", anomaly, natural_id, scope.get("device_id"), scope.get("channel_name"), tier, scope_id) for natural_id in natural_ids}
+        exact_keys = {
+            _handoff_dedup_key(
+                "workflow",
+                anomaly,
+                row["flow_event_natural_id"],
+                row.get("device_id"),
+                row.get("channel_name"),
+                row.get("privacy_tier"),
+                row.get("scope_id"),
+            )
+            for row in group
+        }
         linked = []
         for candidate in candidates:
             try:
@@ -151,8 +191,18 @@ def build_linked_problem_report(
             if wire.get("handoffDedupKey") in exact_keys or wire.get("flow_event_natural_id") in natural_ids:
                 linked.append(str(candidate["candidate_id"]))
         task_ids = sorted({str(row.get("task_id")) for row in blocked if row.get("task_id")})
-        fact_task_ids = sorted({str(row.get("task_id")) for row in group if row.get("task_id")})
-        trace_task_ids = fact_task_ids or task_ids
+        fact_task_ids = set()
+        if src:
+            raw_bytes = src.read_bytes()
+            for row in group:
+                start = row.get("byte_offset_start")
+                end = row.get("byte_offset_end")
+                if isinstance(start, int) and isinstance(end, int):
+                    excerpt = raw_bytes[start:end].decode("utf-8", errors="ignore")
+                    parsed_excerpt = parse_ledger_line(excerpt)
+                    if parsed_excerpt and parsed_excerpt.get("task_id"):
+                        fact_task_ids.add(str(parsed_excerpt["task_id"]))
+        trace_task_ids = sorted(fact_task_ids) or task_ids
         def minutes(a, b):
             if a is None or b is None:
                 return None
@@ -171,27 +221,98 @@ def build_linked_problem_report(
             if isinstance(result, Mapping) and result.get("verdict") is not None:
                 scorer_verdicts.append(result["verdict"])
         eval_rows = [row for row in outcomes if str(row.get("candidate_id")) in linked]
-        evaluation = {"status": "recorded" if eval_rows else "unassessed", "outcome_ids": [row.get("outcome_id") for row in eval_rows], "scorer_verdicts": scorer_verdicts, "evalopt_compatible": True}
+        evaluation = {
+            "status": "recorded" if eval_rows else "unassessed",
+            "outcome_ids": [row.get("outcome_id") for row in eval_rows],
+            "scorer_verdicts": scorer_verdicts,
+            "evalopt_compatible": True,
+        }
+        if evaluation["status"] == "unassessed":
+            evaluation["reason"] = "discovery_only_no_post_intervention_evaluation"
         problem_id = "prob-" + hashlib.sha256(f"{key}|{anomaly}".encode()).hexdigest()[:24]
         trace_id = "trace-" + hashlib.sha256(key.encode()).hexdigest()[:24]
         source_sha = hashlib.sha256(src.read_bytes()).hexdigest() if src else None
         records.append({"task_key": meta.get("goal_id", "unknown"), "problem_id": problem_id, "trace": {"trace_id": trace_id, "goal_id": meta.get("goal_id"), "task_ids": trace_task_ids, "source_generation_id": gid, "source_natural_key": key, "source_relpath": str(src.relative_to(corpus_dir)) if src else "unknown", "source_sha256": source_sha, "event_count": len(group), "hit_event_ids": natural_ids, "byte_spans": [{"start": row.get("byte_offset_start"), "end": row.get("byte_offset_end"), "excerpt_sha256": row.get("excerpt_sha256")} for row in group], "spec_sha": meta.get("spec_sha"), "data_scope": {"privacy_tier": tier, "scope_id": scope_id, "corpus_id": corpus_id, "corpus_manifest_sha256": corpus_manifest_sha256, "replay_mode": replay_mode}, "context": {"role": "m1_team_lead" if meta.get("skill_slug") in {"team-lead", "goal-task"} else "unknown", "orchestration": "goal_task_ledger", "scenario": "engineering_goal_execution", "personalization_profile": None}}, "problem": {"problem_id": problem_id, "dedup_key": f"{key}|{anomaly}", "anomaly_kind": anomaly, "linked_candidate_ids": sorted(linked), "raw_event_count": len(group), "object": {"target_kind": "skill" if meta.get("skill_slug") else "workflow_boundary", "skill_slug": meta.get("skill_slug"), "skill_version": meta.get("skill_version", "unknown"), "skill_version_exact": meta.get("skill_version_exact", False), "baseline_sha": meta.get("baseline_sha"), "runtime_skill_present": bool(meta.get("skill_slug") and (runtime_root / "skills" / str(meta["skill_slug"]) / "SKILL.md").is_file())}, "expected_contract": _EXPECTED_CONTRACTS.get(anomaly, "Workflow contract must hold through terminal closeout."), "observed_deviation": {"goal_done_timestamp": timeline[done_idx].get("timestamp") if done_idx is not None else None, "first_reopen_timestamp": reopen.get("timestamp") if reopen else None, "first_post_reopen_blocked_timestamp": blocked[0].get("timestamp") if blocked else None, "has_review_pass_before_goal_done": any(str(row.get("event", "")).upper() == "REVIEW_PASS" for row in pre_done), "pre_goal_done_blocked_count": len(pre_blocked), "post_reopen_blocked_task_ids": task_ids}, "impact_signals": {"reopen_delay_minutes": minutes(timeline[done_idx] if done_idx is not None else None, reopen), "post_reopen_dispatch_count": sum(str(row.get("event", "")).upper() == "DISPATCHED" for row in post_reopen), "post_reopen_review_fail_count": sum(str(row.get("event", "")).upper() in {"REVIEW_FAIL", "REVIEW_FAILED"} for row in post_reopen), "post_reopen_blocked_event_count": len(blocked), "post_reopen_blocked_tasks_count": len(task_ids), "post_reopen_duration_minutes": minutes(reopen, post_reopen[-1]) if post_reopen else None}, "attribution_status": "skill_contract_attributed" if meta.get("skill_slug") else "unattributed_runtime_anomaly"}, "feedback": feedback, "evaluation": evaluation})
-    hit_keys = {str(next((row for row in generations if row.get("generation_id") == gid), {}).get("source_natural_key")) for gid in hit_gens}
-    counters, counts = [], {"normal_clean_closeout": 0, "adjacent_churn_no_incident": 0, "other_non_hit": 0}
+    latest_gen_by_key = {}
     for gen in generations:
+        key = str(gen["source_natural_key"])
+        previous = latest_gen_by_key.get(key)
+        if previous is None or int(gen["generation_id"]) > int(previous["generation_id"]):
+            latest_gen_by_key[key] = gen
+    hit_keys = {
+        str(latest_gen_by_key[key]["source_natural_key"])
+        for key in latest_gen_by_key
+        if latest_gen_by_key[key]["generation_id"] in hit_gens
+    }
+    counters, counts = [], {"normal_clean_closeout": 0, "adjacent_churn_no_incident": 0, "other_non_hit": 0}
+    for gen in latest_gen_by_key.values():
         key = str(gen["source_natural_key"])
         if key in hit_keys:
             continue
-        timeline = parsed.get(key, [])
-        names = [str(row.get("event", "")).upper() for row in timeline]
+        timeline = sorted(
+            parsed.get(key, []),
+            key=lambda row: (event_timestamp(row), int(row.get("_line", 0))),
+        )
+        names = [str(row.get("event", "")).strip("`'\"").upper() for row in timeline]
         done = "GOAL_DONE" in names
-        post = any(name in {"PR_MONITOR", "DISPATCHED"} for name in names[names.index("GOAL_DONE") + 1:]) if done else False
-        category = "normal_clean_closeout" if done and names.count("REVIEW_FAIL") == 0 and names.count("TASK_BLOCKED") == 0 else ("adjacent_churn_no_incident" if names.count("REVIEW_FAIL") or names.count("TASK_BLOCKED") or post else "other_non_hit")
+        done_index = names.index("GOAL_DONE") if done else -1
+        post = (
+            any(
+                name in {"PR_MONITOR", "DISPATCHED", "GOAL_REOPENED", "REOPENED"}
+                for name in names[done_index + 1:]
+            )
+            if done
+            else False
+        )
+        fail_count = sum(name in {"REVIEW_FAIL", "REVIEW_FAILED"} for name in names)
+        blocked_count = names.count("TASK_BLOCKED")
+        if done and not post and fail_count == 0 and blocked_count == 0:
+            category = "normal_clean_closeout"
+        elif fail_count > 0 or blocked_count > 0 or post:
+            category = "adjacent_churn_no_incident"
+        else:
+            category = "other_non_hit"
         counts[category] += 1
         src = next((path for path in source_paths if _source_key("info_flow_event", path) == key), None)
         meta = metadata.get(key, {})
         counters.append({"goal_id": meta.get("goal_id", "unknown"), "source_relpath": str(src.relative_to(corpus_dir)) if src else "unknown", "source_sha256": hashlib.sha256(src.read_bytes()).hexdigest() if src else None, "skill_slug": meta.get("skill_slug"), "skill_version": meta.get("skill_version", "unknown"), "category": category, "event_counts": {name: names.count(name) for name in sorted(set(names))}, "has_goal_done": done, "had_post_done_activity": post})
-    report = {"schema_version": SCHEMA_VERSION, "run_metadata": {"schema_version": SCHEMA_VERSION, "corpus_id": corpus_id, "replay_mode": replay_mode, "runner_modes": ["fast-heal", "daily"], "fast_heal_actionable_count": int(fast.get("actionable_count", 0)), "daily_actionable_count": int(daily.get("actionable_count", 0)), "elapsed_ms": 0, "extra_llm_tokens": 0}, "records": records, "counterexamples": counters, "denominator": {"sources_total": len(generations), "sources_hit": len(hit_gens), "sources_non_hit": len(generations) - len(hit_gens), "raw_info_flow_events": len(events), "raw_candidates": len(candidates), "deduplicated_problems": len(records), "counterexample_counts": counts, "missing_measurements": (["feedback"] if not jev else []) + (["evaluation"] if not outcomes else []) + ["token_cost"]}}
+    missing = {"token_cost"}
+    if records:
+        for record in records:
+            if record["feedback"]["status"] == "missing":
+                missing.add("feedback")
+            if record["evaluation"]["status"] == "unassessed":
+                missing.add("evaluation")
+    else:
+        if not jev:
+            missing.add("feedback")
+        if not outcomes:
+            missing.add("evaluation")
+    report = {
+        "schema_version": SCHEMA_VERSION,
+        "run_metadata": {
+            "schema_version": SCHEMA_VERSION,
+            "corpus_id": corpus_id,
+            "replay_mode": replay_mode,
+            "runner_modes": ["fast-heal", "daily"],
+            "fast_heal_actionable_count": int(fast.get("actionable_count", 0)),
+            "daily_actionable_count": int(daily.get("actionable_count", 0)),
+            "elapsed_ms": 0,
+            "extra_llm_tokens": 0,
+        },
+        "records": records,
+        "counterexamples": counters,
+        "denominator": {
+            "sources_total": len(latest_gen_by_key),
+            "sources_hit": len(hit_keys),
+            "sources_non_hit": len(latest_gen_by_key) - len(hit_keys),
+            "raw_info_flow_events": len(events),
+            "raw_candidates": len(candidates),
+            "deduplicated_problems": len(records),
+            "counterexample_counts": counts,
+            "missing_measurements": sorted(missing),
+        },
+    }
     return report
 
 
@@ -205,7 +326,13 @@ def run_isolated_problem_discovery(corpus_dir: Path, *, runtime_root: Path, out_
     runtime = _reject_path(Path(runtime_root), label="runtime")
     out = _reject_path(Path(out_dir), label="output")
     ledgers = _discover_ledgers(corpus)
-    state = out / "state"; db = state / "warehouse.sqlite"
+    state = _reject_path(out / "state", label="output")
+    db = _reject_path(state / "warehouse.sqlite", label="output")
+    manifest_file = corpus / "corpus-manifest.json"
+    if corpus_manifest_sha256 is None and manifest_file.is_symlink():
+        raise ValueError("unsafe corpus symlink")
+    if corpus_manifest_sha256 is None and manifest_file.is_file():
+        corpus_manifest_sha256 = hashlib.sha256(manifest_file.read_bytes()).hexdigest()
     sources = {kind: {"enabled": kind == "info_flow_event", "paths": [str(corpus / "goals" if (corpus / "goals").is_dir() else corpus)] if kind == "info_flow_event" else [], "max_files_per_run": max(50, len(ledgers)) if kind == "info_flow_event" else 0} for kind in SOURCE_KINDS}
     manifest = bootstrap_host_manifest("primary", device_id=device_id, runtime_root=runtime, state_root=state, warehouse_path=db, sources=sources, warehouse_initializer=lambda p: _initialize_warehouse(p))
     started = time.monotonic()
@@ -227,9 +354,17 @@ def main(argv: list[str] | None = None) -> int:
     sub = parser.add_subparsers(dest="command", required=True); run = sub.add_parser("run")
     run.add_argument("--corpus-dir", type=Path, required=True); run.add_argument("--runtime-root", type=Path, required=True); run.add_argument("--out-dir", type=Path, required=True); run.add_argument("--corpus-id", required=True); run.add_argument("--replay-mode", choices=["historical_replay", "live_new_usage"], default="historical_replay"); run.add_argument("--corpus-manifest-sha256"); run.add_argument("--device-id", default="rsi-isolated-eval"); run.add_argument("--json", action="store_true")
     try:
-        args = parser.parse_args(argv); manifest_sha = args.corpus_manifest_sha256
-        if manifest_sha is None and (args.corpus_dir / "corpus-manifest.json").is_file(): manifest_sha = hashlib.sha256((args.corpus_dir / "corpus-manifest.json").read_bytes()).hexdigest()
-        report = run_isolated_problem_discovery(args.corpus_dir, runtime_root=args.runtime_root, out_dir=args.out_dir, corpus_id=args.corpus_id, replay_mode=args.replay_mode, corpus_manifest_sha256=manifest_sha, device_id=args.device_id)
+        args = parser.parse_args(argv)
+        manifest_sha = args.corpus_manifest_sha256
+        report = run_isolated_problem_discovery(
+            args.corpus_dir,
+            runtime_root=args.runtime_root,
+            out_dir=args.out_dir,
+            corpus_id=args.corpus_id,
+            replay_mode=args.replay_mode,
+            corpus_manifest_sha256=manifest_sha,
+            device_id=args.device_id,
+        )
         if args.json: print(json.dumps(report, ensure_ascii=False, sort_keys=True))
         return 0
     except Exception as exc:

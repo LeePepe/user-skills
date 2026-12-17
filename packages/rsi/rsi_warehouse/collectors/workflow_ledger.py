@@ -41,6 +41,8 @@ def parse_ledger_metadata(lines: Iterable[str], *, fallback_goal_id: str | None 
     goal_id = contract_raw = baseline_sha = spec_sha = None
     in_header = True
     sha = r"[0-9a-fA-F]{7,40}"
+    punctuation = "'\".,;:()``"
+    sentinels = {"unknown", "none", "null", "n/a", "-", ""}
     for raw in lines:
         line = str(raw).rstrip("\r\n")
         if re.match(r"^\s*##\s+", line, re.IGNORECASE):
@@ -56,32 +58,53 @@ def parse_ledger_metadata(lines: Iterable[str], *, fallback_goal_id: str | None 
                 re.IGNORECASE,
             )
             if contract:
-                contract_raw = contract.group(1).strip("'\\\"`.,;:") or contract_raw
+                value = contract.group(1).strip(punctuation)
+                contract_raw = value or contract_raw
             base = re.search(
-                r"(?:Baseline|基线)\s*:.*?\b(%s)\b" % sha,
+                r"(?:Baseline|基线)\s*:[^·|]*?\b(%s)\b" % sha,
                 line,
                 re.IGNORECASE,
             )
             if base:
                 baseline_sha = base.group(1).lower()
-        if (not in_header and not re.search(r"\bEVT=", line, re.IGNORECASE)):
+        if not re.search(r"\bEVT=", line, re.IGNORECASE):
             continue
-        for key, value in re.findall(r"\b(spec_sha|contract|model)=([^\s|]+)", line, re.IGNORECASE):
-            if key.lower() == "spec_sha" and re.fullmatch(r"[0-9a-fA-F]{64}", value.strip("'\"")):
-                spec_sha = value.strip("'\"").lower()
+        event_line = line.split("| note=", 1)[0]
+        for key, value in re.findall(
+            r"\b(spec_sha|contract|model)=([^\s|]+)", event_line, re.IGNORECASE
+        ):
+            value = value.strip(punctuation)
+            if key.lower() == "spec_sha" and re.fullmatch(r"[0-9a-fA-F]{64}", value):
+                spec_sha = value.lower()
             elif key.lower() == "contract" and not contract_raw:
-                contract_raw = value.strip("'\"")
+                contract_raw = value
     goal_id = goal_id or fallback_goal_id or "unknown"
-    skill_slug = None; skill_version = "unknown"
+    skill_slug = None
+    skill_version = "unknown"
     if contract_raw:
-        raw = contract_raw.strip()
-        match = re.match(r"(?:skills/)?([^@/]+)(?:/SKILL\.md)?(?:@(.+))?$", raw, re.IGNORECASE)
+        raw = contract_raw.strip(punctuation)
+        match = re.match(
+            r"(?:skills/)?([^@/]+)(?:/SKILL\.md)?(?:@(.+))?$", raw, re.IGNORECASE
+        )
         if match:
-            skill_slug, skill_version = match.group(1) or None, match.group(2) or "unknown"
-    exact = bool(re.fullmatch(r"(?:[0-9a-fA-F]{7,40}|v?\d+\.\d+(?:\.\d+)?(?:[-+][0-9A-Za-z.-]+)?)", skill_version))
-    return {"goal_id": goal_id, "contract_raw": contract_raw, "skill_slug": skill_slug,
-            "skill_version": skill_version, "skill_version_exact": exact,
-            "baseline_sha": baseline_sha, "spec_sha": spec_sha}
+            skill_slug = match.group(1) or None
+            skill_version = (match.group(2) or "unknown").strip(punctuation)
+    if skill_slug and skill_slug.lower() in sentinels:
+        skill_slug = None
+        skill_version = "unknown"
+    exact = bool(re.fullmatch(
+        r"(?:[0-9a-fA-F]{7,40}|v?\d+\.\d+(?:\.\d+)?(?:[-+][0-9A-Za-z.-]+)?)",
+        skill_version,
+    ))
+    return {
+        "goal_id": goal_id,
+        "contract_raw": contract_raw,
+        "skill_slug": skill_slug,
+        "skill_version": skill_version,
+        "skill_version_exact": exact,
+        "baseline_sha": baseline_sha,
+        "spec_sha": spec_sha,
+    }
 
 def parse_ledger_line(text: str) -> dict[str, Any] | None:
     """Read only key=value facts; never turn free-form prose into observations."""
