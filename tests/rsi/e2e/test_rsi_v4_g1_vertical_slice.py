@@ -6,6 +6,7 @@ from pathlib import Path
 
 from rsi_control.host_manifest import SOURCE_KINDS, bootstrap_host_manifest
 from rsi_evolution import runner as rsi_runner
+from rsi_evolution.g1_live_adapter import build_g1_cli_hooks
 from rsi_evolution.g1_cycle_slice import (
     BranchRecoveryLedger,
     adjudicate_with_jev,
@@ -229,6 +230,63 @@ class G1VerticalSliceTests(unittest.TestCase):
         self.assertFalse(ledger["x-g1Chain"]["statusColumns"]["delivered"])
         self.assertEqual(ledger["events"][0]["x-stageRef"], "custom")
         self.assertEqual(ledger["x-g1Chain"]["bundleLineage"], {"source": "test"})
+
+    def test_fix_correctness_failure_persists_and_resumes_without_resampling_jev1_or_jev2(self):
+        investigation = {"tool_name": "probe", "selection_rationale": "r", "tool_version": "1", "input_basis": "i", "output_summary": "o", "contribution": "c", "cost": {"monetary_cost_usd": 0.0}, "execution_kind": "deterministic_execution"}
+        jev_calls = []
+        def jev(state, questions):
+            stage = questions[0]; jev_calls.append(stage)
+            if stage in {"problem_authenticity", "solution_feasibility"}:
+                return {"confidence": 0.55 if state.get("proposal", {}).get("branch_id") == "B_grey" else 0.85, "answer": True}
+            return {"confidence": 0.95, "answer": True}
+        def run(root, fp, passed):
+            hooks = {"investigate": lambda _: investigation, "jev_decide": jev, "propose": lambda *_: [{"branch_id": "B_grey"}, {"branch_id": "B_main"}], "evaluate_and_deliver": lambda *_: {"passed": passed, "status": "passed" if passed else "failed", "evidence_fingerprint": fp}}
+            return execute_formal_g1_hooks([{"candidate_id": "candidate", "attributionStatus": "confirmed"}], state_root=root, hooks=hooks, recoveries=[] if fp == "fp-v1" else [{"candidate_id": "candidate", "branch_id": "B_main", "stage": "fix_correctness", "evidence_fingerprint": fp}])
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            run(root, "fp-v1", False)
+            rows = {r["branch_id"]: r for r in BranchRecoveryLedger(root / "g1-branch-recovery.json").all()}
+            self.assertEqual(rows["B_grey"]["status"], "pending_human_review")
+            self.assertEqual(rows["B_main"]["status"], "failed")
+            jev_calls.clear(); run(root, "fp-v2", False)
+            self.assertEqual(jev_calls, [])
+            rows = {r["branch_id"]: r for r in BranchRecoveryLedger(root / "g1-branch-recovery.json").all()}
+            self.assertTrue(rows["B_main"]["re_executed"]); self.assertEqual(rows["B_grey"]["status"], "pending_human_review")
+            jev_calls.clear(); run(root, "fp-v3", True)
+            self.assertEqual(jev_calls, [])
+            rows = {r["branch_id"]: r for r in BranchRecoveryLedger(root / "g1-branch-recovery.json").all()}
+            self.assertEqual(rows["B_main"]["status"], "completed"); self.assertTrue(rows["B_main"]["re_executed"]); self.assertEqual(rows["B_grey"]["status"], "pending_human_review")
+
+    def test_live_adapter_rejects_unbacked_human_decision(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp); config = root / "config.json"
+            # Isolated unit simulation of human approval (not live G1 run)
+            config.write_text(json.dumps({"execution_mode": "live", "recoveries": [{"human_decision": "approved_to_resume"}]}), encoding="utf-8")
+            manifest = bootstrap_host_manifest("primary", device_id="test-host", runtime_root=root, state_root=root / "state", sources={k: {"enabled": False, "paths": [], "max_files_per_run": 0} for k in SOURCE_KINDS})
+            with self.assertRaisesRegex(ValueError, "human_decision in live mode"):
+                build_g1_cli_hooks(config, manifest)
+
+    def test_live_adapter_resume_without_raw_jev_calls_file_hard_vetoes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp); state = root / "state"; state.mkdir()
+            rubric = {"version": 1, "scored_dimensions": [{"id": "quality", "weight": 1.0, "passing_floor": 0.5}], "veto_rules": []}
+            rubric_path = root / "rubric.json"; rubric_path.write_text(json.dumps(rubric), encoding="utf-8")
+            payload_path = root / "payload.json"
+            payload_path.write_text(json.dumps({
+                "frozen_rubric_path": str(rubric_path),
+                "frozen_rubric_sha256": hashlib.sha256(rubric_path.read_bytes()).hexdigest(),
+                "candidate": {"candidate_id": "c", "dimension_scores": {"quality": 1.0}},
+                "regression_ok": False, "counterexamples_ok": True, "side_effects_ok": True,
+            }), encoding="utf-8")
+            config = root / "config.json"
+            config.write_text(json.dumps({"execution_mode": "unit_test_double", "evaluation_payload_path": str(payload_path), "outcome_config": {"candidate_id": "c", "fixed_commit_sha": None, "evidence_bundle_id": "bundle", "observed_live_exposures": 0}}), encoding="utf-8")
+            recovery_path = state / "g1-branch-recovery.json"
+            recovery_path.write_text("[]\n", encoding="utf-8")
+            manifest = bootstrap_host_manifest("primary", device_id="test-host", runtime_root=root, state_root=state, sources={k: {"enabled": False, "paths": [], "max_files_per_run": 0} for k in SOURCE_KINDS})
+            hooks, _ = build_g1_cli_hooks(config, manifest)
+            result = hooks["evaluate_and_deliver"]({}, {})
+            self.assertFalse(result["passed"])
+            self.assertFalse((state / "g1-raw-jev-calls.json").exists())
 
     def test_branch_recovery_failed_writeback_not_stuck_at_recovered_ready(self):
         with tempfile.TemporaryDirectory() as tmp:

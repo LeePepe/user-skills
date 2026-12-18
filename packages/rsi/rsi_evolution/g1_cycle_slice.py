@@ -131,14 +131,22 @@ class BranchRecoveryLedger:
             AtomicFlockFileStoreAdapter.atomic_write_bytes(self.path, (json.dumps(rows, sort_keys=True) + "\n").encode(), 0o600)
         return {"executed": executed, "skipped_parked": parked}
     def record_result(self, candidate_id: str, branch_id: str, result: Mapping[str, Any]) -> None:
-        rows = self._read()
-        for row in rows:
-            if (row.get("candidate_id"), row.get("branch_id")) == (candidate_id, branch_id):
-                row["status"] = "completed" if result.get("passed") is True else result.get("status") if result.get("status") in _NONPASSING else "failed"
-                row["last_result"] = dict(result)
-                row["re_executed"] = True
-                row["evidence_fingerprint"] = hashlib.sha256(json.dumps(dict(result), sort_keys=True).encode()).hexdigest()
-        AtomicFlockFileStoreAdapter.atomic_write_bytes(self.path, (json.dumps(rows, sort_keys=True) + "\n").encode(), 0o600)
+        with AtomicFlockFileStoreAdapter.file_lock(self.path):
+            rows = self._read()
+            result_map = dict(result)
+            fp = str(result.get("evidence_fingerprint") or hashlib.sha256(json.dumps(result_map, sort_keys=True).encode()).hexdigest())
+            next_status = "completed" if result.get("passed") is True else (result.get("status") if result.get("status") in _NONPASSING else "failed")
+            for row in rows:
+                if (row.get("candidate_id"), row.get("branch_id")) == (candidate_id, branch_id):
+                    row["status"] = next_status
+                    row["last_result"] = result_map
+                    row["re_executed"] = bool(row.get("recovered") or row.get("re_executed"))
+                    row["evidence_fingerprint"] = fp
+                    break
+            else:
+                if next_status != "completed":
+                    rows.append({"candidate_id": candidate_id, "branch_id": branch_id, "stage": "fix_correctness", "status": next_status, "evidence_fingerprint": fp, "last_result": result_map, "re_executed": False})
+            AtomicFlockFileStoreAdapter.atomic_write_bytes(self.path, (json.dumps(rows, sort_keys=True) + "\n").encode(), 0o600)
     def finalize_dangling_recoveries(self, seen_cids: set[str]) -> None:
         with AtomicFlockFileStoreAdapter.file_lock(self.path):
             rows = self._read()
@@ -258,9 +266,28 @@ def execute_formal_g1_hooks(actionable_candidates: Sequence[Mapping[str, Any]], 
         transition = ledger.recover(str(recovery.get("candidate_id", recovery.get("candidateId"))), str(recovery.get("branch_id", recovery.get("branchId", "main"))), str(recovery.get("stage")), evidence_fingerprint=recovery.get("evidence_fingerprint", recovery.get("evidenceFingerprint")), human_decision=recovery.get("human_decision", recovery.get("humanDecision")))
         if transition is not None: recovered_transitions.append(transition)
     report = {"candidates": [], "recovered_transitions": recovered_transitions, "human_handoff_points": ["m1_writer_implementation_gate", "rg05_rg06_owner_trial_merge_gate"]}
+    fix_recovered = {(str(t.get("candidate_id")), str(t.get("branch_id"))): t for t in recovered_transitions if t.get("status") == "recovered_ready" and t.get("stage") == "fix_correctness"}
     for cand in actionable_candidates:
         cid = str(cand.get("candidateId", cand.get("candidate_id")))
         branch = str(cand.get("branchId", cand.get("branch_id", "main")))
+        cand_fix_branches = [b_id for (c_id, b_id) in fix_recovered if c_id == cid]
+        if cand_fix_branches:
+            proposals = hooks["propose"](cand, {"resumed_stage": "fix_correctness"})
+            if isinstance(proposals, Mapping):
+                proposal_by_branch = {str(proposals.get("branch_id", "main")): proposals}
+            elif isinstance(proposals, Sequence) and not isinstance(proposals, (str, bytes, bytearray)):
+                proposal_by_branch = {str(prop.get("branch_id", "main")): prop for prop in proposals if isinstance(prop, Mapping)}
+            else:
+                raise TypeError("propose must return a proposal mapping or a sequence of mappings")
+            for branch_id in cand_fix_branches:
+                proposal = proposal_by_branch.get(branch_id)
+                if proposal is None:
+                    continue
+                delivery = hooks.get("evaluate_and_deliver", lambda *_: None)(cand, proposal)
+                if isinstance(delivery, Mapping):
+                    ledger.record_result(cid, branch_id, delivery)
+                report["candidates"].append({"candidate_id": cid, "branch_id": branch_id, "resumed_from_stage": "fix_correctness", "problem_authenticity": {"status": "passed_prior_cycle"}, "proposal": proposal, "solution_feasibility": {"status": "passed_prior_cycle"}, "evaluate_and_deliver": delivery})
+            continue
         if cand.get("status") == "incomplete_evidence" or cand.get("attributionStatus") != "confirmed":
             ledger.persist({
                 "candidate_id": cid,
