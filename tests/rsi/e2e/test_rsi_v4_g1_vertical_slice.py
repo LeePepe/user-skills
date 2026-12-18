@@ -247,9 +247,14 @@ class G1VerticalSliceTests(unittest.TestCase):
             "| `python3 skills/skill-contract/scripts/skill_contract.py audit --strict` | 0 |",
             "- `python3 skills/team-lead/scripts/feedback_guard.py pre-review-check` — exit=1",
         ])
+        second_content = "| `feedback_guard.py pre-review-check` | 1 |"
         with tempfile.TemporaryDirectory() as tmp:
             source = Path(tmp) / "receipt.jsonl"
-            source.write_text(json.dumps({"schema_version": 1, "collector": "gtt", "record_type": "receipt", "privacy_tier": "public", "scope_id": "global_public", "repo": "user-skills", "goal_id": "test", "content_sha256": hashlib.sha256(content.encode()).hexdigest(), "mtime_iso": "2026-12-18T02:00:00+00:00", "content": content}) + "\n", encoding="utf-8")
+            receipts = [
+                {"schema_version": 1, "collector": "gtt", "record_type": "receipt", "privacy_tier": "public", "scope_id": "global_public", "repo": "user-skills", "goal_id": "test", "content_sha256": hashlib.sha256(content.encode()).hexdigest(), "mtime_iso": "2026-12-18T02:00:00+00:00", "content": content},
+                {"schema_version": 1, "collector": "gtt", "record_type": "receipt", "privacy_tier": "public", "scope_id": "global_public", "repo": "user-skills", "goal_id": "test-2", "content_sha256": hashlib.sha256(second_content.encode()).hexdigest(), "mtime_iso": "2026-12-18T02:01:00+00:00", "content": second_content},
+            ]
+            source.write_text("\n".join(json.dumps(receipt) for receipt in receipts) + "\n", encoding="utf-8")
             output = CopilotCLICollectorAdapter(trusted_public_scopes=frozenset({"global_public"})).collect(source, device_id="test", now_utc_ms=1797560000000)
         self.assertEqual(len(output.tool_events), 2)
         self.assertEqual([event.exit_code for event in output.tool_events], [0, 1])

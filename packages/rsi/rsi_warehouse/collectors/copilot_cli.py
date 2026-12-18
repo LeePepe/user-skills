@@ -577,6 +577,7 @@ class CopilotCLICollectorAdapter:
                 acc.turn_count = 1; sessions_map[receipt_id] = acc
                 line_scopes.append((start_off, end_off, line_scope, receipt_id))
                 content_lines = []
+                in_cmd_table = False
                 for line in obj["content"].splitlines():
                     s = line.strip()
                     if s.startswith("|"):
