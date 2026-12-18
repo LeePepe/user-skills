@@ -282,6 +282,9 @@ class G1VerticalSliceTests(unittest.TestCase):
             manifest = bootstrap_host_manifest("primary", device_id="test-host", runtime_root=root, state_root=root / "state", sources={k: {"enabled": False, "paths": [], "max_files_per_run": 0} for k in SOURCE_KINDS})
             with self.assertRaisesRegex(ValueError, "human_decision in live mode"):
                 build_g1_cli_hooks(config, manifest)
+            config.write_text(json.dumps({"execution_mode": "live", "recoveries": [{"humanDecision": "approved_to_resume"}]}), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "human_decision in live mode"):
+                build_g1_cli_hooks(config, manifest)
             artifact = root / "decision.md"; artifact.write_text("decision G1-KEY approved", encoding="utf-8")
             config.write_text(json.dumps({"execution_mode": "live", "recoveries": [{"human_decision": "approved_to_resume", "human_decision_artifact_path": str(artifact), "human_decision_artifact_sha256": hashlib.sha256(artifact.read_bytes()).hexdigest(), "human_decision_key": "G1-KEY"}]}), encoding="utf-8")
             _, recoveries = build_g1_cli_hooks(config, manifest)

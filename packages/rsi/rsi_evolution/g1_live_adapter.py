@@ -29,8 +29,13 @@ def build_g1_cli_hooks(config_path: Path, manifest: HostRuntimeManifest) -> tupl
     if config.get("execution_mode") != "unit_test_double":
         for rec in config.get("recoveries", []):
             rec_clean = dict(rec)
-            if "human_decision" in rec_clean:
-                artifact_path = rec_clean.get("human_decision_artifact_path")
+            decision_aliases = [key for key in rec_clean if key.replace("_", "").lower() == "humandecision"]
+            if any(key not in {"human_decision", "humanDecision"} for key in decision_aliases):
+                raise ValueError("human_decision in live mode uses an unsupported key spelling")
+            if "human_decision" in rec_clean or "humanDecision" in rec_clean:
+                decision_val = rec_clean.pop("humanDecision", rec_clean.get("human_decision"))
+                rec_clean["human_decision"] = decision_val
+                artifact_path = rec_clean.get("human_decision_artifact_path") or rec_clean.get("humanDecisionArtifactPath")
                 artifact_sha = rec_clean.get("human_decision_artifact_sha256")
                 decision_key = str(rec_clean.get("human_decision_key") or "").strip()
                 if not artifact_path or not artifact_sha or not decision_key or not Path(artifact_path).is_file():
@@ -39,6 +44,7 @@ def build_g1_cli_hooks(config_path: Path, manifest: HostRuntimeManifest) -> tupl
                 if hashlib.sha256(artifact.read_bytes()).hexdigest() != str(artifact_sha) or decision_key not in artifact.read_text(encoding="utf-8"):
                     raise ValueError("human_decision artifact sha256 or decision key verification failed")
                 rec_clean.pop("human_decision_artifact_path", None)
+                rec_clean.pop("humanDecisionArtifactPath", None)
                 rec_clean["human_decision_ref"] = f"{artifact.name}#{decision_key}"
                 rec_clean["human_decision_sha256"] = str(artifact_sha)
             sanitized_recoveries.append(rec_clean)
