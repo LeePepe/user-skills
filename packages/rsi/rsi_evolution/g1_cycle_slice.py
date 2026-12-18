@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
@@ -103,13 +104,28 @@ class BranchRecoveryLedger:
         executed, rows = [], self._read()
         for branch in runnable:
             result = executor_fn(branch)
-            executed.append({"branch": dict(branch), "result": dict(result) if isinstance(result, Mapping) else result})
-            if isinstance(result, Mapping) and result.get("passed") is True:
-                for row in rows:
-                    if (row.get("candidate_id"), row.get("branch_id")) == (branch.get("candidate_id"), branch.get("branch_id")) and row.get("status") == "recovered_ready":
-                        row.update(status="completed", re_executed=True)
-                AtomicFlockFileStoreAdapter.atomic_write_bytes(self.path, (json.dumps(rows, sort_keys=True) + "\n").encode(), 0o600)
+            result_map = dict(result) if isinstance(result, Mapping) else {}
+            executed.append({"branch": dict(branch), "result": result_map if isinstance(result, Mapping) else result})
+            for row in rows:
+                if (row.get("candidate_id"), row.get("branch_id")) != (branch.get("candidate_id"), branch.get("branch_id")) or row.get("status") != "recovered_ready":
+                    continue
+                if result_map.get("passed") is True:
+                    row.update(status="completed", last_result=result_map, re_executed=True)
+                else:
+                    status = result_map.get("status")
+                    row.update(status=status if status in _NONPASSING else "failed", last_result=result_map, re_executed=True,
+                               evidence_fingerprint=hashlib.sha256(json.dumps(result_map, sort_keys=True).encode()).hexdigest())
+            AtomicFlockFileStoreAdapter.atomic_write_bytes(self.path, (json.dumps(rows, sort_keys=True) + "\n").encode(), 0o600)
         return {"executed": executed, "skipped_parked": parked}
+    def record_result(self, candidate_id: str, branch_id: str, result: Mapping[str, Any]) -> None:
+        rows = self._read()
+        for row in rows:
+            if (row.get("candidate_id"), row.get("branch_id")) == (candidate_id, branch_id):
+                row["status"] = "completed" if result.get("passed") is True else result.get("status") if result.get("status") in _NONPASSING else "failed"
+                row["last_result"] = dict(result)
+                row["re_executed"] = True
+                row["evidence_fingerprint"] = hashlib.sha256(json.dumps(dict(result), sort_keys=True).encode()).hexdigest()
+        AtomicFlockFileStoreAdapter.atomic_write_bytes(self.path, (json.dumps(rows, sort_keys=True) + "\n").encode(), 0o600)
     def all(self) -> list[dict[str, Any]]: return self._read()
 
 
@@ -120,24 +136,33 @@ def evaluate_frozen_ab_experiment(*, frozen_rubric: str | bytes, frozen_rubric_s
     if any(type(x) is not bool for x in (regression_ok, counterexamples_ok, side_effects_ok)): raise ValueError("scoring flags must be explicit booleans")
     rubric = json.loads(raw.decode("utf-8"))
     dims = rubric.get("scored_dimensions")
-    failed_dimensions, weighted_score, floors_ok = [], None, True
-    if dims is not None:
-        if not isinstance(dims, list) or not dims or not all(isinstance(d, Mapping) and {"id", "weight", "passing_floor"} <= d.keys() for d in dims): raise ValueError("invalid scored_dimensions")
-        scores = candidate.get("dimension_scores")
-        if not isinstance(scores, Mapping): floors_ok = False
-        else:
-            weighted_score = round(sum(float(d["weight"]) * float(scores[d["id"]]) for d in dims if d["id"] in scores), 6)
-            for d in dims:
-                score = scores.get(d["id"])
-                if isinstance(score, bool) or not isinstance(score, (int, float)) or not math.isfinite(float(score)) or not 0 <= float(score) <= 1:
-                    floors_ok = False; failed_dimensions.append(d["id"]); continue
-                if float(score) < float(d["passing_floor"]): floors_ok = False; failed_dimensions.append(d["id"])
-        if rubric.get("hard_programmatic_vetoes") is not None:
-            vetoes = candidate.get("veto_checks")
-            if not isinstance(vetoes, Mapping) or not vetoes or any(type(v) is not bool or not v for v in vetoes.values()): floors_ok = False
-    hard = regression_ok and counterexamples_ok and side_effects_ok and floors_ok
-    jev = adjudicate_with_jev("fix_correctness", {"baseline": baseline, "candidate": candidate}, (), jev_decide_fn=jev_decide_fn, hard_gate_passed=hard, branch_id="ab")
-    return {"baseline": dict(baseline), "candidate": dict(candidate), "hard_gate_passed": hard, "floors_passed": floors_ok, "failed_dimensions": failed_dimensions, "weighted_score": weighted_score, "jev": jev, "passed": hard and jev.get("status") == "passed"}
+    if not isinstance(dims, list) or not dims:
+        raise ValueError("rubric must declare non-empty scored_dimensions")
+    if not all(isinstance(d, Mapping) and {"id", "weight", "passing_floor"} <= d.keys() for d in dims):
+        raise ValueError("invalid scored_dimensions")
+    scores = candidate.get("dimension_scores")
+    if not isinstance(scores, Mapping):
+        raise ValueError("candidate must provide dimension_scores")
+    failed_dimensions, weighted_score = [], 0.0
+    for d in dims:
+        score = scores.get(d["id"])
+        if type(score) not in {int, float} or not math.isfinite(float(score)) or not 0.0 <= float(score) <= 1.0:
+            raise ValueError(f"invalid dimension score: {d['id']}")
+        weighted_score += float(d["weight"]) * float(score)
+        if float(score) < float(d["passing_floor"]): failed_dimensions.append(d["id"])
+    weighted_score = round(weighted_score, 6)
+    vetoes = candidate.get("veto_checks", {})
+    vetoes_complete = True
+    for rule in rubric.get("veto_rules", []):
+        if not isinstance(rule, Mapping) or not rule.get("required", True):
+            continue
+        rule_id = rule.get("id")
+        if type(vetoes.get(rule_id)) is not bool or vetoes.get(rule_id) is False:
+            vetoes_complete = False
+    floors_ok = not failed_dimensions
+    hard = bool(regression_ok and counterexamples_ok and side_effects_ok and floors_ok and vetoes_complete)
+    jev = adjudicate_with_jev("fix_correctness", {"baseline": baseline, "candidate": candidate}, ("Is the candidate fix correct for the stated baseline and evidence?",), jev_decide_fn=jev_decide_fn, hard_gate_passed=hard, branch_id="ab")
+    return {"baseline": dict(baseline), "candidate": dict(candidate), "hard_gate_passed": hard, "vetoes_complete": vetoes_complete, "floors_passed": floors_ok, "failed_dimensions": failed_dimensions, "weighted_score": weighted_score, "jev": jev, "passed": bool(hard and floors_ok and jev.get("status") == "passed")}
 
 
 def _validate(payload: dict[str, Any]) -> dict[str, Any]:
@@ -146,15 +171,39 @@ def _validate(payload: dict[str, Any]) -> dict[str, Any]:
     return payload
 
 
-def build_verified_outcome_ledger(*, candidate_id: str, fixed_commit_sha: str | None, evidence_bundle_id: str, observed_live_exposures: int, chain: Mapping[str, Any] | None = None, trial_deadline: str = "2027-01-01T00:00:00Z", origin_source: str = "fast_sql", deployment_state: str = "deploy_blocked", delivered: bool = True, offline_effective: bool, ab_experiment_passed: bool = False, deployed: bool = False, unique_exposure_ids: Sequence[str] = (), events: Sequence[Mapping[str, Any]] | None = None) -> dict[str, Any]:
+def _stage_transition_events(transitions: Sequence[Mapping[str, Any]], *, evidence_bundle_id: str, deployment_state: str) -> list[dict[str, Any]]:
+    rows = []
+    for index, transition in enumerate(transitions, 1):
+        if not isinstance(transition, Mapping):
+            raise ValueError("stage transition must be a mapping")
+        required = {"occurredAtUtcMs", "stageRef", "evidenceSha256"}
+        if not required <= transition.keys():
+            raise ValueError("stage transition requires occurredAtUtcMs, stageRef, and evidenceSha256")
+        if type(transition["occurredAtUtcMs"]) is not int or transition["occurredAtUtcMs"] < 0:
+            raise ValueError("invalid stage transition timestamp")
+        if not isinstance(transition["stageRef"], str) or not transition["stageRef"] or not isinstance(transition["evidenceSha256"], str) or len(transition["evidenceSha256"]) != 64:
+            raise ValueError("invalid stage transition metadata")
+        previous = transition.get("fromEvaluationState", "observed" if index == 1 else rows[-1]["toEvaluationState"])
+        current = transition.get("toEvaluationState", "awaiting_exposure")
+        rows.append({"eventId": str(transition.get("eventId", f"event-{index}")), "eventSeq": index, "actor": str(transition.get("actor", "rsi_g1")), "fromEvaluationState": previous, "toEvaluationState": current, "fromDeploymentState": transition.get("fromDeploymentState", deployment_state), "toDeploymentState": transition.get("toDeploymentState", deployment_state), "evidenceBundleId": transition.get("evidenceBundleId", evidence_bundle_id), "occurredAtUtcMs": transition["occurredAtUtcMs"], "x-stageRef": transition["stageRef"], "x-evidenceSha256": transition["evidenceSha256"]})
+    return rows
+
+
+def build_verified_outcome_ledger(*, candidate_id: str, fixed_commit_sha: str | None, evidence_bundle_id: str, observed_live_exposures: int, chain: Mapping[str, Any] | None = None, trial_deadline: str = "2027-01-01T00:00:00Z", origin_source: str = "fast_sql", deployment_state: str = "deploy_blocked", delivered: bool = False, offline_effective: bool, ab_experiment_passed: bool = False, deployed: bool = False, unique_exposure_ids: Sequence[str] = (), events: Sequence[Mapping[str, Any]] | None = None, stage_transitions: Sequence[Mapping[str, Any]] | None = None, bundle_lineage: Mapping[str, Any] | None = None) -> dict[str, Any]:
     if type(offline_effective) is not bool: raise ValueError("offline_effective must be an explicit bool")
+    if type(delivered) is not bool: raise ValueError("delivered must be an explicit bool")
     if offline_effective and not ab_experiment_passed: raise ValueError("cannot claim offline_effective without passed A/B evaluation")
     ids = list(dict.fromkeys(unique_exposure_ids))
     if observed_live_exposures != len(ids): raise ValueError("observed_live_exposures must equal unique exposure IDs")
     pending = observed_live_exposures < 5
     if not deployed and ids: raise ValueError("cannot claim live exposure before deployment")
-    event_rows = list(events) if events is not None else [{"eventId": f"event-{i}", "eventSeq": i, "actor": "rsi_g1", "fromEvaluationState": previous, "toEvaluationState": current, "fromDeploymentState": deployment_state, "toDeploymentState": deployment_state, "evidenceBundleId": evidence_bundle_id, "occurredAtUtcMs": 1797577200000} for i, (previous, current) in enumerate((("observed", "confirmed"), ("confirmed", "intervened"), ("intervened", "awaiting_exposure")), 1)]
-    payload = {"schemaVersion": "rsi-spec/v1", "outcomeId": f"outcome-{candidate_id}", "candidateId": candidate_id, "originSource": origin_source, "privacyTier": "public", "scopeId": "global_public", "targetKind": "public_skill", "actionScope": "in_skill_autonomous", "requiresOwner": False, "evidenceBundleId": evidence_bundle_id, "evaluationState": "awaiting_exposure" if pending else "preliminary", "deploymentState": "deployed" if deployed else deployment_state, "fixedCommitSha": fixed_commit_sha, "minVerificationSamples": 5, "observedSamples": observed_live_exposures, "uniqueExposureIds": ids, "trialDeadline": trial_deadline, "trialPolicySnapshot": {"autoMergeBlockedByTrial": True}, "events": event_rows, "x-g1Chain": {**(dict(chain) if chain else {}), "statusColumns": {"delivered": delivered, "offline_effective": offline_effective, "deployed": deployed, "live_exposure": "pending_verification" if pending else observed_live_exposures, "realized_benefit": "pending_verification" if pending else "measured"}}}
+    if events is not None and stage_transitions is not None:
+        raise ValueError("events and stage_transitions are mutually exclusive")
+    event_rows = list(events) if events is not None else _stage_transition_events(stage_transitions, evidence_bundle_id=evidence_bundle_id, deployment_state=deployment_state) if stage_transitions is not None else [{"eventId": f"event-{i}", "eventSeq": i, "actor": "rsi_g1", "fromEvaluationState": previous, "toEvaluationState": current, "fromDeploymentState": deployment_state, "toDeploymentState": deployment_state, "evidenceBundleId": evidence_bundle_id, "occurredAtUtcMs": 1797577200000} for i, (previous, current) in enumerate((("observed", "confirmed"), ("confirmed", "intervened"), ("intervened", "awaiting_exposure")), 1)]
+    chain_payload = {**(dict(chain) if chain else {}), "statusColumns": {"delivered": delivered, "offline_effective": offline_effective, "deployed": deployed, "live_exposure": "pending_verification" if pending else observed_live_exposures, "realized_benefit": "pending_verification" if pending else "measured"}}
+    if bundle_lineage is not None:
+        chain_payload["bundleLineage"] = dict(bundle_lineage)
+    payload = {"schemaVersion": "rsi-spec/v1", "outcomeId": f"outcome-{candidate_id}", "candidateId": candidate_id, "originSource": origin_source, "privacyTier": "public", "scopeId": "global_public", "targetKind": "public_skill", "actionScope": "in_skill_autonomous", "requiresOwner": False, "evidenceBundleId": evidence_bundle_id, "evaluationState": "awaiting_exposure" if pending else "preliminary", "deploymentState": "deployed" if deployed else deployment_state, "fixedCommitSha": fixed_commit_sha, "minVerificationSamples": 5, "observedSamples": observed_live_exposures, "uniqueExposureIds": ids, "trialDeadline": trial_deadline, "trialPolicySnapshot": {"autoMergeBlockedByTrial": True}, "events": event_rows, "x-g1Chain": chain_payload}
     return _validate(payload)
 
 
@@ -174,9 +223,13 @@ def record_outcome_exposure(ledger_doc: Mapping[str, Any], *, exposure_id: str, 
     return _validate(doc)
 
 
-def execute_formal_g1_hooks(actionable_candidates: Sequence[Mapping[str, Any]], *, state_root: Path, hooks: Mapping[str, Callable[..., Any]]) -> dict[str, Any]:
+def execute_formal_g1_hooks(actionable_candidates: Sequence[Mapping[str, Any]], *, state_root: Path, hooks: Mapping[str, Callable[..., Any]], recoveries: Sequence[Mapping[str, Any]] = ()) -> dict[str, Any]:
     ledger = BranchRecoveryLedger(state_root / "g1-branch-recovery.json")
-    report = {"candidates": [], "human_handoff_points": ["m1_writer_implementation_gate", "rg05_rg06_owner_trial_merge_gate"]}
+    recovered_transitions = []
+    for recovery in recoveries:
+        transition = ledger.recover(str(recovery.get("candidate_id", recovery.get("candidateId"))), str(recovery.get("branch_id", recovery.get("branchId", "main"))), str(recovery.get("stage")), evidence_fingerprint=recovery.get("evidence_fingerprint", recovery.get("evidenceFingerprint")), human_decision=recovery.get("human_decision", recovery.get("humanDecision")))
+        if transition is not None: recovered_transitions.append(transition)
+    report = {"candidates": [], "recovered_transitions": recovered_transitions, "human_handoff_points": ["m1_writer_implementation_gate", "rg05_rg06_owner_trial_merge_gate"]}
     for cand in actionable_candidates:
         cid = str(cand.get("candidateId", cand.get("candidate_id")))
         branch = str(cand.get("branchId", cand.get("branch_id", "main")))
@@ -241,10 +294,12 @@ def execute_formal_g1_hooks(actionable_candidates: Sequence[Mapping[str, Any]], 
             adjudicated.append({"candidate_id": cid, "branch_id": branch_id, "proposal": proposal, "jev2": jev2})
 
         runnable = ledger.runnable_branches([item for item in adjudicated if item["jev2"]["status"] == "passed"])
-        delivered_by_branch = {
-            (item["candidate_id"], item["branch_id"]): hooks.get("evaluate_and_deliver", lambda *_: None)(cand, item["proposal"])
-            for item in runnable
-        }
+        delivered_by_branch = {}
+        for item in runnable:
+            delivery = hooks.get("evaluate_and_deliver", lambda *_: None)(cand, item["proposal"])
+            delivered_by_branch[(item["candidate_id"], item["branch_id"])] = delivery
+            if isinstance(delivery, Mapping):
+                ledger.record_result(item["candidate_id"], item["branch_id"], delivery)
         if single_proposal:
             branch_id, proposal = proposal_branches[0]
             jev2 = adjudicated[0]["jev2"]

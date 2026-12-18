@@ -203,9 +203,9 @@ class G1VerticalSliceTests(unittest.TestCase):
             self.assertEqual(ledger.recover("c", "B1", "fix_correctness", evidence_fingerprint="b")["status"], "pending_human_review")
 
     def test_frozen_experiment_and_pending_ledger(self):
-        rubric = json.dumps({"version": 1})
+        rubric = json.dumps({"version": 1, "scored_dimensions": [{"id": "quality", "weight": 1.0, "passing_floor": 0.5}], "veto_rules": []})
         valid_sha = hashlib.sha256(rubric.encode()).hexdigest()
-        result = evaluate_frozen_ab_experiment(frozen_rubric=rubric, frozen_rubric_sha256=valid_sha, dev_task_families=["a"], holdout_task_families=["b"], baseline={"score": 1}, candidate={"score": 2}, regression_ok=True, counterexamples_ok=True, side_effects_ok=True, jev_decide_fn=lambda *_: {"confidence": .9, "answer": True})
+        result = evaluate_frozen_ab_experiment(frozen_rubric=rubric, frozen_rubric_sha256=valid_sha, dev_task_families=["a"], holdout_task_families=["b"], baseline={"score": 1}, candidate={"score": 2, "dimension_scores": {"quality": 1.0}}, regression_ok=True, counterexamples_ok=True, side_effects_ok=True, jev_decide_fn=lambda *_: {"confidence": .9, "answer": True})
         self.assertTrue(result["passed"])
         ledger = build_verified_outcome_ledger(candidate_id="c", fixed_commit_sha=None, evidence_bundle_id="bundle", observed_live_exposures=0, offline_effective=False)
         self.assertEqual(ledger["evaluationState"], "awaiting_exposure")
