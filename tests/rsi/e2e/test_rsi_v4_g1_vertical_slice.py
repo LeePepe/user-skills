@@ -1,8 +1,11 @@
 import hashlib
+import json
 import tempfile
 import unittest
 from pathlib import Path
 
+from rsi_control.host_manifest import SOURCE_KINDS, bootstrap_host_manifest
+from rsi_evolution import runner as rsi_runner
 from rsi_evolution.g1_cycle_slice import (
     BranchRecoveryLedger,
     adjudicate_with_jev,
@@ -10,9 +13,120 @@ from rsi_evolution.g1_cycle_slice import (
     evaluate_frozen_ab_experiment,
     validate_tool_investigation,
 )
+from rsi_warehouse import RSIWarehouse
 
 
 class G1VerticalSliceTests(unittest.TestCase):
+    def _run_receipt_discovery_batch(self, records: list[dict]) -> dict:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            runtime = root / "runtime"
+            for slug in ("team-lead", "code-review", "skill-contract", "m2-dispatcher"):
+                sd = runtime / "skills" / slug
+                sd.mkdir(parents=True)
+                (sd / "SKILL.md").write_text(f"# {slug}\n", encoding="utf-8")
+            src = root / "sources"
+            src.mkdir()
+            (src / "batch.jsonl").write_text(
+                "\n".join(json.dumps(r, sort_keys=True) for r in records) + "\n",
+                encoding="utf-8",
+            )
+            sources = {
+                k: {
+                    "enabled": k == "copilot_cli_session",
+                    "paths": [str(src)] if k == "copilot_cli_session" else [],
+                    "max_files_per_run": 10 if k == "copilot_cli_session" else 0,
+                }
+                for k in SOURCE_KINDS
+            }
+
+            def init_wh(db_path: Path) -> None:
+                tuning = json.loads(
+                    (Path(__file__).resolve().parents[3] / "rsi/config/tuning.json").read_text(encoding="utf-8")
+                )
+                with RSIWarehouse(db_path) as wh:
+                    wh.store.upsert_device("test-host", "primary", now_utc_ms=1797560000000)
+                    wh.store.set_warehouse_clock(1797560000000, "2026-12-18")
+                    wh.store.sync_tuning_config(tuning, updated_at_utc_ms=1797560000000)
+
+            manifest = bootstrap_host_manifest(
+                "primary",
+                device_id="test-host",
+                runtime_root=runtime,
+                state_root=root / "state",
+                sources=sources,
+                warehouse_initializer=init_wh,
+            )
+            return rsi_runner._run(manifest, "fast-heal", max_files=10)
+
+    def test_collector_discovers_non_team_lead_skills_without_sample_phrases(self):
+        # Counterexample 1: pure English receipts (zero Chinese tokens); team-lead is 5/5 exit=0,
+        # while code-review fails 3/5 (60% >= 10%). Formal runner must discover ONLY code-review.
+        batch_a = [
+            {
+                "schema_version": 1,
+                "collector": "gtt",
+                "record_type": "receipt",
+                "privacy_tier": "public",
+                "scope_id": "global_public",
+                "repo": "user-skills",
+                "goal_id": f"eng-goal-{i}",
+                "content_sha256": hashlib.sha256(f"a-{i}".encode()).hexdigest(),
+                "mtime_iso": "2026-12-18T02:00:00+00:00",
+                "content": (
+                    "- `python3 skills/team-lead/scripts/feedback_guard.py pre-review-check` (exit=0)\n"
+                    f"- `python3 skills/code-review/scripts/discover_review_context.py --summary` (exit={1 if i < 3 else 0})\n"
+                ),
+            }
+            for i in range(5)
+        ] + [
+            # Non-public receipt with failing team-lead must stay quarantined and never pollute public discovery.
+            {
+                "schema_version": 1,
+                "collector": "gtt",
+                "record_type": "receipt",
+                "privacy_tier": "work",
+                "scope_id": "private-goal",
+                "goal_id": "private-goal",
+                "content_sha256": hashlib.sha256(b"priv").hexdigest(),
+                "mtime_iso": "2026-12-18T02:00:00+00:00",
+                "content": "- `python3 skills/team-lead/scripts/feedback_guard.py pre-review-check` (exit=1)\n",
+            }
+        ]
+        pkt_a = self._run_receipt_discovery_batch(batch_a)
+        skill_targets_a = [
+            c["targetRef"]
+            for c in pkt_a["actionable_candidates"]
+            if c["targetKind"] == "public_skill" and c["attributionStatus"] == "confirmed"
+        ]
+        self.assertEqual(skill_targets_a, ["skills/code-review/SKILL.md"])
+
+        # Counterexample 2: team-lead absent; skill-contract fails 2/5 (40%) while m2-dispatcher passes 5/5.
+        batch_b = [
+            {
+                "schema_version": 1,
+                "collector": "gtt",
+                "record_type": "receipt",
+                "privacy_tier": "public",
+                "scope_id": "global_public",
+                "repo": "user-skills",
+                "goal_id": f"sc-goal-{i}",
+                "content_sha256": hashlib.sha256(f"b-{i}".encode()).hexdigest(),
+                "mtime_iso": "2026-12-18T03:00:00+00:00",
+                "content": (
+                    f"- `python3 skills/skill-contract/scripts/skill_contract.py audit --strict` (exit={1 if i < 2 else 0})\n"
+                    "- `python3 skills/m2-dispatcher/scripts/m2_preflight.py facts --json` (exit=0)\n"
+                ),
+            }
+            for i in range(5)
+        ]
+        pkt_b = self._run_receipt_discovery_batch(batch_b)
+        skill_targets_b = [
+            c["targetRef"]
+            for c in pkt_b["actionable_candidates"]
+            if c["targetKind"] == "public_skill" and c["attributionStatus"] == "confirmed"
+        ]
+        self.assertEqual(skill_targets_b, ["skills/skill-contract/SKILL.md"])
     def test_tool_investigation_cost_contract(self):
         base = {"tool_name": "x", "selection_rationale": "r", "tool_version": "1", "input_basis": "i", "output_summary": "o", "contribution": "c", "cost": {"monetary_cost_usd": 0.0}, "execution_kind": "deterministic_execution"}
         validate_tool_investigation(base)
