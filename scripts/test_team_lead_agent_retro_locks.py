@@ -82,7 +82,8 @@ class TeamLeadAgentRetroLockTests(unittest.TestCase):
         module = load_module(FEEDBACK_GUARD, "feedback_owned_paths_strict")
         frozen = ("Owned Paths:\n"
                   "- `skills/team-lead/scripts/{herdr-dispatch.sh,jev_client.py,goal-supervisor.py}`\n"
-                  "- 相关 scripts/test_*.py\nInterfaces: `not-owned`\n")
+                  "- 相关 scripts/test_*.py\n"
+                  "Interfaces: `not-owned`\n")
         self.assertEqual(module.extract_owned_paths_from_brief(frozen), [
             "skills/team-lead/scripts/herdr-dispatch.sh",
             "skills/team-lead/scripts/jev_client.py",
@@ -118,7 +119,8 @@ class TeamLeadAgentRetroLockTests(unittest.TestCase):
             "Owned Paths:\n- 严禁修改 `.github/workflows/ci.yml`\n": [],
             "Owned Paths: never touch `scripts/x.py`\n": [],
             "Owned Paths:\n- `skills/team-lead/SKILL.md`\n- Do not modify `scripts/x.py`\n": ["skills/team-lead/SKILL.md"],
-            "Owned Paths:\n- `skills/team-lead/SKILL.md` (do not modify `scripts/x.py`)\n": ["skills/team-lead/SKILL.md"],
+            "- Owned Paths: `skills/a.py`; `skills/b.py` (read-only); `skills/c.py`.\n": ["skills/a.py", "skills/c.py"],
+            "Owned Paths:\n- `skills/team-lead/SKILL.md` (do not modify `scripts/x.py`)\n": [],
             "Owned Paths:\n- See `docs/spec.md` for context\n": [],
             "Owned Paths:\n- Modify ONLY files matching `Owned Paths` (`quality-orchestrator/**`)\n": [],
             "Owned Paths:\n- `skills/team-lead/SKILL.md`\nForbidden Paths:\n- `scripts/x.py`\n": ["skills/team-lead/SKILL.md"],
@@ -140,9 +142,9 @@ class TeamLeadAgentRetroLockTests(unittest.TestCase):
             "## Owned Paths (do not modify):\n- `scripts/x.py` \n": [],
             "Owned Paths (do not modify unless approved):\n- `scripts/x.py`\n": [],
             "Owned Paths (read-only unless approved):\n- `scripts/x.py`\n": [],
-            "- Owned Paths (full branch context, read-only unless explicitly writable below):\n  - `scripts/x.py`\n": ["scripts/x.py"],
+            "- Owned Paths (full branch context, read-only unless explicitly writable below):\n  - `scripts/x.py`\n": [],
             "Owned Paths: `a/b.py`; `c/d.py`.\n": ["a/b.py", "c/d.py"],
-            "Owned Paths:\n- `skills/foo.py` (minimal surgical hooks, default OFF; see `other.py`)\n": ["skills/foo.py"],
+            "Owned Paths:\n- `skills/foo.py` (minimal surgical hooks, default OFF; see `other.py`)\n": [],
         }
         for brief_text, expected in cases.items():
             with self.subTest(brief=brief_text):
@@ -152,12 +154,15 @@ class TeamLeadAgentRetroLockTests(unittest.TestCase):
         self.git(root, "add", ".")
         self.git(root, "commit", "-qm", "outside owned change")
         brief.write_text(
-            "## Owned Paths\n- `skills/team-lead/**` (excluding `skills/team-lead/SKILL.md`)\n"
+            "```owned-paths\n{\"allow\": [\"skills/team-lead/**\"], \"exclude\": [\"skills/team-lead/SKILL.md\"]}\n```\n"
             "## Notes\n- Keep (excluding `skills/team-lead/scripts/feedback_guard.py`)\n",
             encoding="utf-8",
         )
         self.assertEqual(module.extract_owned_paths_from_brief(brief.read_text(encoding="utf-8")), ["skills/team-lead/**"])
         self.assertEqual(module._extract_excluded_owned_paths_from_brief(brief.read_text(encoding="utf-8")), {"skills/team-lead/SKILL.md"})
+        self.assertEqual(module.extract_owned_paths_from_brief(
+            "Owned Paths:\n- `skills/team-lead/**` (excluding `skills/team-lead/SKILL.md`)\n"
+        ), [])
         report, result = self.run_guard(root, brief, receipt)
         self.assertEqual(result.returncode, 1)
         self.assertIn("outside_owned_paths", {item["code"] for item in report["violations"]})

@@ -242,6 +242,12 @@ class G1VerticalSliceTests(unittest.TestCase):
         content = "\n".join([
             "Before the fix, `feedback_guard.py pre-review-check` exit=1",
             "| `feedback_guard.py pre-review-check` | 1 |",
+            "| Checklist | Result |",
+            "|---|---|",
+            "| `feedback_guard.py pre-review-check` | 1 |",
+            "| 检查项 | 结果 |",
+            "|---|---|",
+            "| `feedback_guard.py pre-review-check` | 1 |",
             "| Command | Exit |",
             "|---|---|",
             "| `python3 skills/skill-contract/scripts/skill_contract.py audit --strict` | 0 |",
@@ -258,6 +264,7 @@ class G1VerticalSliceTests(unittest.TestCase):
             output = CopilotCLICollectorAdapter(trusted_public_scopes=frozenset({"global_public"})).collect(source, device_id="test", now_utc_ms=1797560000000)
         self.assertEqual(len(output.tool_events), 2)
         self.assertEqual([event.exit_code for event in output.tool_events], [0, 1])
+        self.assertEqual(output.tool_events[0].command_category, "shell")
 
     def test_formal_hooks_recovery_never_leaves_recovered_ready(self):
         investigation = {

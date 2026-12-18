@@ -522,70 +522,70 @@ _TOKEN_LEAK_RE = re.compile(
 )
 _BRIEF_OWNED_HDR_RE = re.compile(
     r"(?i)^(?:#{1,6}\s*|[-*+]\s*)?(?:\*\*)?owned\s+paths(?:\*\*)?"
-    r"(?:\s*(?:\([^\)\n]*\)|（[^）\n]*）))?\s*(?::(.*))?$"
+    r"(?:\s*(\([^\)\n]*\)|（[^）\n]*）))?\s*(?::(.*))?$"
 )
 _BACKTICK_RE = re.compile(r"`([^`\n]+)`")
 _KEY_COLON_RE = re.compile(r"^(?:[-*+]\s+|\d+[.)]\s+)?(?:\*\*)?[A-Za-z\u4e00-\u9fff][A-Za-z0-9\u4e00-\u9fff _/-]{0,30}(?:\*\*)?\s*:")
-_OWNED_PROHIBITION_RE = re.compile(r"(?i)\b(?:do\s+not|don't|must\s+not|should\s+not|cannot|can't|never|forbid(?:den)?|prohibit(?:ed)?|exclud(?:e|ed|ing)|except\b|outside\b|untouched|unmodified|read[-\s]?only|reference\s+only|leave\s+untouched|out\s+of\s+scope|not\s+(?:modify|edit|touch|change|write|owned|allowed)|no\s+(?:edits?|modif\w+|changes?|touch\w*|writes?)\b)|严禁|禁止|不得|切勿|勿动|勿改|不可|不改|不修改|不触碰|排除|除外|只读|仅作参考")
 def _split_owned_items(text: str) -> list[str]:
-    items, start, brace_depth, paren_depth, in_backticks = [], 0, 0, 0, False
+    items, start, brace_depth, in_backticks = [], 0, 0, False
     for index, char in enumerate(text):
         if char == "`": in_backticks = not in_backticks
         elif not in_backticks and char == "{": brace_depth += 1
         elif not in_backticks and char == "}" and brace_depth: brace_depth -= 1
-        elif not in_backticks and char in "(（": paren_depth += 1
-        elif not in_backticks and char in ")）" and paren_depth: paren_depth -= 1
-        elif char in ",;" and not in_backticks and not brace_depth and not paren_depth: items.append(text[start:index].strip()); start = index + 1
+        elif char in ",;" and not in_backticks and not brace_depth: items.append(text[start:index].strip()); start = index + 1
     items.append(text[start:].strip()); return [item for item in items if item]
 def _owned_item_parts(part: str) -> tuple[list[str], set[str]]:
-    notes = re.findall(r"\([^\)\n]*\)|（[^）\n]*）", part); core = re.sub(r"\s*(?:\([^\)\n]*\)|（[^）\n]*）)", "", part).strip()
-    if _OWNED_PROHIBITION_RE.search(_BACKTICK_RE.sub(" ", core)): return [], set()
-    if "`" in core:
-        match = re.fullmatch(r"`([^`\n]+)`[。.]?", core)
-        if not match: return [], set()
-        candidates = _expand_owned_brace(match.group(1))
-    elif re.search(r"\s", core): return [], set()
-    else: candidates = _expand_owned_brace(core.rstrip("。"))
-    excluded: set[str] = set()
-    for note in notes:
-        if not _OWNED_PROHIBITION_RE.search(_BACKTICK_RE.sub(" ", note)) and not _OWNED_PROHIBITION_RE.search(note): continue
-        targets = {_normalize_owned_token(c) for raw in _BACKTICK_RE.findall(note) for c in _expand_owned_brace(raw)}; targets.discard("")
-        if not targets: return [], set()
-        excluded.update(targets)
-    return [c for c in candidates if _normalize_owned_token(c) not in excluded], excluded
-def _extract_strict_owned_tokens(segment: str) -> list[str]:
-    return [token for part in _split_owned_items(segment) for token in _owned_item_parts(part)[0]]
+    match = re.fullmatch(r"`([^`\n()（）\s]+)`(?:\s*(?:\(new\)|（新建）))?[。.]?", part, re.IGNORECASE)
+    if match:
+        return _expand_owned_brace(match.group(1)), set()
+    match = re.fullmatch(r"([^\s`()（）]+?)[。]?", part)
+    if match:
+        return _expand_owned_brace(match.group(1)), set()
+    return [], set()
 def _parse_owned_and_excluded_from_brief(brief_text: str) -> tuple[list[str], list[str]]:
-    owned, excluded, in_owned = [], [], False
+    fence = re.findall(r"(?m)^```owned-paths(?:-json)?\b", brief_text)
+    if fence:
+        blocks = re.findall(r"(?ms)^```owned-paths(?:-json)?[ \t]*\n(.*?)\n```[ \t]*$", brief_text)
+        if len(fence) != 1 or len(blocks) != 1:
+            return [], []
+        try: obj = json.loads(blocks[0])
+        except (TypeError, ValueError): return [], []
+        if not isinstance(obj, dict) or "allow" not in obj or set(obj) - {"allow", "exclude"}:
+            return [], []
+        allow, exclude = obj["allow"], obj.get("exclude", [])
+        if not isinstance(allow, list) or not isinstance(exclude, list): return [], []
+        expanded = []
+        for entries in (allow, exclude):
+            if any(not isinstance(entry, str) or re.search(r"[\s`()（）]", entry.strip()) for entry in entries): return [], []
+            for entry in entries:
+                for token in _expand_owned_brace(entry):
+                    if not _normalize_owned_token(token): return [], []
+                    expanded.append(token)
+        allow_tokens = [_normalize_owned_token(token) for entry in allow for token in _expand_owned_brace(entry)]
+        exclude_tokens = sorted({_normalize_owned_token(token) for entry in exclude for token in _expand_owned_brace(entry)})
+        return list(dict.fromkeys(token for token in allow_tokens if token not in set(exclude_tokens))), exclude_tokens
+    owned, in_owned = [], False
     for line in brief_text.splitlines():
         stripped, hdr_match = line.strip(), _BRIEF_OWNED_HDR_RE.match(line.strip())
         if hdr_match:
+            qual = (hdr_match.group(1) or "").strip()
+            if qual and not re.fullmatch(r"(?i)(?:\(\s*inside(?:\s+worktree)?\s+`[^`\n]+`\s*\)|（\s*严格范围\s*）)", qual):
+                in_owned = False; continue
             in_owned = True
-            qualifier = re.search(r"(?:\([^\)\n]*\)|（[^）\n]*）)", stripped)
-            qualifier_text = qualifier.group(0) if qualifier else ""
-            prohibited_header = bool(qualifier and _OWNED_PROHIBITION_RE.search(qualifier_text) and not (re.search(r"(?i)\bread[-\s]?only\s+unless\s+(?:explicitly\s+)?writable\s+below\b", qualifier_text) and not re.search(r"(?i)(?:\b(?:do\s+not|don't|must\s+not|should\s+not|cannot|can't|never|forbid|prohibit)\b|严禁|禁止|不得|切勿|勿动|勿改|不可)", qualifier_text)))
-            if prohibited_header:
-                in_owned, tokens = False, []
-            else:
-                segment = hdr_match.group(1) or ""
-                parts = _split_owned_items(segment)
-                parsed = [_owned_item_parts(part) for part in parts]
-                tokens = [token for candidates, _ in parsed for token in candidates]
-                excluded.extend(path for _, paths in parsed for path in paths)
-        elif not in_owned:
-            continue
-        else:
+            parts = _split_owned_items(hdr_match.group(2) or "")
+        elif in_owned:
             if re.match(r"^#{1,6}(?:\s|$)", stripped) or (stripped and _KEY_COLON_RE.match(stripped)): break
             if not stripped: continue
             bullet = re.match(r"^(?:[-*+]|\d+[.)])\s+(.+)$", stripped)
             if not bullet: break
-            parsed = [_owned_item_parts(part) for part in _split_owned_items(bullet.group(1))]
-            tokens = [token for candidates, _ in parsed for token in candidates]
-            excluded.extend(path for _, paths in parsed for path in paths)
-        for token in tokens:
-            norm = _normalize_owned_token(token)
-            if norm and norm not in owned: owned.append(norm)
-    return owned, sorted(set(excluded))
+            parts = _split_owned_items(bullet.group(1))
+        else: continue
+        parsed_parts = [_owned_item_parts(part)[0] for part in parts]
+        for candidates in parsed_parts:
+            for token in candidates:
+                norm = _normalize_owned_token(token)
+                if norm and norm not in owned: owned.append(norm)
+    return owned, []
 def _extract_excluded_owned_paths_from_brief(brief_text: str) -> set[str]:
     return set(_parse_owned_and_excluded_from_brief(brief_text)[1])
 def _expand_owned_brace(token: str) -> list[str]:
@@ -635,16 +635,12 @@ def _matches_owned_path(rel_path: str, owned_patterns: Sequence[str]) -> bool:
         if fnmatch.fnmatchcase(norm_file, pat):
             return True
     return False
-
 def _clean_receipt_value(raw: str) -> str:
     return raw.strip().strip("*`'\"").strip()
-
 _PLACEHOLDER_VALS = {"n/a", "na", "none", "null", "unknown", "tbd", "todo", "-", "—"}
-
 def _is_populated_token(val: str) -> bool:
     cleaned = _clean_receipt_value(val)
     return bool(cleaned) and cleaned.lower() not in _PLACEHOLDER_VALS
-
 def _receipt_failed(text: str) -> bool:
     for match in re.finditer(
         r"(?im)^[\s>*-]*[*`]*\s*(?:verification(?:\s+commands?)?|v5(?:\s+verdict)?|verdict|status)[\s*`]*[:|=-][\s*`\"']*([^\n]+)",
@@ -656,7 +652,6 @@ def _receipt_failed(text: str) -> bool:
         if re.match(r"(?:fail(?:ed|ure)?|error|blocked|cancelled)\b", value, re.IGNORECASE):
             return True
     return False
-
 def validate_r10_receipt(receipt_text: str) -> list[str]:
     """Check required R10 receipt sections/fields (real Commit SHA, actual Role + Model, non-empty Verification/V5)."""
     violations: list[str] = ["failed_receipt_verification: R10 records failed verification/status"] if _receipt_failed(receipt_text) else []
@@ -667,7 +662,6 @@ def validate_r10_receipt(receipt_text: str) -> list[str]:
     sha_val = _clean_receipt_value(sha_match.group(1)) if sha_match else ""
     if not re.search(r"\b[0-9a-f]{7,40}\b", sha_val, re.IGNORECASE):
         violations.append("missing_receipt_commit_sha: R10 receipt must record a real 7-40 hex Commit SHA")
-
     has_role = has_model = False
     combined_rm = re.search(
         r"(?im)^[\s>*-]*(?:\*\*)?role\s*/\s*model(?:\*\*)?[\s*`]*[:|=-][ \t]*(.+)$",
@@ -703,7 +697,6 @@ def validate_r10_receipt(receipt_text: str) -> list[str]:
         violations.append(
             "missing_receipt_role_or_model: R10 receipt must record both a non-empty Role and an actual Model value"
         )
-
     has_verif_value = False
     v5_line = re.search(
         r"(?im)^[\s>*-]*(?:\*\*)?(?:v5(?:\s+verdict)?|verdict|verification(?:\s+commands?)?)(?:\*\*)?[\s*`]*[:|=-][ \t]*(.+)$",
@@ -720,15 +713,12 @@ def validate_r10_receipt(receipt_text: str) -> list[str]:
     if not has_verif_value:
         violations.append("missing_receipt_verification: R10 receipt must record a non-empty V5 verdict or verification command result")
     return violations
-
 def _mask_swift_source(text: str) -> str:
     pattern = re.compile(r'("(?:\\.|[^"\\])*"|//[^\n]*|/\*[\s\S]*?\*/)')
     return pattern.sub(lambda match: ''.join('\n' if char == '\n' else ' ' for char in match.group()), text)
-
 def _strip_swift_comments_preserve_strings(text: str) -> str:
     pattern = re.compile(r'//[^\n]*|/\*[\s\S]*?\*/')
     return pattern.sub(lambda match: ''.join('\n' if char == '\n' else ' ' for char in match.group()), text)
-
 def check_swiftui_and_error_retry_guards(
     worktree: Path,
     changed_files: Sequence[str],
@@ -766,9 +756,7 @@ def check_swiftui_and_error_retry_guards(
             if not has_retry:
                 violations.append({'code': 'missing_error_state_retry_action', 'file': str(relative), 'detail': 'explicit error UI branch has no retry/recovery action'})
     return violations
-
 M1_STEERING_ROLES = {"m1", "m1_tl", "m1-tl", "tl", "team-lead", "team_lead", "steering", "group/steering", "magpie/group/steering"}
-
 def _receipt_role(receipt_text: str) -> str | None:
     match = re.search(
         r"(?im)^\s*[>*-]*\s*(?:\*\*)?role\s*/\s*model(?:\*\*)?\s*[:|=-]\s*([^\n]+)",
@@ -785,7 +773,6 @@ def _receipt_role(receipt_text: str) -> str | None:
         return _clean_receipt_value(role_part).lower()
     match = re.search(r"(?im)^\s*[>*-]*\s*(?:\*\*)?role(?:\*\*)?\s*[:|=-]\s*([^\n]+)", receipt_text)
     return _clean_receipt_value(match.group(1)).lower() if match else None
-
 def _normalize_shell_command(command: str) -> str:
     normalized = command.strip()
     while True:
@@ -795,7 +782,6 @@ def _normalize_shell_command(command: str) -> str:
         normalized = normalized.strip().strip("`").strip()
         if normalized == previous:
             return normalized
-
 def _command_argv(command: str) -> list[str]:
     argv = shlex.split(command, comments=False)
     while argv:
@@ -815,7 +801,6 @@ def _command_argv(command: str) -> list[str]:
         else:
             break
     return argv
-
 def _command_was_successful(claim: str, executed: list[str]) -> bool:
     try:
         claimed = _command_argv(_normalize_shell_command(claim))
@@ -852,7 +837,6 @@ def _command_was_successful(claim: str, executed: list[str]) -> bool:
         except ValueError:
             continue
     return False
-
 def run_pre_review_check(
     *,
     worktree: Path,
@@ -881,14 +865,12 @@ def run_pre_review_check(
     excluded_paths = _owned_paths_for_worktree(_extract_excluded_owned_paths_from_brief(brief_text), wt)
     if not owned_paths:
         violations.append({"code": "empty_owned_paths", "detail": f"No Owned Paths parsed from {brief}"})
-
     status_proc = subprocess.run(["git", "-C", str(wt), "status", "--porcelain", "--untracked-files=no"], capture_output=True, text=True, check=False)
     if status_proc.returncode != 0:
         return {"ok": False, "violations": [{"code": "invalid_git_worktree", "detail": status_proc.stderr.strip() or str(wt)}]}
     dirty_tracked = [line[3:].strip() for line in status_proc.stdout.splitlines() if line.strip()]
     if dirty_tracked and not allow_dirty:
         violations.append({"code": "dirty_tracked_worktree", "files": dirty_tracked, "detail": "Tracked modifications must be committed before Reviewer dispatch"})
-
     head_probe = subprocess.run(
         ["git", "-C", str(wt), "rev-parse", "--verify", f"{target_head}^{{commit}}"],
         capture_output=True,
@@ -900,7 +882,6 @@ def run_pre_review_check(
             "code": "unverified_head_commit",
             "detail": head_probe.stderr.strip() or f"Worktree has no verifiable commit for head_ref '{target_head}'",
         })
-
     resolved_base: str | None = None
     if base_ref:
         explicit_probe = subprocess.run(
@@ -958,7 +939,6 @@ def run_pre_review_check(
                 "code": "unresolvable_base_ref",
                 "detail": f"Could not resolve any valid git comparison base (origin/main, main, or {target_head}~1)",
             })
-
     changed_files: list[str] = []
     combined_diff_parts: list[str] = []
     if resolved_base and head_probe.returncode == 0:
@@ -977,7 +957,6 @@ def run_pre_review_check(
             changed_files.extend(
                 f.strip() for f in diff_names.stdout.splitlines() if f.strip()
             )
-
         diff_proc = subprocess.run(
             ["git", "-C", str(wt), "--no-pager", "diff", "--unified=0", f"{resolved_base}..{target_head}"],
             capture_output=True,
@@ -991,11 +970,9 @@ def run_pre_review_check(
             })
         else:
             combined_diff_parts.append(diff_proc.stdout or "")
-
     for df in dirty_tracked:
         if df not in changed_files:
             changed_files.append(df)
-
     if owned_paths and changed_files:
         outside = [f for f in changed_files if not _matches_owned_path(f, owned_paths) or _matches_owned_path(f, excluded_paths)]
         if outside:
@@ -1005,7 +982,6 @@ def run_pre_review_check(
                 "owned_paths": owned_paths,
                 "detail": "Modified tracked files fall outside brief Owned Paths",
             })
-
     if head_probe.returncode == 0 and target_head == "HEAD":
         working_diff_proc = subprocess.run(
             ["git", "-C", str(wt), "--no-pager", "diff", "--unified=0", "HEAD"],
@@ -1020,7 +996,6 @@ def run_pre_review_check(
             })
         else:
             combined_diff_parts.append(working_diff_proc.stdout or "")
-
     combined_diff = "\n".join(combined_diff_parts)
     violations.extend(check_swiftui_and_error_retry_guards(wt, changed_files, combined_diff))
     current_file = ""
@@ -1037,7 +1012,6 @@ def run_pre_review_check(
             leaked_paths.append(f"{current_file}: {added_line.strip()[:120]}")
         if _TOKEN_LEAK_RE.search(added_line):
             leaked_tokens.append(f"{current_file}: [REDACTED_SECRET_PATTERN]")
-
     if leaked_paths:
         violations.append({
             "code": "hardcoded_personal_path",
@@ -1050,7 +1024,6 @@ def run_pre_review_check(
             "matches": leaked_tokens[:20],
             "detail": "Secret/token pattern detected in added lines",
         })
-
     receipt_text = ""
     if receipt_path is not None:
         rcpt = receipt_path.expanduser().resolve()
@@ -1064,7 +1037,6 @@ def run_pre_review_check(
             for msg in validate_r10_receipt(receipt_text):
                 code, _, detail = msg.partition(": ")
                 violations.append({"code": code, "detail": detail or msg})
-
     effective_role = (actor_role or _receipt_role(receipt_text) or "").strip().lower()
     if effective_role in M1_STEERING_ROLES and len(changed_files) > max_inline_files:
         violations.append({
@@ -1074,7 +1046,6 @@ def run_pre_review_check(
             "files": changed_files,
             "detail": f"M1/Steering inline edit touched {len(changed_files)} files (max {max_inline_files}); dispatch a leaf Writer instead",
         })
-
     receipt_claims = _receipt_verification_claims(receipt_text) if receipt_path is not None else []
     receipt_statuses = _receipt_status_claims(receipt_text) if receipt_path is not None else []
     missing_exit_claims = [command for command, has_exit_zero in receipt_claims if not has_exit_zero]
@@ -1091,7 +1062,6 @@ def run_pre_review_check(
             "code": "cancelled_check_marked_failed",
             "detail": "CANCELLED CI checks must remain distinct from PR_CHECK_FAILED in the R10 receipt",
         })
-
     events_file = events_jsonl.expanduser().resolve() if events_jsonl is not None else _discover_events_jsonl(wt, receipt_path)
     if receipt_claims or any(status in {"PR_MERGED", "PR_CHECKS_GREEN", "WORKFLOW_SUCCESS"} for status in receipt_statuses):
         if events_file is None:
@@ -1135,7 +1105,6 @@ def run_pre_review_check(
                 missing_statuses = [status for status in receipt_statuses if status in {"PR_MERGED", "PR_CHECKS_GREEN", "WORKFLOW_SUCCESS"} and status not in successful_statuses]
                 if missing_statuses:
                     violations.append({"code": "ungrounded_receipt_status", "missing_statuses": missing_statuses, "detail": "R10 monitor status claims do not match a successful status event in events.jsonl"})
-
     ui_enforced, ui_violations = evaluate_pre_review_ui_gate(
         brief_path=brief, brief_text=brief_text, owned_paths=owned_paths, changed_files=changed_files,
         receipt_path=receipt_path, receipt_text=receipt_text,
@@ -1159,7 +1128,6 @@ def run_pre_review_check(
         report["ui_closeout_enforced"] = ui_enforced
         report["guidance"] = PLAYBOOK_GUIDANCE
     return report
-
 def _feedback_cli_error(message: str, reference: str) -> int:
     sys.stderr.write(
         f"[feedback_guard] CLI error: {message}\n"
@@ -1167,7 +1135,6 @@ def _feedback_cli_error(message: str, reference: str) -> int:
         f"  Reference: {reference} | skills/team-lead/references/playbook-narrative-extract.md | skills/team-lead/references/playbook-retro-loop.md | skills/team-lead/references/runtime-profiles.yaml | skills/team-lead/references/workflow-refine-roadmap.md\n"
     )
     return 2
-
 def _run_diff_check(worktree: Path, base_ref: str | None, head_ref: str | None) -> tuple[dict[str, Any] | None, int]:
     wt = worktree.expanduser()
     if not wt.is_dir() or not (wt / ".git").exists():
@@ -1193,7 +1160,6 @@ def _run_diff_check(worktree: Path, base_ref: str | None, head_ref: str | None) 
         "reference": "skills/team-lead/references/playbook.md",
     }
     return payload, 0
-
 def _receipt_summary(path: Path) -> dict[str, Any]:
     text = path.read_text(encoding="utf-8", errors="replace")
     data: dict[str, Any] = {}
@@ -1238,7 +1204,6 @@ def _receipt_summary(path: Path) -> dict[str, Any]:
         "valid": not violations,
         "violations": violations,
     }
-
 def _list_receipts(target: Path) -> tuple[dict[str, Any] | None, int]:
     directory = target.expanduser()
     if directory.is_dir() and directory.name != "receipts" and (directory / "receipts").is_dir():
@@ -1262,7 +1227,6 @@ def _list_receipts(target: Path) -> tuple[dict[str, Any] | None, int]:
         "receipts": receipts,
         "reference": "skills/team-lead/references/ledger.md",
     }, 0
-
 class _SelfDisclosingFeedbackGuardParser(SelfDisclosingArgumentParser):
     def error(self, message: str) -> None:
         reference = getattr(self, "feedback_reference", "skills/team-lead/references/eval-cases.json | skills/team-lead/references/playbook.md")
@@ -1277,7 +1241,6 @@ class _SelfDisclosingFeedbackGuardParser(SelfDisclosingArgumentParser):
             f"  Reference: {reference}\n"
         )
         raise SystemExit(2)
-
 def _build_cli_parser() -> argparse.ArgumentParser:
     parser = _SelfDisclosingFeedbackGuardParser(
         prog="feedback_guard.py",
@@ -1285,7 +1248,6 @@ def _build_cli_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--json", action="store_true", default=True)
     sub = parser.add_subparsers(dest="command", required=True)
-
     p_pre = sub.add_parser(
         "pre-review-check",
         help="Validate Owned Paths, clean git status, personal path/token leaks, and R10 receipt headers",
@@ -1303,7 +1265,6 @@ def _build_cli_parser() -> argparse.ArgumentParser:
     p_pre.add_argument("--design-spec", type=Path, default=None, help="Explicit design.md path triggering UI closeout verification")
     p_pre.add_argument("--no-cache", action="store_true", help="Bypass the short-TTL pre-review cache")
     p_pre.add_argument("--json", action="store_true", default=True, help="Emit JSON output (default True)")
-
     p_diff = sub.add_parser("diff-check", aliases=["whitespace-check"], help="Report git whitespace/conflict issues as a soft advisory")
     p_diff.feedback_reference = "skills/team-lead/references/playbook.md"
     p_diff.add_argument("--worktree", "--cwd", "--dir", "--root", dest="worktree", type=Path, default=Path("."))
@@ -1311,7 +1272,6 @@ def _build_cli_parser() -> argparse.ArgumentParser:
     p_diff.add_argument("--head-ref", "--head", dest="head_ref", default="HEAD")
     p_diff.add_argument("--strict", action="store_true", help="Treat reported issues as exit 1")
     p_diff.add_argument("--json", action="store_true", default=True)
-
     p_receipts = sub.add_parser("list-receipts", aliases=["inspect-receipts"], help="List top-level R10 receipts as soft facts")
     p_receipts.feedback_reference = "skills/team-lead/references/ledger.md"
     p_receipts.add_argument("target", nargs="?", type=Path, default=None)
@@ -1319,7 +1279,6 @@ def _build_cli_parser() -> argparse.ArgumentParser:
     p_receipts.add_argument("--json", action="store_true", default=True)
     add_cli_parsers(sub)
     return parser
-
 def main(argv: Sequence[str] | None = None) -> int:
     args = _build_cli_parser().parse_args(argv)
     if args.command == "pre-review-check":
@@ -1357,6 +1316,5 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(json.dumps(payload, ensure_ascii=False, indent=2))
         return code
     return 2
-
 if __name__ == "__main__":
     raise SystemExit(main())

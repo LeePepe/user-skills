@@ -581,7 +581,7 @@ class CopilotCLICollectorAdapter:
                 for line in obj["content"].splitlines():
                     s = line.strip()
                     if s.startswith("|"):
-                        if re.match(r"^\|\s*(?:\*\*)?(?:command|cmd|check|验证|检查|实际执行命令|执行命令|验证命令)", s, re.IGNORECASE):
+                        if re.match(r"^\|\s*(?:\*\*)?(?:command|cmd|check|验证项?|实际执行命令|执行命令|验证命令)(?:\*\*)?\s*\|", s, re.IGNORECASE):
                             in_cmd_table = True
                             continue
                         if re.match(r"^\|\s*[-:|\s]+$", s):
