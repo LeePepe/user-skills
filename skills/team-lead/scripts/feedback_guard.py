@@ -550,7 +550,7 @@ _TOKEN_LEAK_RE = re.compile(
 )
 _BRIEF_OWNED_HDR_RE = re.compile(
     r"(?i)^(?:#{1,6}\s*|[-*+]\s*)?(?:\*\*)?owned\s+paths(?:\*\*)?"
-    r"(?:\s*\([^\)\n]*\))?\s*(?::(.*))?$"
+    r"(?:\s*(?:\([^\)\n]*\)|（[^）\n]*）))?\s*(?::(.*))?$"
 )
 _BACKTICK_RE = re.compile(r"`([^`\n]+)`")
 _KEY_COLON_RE = re.compile(r"^(?:\*\*)?[A-Za-z][A-Za-z0-9 _/-]{1,30}(?:\*\*)?\s*:")

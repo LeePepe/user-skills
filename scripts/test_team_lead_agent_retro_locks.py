@@ -106,6 +106,9 @@ class TeamLeadAgentRetroLockTests(unittest.TestCase):
         self.assertEqual(module._owned_paths_for_worktree(
             ["/other/mount/skills/team-lead/SKILL.md"], worktree
         ), ["skills/team-lead/SKILL.md"])
+        self.assertEqual(module.extract_owned_paths_from_brief(
+            "## Owned Paths（严格范围）\n- `skills/team-lead/SKILL.md`\n"
+        ), ["skills/team-lead/SKILL.md"])
 
     def test_feedback_guard_budget_and_trace_positive_and_counter_cases(self) -> None:
         for role in ("m1_tl", "magpie/group/steering", "`group/steering`"):
