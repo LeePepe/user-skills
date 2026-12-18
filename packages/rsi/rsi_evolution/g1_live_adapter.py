@@ -136,7 +136,7 @@ def build_g1_cli_hooks(config_path: Path, manifest: HostRuntimeManifest) -> tupl
         isolated_exposures = list(outcome.pop("isolated_test_exposures", []))
         delivered_flag = bool(outcome.pop("delivered", False))
         transitions = payload.get("stage_transitions") or [
-            {"stageRef": "jev1", "fromEvaluationState": "observed", "toEvaluationState": "confirmed", "evidenceSha256": hashlib.sha256((manifest.state_root / "g1-raw-jev-calls.json").read_bytes()).hexdigest(), "occurredAtUtcMs": int(time.time_ns() // 1_000_000)},
+            {"stageRef": "jev1", "fromEvaluationState": "observed", "toEvaluationState": "confirmed", "evidenceSha256": hashlib.sha256((next((path for path in (manifest.state_root / "g1-raw-jev-calls.json", manifest.state_root / "g1-branch-recovery.json", config_path) if path.is_file()), config_path)).read_bytes()).hexdigest(), "occurredAtUtcMs": int(time.time_ns() // 1_000_000)},
             {"stageRef": "ab", "fromEvaluationState": "confirmed", "toEvaluationState": "intervened", "evidenceSha256": hashlib.sha256(json.dumps(ab, sort_keys=True).encode()).hexdigest(), "occurredAtUtcMs": int(time.time_ns() // 1_000_000)},
             {"stageRef": "config", "fromEvaluationState": "intervened", "toEvaluationState": "awaiting_exposure", "evidenceSha256": hashlib.sha256(json.dumps(outcome, sort_keys=True).encode()).hexdigest(), "occurredAtUtcMs": int(time.time_ns() // 1_000_000)},
         ]

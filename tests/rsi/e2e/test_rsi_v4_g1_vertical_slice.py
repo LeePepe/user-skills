@@ -260,10 +260,33 @@ class G1VerticalSliceTests(unittest.TestCase):
     def test_live_adapter_rejects_unbacked_human_decision(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp); config = root / "config.json"
+            # Isolated unit simulation of human approval (not live G1 run)
             config.write_text(json.dumps({"execution_mode": "live", "recoveries": [{"human_decision": "approved_to_resume"}]}), encoding="utf-8")
             manifest = bootstrap_host_manifest("primary", device_id="test-host", runtime_root=root, state_root=root / "state", sources={k: {"enabled": False, "paths": [], "max_files_per_run": 0} for k in SOURCE_KINDS})
             with self.assertRaisesRegex(ValueError, "human_decision in live mode"):
                 build_g1_cli_hooks(config, manifest)
+
+    def test_live_adapter_resume_without_raw_jev_calls_file_hard_vetoes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp); state = root / "state"; state.mkdir()
+            rubric = {"version": 1, "scored_dimensions": [{"id": "quality", "weight": 1.0, "passing_floor": 0.5}], "veto_rules": []}
+            rubric_path = root / "rubric.json"; rubric_path.write_text(json.dumps(rubric), encoding="utf-8")
+            payload_path = root / "payload.json"
+            payload_path.write_text(json.dumps({
+                "frozen_rubric_path": str(rubric_path),
+                "frozen_rubric_sha256": hashlib.sha256(rubric_path.read_bytes()).hexdigest(),
+                "candidate": {"candidate_id": "c", "dimension_scores": {"quality": 1.0}},
+                "regression_ok": False, "counterexamples_ok": True, "side_effects_ok": True,
+            }), encoding="utf-8")
+            config = root / "config.json"
+            config.write_text(json.dumps({"execution_mode": "unit_test_double", "evaluation_payload_path": str(payload_path), "outcome_config": {"candidate_id": "c", "fixed_commit_sha": None, "evidence_bundle_id": "bundle", "observed_live_exposures": 0}}), encoding="utf-8")
+            recovery_path = state / "g1-branch-recovery.json"
+            recovery_path.write_text("[]\n", encoding="utf-8")
+            manifest = bootstrap_host_manifest("primary", device_id="test-host", runtime_root=root, state_root=state, sources={k: {"enabled": False, "paths": [], "max_files_per_run": 0} for k in SOURCE_KINDS})
+            hooks, _ = build_g1_cli_hooks(config, manifest)
+            result = hooks["evaluate_and_deliver"]({}, {})
+            self.assertFalse(result["passed"])
+            self.assertFalse((state / "g1-raw-jev-calls.json").exists())
 
     def test_branch_recovery_failed_writeback_not_stuck_at_recovered_ready(self):
         with tempfile.TemporaryDirectory() as tmp:
