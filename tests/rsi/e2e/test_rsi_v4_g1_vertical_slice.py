@@ -15,6 +15,7 @@ from rsi_evolution.g1_cycle_slice import (
     validate_tool_investigation,
 )
 from rsi_warehouse import RSIWarehouse
+from rsi_warehouse.collectors.copilot_cli import CopilotCLICollectorAdapter
 
 
 class G1VerticalSliceTests(unittest.TestCase):
@@ -201,6 +202,53 @@ class G1VerticalSliceTests(unittest.TestCase):
             self.assertEqual(len(ledger.all()), 1)
             self.assertEqual(ledger.recover("c", "B1", "fix_correctness")["status"], "pending_human_review")
             self.assertEqual(ledger.recover("c", "B1", "fix_correctness", evidence_fingerprint="b")["status"], "pending_human_review")
+
+    def test_rubric_requires_dimensions_and_complete_veto_rules(self):
+        missing_dimensions = json.dumps({"version": 1})
+        with self.assertRaises(ValueError):
+            evaluate_frozen_ab_experiment(
+                frozen_rubric=missing_dimensions,
+                frozen_rubric_sha256=hashlib.sha256(missing_dimensions.encode()).hexdigest(),
+                dev_task_families=[], holdout_task_families=[], baseline={}, candidate={},
+                regression_ok=True, counterexamples_ok=True, side_effects_ok=True,
+            )
+        rubric = json.dumps({"version": 1, "scored_dimensions": [{"id": "quality", "weight": 1.0, "passing_floor": 0.5}], "veto_rules": [{"id": "V1", "required": True}]})
+        result = evaluate_frozen_ab_experiment(
+            frozen_rubric=rubric, frozen_rubric_sha256=hashlib.sha256(rubric.encode()).hexdigest(),
+            dev_task_families=[], holdout_task_families=[], baseline={},
+            candidate={"dimension_scores": {"quality": 1.0}, "veto_checks": {}},
+            regression_ok=True, counterexamples_ok=True, side_effects_ok=True,
+        )
+        self.assertFalse(result["vetoes_complete"])
+        self.assertFalse(result["hard_gate_passed"])
+        self.assertFalse(result["passed"])
+
+    def test_outcome_ledger_defaults_delivered_false_and_stage_transitions(self):
+        transitions = [{"stageRef": "custom", "fromEvaluationState": "observed", "toEvaluationState": "confirmed", "evidenceSha256": "a" * 64, "occurredAtUtcMs": 1}]
+        ledger = build_verified_outcome_ledger(candidate_id="c", fixed_commit_sha=None, evidence_bundle_id="bundle", observed_live_exposures=0, offline_effective=False, stage_transitions=transitions, bundle_lineage={"source": "test"})
+        self.assertFalse(ledger["x-g1Chain"]["statusColumns"]["delivered"])
+        self.assertEqual(ledger["events"][0]["x-stageRef"], "custom")
+        self.assertEqual(ledger["x-g1Chain"]["bundleLineage"], {"source": "test"})
+
+    def test_branch_recovery_failed_writeback_not_stuck_at_recovered_ready(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ledger = BranchRecoveryLedger(Path(tmp) / "g1-branch-recovery.json")
+            ledger.persist({"candidate_id": "c", "branch_id": "B1", "stage": "fix_correctness", "evidence_fingerprint": "a", "status": "failed"})
+            ledger.recover("c", "B1", "fix_correctness", evidence_fingerprint="b")
+            ledger.execute_runnable_branches([{"candidate_id": "c", "branch_id": "B1"}], lambda _: {"passed": False, "status": "failed"})
+            self.assertEqual(ledger.all()[0]["status"], "failed")
+
+    def test_copilot_receipt_collector_filters_retrospective_and_table_narration(self):
+        content = "\n".join([
+            "Before the fix, `feedback_guard.py pre-review-check` exit=1",
+            "| feedback_guard.py pre-review-check | 1 |",
+            "- `python3 skills/team-lead/scripts/feedback_guard.py pre-review-check` — exit=1",
+        ])
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp) / "receipt.jsonl"
+            source.write_text(json.dumps({"schema_version": 1, "collector": "gtt", "record_type": "receipt", "privacy_tier": "public", "scope_id": "global_public", "repo": "user-skills", "goal_id": "test", "content_sha256": hashlib.sha256(content.encode()).hexdigest(), "mtime_iso": "2026-12-18T02:00:00+00:00", "content": content}) + "\n", encoding="utf-8")
+            output = CopilotCLICollectorAdapter(trusted_public_scopes=frozenset({"global_public"})).collect(source, device_id="test", now_utc_ms=1797560000000)
+        self.assertEqual(len(output.tool_events), 1)
 
     def test_frozen_experiment_and_pending_ledger(self):
         rubric = json.dumps({"version": 1, "scored_dimensions": [{"id": "quality", "weight": 1.0, "passing_floor": 0.5}], "veto_rules": []})

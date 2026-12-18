@@ -80,12 +80,21 @@ def build_g1_cli_hooks(config_path: Path, manifest: HostRuntimeManifest) -> tupl
             module = importlib.import_module("jev_client")
             jev_state = dict(state)
             if stage == "fix_correctness":
-                jev_state = {k: state.get(k) for k in ("baseline", "candidate_git_sha", "dimension_scores", "veto_checks", "known_regression_summary", "unseen_r3_historical_summary", "unseen_r3_constructed_probes_summary")}
-                jev_state.update(config.get("j3_diff_summary", {}))
+                cand_map = state.get("candidate") if isinstance(state.get("candidate"), Mapping) else {}
+                jev_state = {
+                    "baseline": state.get("baseline"),
+                    "candidate_git_sha": cand_map.get("git_sha"),
+                    "dimension_scores": cand_map.get("dimension_scores"),
+                    "veto_checks": cand_map.get("veto_checks"),
+                    "known_regression_passed": f"{(cand_map.get('known_regression_summary') or {}).get('passed')}/{(cand_map.get('known_regression_summary') or {}).get('total')}",
+                    "unseen_r3_historical_passed": f"{(cand_map.get('unseen_r3_historical_summary') or {}).get('passed')}/{(cand_map.get('unseen_r3_historical_summary') or {}).get('total')}",
+                    "unseen_r3_probes_passed": f"{(cand_map.get('unseen_r3_constructed_probes_summary') or {}).get('passed')}/{(cand_map.get('unseen_r3_constructed_probes_summary') or {}).get('total')}",
+                    **dict(config.get("j3_diff_summary", {})),
+                }
             elif stage == "problem_authenticity" and str(state.get("target") or state.get("candidate", {}).get("targetRef")) != "skills/repo-kit/SKILL.md":
                 jev_state = {**dict(config.get("j1_context", {})), **jev_state}
             questions_map = {
-                "problem_authenticity": {"confirmed_skill_defect": {"type": "noul", "instructions": "Given the separated historical context and isolated cleanroom reproduction, does the target skill script contain a genuine parser defect?"}, "evidence_rigor": {"type": "score", "instructions": "Rate the provenance rigor and cleanroom isolation of the evidence.", "criteria": ["none", "low", "medium", "high"]}},
+                "problem_authenticity": {"confirmed_skill_defect": {"type": "noul", "instructions": "Does the evidence prove a genuine defect inside the target skill requiring code modification?"}, "evidence_rigor": {"type": "score", "instructions": "Rate the provenance rigor and cleanroom isolation of the evidence.", "criteria": ["none", "low", "medium", "high"]}},
                 "solution_feasibility": {"proposal_feasible_and_safe": {"type": "noul", "instructions": "Is this candidate proposal technically feasible, minimal, reversible, and free of security-gate relaxation or permission-widening risk?"}, "scope_safety_tier": {"type": "score", "instructions": "Rate fail-closed scope safety of this proposal.", "criteria": ["none", "low", "medium", "high"]}},
                 "fix_correctness": {"fix_verified_correct": {"type": "noul", "instructions": "Based on the baseline comparison, exact path-set regression results, unseen holdout exact path-set and CLI results, and veto checks, does the candidate resolve the defect without introducing permission widening or regressions?"}, "verification_completeness": {"type": "score", "instructions": "Rate the completeness and rigor of the verification evidence.", "criteria": ["none", "low", "medium", "high"]}},
             }[stage]
@@ -95,7 +104,11 @@ def build_g1_cli_hooks(config_path: Path, manifest: HostRuntimeManifest) -> tupl
                 tags = module.extract_orthogonal_tags(raw, agent_role="team-lead")
                 decision = {"confidence": float(tags["confidence"]), "answer": bool(float(raw["answers"][primary]["noul"]) >= 0.5)}
         jev_index += 1
-        record = {"call_index": jev_index, "stage": stage, "branch_id": branch_id, "state_input": dict(state), "questions": list(questions), "raw_response": raw, "normalized_tags": tags, "decision": decision, "latency_ms": (time.monotonic_ns() - started) // 1_000_000}
+        if config.get("execution_mode") == "unit_test_double":
+            recorded_state, recorded_questions = dict(state), list(questions)
+        else:
+            recorded_state, recorded_questions = jev_state, questions_map
+        record = {"call_index": jev_index, "stage": stage, "branch_id": branch_id, "state_input": recorded_state, "questions": recorded_questions, "raw_response": raw, "normalized_tags": tags, "decision": decision, "latency_ms": (time.monotonic_ns() - started) // 1_000_000}
         jev_records.append(record)
         (manifest.state_root / "g1-raw-jev-calls.json").write_text(json.dumps(jev_records, sort_keys=True) + "\n", encoding="utf-8")
         return decision
@@ -110,13 +123,13 @@ def build_g1_cli_hooks(config_path: Path, manifest: HostRuntimeManifest) -> tupl
         (manifest.state_root / "g1-ab-evaluation.json").write_text(json.dumps(ab, sort_keys=True) + "\n", encoding="utf-8")
         outcome = dict(config.get("outcome_config", {}))
         isolated_exposures = list(outcome.pop("isolated_test_exposures", []))
-        outcome.pop("delivered", None)
+        delivered_flag = bool(outcome.pop("delivered", False))
         transitions = payload.get("stage_transitions") or [
             {"stageRef": "jev1", "fromEvaluationState": "observed", "toEvaluationState": "confirmed", "evidenceSha256": hashlib.sha256((manifest.state_root / "g1-raw-jev-calls.json").read_bytes()).hexdigest(), "occurredAtUtcMs": int(time.time_ns() // 1_000_000)},
             {"stageRef": "ab", "fromEvaluationState": "confirmed", "toEvaluationState": "intervened", "evidenceSha256": hashlib.sha256(json.dumps(ab, sort_keys=True).encode()).hexdigest(), "occurredAtUtcMs": int(time.time_ns() // 1_000_000)},
             {"stageRef": "config", "fromEvaluationState": "intervened", "toEvaluationState": "awaiting_exposure", "evidenceSha256": hashlib.sha256(json.dumps(outcome, sort_keys=True).encode()).hexdigest(), "occurredAtUtcMs": int(time.time_ns() // 1_000_000)},
         ]
-        ledger = build_verified_outcome_ledger(**outcome, delivered=bool(outcome.get("delivered", False)), offline_effective=bool(ab["passed"]), ab_experiment_passed=bool(ab["passed"]), stage_transitions=transitions, bundle_lineage=payload.get("bundle_lineage"))
+        ledger = build_verified_outcome_ledger(**outcome, delivered=delivered_flag, offline_effective=bool(ab["passed"]), ab_experiment_passed=bool(ab["passed"]), stage_transitions=transitions, bundle_lineage=payload.get("bundle_lineage"))
         for exposure in isolated_exposures:
             ledger = record_outcome_exposure(ledger, exposure_id=str(exposure), environment="isolated_test")
         (manifest.state_root / "g1-outcome-ledger.json").write_text(json.dumps(ledger, sort_keys=True) + "\n", encoding="utf-8")
