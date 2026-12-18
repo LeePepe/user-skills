@@ -1,8 +1,6 @@
 #!/usr/bin/env python3
 """Validation helpers for structured original-feedback queue metadata."""
-
 from __future__ import annotations
-
 import argparse
 import fnmatch
 import json
@@ -12,7 +10,6 @@ import shlex
 import subprocess
 import sys
 from typing import Any, Mapping, Sequence
-
 _SCRIPT_DIR = Path(__file__).resolve().parent
 if str(_SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPT_DIR))
@@ -31,11 +28,9 @@ from receipt_grounding import (  # noqa: E402
     _successful_event_commands,
     _successful_event_statuses,
 )
-
 FEEDBACK_SCHEMA_VERSION = 1
 FEEDBACK_VALIDATION_VERIFIED = "verified"
 FEEDBACK_VALIDATION_LEGACY = "unverified_legacy"
-
 _MANIFEST_KEYS = {"schema_version", "entries", "task_mappings"}
 _ENTRY_KEYS = {"feedback_id", "acceptance"}
 _ACCEPTANCE_KEYS = {"acceptance_id", "text"}
@@ -600,16 +595,22 @@ def extract_owned_paths_from_brief(brief_text: str) -> list[str]:
 def _normalize_owned_token(raw: str) -> str:
     token = raw.strip().strip("\"'")
     if token.count("{") == token.count("}"): token = token.rstrip(",;").strip().strip("\"'")
-    if (not token or re.search(r"\s", token) or "=" in token or ":" in token or token.startswith(("-", "http://", "https://", "~/")) or ".." in PurePosixPath(token).parts or token in {"*", "**", "/**", "./*", "./**"}): return ""
+    if token in {"*", "**", "/**", "./*", "./**"}: return ""
+    while token.startswith("./"): token = token[2:]
+    if (not token or re.search(r"\s", token) or "=" in token or ":" in token or token.startswith(("-", "http://", "https://", "~/")) or ".." in PurePosixPath(token).parts): return ""
+    if "/" not in token and "." not in token and "*" not in token: return ""
     if re.fullmatch(r"(?:LeePepe|octo)/[A-Za-z0-9_.-]+", token, re.I): return ""
-    return token
+    return token.rstrip("/") if not token.endswith("/**") else token
 def _owned_paths_for_worktree(owned_paths: Sequence[str], worktree: Path) -> list[str]:
     normalized, root = [], worktree.expanduser().resolve()
     for raw_path in owned_paths:
         path = raw_path
         if raw_path.startswith("/"):
             try: path = Path(raw_path).expanduser().resolve().relative_to(root).as_posix()
-            except ValueError: continue
+            except ValueError:
+                match = re.search(r"(?:^|/)((?:\.agents/skills|skills|scripts)/)", raw_path)
+                if not match: continue
+                path = raw_path[match.start(1):]
         else:
             match = re.search(r"(?:^|/)((?:\.agents/skills|skills|scripts)/)", path)
             if match: path = path[match.start(1):]
