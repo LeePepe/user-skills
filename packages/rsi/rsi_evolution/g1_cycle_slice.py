@@ -175,12 +175,93 @@ def record_outcome_exposure(ledger_doc: Mapping[str, Any], *, exposure_id: str, 
 
 
 def execute_formal_g1_hooks(actionable_candidates: Sequence[Mapping[str, Any]], *, state_root: Path, hooks: Mapping[str, Callable[..., Any]]) -> dict[str, Any]:
-    ledger = BranchRecoveryLedger(state_root / "g1-branch-recovery.json"); report = {"candidates": [], "human_handoff_points": ["m1_writer_implementation_gate", "rg05_rg06_owner_trial_merge_gate"]}
+    ledger = BranchRecoveryLedger(state_root / "g1-branch-recovery.json")
+    report = {"candidates": [], "human_handoff_points": ["m1_writer_implementation_gate", "rg05_rg06_owner_trial_merge_gate"]}
     for cand in actionable_candidates:
-        cid = str(cand.get("candidateId", cand.get("candidate_id"))); branch = str(cand.get("branchId", cand.get("branch_id", "main"))); inv = validate_tool_investigation(hooks["investigate"](cand)); jev1 = adjudicate_with_jev("problem_authenticity", {"candidate": cand, "investigation": inv}, (), jev_decide_fn=hooks.get("jev_decide"), branch_id=branch)
-        proposal = hooks["propose"](cand, inv); jev2 = adjudicate_with_jev("solution_feasibility", {"candidate": cand, "proposal": proposal}, (), jev_decide_fn=hooks.get("jev_decide"), branch_id=branch)
+        cid = str(cand.get("candidateId", cand.get("candidate_id")))
+        branch = str(cand.get("branchId", cand.get("branch_id", "main")))
+        if cand.get("status") == "incomplete_evidence" or cand.get("attributionStatus") != "confirmed":
+            ledger.persist({
+                "candidate_id": cid,
+                "branch_id": "main",
+                "stage": "problem_authenticity",
+                "evidence_fingerprint": str(cand.get("handoffDedupKey") or cid),
+                "status": "evidence_supplement",
+            })
+            report["candidates"].append({"candidate_id": cid, "status": "parked_evidence_supplement"})
+            continue
+
+        inv = validate_tool_investigation(hooks["investigate"](cand))
         fingerprint = hashlib.sha256(json.dumps(inv, sort_keys=True).encode()).hexdigest()
-        if jev1["status"] != "passed" or jev2["status"] != "passed": ledger.persist({"candidate_id": cid, "branch_id": branch, "stage": jev2["stage"], "evidence_fingerprint": fingerprint, "status": jev2["status"] if jev2["status"] in _NONPASSING else "failed"})
-        delivered = hooks.get("evaluate_and_deliver", lambda *_: None)(cand, proposal) if jev1["status"] == "passed" and jev2["status"] == "passed" else None
-        report["candidates"].append({"candidate_id": cid, "branch_id": branch, "investigation": inv, "problem_authenticity": jev1, "proposal": proposal, "solution_feasibility": jev2, "evaluate_and_deliver": delivered})
-    report["recovery_ledger"] = ledger.all(); return report
+        jev1 = adjudicate_with_jev(
+            "problem_authenticity", {"candidate": cand, "investigation": inv}, ("problem_authenticity",),
+            jev_decide_fn=hooks.get("jev_decide"), branch_id=branch,
+        )
+        if jev1["status"] != "passed":
+            ledger.persist({
+                "candidate_id": cid,
+                "branch_id": branch,
+                "stage": "problem_authenticity",
+                "evidence_fingerprint": fingerprint,
+                "status": jev1["status"] if jev1["status"] in _NONPASSING else "failed",
+            })
+            report["candidates"].append({
+                "candidate_id": cid, "branch_id": branch, "investigation": inv,
+                "problem_authenticity": jev1, "proposal": None,
+                "solution_feasibility": None, "evaluate_and_deliver": None,
+            })
+            continue
+
+        proposals = hooks["propose"](cand, inv)
+        if isinstance(proposals, Mapping):
+            proposal_branches = [(branch, proposals)]
+            single_proposal = True
+        elif isinstance(proposals, Sequence) and not isinstance(proposals, (str, bytes, bytearray)):
+            proposal_branches = [
+                (str(prop.get("branch_id", "main")), prop) for prop in proposals
+                if isinstance(prop, Mapping)
+            ]
+            single_proposal = False
+        else:
+            raise TypeError("propose must return a proposal mapping or a sequence of mappings")
+
+        adjudicated = []
+        for branch_id, proposal in proposal_branches:
+            jev2 = adjudicate_with_jev(
+                "solution_feasibility", {"candidate": cand, "proposal": proposal}, ("solution_feasibility",),
+                jev_decide_fn=hooks.get("jev_decide"), branch_id=branch_id,
+            )
+            prop_fp = hashlib.sha256(json.dumps(proposal, sort_keys=True).encode()).hexdigest()
+            if jev2["status"] != "passed":
+                ledger.persist({
+                    "candidate_id": cid, "branch_id": branch_id, "stage": "solution_feasibility",
+                    "evidence_fingerprint": prop_fp,
+                    "status": jev2["status"] if jev2["status"] in _NONPASSING else "failed",
+                })
+            adjudicated.append({"candidate_id": cid, "branch_id": branch_id, "proposal": proposal, "jev2": jev2})
+
+        runnable = ledger.runnable_branches([item for item in adjudicated if item["jev2"]["status"] == "passed"])
+        delivered_by_branch = {
+            (item["candidate_id"], item["branch_id"]): hooks.get("evaluate_and_deliver", lambda *_: None)(cand, item["proposal"])
+            for item in runnable
+        }
+        if single_proposal:
+            branch_id, proposal = proposal_branches[0]
+            jev2 = adjudicated[0]["jev2"]
+            report["candidates"].append({
+                "candidate_id": cid, "branch_id": branch_id, "investigation": inv,
+                "problem_authenticity": jev1, "proposal": proposal,
+                "solution_feasibility": jev2,
+                "evaluate_and_deliver": delivered_by_branch.get((cid, branch_id)),
+            })
+        else:
+            for item in adjudicated:
+                key = (cid, item["branch_id"])
+                report["candidates"].append({
+                    "candidate_id": cid, "branch_id": item["branch_id"], "investigation": inv,
+                    "problem_authenticity": jev1, "proposal": item["proposal"],
+                    "solution_feasibility": item["jev2"],
+                    "evaluate_and_deliver": delivered_by_branch.get(key),
+                })
+    report["recovery_ledger"] = ledger.all()
+    return report

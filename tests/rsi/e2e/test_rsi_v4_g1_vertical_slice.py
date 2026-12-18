@@ -10,6 +10,7 @@ from rsi_evolution.g1_cycle_slice import (
     BranchRecoveryLedger,
     adjudicate_with_jev,
     build_verified_outcome_ledger,
+    execute_formal_g1_hooks,
     evaluate_frozen_ab_experiment,
     validate_tool_investigation,
 )
@@ -128,6 +129,55 @@ class G1VerticalSliceTests(unittest.TestCase):
             if c["targetKind"] == "public_skill" and c["attributionStatus"] == "confirmed"
         ]
         self.assertEqual(skill_targets_b, ["skills/skill-contract/SKILL.md"])
+    def test_execute_formal_g1_hooks_short_circuits_and_filters_branches(self):
+        investigation = {
+            "tool_name": "probe", "selection_rationale": "r", "tool_version": "1",
+            "input_basis": "i", "output_summary": "o", "contribution": "c",
+            "cost": {"monetary_cost_usd": 0.0}, "execution_kind": "deterministic_execution",
+        }
+        calls = []
+
+        def investigate(candidate):
+            calls.append(("investigate", candidate["candidate_id"]))
+            return investigation
+
+        def jev_decide(state, questions):
+            candidate_id = state["candidate"]["candidate_id"]
+            calls.append(("jev", candidate_id, questions[0]))
+            if candidate_id == "negative":
+                return {"confidence": 0.95, "answer": False}
+            if state.get("proposal", {}).get("branch_id") == "grey_zone":
+                return {"confidence": 0.5, "answer": True}
+            return {"confidence": 0.95, "answer": True}
+
+        delivered = []
+        hooks = {
+            "investigate": investigate,
+            "jev_decide": jev_decide,
+            "propose": lambda candidate, inv: calls.append(("propose", candidate["candidate_id"])) or [
+                {"branch_id": "grey_zone", "change": "park"},
+                {"branch_id": "high_confidence", "change": "ship"},
+            ],
+            "evaluate_and_deliver": lambda candidate, proposal: delivered.append(proposal["branch_id"]) or {"passed": True},
+        }
+        candidates = [
+            {"candidate_id": "incomplete", "status": "incomplete_evidence", "handoffDedupKey": "dedup-1"},
+            {"candidate_id": "negative", "attributionStatus": "confirmed"},
+            {"candidate_id": "branches", "attributionStatus": "confirmed"},
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            report = execute_formal_g1_hooks(candidates, state_root=Path(tmp), hooks=hooks)
+        self.assertEqual(report["candidates"][0], {"candidate_id": "incomplete", "status": "parked_evidence_supplement"})
+        self.assertEqual(delivered, ["high_confidence"])
+        self.assertEqual([call for call in calls if call[0] == "jev" and call[1] == "negative"], [("jev", "negative", "problem_authenticity")])
+        self.assertNotIn(("propose", "negative"), calls)
+        self.assertIn(("propose", "branches"), calls)
+        branches = {row["branch_id"]: row for row in report["candidates"] if row["candidate_id"] == "branches"}
+        self.assertEqual(branches["grey_zone"]["solution_feasibility"]["status"], "pending_human_review")
+        self.assertIsNone(branches["grey_zone"]["evaluate_and_deliver"])
+        self.assertEqual(branches["high_confidence"]["solution_feasibility"]["status"], "passed")
+        self.assertEqual(branches["high_confidence"]["evaluate_and_deliver"], {"passed": True})
+
     def test_tool_investigation_cost_contract(self):
         base = {"tool_name": "x", "selection_rationale": "r", "tool_version": "1", "input_basis": "i", "output_summary": "o", "contribution": "c", "cost": {"monetary_cost_usd": 0.0}, "execution_kind": "deterministic_execution"}
         validate_tool_investigation(base)
