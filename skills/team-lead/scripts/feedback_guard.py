@@ -163,7 +163,6 @@ def validate_feedback_manifest(
     task_by_id = {str(task.get("task_id")): task for task in tasks}
     if len(task_by_id) != len(tasks):
         raise ValueError("queue contains duplicate task_id values")
-
     mapping_by_task: dict[str, dict[str, Any]] = {}
     for mapping_index, raw_mapping in enumerate(mappings):
         mapping = _require_keys(raw_mapping, _MAPPING_KEYS, f"task_mappings[{mapping_index}]")
@@ -189,7 +188,6 @@ def validate_feedback_manifest(
             )
             _required_string(root_cause.get("summary"), "common_root_cause_evidence.summary")
             _string_list(root_cause.get("references"), "common_root_cause_evidence.references")
-
         raw_acceptance_mapping = mapping.get("acceptance_mapping")
         if not isinstance(raw_acceptance_mapping, list) or not raw_acceptance_mapping:
             raise ValueError(f"task mapping '{task_id}' requires acceptance_mapping")
@@ -227,11 +225,9 @@ def validate_feedback_manifest(
                 if pair in mapped_pairs:
                     raise ValueError(f"task mapping '{task_id}' repeats acceptance pair {pair!r}")
                 mapped_pairs.add(pair)
-
         if mapped_feedback != set(feedback_ids):
             raise ValueError(f"task mapping '{task_id}' feedback_ids and acceptance_mapping disagree")
         mapping_by_task[task_id] = mapping
-
     expected_task_ids = set(task_by_id)
     if set(mapping_by_task) != expected_task_ids:
         missing = sorted(expected_task_ids - set(mapping_by_task))
@@ -261,7 +257,6 @@ def validate_feedback_manifest(
         raise ValueError(
             "feedback manifest acceptance coverage is incomplete (" + "; ".join(details) + ")"
         )
-
     pending_replacements = pending_replacements or {}
     for replacement_task_id, original_task_id in pending_replacements.items():
         if replacement_task_id not in task_by_id or original_task_id not in task_by_id:
@@ -278,7 +273,6 @@ def validate_feedback_manifest(
             mapping_by_task[original_task_id]
         ):
             raise ValueError("a new replacement task must preserve exactly the original acceptance mapping")
-
     for task_id, task in task_by_id.items():
         superseded_by = str(task.get("superseded_by") or "").strip()
         if str(task.get("status")) == "cancelled" and superseded_by:
@@ -290,7 +284,6 @@ def validate_feedback_manifest(
                 raise ValueError(
                     f"task '{task_id}' replacement does not preserve every original acceptance"
                 )
-
     owners_by_pair: dict[tuple[str, str], set[str]] = {}
     authorized_cancellations_by_pair: dict[tuple[str, str], bool] = {}
     for task_id, mapping in mapping_by_task.items():
@@ -304,7 +297,6 @@ def validate_feedback_manifest(
             continue
         for pair in pairs:
             owners_by_pair.setdefault(pair, set()).add(terminal_owner)
-
     for pair in expected_pairs:
         owners = owners_by_pair.get(pair, set())
         if len(owners) > 1:
@@ -312,7 +304,6 @@ def validate_feedback_manifest(
         if not owners and not authorized_cancellations_by_pair.get(pair):
             raise ValueError(f"acceptance pair {pair!r} has no active terminal owner")
     return mapping_by_task
-
 def _resolve_terminal_owner(
     task_id: str,
     task_by_id: Mapping[str, dict[str, Any]],
@@ -345,7 +336,6 @@ def _resolve_terminal_owner(
         raise ValueError(
             f"cancelled task '{current}' requires superseded_by or cancellation_authorization"
         )
-
 def _is_pending_replacement(
     task_id: str,
     task_by_id: Mapping[str, dict[str, Any]],
@@ -361,7 +351,6 @@ def _is_pending_replacement(
     return str(task.get("status")) != "cancelled" and str(
         task_by_id[original_task_id].get("superseded_by") or ""
     ) != task_id
-
 def validate_manifest_preserves_original_entries(
     original_manifest: Any,
     replacement_manifest: Any,
@@ -391,7 +380,6 @@ def validate_manifest_preserves_original_entries(
                     f"replacement manifest cannot rewrite acceptance text "
                     f"'{feedback_id}/{acceptance_id}'"
                 )
-
 def mapping_pairs(
     mapping: dict[str, Any],
 ) -> set[tuple[str, str]]:
@@ -401,7 +389,6 @@ def mapping_pairs(
         for item in mapping["acceptance_mapping"]
         for acceptance_id in item["acceptance_ids"]
     }
-
 def validate_completion_evidence(
     manifest: Any,
     tasks: Sequence[dict[str, Any]],
@@ -478,20 +465,17 @@ def validate_completion_evidence(
             "completion evidence must cover every original acceptance: "
             + ", ".join(f"{feedback_id}/{acceptance_id}" for feedback_id, acceptance_id in missing)
         )
-
     if status == "done":
         if superseded_by or authorization:
             raise ValueError("done cannot carry supersession or cancellation metadata")
         if any(item["status"] != "passed" for item in normalized_items):
             raise ValueError("done requires status=passed evidence for every acceptance")
         return
-
     if status != "cancelled":
         raise ValueError(f"completion evidence is only valid for terminal status, not '{status}'")
     note_values = [str(item.get("evidence", "")) for item in normalized_items]
     if any(_looks_like_ci_failure(value) for value in note_values):
         raise ValueError("CI/build/check failures cannot be used as cancellation evidence")
-
     task_by_id = {str(task["task_id"]): task for task in candidate_tasks}
     if superseded_by:
         if superseded_by == task_id or superseded_by not in task_by_id:
@@ -507,7 +491,6 @@ def validate_completion_evidence(
         if task_by_id[superseded_by].get("status") == "cancelled":
             raise ValueError("superseded_by task cannot already be cancelled")
         return
-
     if not authorization:
         raise ValueError("authorized cancellation requires --authorization")
     for item in normalized_items:
@@ -516,14 +499,12 @@ def validate_completion_evidence(
         item_authorization = str(item.get("authorization") or authorization)
         if not item_authorization.strip():
             raise ValueError("authorized cancellation requires non-empty authorization")
-
 def _looks_like_ci_failure(value: str) -> bool:
     lowered = value.lower()
     return any(
         marker in lowered
         for marker in ("ci failure", "ci failed", "build failed", "pipeline failed", "check failed")
     )
-
 def attach_task_mapping(task: dict[str, Any], mapping: dict[str, Any]) -> None:
     """Copy validated mapping identifiers without normalizing away source metadata."""
     task["feedback_ids"] = list(mapping["feedback_ids"])
@@ -534,7 +515,6 @@ def attach_task_mapping(task: dict[str, Any], mapping: dict[str, Any]) -> None:
         }
         for item in mapping["acceptance_mapping"]
     ]
-
 _PERSONAL_HOME_RE = re.compile(r"(?:/" + r"Users|/home)/[A-Za-z0-9._-]+")
 _TOKEN_LEAK_RE = re.compile(
     r"(?:ghp_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9_-]{20,}|"
@@ -546,30 +526,42 @@ _BRIEF_OWNED_HDR_RE = re.compile(
 )
 _BACKTICK_RE = re.compile(r"`([^`\n]+)`")
 _KEY_COLON_RE = re.compile(r"^(?:[-*+]\s+|\d+[.)]\s+)?(?:\*\*)?[A-Za-z\u4e00-\u9fff][A-Za-z0-9\u4e00-\u9fff _/-]{0,30}(?:\*\*)?\s*:")
-_OWNED_PROHIBITION_RE = re.compile(r"(?i)\b(?:do\s+not|don't|must\s+not|should\s+not|cannot|can't|never|forbid(?:den)?|prohibit(?:ed)?|exclud(?:e|ed|ing)|except\b|outside\b|untouched|unmodified|not\s+(?:modify|edit|touch|change|write|owned|allowed)|no\s+(?:edits?|modif\w+|changes?|touch\w*|writes?)\b)|严禁|禁止|不得|切勿|勿改|不可|不改|不修改|不触碰|排除|除外|只读")
-_TRAILING_OWNED_NOTE_RE = re.compile(r"(?:\s*(?:\([^\)\n]*\)|（[^）\n]*）))+\s*$")
+_OWNED_PROHIBITION_RE = re.compile(r"(?i)\b(?:do\s+not|don't|must\s+not|should\s+not|cannot|can't|never|forbid(?:den)?|prohibit(?:ed)?|exclud(?:e|ed|ing)|except\b|outside\b|untouched|unmodified|read[-\s]?only|reference\s+only|leave\s+untouched|out\s+of\s+scope|not\s+(?:modify|edit|touch|change|write|owned|allowed)|no\s+(?:edits?|modif\w+|changes?|touch\w*|writes?)\b)|严禁|禁止|不得|切勿|勿动|勿改|不可|不改|不修改|不触碰|排除|除外|只读|仅作参考")
 def _split_owned_items(text: str) -> list[str]:
-    items, start, depth, in_backticks = [], 0, 0, False
+    items, start, brace_depth, paren_depth, in_backticks = [], 0, 0, 0, False
     for index, char in enumerate(text):
         if char == "`": in_backticks = not in_backticks
-        elif not in_backticks and char == "{": depth += 1
-        elif not in_backticks and char == "}" and depth: depth -= 1
-        elif char in ",;" and not depth and not in_backticks: items.append(text[start:index].strip()); start = index + 1
+        elif not in_backticks and char == "{": brace_depth += 1
+        elif not in_backticks and char == "}" and brace_depth: brace_depth -= 1
+        elif not in_backticks and char in "(（": paren_depth += 1
+        elif not in_backticks and char in ")）" and paren_depth: paren_depth -= 1
+        elif char in ",;" and not in_backticks and not brace_depth and not paren_depth: items.append(text[start:index].strip()); start = index + 1
     items.append(text[start:].strip()); return [item for item in items if item]
+def _owned_item_parts(part: str) -> tuple[list[str], set[str]]:
+    notes = re.findall(r"\([^\)\n]*\)|（[^）\n]*）", part); core = re.sub(r"\s*(?:\([^\)\n]*\)|（[^）\n]*）)", "", part).strip()
+    if _OWNED_PROHIBITION_RE.search(_BACKTICK_RE.sub(" ", core)): return [], set()
+    if "`" in core:
+        match = re.fullmatch(r"`([^`\n]+)`[。.]?", core)
+        if not match: return [], set()
+        candidates = _expand_owned_brace(match.group(1))
+    elif re.search(r"\s", core): return [], set()
+    else: candidates = _expand_owned_brace(core.rstrip("。"))
+    excluded: set[str] = set()
+    for note in notes:
+        if not _OWNED_PROHIBITION_RE.search(_BACKTICK_RE.sub(" ", note)) and not _OWNED_PROHIBITION_RE.search(note): continue
+        targets = {_normalize_owned_token(c) for raw in _BACKTICK_RE.findall(note) for c in _expand_owned_brace(raw)}; targets.discard("")
+        if not targets: return [], set()
+        excluded.update(targets)
+    return [c for c in candidates if _normalize_owned_token(c) not in excluded], excluded
 def _extract_strict_owned_tokens(segment: str) -> list[str]:
-    cleaned = _TRAILING_OWNED_NOTE_RE.sub("", segment).strip()
-    if _OWNED_PROHIBITION_RE.search(_BACKTICK_RE.sub(" ", cleaned)): return []
-    tokens: list[str] = []
-    for part in _split_owned_items(cleaned):
-        if "`" in part:
-            match = re.fullmatch(r"`([^`\n]+)`", part)
-            if not match: continue
-            candidates = [match.group(1)]
-        elif re.search(r"\s", part):
-            continue
-        else: candidates = [part]
-        tokens.extend(candidate for token in candidates for candidate in _expand_owned_brace(token))
-    return tokens
+    return [token for part in _split_owned_items(segment) for token in _owned_item_parts(part)[0]]
+def _extract_excluded_owned_paths_from_brief(brief_text: str) -> set[str]:
+    excluded: set[str] = set()
+    for line in brief_text.splitlines():
+        stripped = line.strip(); match = _BRIEF_OWNED_HDR_RE.match(stripped)
+        source = (match.group(1) or "") if match else re.sub(r"^\s*(?:[-*+]|\d+[.)])\s+", "", line) if re.match(r"^\s*(?:[-*+]|\d+[.)])\s+", line) else ""
+        excluded.update(_owned_item_parts(source)[1])
+    return excluded
 def _expand_owned_brace(token: str) -> list[str]:
     match = re.fullmatch(r"([^{}\s]*/[^{}\s]*)\{([^{}\s,]+(?:,[^{}\s,]+)+)\}([^{}\s]*)", token)
     if not match: return [token]
@@ -582,7 +574,11 @@ def extract_owned_paths_from_brief(brief_text: str) -> list[str]:
         if hdr_match:
             in_owned, base_indent = True, len(line) - len(line.lstrip(" "))
             qualifier = re.search(r"(?:\([^\)\n]*\)|（[^）\n]*）)", stripped)
-            tokens = [] if qualifier and _OWNED_PROHIBITION_RE.search(qualifier.group(0)) else _extract_strict_owned_tokens(hdr_match.group(1) or "")
+            prohibited_header = qualifier and _OWNED_PROHIBITION_RE.search(qualifier.group(0)) and not re.search(r"(?i)\bunless\b", qualifier.group(0))
+            if prohibited_header:
+                in_owned, tokens = False, []
+            else:
+                tokens = _extract_strict_owned_tokens(hdr_match.group(1) or "")
         elif not in_owned: continue
         else:
             if re.match(r"^#{1,6}(?:\s|$)", stripped): break
@@ -612,8 +608,8 @@ def _owned_paths_for_worktree(owned_paths: Sequence[str], worktree: Path) -> lis
             try: path = Path(raw_path).expanduser().resolve().relative_to(root).as_posix()
             except ValueError: continue
         else:
-            match = re.search(r"(?:^|/)((?:\.agents/skills|skills|scripts)/)", path)
-            if match: path = path[match.start(1):]
+            prefix = f"{root.name}/"
+            if path.startswith(prefix): path = path[len(prefix):]
         if path not in normalized: normalized.append(path)
     return normalized
 
@@ -879,6 +875,7 @@ def run_pre_review_check(
         return {"ok": False, "violations": [{"code": "missing_brief", "detail": str(brief)}]}
     brief_text = brief.read_text(encoding="utf-8")
     owned_paths = _owned_paths_for_worktree(extract_owned_paths_from_brief(brief_text), wt)
+    excluded_paths = _owned_paths_for_worktree(_extract_excluded_owned_paths_from_brief(brief_text), wt)
     if not owned_paths:
         violations.append({"code": "empty_owned_paths", "detail": f"No Owned Paths parsed from {brief}"})
 
@@ -997,7 +994,7 @@ def run_pre_review_check(
             changed_files.append(df)
 
     if owned_paths and changed_files:
-        outside = [f for f in changed_files if not _matches_owned_path(f, owned_paths)]
+        outside = [f for f in changed_files if not _matches_owned_path(f, owned_paths) or _matches_owned_path(f, excluded_paths)]
         if outside:
             violations.append({
                 "code": "outside_owned_paths",
