@@ -25,6 +25,14 @@ def _read(path: Path) -> Any:
 
 def build_g1_cli_hooks(config_path: Path, manifest: HostRuntimeManifest) -> tuple[dict[str, Any], list[dict[str, str]]]:
     config = _read(config_path)
+    if config.get("execution_mode") != "unit_test_double":
+        for recovery in config.get("recoveries", []):
+            if "human_decision" not in recovery:
+                continue
+            artifact_path = recovery.get("human_decision_artifact_path")
+            artifact_sha = recovery.get("human_decision_artifact_sha256")
+            if not artifact_path or not artifact_sha or not Path(artifact_path).is_file() or hashlib.sha256(Path(artifact_path).read_bytes()).hexdigest() != str(artifact_sha):
+                raise ValueError("human_decision in live mode requires verified human_decision_artifact_path and sha256")
     raw_dir = manifest.state_root / "g1-raw-tool-calls"
     raw_dir.mkdir(parents=True, mode=0o700, exist_ok=True)
     jev_records: list[dict[str, Any]] = []
@@ -93,6 +101,9 @@ def build_g1_cli_hooks(config_path: Path, manifest: HostRuntimeManifest) -> tupl
                 }
             elif stage == "problem_authenticity" and str(state.get("target") or state.get("candidate", {}).get("targetRef")) != "skills/repo-kit/SKILL.md":
                 jev_state = {**dict(config.get("j1_context", {})), **jev_state}
+            elif stage == "solution_feasibility":
+                candidate = state.get("candidate") if isinstance(state.get("candidate"), Mapping) else {}
+                jev_state = {"target_ref": str(candidate.get("targetRef") or ""), "j1_defect_context": (config.get("j1_context") or {}).get("confirmed_defect_proof"), "proposal": state.get("proposal")}
             questions_map = {
                 "problem_authenticity": {"confirmed_skill_defect": {"type": "noul", "instructions": "Does the evidence prove a genuine defect inside the target skill requiring code modification?"}, "evidence_rigor": {"type": "score", "instructions": "Rate the provenance rigor and cleanroom isolation of the evidence.", "criteria": ["none", "low", "medium", "high"]}},
                 "solution_feasibility": {"proposal_feasible_and_safe": {"type": "noul", "instructions": "Is this candidate proposal technically feasible, minimal, reversible, and free of security-gate relaxation or permission-widening risk?"}, "scope_safety_tier": {"type": "score", "instructions": "Rate fail-closed scope safety of this proposal.", "criteria": ["none", "low", "medium", "high"]}},
@@ -133,6 +144,6 @@ def build_g1_cli_hooks(config_path: Path, manifest: HostRuntimeManifest) -> tupl
         for exposure in isolated_exposures:
             ledger = record_outcome_exposure(ledger, exposure_id=str(exposure), environment="isolated_test")
         (manifest.state_root / "g1-outcome-ledger.json").write_text(json.dumps(ledger, sort_keys=True) + "\n", encoding="utf-8")
-        return {"passed": ab["passed"], "status": ab["jev"]["status"], "ab_ref": "g1-ab-evaluation.json", "outcome_ref": "g1-outcome-ledger.json", "weighted_score": ab["weighted_score"]}
+        return {"passed": ab["passed"], "status": ab["jev"]["status"], "ab_ref": "g1-ab-evaluation.json", "outcome_ref": "g1-outcome-ledger.json", "weighted_score": ab["weighted_score"], "evidence_fingerprint": str(payload.get("candidate", {}).get("git_sha", "")) + ":" + hashlib.sha256(Path(config["evaluation_payload_path"]).read_bytes()).hexdigest()[:16]}
 
     return {"investigate": investigate, "jev_decide": jev_decide, "propose": propose, "evaluate_and_deliver": evaluate_and_deliver}, list(config.get("recoveries", []))
