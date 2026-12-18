@@ -27,6 +27,7 @@ from rsi_control.evidence_models import EvidenceRef
 from rsi_control.privacy_guard import PrivacyGuard, ResolvedEvidenceSlice
 from rsi_evolution.cycles import build_cycle_plan, source_coverage_diagnostics
 from rsi_evolution.g1_cycle_slice import execute_formal_g1_hooks
+from rsi_evolution.g1_live_adapter import build_g1_cli_hooks
 from rsi_evolution.discovery.fast_sql import FastSQLDiscoveryAdapter, is_workflow_incident_candidate
 from rsi_evolution.evidence_bridge import EvidenceBridge
 from rsi_evolution.models import CandidateRecord
@@ -1889,6 +1890,7 @@ def _run(
     semantic_synthesizer: Any = None,
     skillopt_refiner: Any = None,
     g1_hooks: Mapping[str, Any] | None = None,
+    g1_recoveries: tuple[Mapping[str, Any], ...] = (),
 ) -> dict[str, Any]:
     if mode not in _MODES:
         raise ValueError("unsupported run mode")
@@ -2079,7 +2081,15 @@ def _run(
             elif mode == "fast-heal":
                 _update_packet_relay(packet, _fast_relay_report(state_store, transferred=[], now_ms=now_ms))
             if g1_hooks is not None and not precheck:
-                packet["g1_autonomous_chain"] = execute_formal_g1_hooks(actionable, state_root=manifest.state_root, hooks=g1_hooks)
+                packet["g1_autonomous_chain"] = execute_formal_g1_hooks(actionable, state_root=manifest.state_root, hooks=g1_hooks, recoveries=g1_recoveries)
+                outcome_path = manifest.state_root / "g1-outcome-ledger.json"
+                if outcome_path.is_file():
+                    outcome = json.loads(outcome_path.read_text(encoding="utf-8"))
+                    bundle_ids = sorted({str(item.get("evidenceBundleId")) for item in actionable if item.get("evidenceBundleId")})
+                    bundle_ids.extend(sorted({str(item.get("evidence_bundle_id")) for item in evidence_results if item.get("evidence_bundle_id")}))
+                    lineage = outcome.setdefault("x-g1Chain", {}).setdefault("bundleLineage", {})
+                    lineage.update({"formalPacketEvidenceBundleIds": sorted(set(bundle_ids)), "discoveryEvidenceBundleId": next((item.get("evidenceBundleId") for item in actionable if item.get("evidenceBundleId")), None), "warehouseIdentitySha256": manifest.warehouse_identity_sha256, "workPacketSha256": hashlib.sha256(_json_line(packet).encode("utf-8")).hexdigest()})
+                    _write_private_json(outcome_path, outcome)
             if not guard.audit_payload(packet).ok:
                 raise ValueError("RG-01 work packet audit failed")
             _write_private_json(packet_path, packet)
@@ -2173,6 +2183,7 @@ def _run_cli(
     as_json: bool,
     semantic_synthesizer: Any = None,
     skillopt_refiner: Any = None,
+    g1_cycle_config: str | Path | None = None,
 ) -> int:
     with _execution_lease(manifest.state_root) as acquired:
         if not acquired:
@@ -2182,6 +2193,11 @@ def _run_cli(
             if precheck:
                 print("CINDY_PRECHECK_OK")
             return 2
+        g1_hooks = None
+        g1_recoveries = ()
+        if g1_cycle_config is not None and not precheck:
+            g1_hooks, recovery_list = build_g1_cli_hooks(Path(g1_cycle_config), manifest)
+            g1_recoveries = tuple(recovery_list)
         payload = _run(
             manifest,
             mode,
@@ -2189,6 +2205,8 @@ def _run_cli(
             precheck=precheck,
             semantic_synthesizer=semantic_synthesizer,
             skillopt_refiner=skillopt_refiner,
+            g1_hooks=g1_hooks,
+            g1_recoveries=g1_recoveries,
         )
     print(_json_line(payload))
     if precheck:
@@ -2218,6 +2236,7 @@ def _build_parser() -> Any:
     run.add_argument("--precheck", action="store_true")
     run.add_argument("--max-files-per-source", type=int)
     run.add_argument("--json", action="store_true")
+    run.add_argument("--g1-cycle-config")
     status = sub.add_parser("status")
     status.add_argument("--manifest")
     status.add_argument("--json", action="store_true")
@@ -2267,6 +2286,7 @@ def main(argv: list[str] | None = None) -> int:
             precheck=bool(args.precheck),
             max_files=args.max_files_per_source,
             as_json=bool(args.json),
+            g1_cycle_config=args.g1_cycle_config,
         )
     except BaseException as exc:
         print(f"RSI runner error: {_safe_error(exc)}", file=sys.stderr)
