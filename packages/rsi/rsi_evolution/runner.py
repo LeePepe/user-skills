@@ -26,6 +26,7 @@ from rsi_control.host_manifest import (
 from rsi_control.evidence_models import EvidenceRef
 from rsi_control.privacy_guard import PrivacyGuard, ResolvedEvidenceSlice
 from rsi_evolution.cycles import build_cycle_plan, source_coverage_diagnostics
+from rsi_evolution.g1_cycle_slice import execute_formal_g1_hooks
 from rsi_evolution.discovery.fast_sql import FastSQLDiscoveryAdapter, is_workflow_incident_candidate
 from rsi_evolution.evidence_bridge import EvidenceBridge
 from rsi_evolution.models import CandidateRecord
@@ -1887,6 +1888,7 @@ def _run(
     scorer_specs: tuple[Mapping[str, Any], ...] | None = None,
     semantic_synthesizer: Any = None,
     skillopt_refiner: Any = None,
+    g1_hooks: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     if mode not in _MODES:
         raise ValueError("unsupported run mode")
@@ -1944,6 +1946,7 @@ def _run(
                 matched_sessions=matched_sessions, excluded_ids=frozenset(explicit), cache=evidence_cache,
             )
             observations.update(explicit)
+            pre_bridge_summaries = {c["candidateId"]: dict(c.get("evidenceSummary") or {}) for c in actionable}
             evidence_results = [] if precheck else _process_candidate_evidence(
                 state_store, claimed_ids, observations=observations,
                 evidence_resolver=active_resolver, scorer_specs=active_scorers, privacy_guard=guard,
@@ -1955,6 +1958,7 @@ def _run(
             if evidence_results:
                 actionable = [state_store.get_candidate(cid).to_wire_dict() for cid in claimed_ids]
             evidence_by_id = {item["candidate_id"]: item for item in evidence_results}
+            post_bridge_summaries = {c["candidateId"]: dict(c.get("evidenceSummary") or {}) for c in actionable}
             ledger = _ledger_reconciliation(state_store, now_ms) if mode in {"daily", "weekly", "monthly"} else {
                 "open_count": 0, "evaluation_states": {}, "pending_verification_exposures": 0,
                 "trial_deadlines_reached": 0, "ready_for_verification": 0,
@@ -2014,6 +2018,8 @@ def _run(
                 semantic_synthesizer=None if precheck else semantic_synthesizer,
                 skillopt_refiner=None if precheck else skillopt_refiner,
             )
+            reconciliations = {cid: {"dws_skill_discovery_summary": pre_bridge_summaries[cid], "promoted_bundle_session_tool_summary": post_bridge_summaries.get(cid, {})} for cid in pre_bridge_summaries if cid in post_bridge_summaries}
+            cycle_artifact.setdefault("metrics", {})["candidate_grain_reconciliation"] = reconciliations
             run_seed = f"{manifest.warehouse_identity_sha256}:{manifest.host_role}:{mode}:{now_ms}"
             run_id = "run-" + hashlib.sha256(run_seed.encode("utf-8")).hexdigest()[:24]
             packet: dict[str, Any] = {
@@ -2072,6 +2078,8 @@ def _run(
                 ))
             elif mode == "fast-heal":
                 _update_packet_relay(packet, _fast_relay_report(state_store, transferred=[], now_ms=now_ms))
+            if g1_hooks is not None and not precheck:
+                packet["g1_autonomous_chain"] = execute_formal_g1_hooks(actionable, state_root=manifest.state_root, hooks=g1_hooks)
             if not guard.audit_payload(packet).ok:
                 raise ValueError("RG-01 work packet audit failed")
             _write_private_json(packet_path, packet)

@@ -150,20 +150,20 @@ class G1VerticalSliceTests(unittest.TestCase):
             ledger.persist(row); ledger.persist(row)
             self.assertEqual(len(ledger.all()), 1)
             self.assertEqual(ledger.recover("c", "B1", "fix_correctness")["status"], "pending_human_review")
-            self.assertTrue(ledger.recover("c", "B1", "fix_correctness", evidence_fingerprint="b")["recovered"])
+            self.assertEqual(ledger.recover("c", "B1", "fix_correctness", evidence_fingerprint="b")["status"], "pending_human_review")
 
     def test_frozen_experiment_and_pending_ledger(self):
-        rubric = "frozen rubric v1"
+        rubric = json.dumps({"version": 1})
         valid_sha = hashlib.sha256(rubric.encode()).hexdigest()
-        result = evaluate_frozen_ab_experiment(frozen_rubric=rubric, frozen_rubric_sha256=valid_sha, dev_task_families=["a"], holdout_task_families=["b"], baseline={"score": 1}, candidate={"score": 2}, jev_decide_fn=lambda *_: {"confidence": .9, "answer": True})
+        result = evaluate_frozen_ab_experiment(frozen_rubric=rubric, frozen_rubric_sha256=valid_sha, dev_task_families=["a"], holdout_task_families=["b"], baseline={"score": 1}, candidate={"score": 2}, regression_ok=True, counterexamples_ok=True, side_effects_ok=True, jev_decide_fn=lambda *_: {"confidence": .9, "answer": True})
         self.assertTrue(result["passed"])
-        ledger = build_verified_outcome_ledger(candidate_id="c", fixed_commit_sha=None, evidence_bundle_id="bundle", observed_live_exposures=0)
+        ledger = build_verified_outcome_ledger(candidate_id="c", fixed_commit_sha=None, evidence_bundle_id="bundle", observed_live_exposures=0, offline_effective=False)
         self.assertEqual(ledger["evaluationState"], "awaiting_exposure")
         self.assertEqual(ledger["x-g1Chain"]["statusColumns"]["live_exposure"], "pending_verification")
         with self.assertRaisesRegex(ValueError, "overlap"):
-            evaluate_frozen_ab_experiment(frozen_rubric=rubric, frozen_rubric_sha256=valid_sha, dev_task_families=["a"], holdout_task_families=["a"], baseline={}, candidate={})
+            evaluate_frozen_ab_experiment(frozen_rubric=rubric, frozen_rubric_sha256=valid_sha, dev_task_families=["a"], holdout_task_families=["a"], baseline={}, candidate={}, regression_ok=True, counterexamples_ok=True, side_effects_ok=True)
         with self.assertRaisesRegex(ValueError, "SHA mismatch"):
-            evaluate_frozen_ab_experiment(frozen_rubric=rubric, frozen_rubric_sha256="0" * 64, dev_task_families=["a"], holdout_task_families=["b"], baseline={}, candidate={})
+            evaluate_frozen_ab_experiment(frozen_rubric=rubric, frozen_rubric_sha256="0" * 64, dev_task_families=["a"], holdout_task_families=["b"], baseline={}, candidate={}, regression_ok=True, counterexamples_ok=True, side_effects_ok=True)
 
 
 if __name__ == "__main__":
