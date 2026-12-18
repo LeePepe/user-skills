@@ -25,14 +25,25 @@ def _read(path: Path) -> Any:
 
 def build_g1_cli_hooks(config_path: Path, manifest: HostRuntimeManifest) -> tuple[dict[str, Any], list[dict[str, str]]]:
     config = _read(config_path)
+    sanitized_recoveries: list[dict[str, Any]] = []
     if config.get("execution_mode") != "unit_test_double":
-        for recovery in config.get("recoveries", []):
-            if "human_decision" not in recovery:
-                continue
-            artifact_path = recovery.get("human_decision_artifact_path")
-            artifact_sha = recovery.get("human_decision_artifact_sha256")
-            if not artifact_path or not artifact_sha or not Path(artifact_path).is_file() or hashlib.sha256(Path(artifact_path).read_bytes()).hexdigest() != str(artifact_sha):
-                raise ValueError("human_decision in live mode requires verified human_decision_artifact_path and sha256")
+        for rec in config.get("recoveries", []):
+            rec_clean = dict(rec)
+            if "human_decision" in rec_clean:
+                artifact_path = rec_clean.get("human_decision_artifact_path")
+                artifact_sha = rec_clean.get("human_decision_artifact_sha256")
+                decision_key = str(rec_clean.get("human_decision_key") or "").strip()
+                if not artifact_path or not artifact_sha or not decision_key or not Path(artifact_path).is_file():
+                    raise ValueError("human_decision in live mode requires verified human_decision_artifact_path, sha256, and human_decision_key")
+                artifact = Path(artifact_path)
+                if hashlib.sha256(artifact.read_bytes()).hexdigest() != str(artifact_sha) or decision_key not in artifact.read_text(encoding="utf-8"):
+                    raise ValueError("human_decision artifact sha256 or decision key verification failed")
+                rec_clean.pop("human_decision_artifact_path", None)
+                rec_clean["human_decision_ref"] = f"{artifact.name}#{decision_key}"
+                rec_clean["human_decision_sha256"] = str(artifact_sha)
+            sanitized_recoveries.append(rec_clean)
+    else:
+        sanitized_recoveries = [dict(rec) for rec in config.get("recoveries", [])]
     raw_dir = manifest.state_root / "g1-raw-tool-calls"
     raw_dir.mkdir(parents=True, mode=0o700, exist_ok=True)
     jev_records: list[dict[str, Any]] = []
@@ -146,4 +157,4 @@ def build_g1_cli_hooks(config_path: Path, manifest: HostRuntimeManifest) -> tupl
         (manifest.state_root / "g1-outcome-ledger.json").write_text(json.dumps(ledger, sort_keys=True) + "\n", encoding="utf-8")
         return {"passed": ab["passed"], "status": ab["jev"]["status"], "ab_ref": "g1-ab-evaluation.json", "outcome_ref": "g1-outcome-ledger.json", "weighted_score": ab["weighted_score"], "evidence_fingerprint": str(payload.get("candidate", {}).get("git_sha", "")) + ":" + hashlib.sha256(Path(config["evaluation_payload_path"]).read_bytes()).hexdigest()[:16]}
 
-    return {"investigate": investigate, "jev_decide": jev_decide, "propose": propose, "evaluate_and_deliver": evaluate_and_deliver}, list(config.get("recoveries", []))
+    return {"investigate": investigate, "jev_decide": jev_decide, "propose": propose, "evaluate_and_deliver": evaluate_and_deliver}, sanitized_recoveries

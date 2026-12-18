@@ -257,14 +257,36 @@ class G1VerticalSliceTests(unittest.TestCase):
             rows = {r["branch_id"]: r for r in BranchRecoveryLedger(root / "g1-branch-recovery.json").all()}
             self.assertEqual(rows["B_main"]["status"], "completed"); self.assertTrue(rows["B_main"]["re_executed"]); self.assertEqual(rows["B_grey"]["status"], "pending_human_review")
 
+    def test_human_approved_solution_feasibility_resumes_directly_to_eval_then_fix_correctness_recovery(self):
+        investigation = {"tool_name": "probe", "selection_rationale": "r", "tool_version": "1", "input_basis": "i", "output_summary": "o", "contribution": "c", "cost": {"monetary_cost_usd": 0.0}, "execution_kind": "deterministic_execution"}
+        jev_calls = []
+        hooks = {"investigate": lambda _: investigation, "jev_decide": lambda state, questions: (jev_calls.append(questions[0]) or {"confidence": 0.95, "answer": True}), "propose": lambda *_: [{"branch_id": "approved"}, {"branch_id": "unapproved"}], "evaluate_and_deliver": lambda *_: {"passed": False, "status": "failed", "evidence_fingerprint": "fp-old"}}
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp); ledger = BranchRecoveryLedger(root / "g1-branch-recovery.json")
+            ledger.persist({"candidate_id": "candidate", "branch_id": "approved", "stage": "solution_feasibility", "evidence_fingerprint": "fp-old", "status": "pending_human_review"})
+            ledger.persist({"candidate_id": "candidate", "branch_id": "unapproved", "stage": "solution_feasibility", "evidence_fingerprint": "fp-old", "status": "pending_human_review"})
+            report = execute_formal_g1_hooks([{"candidate_id": "candidate", "attributionStatus": "confirmed"}], state_root=root, hooks=hooks, recoveries=[{"candidate_id": "candidate", "branch_id": "approved", "stage": "solution_feasibility", "human_decision": "approved_to_resume", "human_decision_ref": "m2-owned-paths-contract.md#G1-KEY", "human_decision_sha256": "a" * 64}])
+            self.assertEqual(jev_calls, [])
+            self.assertEqual(report["candidates"][0]["resumed_from_stage"], "solution_feasibility")
+            row = {r["branch_id"]: r for r in ledger.all()}["approved"]
+            self.assertEqual(row["stage"], "fix_correctness"); self.assertEqual(row["status"], "failed"); self.assertEqual(row["human_decision_ref"], "m2-owned-paths-contract.md#G1-KEY"); self.assertTrue(row["recovered"])
+            jev_calls.clear()
+            report = execute_formal_g1_hooks([{"candidate_id": "candidate", "attributionStatus": "confirmed"}], state_root=root, hooks={**hooks, "evaluate_and_deliver": lambda *_: {"passed": True, "status": "passed", "evidence_fingerprint": "fp-new"}}, recoveries=[{"candidate_id": "candidate", "branch_id": "approved", "stage": "fix_correctness", "evidence_fingerprint": "fp-new"}])
+            self.assertEqual(jev_calls, []); self.assertEqual({r["branch_id"]: r for r in ledger.all()}["approved"]["status"], "completed")
+            self.assertEqual({r["branch_id"]: r for r in ledger.all()}["unapproved"]["status"], "pending_human_review")
+
     def test_live_adapter_rejects_unbacked_human_decision(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp); config = root / "config.json"
-            # Isolated unit simulation of human approval (not live G1 run)
             config.write_text(json.dumps({"execution_mode": "live", "recoveries": [{"human_decision": "approved_to_resume"}]}), encoding="utf-8")
             manifest = bootstrap_host_manifest("primary", device_id="test-host", runtime_root=root, state_root=root / "state", sources={k: {"enabled": False, "paths": [], "max_files_per_run": 0} for k in SOURCE_KINDS})
             with self.assertRaisesRegex(ValueError, "human_decision in live mode"):
                 build_g1_cli_hooks(config, manifest)
+            artifact = root / "decision.md"; artifact.write_text("decision G1-KEY approved", encoding="utf-8")
+            config.write_text(json.dumps({"execution_mode": "live", "recoveries": [{"human_decision": "approved_to_resume", "human_decision_artifact_path": str(artifact), "human_decision_artifact_sha256": hashlib.sha256(artifact.read_bytes()).hexdigest(), "human_decision_key": "G1-KEY"}]}), encoding="utf-8")
+            _, recoveries = build_g1_cli_hooks(config, manifest)
+            self.assertEqual(recoveries[0]["human_decision_ref"], "decision.md#G1-KEY")
+            self.assertNotIn("human_decision_artifact_path", recoveries[0])
 
     def test_live_adapter_resume_without_raw_jev_calls_file_hard_vetoes(self):
         with tempfile.TemporaryDirectory() as tmp:

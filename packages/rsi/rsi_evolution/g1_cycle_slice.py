@@ -91,14 +91,17 @@ class BranchRecoveryLedger:
             rows.append(dict(record))
             AtomicFlockFileStoreAdapter.atomic_write_bytes(self.path, (json.dumps(rows, sort_keys=True) + "\n").encode(), 0o600)
         return dict(record)
-    def recover(self, candidate_id: str, branch_id: str, stage: str, *, evidence_fingerprint: str | None = None, human_decision: str | None = None) -> dict[str, Any] | None:
+    def recover(self, candidate_id: str, branch_id: str, stage: str, *, evidence_fingerprint: str | None = None, human_decision: str | None = None, human_decision_ref: str | None = None, human_decision_sha256: str | None = None) -> dict[str, Any] | None:
         with AtomicFlockFileStoreAdapter.file_lock(self.path):
             rows = self._read()
             for index, row in enumerate(rows):
                 if (row.get("candidate_id"), row.get("branch_id"), row.get("stage")) != (candidate_id, branch_id, stage): continue
                 old = row.get("status")
                 if old == "pending_human_review":
-                    if human_decision == "approved_to_resume": row = {**row, "status": "recovered_ready", "recovered": True}
+                    if human_decision == "approved_to_resume":
+                        row = {**row, "status": "recovered_ready", "recovered": True, "human_decision": "approved_to_resume"}
+                        if human_decision_ref is not None: row["human_decision_ref"] = str(human_decision_ref)
+                        if human_decision_sha256 is not None: row["human_decision_sha256"] = str(human_decision_sha256)
                     elif human_decision == "rejected": row = {**row, "status": "rejected", "recovered": True}
                     else: return row
                 elif old in {"evidence_supplement", "failed", "deferred_low_confidence"} and evidence_fingerprint and evidence_fingerprint != row.get("evidence_fingerprint"):
@@ -138,9 +141,11 @@ class BranchRecoveryLedger:
             next_status = "completed" if result.get("passed") is True else (result.get("status") if result.get("status") in _NONPASSING else "failed")
             for row in rows:
                 if (row.get("candidate_id"), row.get("branch_id")) == (candidate_id, branch_id):
+                    row["stage"] = "fix_correctness"
                     row["status"] = next_status
                     row["last_result"] = result_map
                     row["re_executed"] = bool(row.get("recovered") or row.get("re_executed"))
+                    row["recovered"] = True
                     row["evidence_fingerprint"] = fp
                     break
             else:
@@ -263,16 +268,18 @@ def execute_formal_g1_hooks(actionable_candidates: Sequence[Mapping[str, Any]], 
     ledger = BranchRecoveryLedger(state_root / "g1-branch-recovery.json")
     recovered_transitions = []
     for recovery in recoveries:
-        transition = ledger.recover(str(recovery.get("candidate_id", recovery.get("candidateId"))), str(recovery.get("branch_id", recovery.get("branchId", "main"))), str(recovery.get("stage")), evidence_fingerprint=recovery.get("evidence_fingerprint", recovery.get("evidenceFingerprint")), human_decision=recovery.get("human_decision", recovery.get("humanDecision")))
+        transition = ledger.recover(str(recovery.get("candidate_id", recovery.get("candidateId"))), str(recovery.get("branch_id", recovery.get("branchId", "main"))), str(recovery.get("stage")), evidence_fingerprint=recovery.get("evidence_fingerprint", recovery.get("evidenceFingerprint")), human_decision=recovery.get("human_decision", recovery.get("humanDecision")), human_decision_ref=recovery.get("human_decision_ref", recovery.get("humanDecisionRef")), human_decision_sha256=recovery.get("human_decision_sha256", recovery.get("humanDecisionSha256")))
         if transition is not None: recovered_transitions.append(transition)
     report = {"candidates": [], "recovered_transitions": recovered_transitions, "human_handoff_points": ["m1_writer_implementation_gate", "rg05_rg06_owner_trial_merge_gate"]}
-    fix_recovered = {(str(t.get("candidate_id")), str(t.get("branch_id"))): t for t in recovered_transitions if t.get("status") == "recovered_ready" and t.get("stage") == "fix_correctness"}
+    recovered = {(str(t.get("candidate_id")), str(t.get("branch_id"))): t for t in recovered_transitions if t.get("status") == "recovered_ready" and t.get("stage") in {"solution_feasibility", "fix_correctness"}}
+    fix_recovered = recovered
     for cand in actionable_candidates:
         cid = str(cand.get("candidateId", cand.get("candidate_id")))
         branch = str(cand.get("branchId", cand.get("branch_id", "main")))
         cand_fix_branches = [b_id for (c_id, b_id) in fix_recovered if c_id == cid]
         if cand_fix_branches:
-            proposals = hooks["propose"](cand, {"resumed_stage": "fix_correctness"})
+            resumed_stage_by_branch = {b_id: fix_recovered[(cid, b_id)].get("stage") for b_id in cand_fix_branches}
+            proposals = hooks["propose"](cand, {"resumed_stage": str(resumed_stage_by_branch[cand_fix_branches[0]])})
             if isinstance(proposals, Mapping):
                 proposal_by_branch = {str(proposals.get("branch_id", "main")): proposals}
             elif isinstance(proposals, Sequence) and not isinstance(proposals, (str, bytes, bytearray)):
@@ -286,7 +293,7 @@ def execute_formal_g1_hooks(actionable_candidates: Sequence[Mapping[str, Any]], 
                 delivery = hooks.get("evaluate_and_deliver", lambda *_: None)(cand, proposal)
                 if isinstance(delivery, Mapping):
                     ledger.record_result(cid, branch_id, delivery)
-                report["candidates"].append({"candidate_id": cid, "branch_id": branch_id, "resumed_from_stage": "fix_correctness", "problem_authenticity": {"status": "passed_prior_cycle"}, "proposal": proposal, "solution_feasibility": {"status": "passed_prior_cycle"}, "evaluate_and_deliver": delivery})
+                report["candidates"].append({"candidate_id": cid, "branch_id": branch_id, "resumed_from_stage": str(resumed_stage_by_branch.get(branch_id)), "problem_authenticity": {"status": "passed_prior_cycle"}, "proposal": proposal, "solution_feasibility": {"status": "passed_prior_cycle"}, "evaluate_and_deliver": delivery})
             continue
         if cand.get("status") == "incomplete_evidence" or cand.get("attributionStatus") != "confirmed":
             ledger.persist({
