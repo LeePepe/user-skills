@@ -110,6 +110,9 @@ class TeamLeadAgentRetroLockTests(unittest.TestCase):
         self.assertEqual(module.extract_owned_paths_from_brief(
             "## Owned Paths（严格范围）\n- `skills/team-lead/SKILL.md`\n"
         ), ["skills/team-lead/SKILL.md"])
+        self.assertEqual(module.extract_owned_paths_from_brief(
+            "- **Owned Paths**:\n  - `skills/team-lead/SKILL.md`\n  - **Interfaces**: `scripts/x.py`\n"
+        ), ["skills/team-lead/SKILL.md"])
         cases = {
             "Owned Paths:\n- Do not modify `scripts/x.py`\n": [],
             "Owned Paths:\n- 严禁修改 `.github/workflows/ci.yml`\n": [],

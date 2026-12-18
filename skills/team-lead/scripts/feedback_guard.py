@@ -61,7 +61,6 @@ TRACKED_TASK_FIELDS = frozenset(
         "replacement_of",
     }
 )
-
 def parse_json_argument(raw: str, option_name: str) -> Any:
     """Parse an inline JSON value or a safe repository/handoff JSON file."""
     stripped = raw.strip()
@@ -72,7 +71,6 @@ def parse_json_argument(raw: str, option_name: str) -> Any:
             return json.loads(stripped)
         except json.JSONDecodeError as exc:
             raise ValueError(f"{option_name} contains malformed JSON: {exc.msg}") from exc
-
     path = Path(stripped).expanduser()
     if ".." in path.parts or path.is_symlink():
         raise ValueError(f"Refusing unsafe {option_name} path: {raw}")
@@ -82,7 +80,6 @@ def parse_json_argument(raw: str, option_name: str) -> Any:
         raise ValueError(f"{option_name} file does not exist: {path}") from exc
     except json.JSONDecodeError as exc:
         raise ValueError(f"{option_name} file contains malformed JSON: {exc.msg}") from exc
-
 def _require_keys(value: Any, allowed: set[str], label: str) -> dict[str, Any]:
     if not isinstance(value, dict):
         raise ValueError(f"{label} must be a JSON object")
@@ -90,12 +87,10 @@ def _require_keys(value: Any, allowed: set[str], label: str) -> dict[str, Any]:
     if unknown:
         raise ValueError(f"{label} contains unsupported metadata: {', '.join(unknown)}")
     return value
-
 def _required_string(value: Any, label: str) -> str:
     if not isinstance(value, str) or not value.strip():
         raise ValueError(f"{label} must be a non-empty string")
     return value.strip()
-
 def _string_list(value: Any, label: str, *, unique: bool = True) -> list[str]:
     if not isinstance(value, list) or not value:
         raise ValueError(f"{label} must be a non-empty JSON array")
@@ -106,7 +101,6 @@ def _string_list(value: Any, label: str, *, unique: bool = True) -> list[str]:
             raise ValueError(f"{label} contains duplicate value '{text}'")
         result.append(text)
     return result
-
 def _acceptance_pairs(
     manifest: dict[str, Any],
 ) -> tuple[dict[str, dict[str, Any]], dict[tuple[str, str], str]]:
@@ -149,7 +143,6 @@ def _acceptance_pairs(
             "acceptance": normalized_acceptance,
         }
     return feedback_entries, acceptance_by_pair
-
 def validate_feedback_manifest(
     manifest: Any,
     tasks: Sequence[dict[str, Any]],
@@ -166,7 +159,6 @@ def validate_feedback_manifest(
         raise ValueError("feedback manifest entries must be a non-empty JSON array")
     if not isinstance(mappings, list) or not mappings:
         raise ValueError("feedback manifest task_mappings must be a non-empty JSON array")
-
     feedback_entries, acceptance_by_pair = _acceptance_pairs(data)
     task_by_id = {str(task.get("task_id")): task for task in tasks}
     if len(task_by_id) != len(tasks):
@@ -594,8 +586,7 @@ def extract_owned_paths_from_brief(brief_text: str) -> list[str]:
         elif not in_owned: continue
         else:
             if re.match(r"^#{1,6}(?:\s|$)", stripped): break
-            indent = len(line) - len(line.lstrip(" "))
-            if indent <= base_indent and stripped and _KEY_COLON_RE.match(stripped): break
+            if stripped and _KEY_COLON_RE.match(stripped): break
             if not stripped: continue
             bullet = re.match(r"^(?:[-*+]|\d+[.)])\s+(.+)$", stripped)
             if not bullet: break
