@@ -553,68 +553,67 @@ _TOKEN_LEAK_RE = re.compile(
     r"(?:ghp_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9_-]{20,}|"
     r"lin_api_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{16,})"
 )
-_BRIEF_OWNED_HDR_RE = re.compile(r"(?i)^(?:#{1,6}\s*|[-*+]\s*(?:\*\*)?)owned\s+paths(?:\*\*)?\b(.*)$")
+_BRIEF_OWNED_HDR_RE = re.compile(
+    r"(?i)^(?:#{1,6}\s*|[-*+]\s*)?(?:\*\*)?owned\s+paths(?:\*\*)?"
+    r"(?:\s*\([^\)\n]*\))?\s*(?::(.*))?$"
+)
 _BACKTICK_RE = re.compile(r"`([^`\n]+)`")
-
+_KEY_COLON_RE = re.compile(r"^(?:\*\*)?[A-Za-z][A-Za-z0-9 _/-]{1,30}(?:\*\*)?\s*:")
+def _split_owned_items(text: str) -> list[str]:
+    items, start, depth = [], 0, 0
+    for index, char in enumerate(text):
+        if char == "{": depth += 1
+        elif char == "}" and depth: depth -= 1
+        elif char in ",;" and not depth:
+            items.append(text[start:index].strip()); start = index + 1
+    items.append(text[start:].strip())
+    return [item for item in items if item]
+def _expand_owned_brace(token: str) -> list[str]:
+    match = re.fullmatch(r"([^{}\s]*/[^{}\s]*)\{([^{}\s,]+(?:,[^{}\s,]+)+)\}([^{}\s]*)", token)
+    if not match: return [token]
+    prefix, choices, suffix = match.groups()
+    return [f"{prefix}{choice}{suffix}" for choice in choices.split(",")]
 def extract_owned_paths_from_brief(brief_text: str) -> list[str]:
-    """Extract repo-relative Owned Paths patterns from a Markdown task brief."""
-    owned: list[str] = []
-    lines = brief_text.splitlines()
-    in_owned = False
-    base_indent = 0
-    for line in lines:
-        stripped = line.strip()
-        hdr_match = _BRIEF_OWNED_HDR_RE.match(stripped)
+    owned, in_owned, base_indent = [], False, 0
+    for line in brief_text.splitlines():
+        stripped, hdr_match = line.strip(), _BRIEF_OWNED_HDR_RE.match(line.strip())
         if hdr_match:
-            in_owned = True
-            base_indent = len(line) - len(line.lstrip(" "))
-            for token in _BACKTICK_RE.findall(hdr_match.group(1)):
-                norm = _normalize_owned_token(token)
-                if norm and norm not in owned:
-                    owned.append(norm)
-            continue
-        if not in_owned:
-            continue
-        if stripped.startswith("#"):
-            break
-        indent = len(line) - len(line.lstrip(" "))
-        if stripped and re.match(r"^[-*+]\s+\*\*[^*]+\*\*\s*:", stripped) and indent <= base_indent:
-            break
-        if not stripped:
-            continue
-        tokens = _BACKTICK_RE.findall(stripped)
-        if not tokens and re.match(r"^[-*+]\s+\S+", stripped):
-            raw_item = re.sub(r"^[-*+]\s+", "", stripped).split()[0].strip(",;:")
-            tokens = [raw_item]
+            in_owned, base_indent = True, len(line) - len(line.lstrip(" "))
+            suffix = hdr_match.group(1) or ""
+            tokens = _BACKTICK_RE.findall(suffix) if "`" in suffix else _split_owned_items(suffix)
+        elif not in_owned: continue
+        else:
+            if re.match(r"^#{1,6}(?:\s|$)", stripped): break
+            indent = len(line) - len(line.lstrip(" "))
+            if indent <= base_indent and stripped and (re.match(r"^[-*+]\s+\*\*[^*]+\*\*\s*:", stripped) or _KEY_COLON_RE.match(stripped)): break
+            if not stripped: continue
+            tokens = _BACKTICK_RE.findall(stripped) if "`" in stripped else []
+            if not tokens:
+                bullet = re.match(r"^[-*+]\s+(.+)$", stripped)
+                if not bullet: continue
+                tokens = _split_owned_items(bullet.group(1))
         for token in tokens:
-            norm = _normalize_owned_token(token)
-            if norm and norm not in owned:
-                owned.append(norm)
+            for expanded in _expand_owned_brace(token):
+                norm = _normalize_owned_token(expanded)
+                if norm and norm not in owned: owned.append(norm)
     return owned
-
 def _normalize_owned_token(raw: str) -> str:
     token = raw.strip().strip("\"'")
-    while token.startswith("./"):
-        token = token[2:]
-    if not token or " " in token or token.startswith(("-", "http://", "https://", "~/")):
-        return ""
-    # Only known metadata owners are excluded; casing/hyphens also occur in project paths.
-    if re.fullmatch(r"(?:LeePepe|octo)/[A-Za-z0-9_.-]+", token, re.I):
-        return ""
-    if "/" not in token and "." not in token and "*" not in token:
-        return ""
-    return token.rstrip("/") if not token.endswith("/**") else token
-
-
+    if token.count("{") == token.count("}"): token = token.rstrip(",;").strip().strip("\"'")
+    if (not token or re.search(r"\s", token) or "=" in token or ":" in token or token.startswith(("-", "http://", "https://", "~/")) or ".." in PurePosixPath(token).parts or token in {"*", "**", "/**", "./*", "./**"}): return ""
+    if re.fullmatch(r"(?:LeePepe|octo)/[A-Za-z0-9_.-]+", token, re.I): return ""
+    return token
 def _owned_paths_for_worktree(owned_paths: Sequence[str], worktree: Path) -> list[str]:
-    """Relativize absolute brief paths when the brief and worktree use different mounts."""
-    normalized: list[str] = []
-    for path in owned_paths:
-        match = re.search(r"(?:^|/)((?:\.agents/skills|skills|scripts)/)", path)
-        if match:
-            path = path[match.start(1):]
-        if path not in normalized:
-            normalized.append(path)
+    normalized, root = [], worktree.expanduser().resolve()
+    for raw_path in owned_paths:
+        path = raw_path
+        if raw_path.startswith("/"):
+            try: path = Path(raw_path).expanduser().resolve().relative_to(root).as_posix()
+            except ValueError: continue
+        else:
+            match = re.search(r"(?:^|/)((?:\.agents/skills|skills|scripts)/)", path)
+            if match: path = path[match.start(1):]
+        if path not in normalized: normalized.append(path)
     return normalized
 
 def _matches_owned_path(rel_path: str, owned_patterns: Sequence[str]) -> bool:

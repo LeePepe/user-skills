@@ -78,6 +78,29 @@ class TeamLeadAgentRetroLockTests(unittest.TestCase):
         )
         return json.loads(result.stdout), result
 
+    def test_strict_owned_paths_syntax_and_absolute_path_rejection(self) -> None:
+        module = load_module(FEEDBACK_GUARD, "feedback_owned_paths_strict")
+        frozen = ("Owned Paths:\n"
+                  "- `skills/team-lead/scripts/{herdr-dispatch.sh,jev_client.py,goal-supervisor.py}`\n"
+                  "- 相关 scripts/test_*.py\nInterfaces: `not-owned`\n")
+        self.assertEqual(module.extract_owned_paths_from_brief(frozen), [
+            "skills/team-lead/scripts/herdr-dispatch.sh",
+            "skills/team-lead/scripts/jev_client.py",
+            "skills/team-lead/scripts/goal-supervisor.py",
+        ])
+        self.assertEqual(module.extract_owned_paths_from_brief(
+            "Owned Paths: skills/team-lead/SKILL.md; scripts/test_team_lead_modular.py\n"
+        ), ["skills/team-lead/SKILL.md", "scripts/test_team_lead_modular.py"])
+        for brief in ("Owned Paths: **", "../secret.py", "No Paths: scripts/x.py"):
+            self.assertEqual(module.extract_owned_paths_from_brief(brief), [])
+        self.assertEqual(module.extract_owned_paths_from_brief(
+            "Owned Paths:\n- Do not modify scripts/verify_runner.py\n"
+        ), [])
+        worktree = Path("/tmp/owned-paths-worktree")
+        self.assertEqual(module._owned_paths_for_worktree(
+            ["/etc/passwd", "/other/repo/.github/workflows/ci.yml"], worktree
+        ), [])
+
     def test_feedback_guard_budget_and_trace_positive_and_counter_cases(self) -> None:
         for role in ("m1_tl", "magpie/group/steering", "`group/steering`"):
             root, brief, receipt, _ = self.fixture_repo(4, role=role)
