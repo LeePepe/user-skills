@@ -77,13 +77,22 @@ class BranchRecoveryLedger:
                 rows.append(dict(record)); AtomicFlockFileStoreAdapter.atomic_write_bytes(self.path, (json.dumps(rows, sort_keys=True) + "\n").encode(), 0o600)
         return dict(record)
     def recover(self, candidate_id: str, branch_id: str, stage: str, *, evidence_fingerprint: str | None = None, human_decision: str | None = None) -> dict[str, Any] | None:
-        rows = self._read()
-        for row in rows:
-            if row.get("candidate_id") == candidate_id and row.get("branch_id") == branch_id and row.get("stage") == stage:
-                if human_decision is not None or (evidence_fingerprint and evidence_fingerprint != row.get("evidence_fingerprint")):
-                    return {**row, "status": human_decision or "evidence_supplement", "recovered": True}
-                return row
+        with AtomicFlockFileStoreAdapter.file_lock(self.path):
+            rows = self._read()
+            for index, row in enumerate(rows):
+                if row.get("candidate_id") == candidate_id and row.get("branch_id") == branch_id and row.get("stage") == stage:
+                    changed = human_decision is not None or (evidence_fingerprint and evidence_fingerprint != row.get("evidence_fingerprint"))
+                    if changed:
+                        row = {**row, "status": human_decision or "evidence_supplement", "recovered": True}
+                        if evidence_fingerprint:
+                            row["evidence_fingerprint"] = evidence_fingerprint
+                        rows[index] = row
+                        AtomicFlockFileStoreAdapter.atomic_write_bytes(self.path, (json.dumps(rows, sort_keys=True) + "\n").encode(), 0o600)
+                    return row
         return None
+    def runnable_branches(self, candidates: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+        parked = {(row.get("candidate_id"), row.get("branch_id")) for row in self._read() if row.get("status") in _NONPASSING}
+        return [dict(candidate) for candidate in candidates if (candidate.get("candidate_id"), candidate.get("branch_id")) not in parked]
     def all(self) -> list[dict[str, Any]]: return self._read()
 
 
@@ -96,9 +105,11 @@ def evaluate_frozen_ab_experiment(*, frozen_rubric: str | bytes, frozen_rubric_s
     return {"baseline": dict(baseline), "candidate": dict(candidate), "hard_gate_passed": hard, "jev": jev, "passed": hard and jev.get("status") == "passed"}
 
 
-def build_verified_outcome_ledger(*, candidate_id: str, fixed_commit_sha: str | None, evidence_bundle_id: str, observed_live_exposures: int, chain: Mapping[str, Any] | None = None, trial_deadline: str = "2027-01-01T00:00:00Z") -> dict[str, Any]:
+def build_verified_outcome_ledger(*, candidate_id: str, fixed_commit_sha: str | None, evidence_bundle_id: str, observed_live_exposures: int, chain: Mapping[str, Any] | None = None, trial_deadline: str = "2027-01-01T00:00:00Z", origin_source: str = "fast_sql", deployment_state: str = "deploy_blocked", delivered: bool = True, offline_effective: bool = True, deployed: bool = False, unique_exposure_ids: Sequence[str] = ()) -> dict[str, Any]:
     pending = observed_live_exposures < 5
-    payload = {"schemaVersion": "rsi-spec/v1", "outcomeId": f"outcome-{candidate_id}", "candidateId": candidate_id, "originSource": "skillopt_mine", "privacyTier": "public", "scopeId": "global_public", "targetKind": "public_skill", "actionScope": "in_skill_autonomous", "requiresOwner": False, "evidenceBundleId": evidence_bundle_id, "evaluationState": "awaiting_exposure" if pending else "preliminary", "deploymentState": "deployed", "fixedCommitSha": fixed_commit_sha, "minVerificationSamples": 5, "observedSamples": observed_live_exposures, "uniqueExposureIds": [], "trialDeadline": trial_deadline, "trialPolicySnapshot": {"autoMergeBlockedByTrial": True}, "events": [], "x-g1Chain": {**(dict(chain) if chain else {}), "statusColumns": {"delivered": True, "offline_effective": True, "deployed": True, "live_exposure": "pending_verification" if pending else observed_live_exposures, "realized_benefit": "pending_verification" if pending else "measured"}}}
+    if not deployed and unique_exposure_ids:
+        raise ValueError("cannot claim live exposure before deployment")
+    payload = {"schemaVersion": "rsi-spec/v1", "outcomeId": f"outcome-{candidate_id}", "candidateId": candidate_id, "originSource": origin_source, "privacyTier": "public", "scopeId": "global_public", "targetKind": "public_skill", "actionScope": "in_skill_autonomous", "requiresOwner": False, "evidenceBundleId": evidence_bundle_id, "evaluationState": "awaiting_exposure" if pending else "preliminary", "deploymentState": deployment_state, "fixedCommitSha": fixed_commit_sha, "minVerificationSamples": 5, "observedSamples": observed_live_exposures, "uniqueExposureIds": list(unique_exposure_ids), "trialDeadline": trial_deadline, "trialPolicySnapshot": {"autoMergeBlockedByTrial": True}, "events": [], "x-g1Chain": {**(dict(chain) if chain else {}), "statusColumns": {"delivered": delivered, "offline_effective": offline_effective, "deployed": deployed, "live_exposure": "pending_verification" if pending else observed_live_exposures, "realized_benefit": "pending_verification" if pending else "measured"}}}
     result = SpecValidator().validate_document(payload, "rsi-outcome-ledger.schema.json")
     if not result.ok: raise ValueError("outcome ledger validation failed: " + "; ".join(str(issue) for issue in result.issues))
     return payload
