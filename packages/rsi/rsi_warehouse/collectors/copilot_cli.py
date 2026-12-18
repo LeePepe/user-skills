@@ -540,6 +540,7 @@ class CopilotCLICollectorAdapter:
         receipt_skill_map = {"feedback_guard.py": "team-lead", "goal-queue.py": "team-lead", "goal-supervisor.py": "team-lead", "skill_contract.py": "skill-contract", "discover_review_context.py": "code-review", "m2_preflight.py": "m2-dispatcher"}
         exit_re = re.compile(r"(?:\|\s*(0|1|2)\s*(?:\||:)|exit(?:\s*code)?\s*(?:=|:|\s)\s*\*{0,2}(\d+)\*{0,2})", re.IGNORECASE)
 
+        in_cmd_table = False
         for line_idx, (start_off, end_off, raw_line) in enumerate(lines):
             stripped = raw_line.strip()
             if not stripped:
@@ -575,12 +576,25 @@ class CopilotCLICollectorAdapter:
                 acc.raw_chunks.append(raw_line); acc.line_spans.append((start_off, end_off)); acc.line_scope_indices.append(len(line_scopes))
                 acc.turn_count = 1; sessions_map[receipt_id] = acc
                 line_scopes.append((start_off, end_off, line_scope, receipt_id))
-                content_lines = [
-                    line for line in obj["content"].splitlines()
-                    if not any(marker in line for marker in ("如实记录", "自述", "实跑 `feedback_guard.py pre-review-check` 至", "记录 `feedback_guard.py"))
-                    and not narration_re.search(line)
-                    and not (line.lstrip().startswith("|") and not re.search(r"`(?:python3|bash|sh)\b[^`]*skills/|`(?:feedback_guard|goal-queue|goal-supervisor|skill_contract|discover_review_context|m2_preflight)\.py\b", line))
-                ]
+                content_lines = []
+                in_cmd_table = False
+                for line in obj["content"].splitlines():
+                    s = line.strip()
+                    if s.startswith("|"):
+                        if re.match(r"^\|\s*(?:\*\*)?(?:command|cmd|check|验证|检查|实际执行命令|执行命令|验证命令)", s, re.IGNORECASE):
+                            in_cmd_table = True
+                            continue
+                        if re.match(r"^\|\s*[-:|\s]+$", s):
+                            continue
+                        if not in_cmd_table:
+                            continue
+                    else:
+                        in_cmd_table = False
+                    if any(marker in line for marker in ("如实记录", "自述", "实跑 `feedback_guard.py pre-review-check` 至", "记录 `feedback_guard.py")):
+                        continue
+                    if narration_re.search(line):
+                        continue
+                    content_lines.append(line)
                 for match_index, content_line in enumerate(content_lines, 1):
                     match = receipt_call_re.search(content_line)
                     exit_match = exit_re.search(content_line)

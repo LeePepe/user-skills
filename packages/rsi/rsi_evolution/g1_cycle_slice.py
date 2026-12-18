@@ -75,8 +75,21 @@ class BranchRecoveryLedger:
         key = tuple(record.get(k) for k in ("candidate_id", "branch_id", "stage", "evidence_fingerprint"))
         with AtomicFlockFileStoreAdapter.file_lock(self.path):
             rows = self._read()
-            if not any(tuple(row.get(k) for k in ("candidate_id", "branch_id", "stage", "evidence_fingerprint")) == key for row in rows):
-                rows.append(dict(record)); AtomicFlockFileStoreAdapter.atomic_write_bytes(self.path, (json.dumps(rows, sort_keys=True) + "\n").encode(), 0o600)
+            pair = (record.get("candidate_id"), record.get("branch_id"))
+            for index, row in enumerate(rows):
+                if (row.get("candidate_id"), row.get("branch_id")) != pair:
+                    continue
+                exact = tuple(row.get(k) for k in ("candidate_id", "branch_id", "stage", "evidence_fingerprint")) == key and row.get("status") == record.get("status")
+                if exact:
+                    return dict(row)
+                if row.get("status") == "recovered_ready":
+                    rows[index] = {**row, **dict(record), "re_executed": True}
+                else:
+                    rows[index] = {**row, **dict(record)}
+                AtomicFlockFileStoreAdapter.atomic_write_bytes(self.path, (json.dumps(rows, sort_keys=True) + "\n").encode(), 0o600)
+                return dict(rows[index])
+            rows.append(dict(record))
+            AtomicFlockFileStoreAdapter.atomic_write_bytes(self.path, (json.dumps(rows, sort_keys=True) + "\n").encode(), 0o600)
         return dict(record)
     def recover(self, candidate_id: str, branch_id: str, stage: str, *, evidence_fingerprint: str | None = None, human_decision: str | None = None) -> dict[str, Any] | None:
         with AtomicFlockFileStoreAdapter.file_lock(self.path):
@@ -126,6 +139,20 @@ class BranchRecoveryLedger:
                 row["re_executed"] = True
                 row["evidence_fingerprint"] = hashlib.sha256(json.dumps(dict(result), sort_keys=True).encode()).hexdigest()
         AtomicFlockFileStoreAdapter.atomic_write_bytes(self.path, (json.dumps(rows, sort_keys=True) + "\n").encode(), 0o600)
+    def finalize_dangling_recoveries(self, seen_cids: set[str]) -> None:
+        with AtomicFlockFileStoreAdapter.file_lock(self.path):
+            rows = self._read()
+            changed = False
+            for row in rows:
+                if row.get("status") != "recovered_ready":
+                    continue
+                if str(row.get("candidate_id")) not in seen_cids:
+                    row.update(status="evidence_supplement", re_executed=False, last_result={"reason": "candidate_not_actionable"})
+                else:
+                    row.update(status="failed", re_executed=True, last_result={"reason": "not_delivered_in_formal_cycle"})
+                changed = True
+            if changed:
+                AtomicFlockFileStoreAdapter.atomic_write_bytes(self.path, (json.dumps(rows, sort_keys=True) + "\n").encode(), 0o600)
     def all(self) -> list[dict[str, Any]]: return self._read()
 
 
@@ -199,7 +226,8 @@ def build_verified_outcome_ledger(*, candidate_id: str, fixed_commit_sha: str | 
     if not deployed and ids: raise ValueError("cannot claim live exposure before deployment")
     if events is not None and stage_transitions is not None:
         raise ValueError("events and stage_transitions are mutually exclusive")
-    event_rows = list(events) if events is not None else _stage_transition_events(stage_transitions, evidence_bundle_id=evidence_bundle_id, deployment_state=deployment_state) if stage_transitions is not None else [{"eventId": f"event-{i}", "eventSeq": i, "actor": "rsi_g1", "fromEvaluationState": previous, "toEvaluationState": current, "fromDeploymentState": deployment_state, "toDeploymentState": deployment_state, "evidenceBundleId": evidence_bundle_id, "occurredAtUtcMs": 1797577200000} for i, (previous, current) in enumerate((("observed", "confirmed"), ("confirmed", "intervened"), ("intervened", "awaiting_exposure")), 1)]
+    base_ms = int(time.time_ns() // 1_000_000)
+    event_rows = list(events) if events is not None else _stage_transition_events(stage_transitions, evidence_bundle_id=evidence_bundle_id, deployment_state=deployment_state) if stage_transitions is not None else [{"eventId": f"event-{i}", "eventSeq": i, "actor": "rsi_g1", "fromEvaluationState": previous, "toEvaluationState": current, "fromDeploymentState": deployment_state, "toDeploymentState": deployment_state, "evidenceBundleId": evidence_bundle_id, "occurredAtUtcMs": base_ms + i} for i, (previous, current) in enumerate((("observed", "confirmed"), ("confirmed", "intervened"), ("intervened", "awaiting_exposure")), 1)]
     chain_payload = {**(dict(chain) if chain else {}), "statusColumns": {"delivered": delivered, "offline_effective": offline_effective, "deployed": deployed, "live_exposure": "pending_verification" if pending else observed_live_exposures, "realized_benefit": "pending_verification" if pending else "measured"}}
     if bundle_lineage is not None:
         chain_payload["bundleLineage"] = dict(bundle_lineage)
@@ -318,5 +346,7 @@ def execute_formal_g1_hooks(actionable_candidates: Sequence[Mapping[str, Any]], 
                     "solution_feasibility": item["jev2"],
                     "evaluate_and_deliver": delivered_by_branch.get(key),
                 })
+    seen_cids = {str(c.get("candidateId", c.get("candidate_id"))) for c in actionable_candidates}
+    ledger.finalize_dangling_recoveries(seen_cids)
     report["recovery_ledger"] = ledger.all()
     return report

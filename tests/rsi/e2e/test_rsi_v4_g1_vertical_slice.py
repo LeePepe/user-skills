@@ -241,14 +241,54 @@ class G1VerticalSliceTests(unittest.TestCase):
     def test_copilot_receipt_collector_filters_retrospective_and_table_narration(self):
         content = "\n".join([
             "Before the fix, `feedback_guard.py pre-review-check` exit=1",
-            "| feedback_guard.py pre-review-check | 1 |",
+            "| `feedback_guard.py pre-review-check` | 1 |",
+            "| Command | Exit |",
+            "|---|---|",
+            "| `python3 skills/skill-contract/scripts/skill_contract.py audit --strict` | 0 |",
             "- `python3 skills/team-lead/scripts/feedback_guard.py pre-review-check` — exit=1",
         ])
+        second_content = "| `feedback_guard.py pre-review-check` | 1 |"
         with tempfile.TemporaryDirectory() as tmp:
             source = Path(tmp) / "receipt.jsonl"
-            source.write_text(json.dumps({"schema_version": 1, "collector": "gtt", "record_type": "receipt", "privacy_tier": "public", "scope_id": "global_public", "repo": "user-skills", "goal_id": "test", "content_sha256": hashlib.sha256(content.encode()).hexdigest(), "mtime_iso": "2026-12-18T02:00:00+00:00", "content": content}) + "\n", encoding="utf-8")
+            receipts = [
+                {"schema_version": 1, "collector": "gtt", "record_type": "receipt", "privacy_tier": "public", "scope_id": "global_public", "repo": "user-skills", "goal_id": "test", "content_sha256": hashlib.sha256(content.encode()).hexdigest(), "mtime_iso": "2026-12-18T02:00:00+00:00", "content": content},
+                {"schema_version": 1, "collector": "gtt", "record_type": "receipt", "privacy_tier": "public", "scope_id": "global_public", "repo": "user-skills", "goal_id": "test-2", "content_sha256": hashlib.sha256(second_content.encode()).hexdigest(), "mtime_iso": "2026-12-18T02:01:00+00:00", "content": second_content},
+            ]
+            source.write_text("\n".join(json.dumps(receipt) for receipt in receipts) + "\n", encoding="utf-8")
             output = CopilotCLICollectorAdapter(trusted_public_scopes=frozenset({"global_public"})).collect(source, device_id="test", now_utc_ms=1797560000000)
-        self.assertEqual(len(output.tool_events), 1)
+        self.assertEqual(len(output.tool_events), 2)
+        self.assertEqual([event.exit_code for event in output.tool_events], [0, 1])
+
+    def test_formal_hooks_recovery_never_leaves_recovered_ready(self):
+        investigation = {
+            "tool_name": "probe", "selection_rationale": "r", "tool_version": "1",
+            "input_basis": "i", "output_summary": "o", "contribution": "c",
+            "cost": {"monetary_cost_usd": 0.0}, "execution_kind": "deterministic_execution",
+        }
+        hooks = {
+            "investigate": lambda _: investigation,
+            "jev_decide": lambda *_: {"confidence": 0.95, "answer": False},
+            "propose": lambda *_: {"branch_id": "main"},
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            ledger = BranchRecoveryLedger(root / "g1-branch-recovery.json")
+            ledger.persist({"candidate_id": "Jev-1", "branch_id": "main", "stage": "problem_authenticity", "evidence_fingerprint": "old", "status": "failed"})
+            report = execute_formal_g1_hooks(
+                [{"candidate_id": "Jev-1", "attributionStatus": "confirmed"}],
+                state_root=root, hooks=hooks,
+                recoveries=[{"candidate_id": "Jev-1", "branch_id": "main", "stage": "problem_authenticity", "evidence_fingerprint": "new"}],
+            )
+            self.assertEqual(report["recovery_ledger"][0]["status"], "failed")
+            self.assertNotIn("recovered_ready", {row.get("status") for row in report["recovery_ledger"]})
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            ledger = BranchRecoveryLedger(root / "g1-branch-recovery.json")
+            ledger.persist({"candidate_id": "absent", "branch_id": "main", "stage": "problem_authenticity", "evidence_fingerprint": "old", "status": "failed"})
+            ledger.recover("absent", "main", "problem_authenticity", evidence_fingerprint="new")
+            report = execute_formal_g1_hooks([], state_root=root, hooks=hooks)
+            self.assertEqual(report["recovery_ledger"][0]["status"], "evidence_supplement")
+            self.assertNotIn("recovered_ready", {row.get("status") for row in report["recovery_ledger"]})
 
     def test_frozen_experiment_and_pending_ledger(self):
         rubric = json.dumps({"version": 1, "scored_dimensions": [{"id": "quality", "weight": 1.0, "passing_floor": 0.5}], "veto_rules": []})

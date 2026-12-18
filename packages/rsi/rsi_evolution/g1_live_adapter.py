@@ -41,15 +41,15 @@ def build_g1_cli_hooks(config_path: Path, manifest: HostRuntimeManifest) -> tupl
             with tempfile.TemporaryDirectory(dir=manifest.state_root) as tmp:
                 wt = Path(tmp) / "repo"
                 wt.mkdir()
-                subprocess.run(["git", "init", "-q"], cwd=wt, check=True, capture_output=True)
+                subprocess.run(["git", "init", "-q"], cwd=wt, check=True, capture_output=True, timeout=30)
                 baseline = wt / "skills/team-lead/SKILL.md"
                 baseline.parent.mkdir(parents=True)
                 baseline.write_text("# baseline\n", encoding="utf-8")
-                subprocess.run(["git", "add", "."], cwd=wt, check=True, capture_output=True)
-                subprocess.run(["git", "-c", "user.name=RSI", "-c", "user.email=rsi", "commit", "-qm", "baseline"], cwd=wt, check=True, capture_output=True)
+                subprocess.run(["git", "add", "."], cwd=wt, check=True, capture_output=True, timeout=30)
+                subprocess.run(["git", "-c", "user.name=RSI", "-c", "user.email=rsi", "commit", "--no-verify", "-qm", "baseline"], cwd=wt, check=True, capture_output=True, timeout=30)
                 baseline.write_text("# modified\n", encoding="utf-8")
-                subprocess.run(["git", "add", "."], cwd=wt, check=True, capture_output=True)
-                subprocess.run(["git", "-c", "user.name=RSI", "-c", "user.email=rsi", "commit", "-qm", "HEAD"], cwd=wt, check=True, capture_output=True)
+                subprocess.run(["git", "add", "."], cwd=wt, check=True, capture_output=True, timeout=30)
+                subprocess.run(["git", "-c", "user.name=RSI", "-c", "user.email=rsi", "commit", "--no-verify", "-qm", "HEAD"], cwd=wt, check=True, capture_output=True, timeout=30)
                 rcpt = wt / "r10.md"
                 rcpt.write_text("# R10\n", encoding="utf-8")
                 proc = subprocess.run([sys.executable, "-I", "-B", str(guard), "pre-review-check", "--worktree", str(wt), "--brief", str(brief), "--receipt", str(rcpt), "--base-ref", "HEAD~1", "--no-cache"], cwd=wt, capture_output=True, text=True, timeout=30, check=False)

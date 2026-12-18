@@ -138,6 +138,9 @@ class TeamLeadAgentRetroLockTests(unittest.TestCase):
             "Owned Paths:\n- `scripts/x.py`（只读）\n": [],
             "Owned Paths:\n- `scripts/x.py` (do not modify `scripts/x.py`)\n": [],
             "## Owned Paths (do not modify):\n- `scripts/x.py` \n": [],
+            "Owned Paths (do not modify unless approved):\n- `scripts/x.py`\n": [],
+            "Owned Paths (read-only unless approved):\n- `scripts/x.py`\n": [],
+            "- Owned Paths (full branch context, read-only unless explicitly writable below):\n  - `scripts/x.py`\n": ["scripts/x.py"],
             "Owned Paths: `a/b.py`; `c/d.py`.\n": ["a/b.py", "c/d.py"],
             "Owned Paths:\n- `skills/foo.py` (minimal surgical hooks, default OFF; see `other.py`)\n": ["skills/foo.py"],
         }
