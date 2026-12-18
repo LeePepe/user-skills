@@ -99,12 +99,13 @@ class TeamLeadAgentRetroLockTests(unittest.TestCase):
         self.assertEqual(module.extract_owned_paths_from_brief(
             "Owned Paths: `TBD`; `workflow_state`\n"
         ), [])
-        worktree = Path("/tmp/owned-paths-worktree")
+        worktree = (self.scratch / "wt-abs").resolve()
+        worktree.mkdir(parents=True, exist_ok=True)
         self.assertEqual(module._owned_paths_for_worktree(
-            ["/etc/passwd", "/other/repo/.github/workflows/ci.yml"], worktree
+            ["/etc/passwd", "/other/repo/.github/workflows/ci.yml", "/other/mount/skills/team-lead/SKILL.md"], worktree
         ), [])
         self.assertEqual(module._owned_paths_for_worktree(
-            ["/other/mount/skills/team-lead/SKILL.md"], worktree
+            [str(worktree / "skills/team-lead/SKILL.md")], worktree
         ), ["skills/team-lead/SKILL.md"])
         self.assertEqual(module.extract_owned_paths_from_brief(
             "## Owned Paths（严格范围）\n- `skills/team-lead/SKILL.md`\n"

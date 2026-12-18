@@ -75,6 +75,7 @@ class G1VerticalSliceTests(unittest.TestCase):
                 "mtime_iso": "2026-12-18T02:00:00+00:00",
                 "content": (
                     "- `python3 skills/team-lead/scripts/feedback_guard.py pre-review-check` (exit=0)\n"
+                    "Summary note: earlier run of feedback_guard.py pre-review-check had exit=1 before fix.\n"
                     f"- `python3 skills/code-review/scripts/discover_review_context.py --summary` (exit={1 if i < 3 else 0})\n"
                 ),
             }
@@ -137,8 +138,10 @@ class G1VerticalSliceTests(unittest.TestCase):
 
     def test_jev_fail_closed_and_hard_veto(self):
         self.assertEqual(adjudicate_with_jev("fix_correctness", {}, [], jev_decide_fn=None)["status"], "failed_unavailable")
-        self.assertEqual(adjudicate_with_jev("fix_correctness", {}, [], jev_decide_fn=lambda *_: {"confidence": .99}, hard_gate_passed=False)["status"], "failed")
-        self.assertEqual(adjudicate_with_jev("fix_correctness", {}, [], jev_decide_fn=lambda *_: {"confidence": .5})["status"], "pending_human_review")
+        self.assertEqual(adjudicate_with_jev("fix_correctness", {}, [], jev_decide_fn=lambda *_: {"confidence": .95})["status"], "failed_unavailable")
+        self.assertEqual(adjudicate_with_jev("fix_correctness", {}, [], jev_decide_fn=lambda *_: {"confidence": .95, "answer": "no"})["status"], "failed")
+        self.assertEqual(adjudicate_with_jev("fix_correctness", {}, [], jev_decide_fn=lambda *_: {"confidence": .99, "answer": True}, hard_gate_passed=False)["status"], "failed")
+        self.assertEqual(adjudicate_with_jev("fix_correctness", {}, [], jev_decide_fn=lambda *_: {"confidence": .5, "answer": True})["status"], "pending_human_review")
 
     def test_branch_recovery_deduplicates_and_requires_new_evidence(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -151,13 +154,16 @@ class G1VerticalSliceTests(unittest.TestCase):
 
     def test_frozen_experiment_and_pending_ledger(self):
         rubric = "frozen rubric v1"
-        result = evaluate_frozen_ab_experiment(frozen_rubric=rubric, frozen_rubric_sha256=hashlib.sha256(rubric.encode()).hexdigest(), dev_task_families=["a"], holdout_task_families=["b"], baseline={"score": 1}, candidate={"score": 2}, jev_decide_fn=lambda *_: {"confidence": .9, "answer": True})
+        valid_sha = hashlib.sha256(rubric.encode()).hexdigest()
+        result = evaluate_frozen_ab_experiment(frozen_rubric=rubric, frozen_rubric_sha256=valid_sha, dev_task_families=["a"], holdout_task_families=["b"], baseline={"score": 1}, candidate={"score": 2}, jev_decide_fn=lambda *_: {"confidence": .9, "answer": True})
         self.assertTrue(result["passed"])
         ledger = build_verified_outcome_ledger(candidate_id="c", fixed_commit_sha=None, evidence_bundle_id="bundle", observed_live_exposures=0)
         self.assertEqual(ledger["evaluationState"], "awaiting_exposure")
         self.assertEqual(ledger["x-g1Chain"]["statusColumns"]["live_exposure"], "pending_verification")
-        with self.assertRaises(ValueError):
-            evaluate_frozen_ab_experiment(frozen_rubric=rubric, frozen_rubric_sha256="0" * 64, dev_task_families=["a"], holdout_task_families=["a"], baseline={}, candidate={})
+        with self.assertRaisesRegex(ValueError, "overlap"):
+            evaluate_frozen_ab_experiment(frozen_rubric=rubric, frozen_rubric_sha256=valid_sha, dev_task_families=["a"], holdout_task_families=["a"], baseline={}, candidate={})
+        with self.assertRaisesRegex(ValueError, "SHA mismatch"):
+            evaluate_frozen_ab_experiment(frozen_rubric=rubric, frozen_rubric_sha256="0" * 64, dev_task_families=["a"], holdout_task_families=["b"], baseline={}, candidate={})
 
 
 if __name__ == "__main__":

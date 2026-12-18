@@ -533,9 +533,10 @@ class CopilotCLICollectorAdapter:
 
         receipt_call_re = re.compile(
             r"(?:python3|bash|sh)\b[^\n`]*?\bskills/([a-z0-9_-]+)/scripts/([A-Za-z0-9_.-]+)"
-            r"|(?:`|\b)(feedback_guard\.py|goal-queue\.py|goal-supervisor\.py|skill_contract\.py|discover_review_context\.py|m2_preflight\.py)"
+            r"|(?:`|(?:^|\|\s*|[-*+]\s+))(feedback_guard\.py|goal-queue\.py|goal-supervisor\.py|skill_contract\.py|discover_review_context\.py|m2_preflight\.py)"
             r"\s+(pre-review-check|audit|eval|status|scan|enqueue|next-wave|set-status|--repo|--validate-findings)\b"
         )
+        narration_re = re.compile(r"\b(?:earlier|previous|prior|historical|quoted)\b|\b(?:summary\s+note|note)\s*:", re.IGNORECASE)
         receipt_skill_map = {"feedback_guard.py": "team-lead", "goal-queue.py": "team-lead", "goal-supervisor.py": "team-lead", "skill_contract.py": "skill-contract", "discover_review_context.py": "code-review", "m2_preflight.py": "m2-dispatcher"}
         exit_re = re.compile(r"(?:\|\s*(0|1|2)\s*(?:\||:)|exit(?:\s*code)?\s*(?:=|:|\s)\s*\*{0,2}(\d+)\*{0,2})", re.IGNORECASE)
 
@@ -574,7 +575,7 @@ class CopilotCLICollectorAdapter:
                 acc.raw_chunks.append(raw_line); acc.line_spans.append((start_off, end_off)); acc.line_scope_indices.append(len(line_scopes))
                 acc.turn_count = 1; sessions_map[receipt_id] = acc
                 line_scopes.append((start_off, end_off, line_scope, receipt_id))
-                content_lines = [line for line in obj["content"].splitlines() if not any(marker in line for marker in ("如实记录", "自述", "实跑 `feedback_guard.py pre-review-check` 至", "记录 `feedback_guard.py"))]
+                content_lines = [line for line in obj["content"].splitlines() if not any(marker in line for marker in ("如实记录", "自述", "实跑 `feedback_guard.py pre-review-check` 至", "记录 `feedback_guard.py")) and not narration_re.search(line)]
                 for match_index, content_line in enumerate(content_lines, 1):
                     match = receipt_call_re.search(content_line)
                     exit_match = exit_re.search(content_line)

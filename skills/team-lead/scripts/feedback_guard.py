@@ -607,10 +607,7 @@ def _owned_paths_for_worktree(owned_paths: Sequence[str], worktree: Path) -> lis
         path = raw_path
         if raw_path.startswith("/"):
             try: path = Path(raw_path).expanduser().resolve().relative_to(root).as_posix()
-            except ValueError:
-                match = re.search(r"(?:^|/)((?:\.agents/skills|skills|scripts)/)", raw_path)
-                if not match: continue
-                path = raw_path[match.start(1):]
+            except ValueError: continue
         else:
             match = re.search(r"(?:^|/)((?:\.agents/skills|skills|scripts)/)", path)
             if match: path = path[match.start(1):]

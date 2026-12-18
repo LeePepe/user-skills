@@ -31,6 +31,18 @@ def validate_tool_investigation(record: Mapping[str, Any]) -> dict[str, Any]:
     return dict(record)
 
 
+def _parse_jev_polarity(value: Any) -> bool | None:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        norm = value.strip().lower()
+        if norm in {"true", "yes", "pass", "passed", "adopt_positive"}:
+            return True
+        if norm in {"false", "no", "fail", "failed", "adopt_negative"}:
+            return False
+    return None
+
+
 def adjudicate_with_jev(stage: str, state: Mapping[str, Any], questions: Sequence[str], *, jev_decide_fn: Callable[..., Any] | None, hard_gate_passed: bool = True, branch_id: str = "main") -> dict[str, Any]:
     if stage not in _STAGES:
         raise ValueError("unknown Jev stage")
@@ -41,25 +53,29 @@ def adjudicate_with_jev(stage: str, state: Mapping[str, Any], questions: Sequenc
         return {**base, "status": "failed_unavailable", "gate_action": "jev_unavailable"}
     try:
         result = jev_decide_fn(state, questions)
-        if result is None or (isinstance(result, Mapping) and (result.get("simulated") or result.get("mocked"))):
+        if not isinstance(result, Mapping) or result.get("simulated") or result.get("mocked"):
             return {**base, "status": "failed_unavailable", "gate_action": "jev_unavailable"}
-        if isinstance(result, Mapping):
-            confidence = float(result.get("confidence", result.get("score", 0.0)))
-            positive = result.get("answer", result.get("positive", True))
-        else:
-            confidence, positive = float(result), True
+        raw_conf = result.get("confidence", result.get("score"))
+        if isinstance(raw_conf, bool) or not isinstance(raw_conf, (int, float)):
+            return {**base, "status": "failed_unavailable", "gate_action": "jev_invalid_response"}
+        confidence = float(raw_conf)
+        if confidence != confidence or not 0.0 <= confidence <= 1.0:
+            return {**base, "status": "failed_unavailable", "gate_action": "jev_invalid_response"}
+        raw_ans = result["answer"] if "answer" in result else result.get("positive")
+        positive = _parse_jev_polarity(raw_ans)
+        if positive is None:
+            return {**base, "status": "failed_unavailable", "gate_action": "jev_invalid_response"}
     except Exception:
         return {**base, "status": "failed_unavailable", "gate_action": "jev_error"}
-    confidence = max(0.0, min(1.0, confidence))
     if confidence > 0.70:
-        status = "passed" if bool(positive) else "failed"
-        action = "adopt_positive" if bool(positive) else "adopt_negative"
+        status = "passed" if positive else "failed"
+        action = "adopt_positive" if positive else "adopt_negative"
         band = "high_confidence"
     elif confidence >= 0.30:
         status, action, band = "pending_human_review", "park", "grey_zone"
     else:
         status, action, band = "deferred_low_confidence", "defer", "low_confidence"
-    return {**base, "status": status, "gate_action": action, "confidence": confidence, "band": band, "answer": bool(positive)}
+    return {**base, "status": status, "gate_action": action, "confidence": confidence, "band": band, "answer": positive}
 
 
 @dataclass(frozen=True)
