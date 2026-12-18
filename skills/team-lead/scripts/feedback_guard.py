@@ -555,42 +555,45 @@ def _owned_item_parts(part: str) -> tuple[list[str], set[str]]:
     return [c for c in candidates if _normalize_owned_token(c) not in excluded], excluded
 def _extract_strict_owned_tokens(segment: str) -> list[str]:
     return [token for part in _split_owned_items(segment) for token in _owned_item_parts(part)[0]]
-def _extract_excluded_owned_paths_from_brief(brief_text: str) -> set[str]:
-    excluded: set[str] = set()
+def _parse_owned_and_excluded_from_brief(brief_text: str) -> tuple[list[str], list[str]]:
+    owned, excluded, in_owned = [], [], False
     for line in brief_text.splitlines():
-        stripped = line.strip(); match = _BRIEF_OWNED_HDR_RE.match(stripped)
-        source = (match.group(1) or "") if match else re.sub(r"^\s*(?:[-*+]|\d+[.)])\s+", "", line) if re.match(r"^\s*(?:[-*+]|\d+[.)])\s+", line) else ""
-        excluded.update(_owned_item_parts(source)[1])
-    return excluded
+        stripped, hdr_match = line.strip(), _BRIEF_OWNED_HDR_RE.match(line.strip())
+        if hdr_match:
+            in_owned = True
+            qualifier = re.search(r"(?:\([^\)\n]*\)|（[^）\n]*）)", stripped)
+            prohibited_header = qualifier and _OWNED_PROHIBITION_RE.search(qualifier.group(0)) and not re.search(r"(?i)\bunless\b", qualifier.group(0))
+            if prohibited_header:
+                in_owned, tokens = False, []
+            else:
+                segment = hdr_match.group(1) or ""
+                parts = _split_owned_items(segment)
+                parsed = [_owned_item_parts(part) for part in parts]
+                tokens = [token for candidates, _ in parsed for token in candidates]
+                excluded.extend(path for _, paths in parsed for path in paths)
+        elif not in_owned:
+            continue
+        else:
+            if re.match(r"^#{1,6}(?:\s|$)", stripped) or (stripped and _KEY_COLON_RE.match(stripped)): break
+            if not stripped: continue
+            bullet = re.match(r"^(?:[-*+]|\d+[.)])\s+(.+)$", stripped)
+            if not bullet: break
+            parsed = [_owned_item_parts(part) for part in _split_owned_items(bullet.group(1))]
+            tokens = [token for candidates, _ in parsed for token in candidates]
+            excluded.extend(path for _, paths in parsed for path in paths)
+        for token in tokens:
+            norm = _normalize_owned_token(token)
+            if norm and norm not in owned: owned.append(norm)
+    return owned, sorted(set(excluded))
+def _extract_excluded_owned_paths_from_brief(brief_text: str) -> set[str]:
+    return set(_parse_owned_and_excluded_from_brief(brief_text)[1])
 def _expand_owned_brace(token: str) -> list[str]:
     match = re.fullmatch(r"([^{}\s]*/[^{}\s]*)\{([^{}\s,]+(?:,[^{}\s,]+)+)\}([^{}\s]*)", token)
     if not match: return [token]
     prefix, choices, suffix = match.groups()
     return [f"{prefix}{choice}{suffix}" for choice in choices.split(",")]
 def extract_owned_paths_from_brief(brief_text: str) -> list[str]:
-    owned, in_owned, base_indent = [], False, 0
-    for line in brief_text.splitlines():
-        stripped, hdr_match = line.strip(), _BRIEF_OWNED_HDR_RE.match(line.strip())
-        if hdr_match:
-            in_owned, base_indent = True, len(line) - len(line.lstrip(" "))
-            qualifier = re.search(r"(?:\([^\)\n]*\)|（[^）\n]*）)", stripped)
-            prohibited_header = qualifier and _OWNED_PROHIBITION_RE.search(qualifier.group(0)) and not re.search(r"(?i)\bunless\b", qualifier.group(0))
-            if prohibited_header:
-                in_owned, tokens = False, []
-            else:
-                tokens = _extract_strict_owned_tokens(hdr_match.group(1) or "")
-        elif not in_owned: continue
-        else:
-            if re.match(r"^#{1,6}(?:\s|$)", stripped): break
-            if stripped and _KEY_COLON_RE.match(stripped): break
-            if not stripped: continue
-            bullet = re.match(r"^(?:[-*+]|\d+[.)])\s+(.+)$", stripped)
-            if not bullet: break
-            tokens = _extract_strict_owned_tokens(bullet.group(1))
-        for token in tokens:
-            norm = _normalize_owned_token(token)
-            if norm and norm not in owned: owned.append(norm)
-    return owned
+    return _parse_owned_and_excluded_from_brief(brief_text)[0]
 def _normalize_owned_token(raw: str) -> str:
     token = raw.strip().strip("\"'")
     if token.count("{") == token.count("}"): token = token.rstrip(",;").strip().strip("\"'")

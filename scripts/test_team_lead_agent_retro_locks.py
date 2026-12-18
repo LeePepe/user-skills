@@ -130,6 +130,36 @@ class TeamLeadAgentRetroLockTests(unittest.TestCase):
             with self.subTest(brief=brief_text):
                 self.assertEqual(module.extract_owned_paths_from_brief(brief_text), expected)
 
+    def test_owned_and_excluded_paths_parser_and_cli_boundaries(self) -> None:
+        module = load_module(FEEDBACK_GUARD, "feedback_owned_paths_boundaries")
+        cases = {
+            "Owned Paths:\n- `scripts/x.py` (do not modify)\n": [],
+            "Owned Paths:\n- `scripts/x.py` (read-only)\n": [],
+            "Owned Paths:\n- `scripts/x.py`（只读）\n": [],
+            "Owned Paths:\n- `scripts/x.py` (do not modify `scripts/x.py`)\n": [],
+            "## Owned Paths (do not modify):\n- `scripts/x.py` \n": [],
+            "Owned Paths: `a/b.py`; `c/d.py`.\n": ["a/b.py", "c/d.py"],
+            "Owned Paths:\n- `skills/foo.py` (minimal surgical hooks, default OFF; see `other.py`)\n": ["skills/foo.py"],
+        }
+        for brief_text, expected in cases.items():
+            with self.subTest(brief=brief_text):
+                self.assertEqual(module.extract_owned_paths_from_brief(brief_text), expected)
+        root, brief, receipt, _ = self.fixture_repo(1)
+        (root / "skills/team-lead/SKILL.md").write_text("changed\n", encoding="utf-8")
+        self.git(root, "add", ".")
+        self.git(root, "commit", "-qm", "outside owned change")
+        brief.write_text(
+            "## Owned Paths\n- `skills/team-lead/**` (excluding `skills/team-lead/SKILL.md`)\n"
+            "## Notes\n- Keep (excluding `skills/team-lead/scripts/feedback_guard.py`)\n",
+            encoding="utf-8",
+        )
+        self.assertEqual(module.extract_owned_paths_from_brief(brief.read_text(encoding="utf-8")), ["skills/team-lead/**"])
+        self.assertEqual(module._extract_excluded_owned_paths_from_brief(brief.read_text(encoding="utf-8")), {"skills/team-lead/SKILL.md"})
+        report, result = self.run_guard(root, brief, receipt)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("outside_owned_paths", {item["code"] for item in report["violations"]})
+        self.assertEqual(module._owned_paths_for_worktree(["other_repo/skills/team-lead/SKILL.md"], root), ["other_repo/skills/team-lead/SKILL.md"])
+
     def test_cli_rejects_backticked_prohibitions(self) -> None:
         root, brief, receipt, _ = self.fixture_repo(1)
         (root / "scripts").mkdir()
