@@ -553,16 +553,31 @@ _BRIEF_OWNED_HDR_RE = re.compile(
     r"(?:\s*(?:\([^\)\n]*\)|（[^）\n]*）))?\s*(?::(.*))?$"
 )
 _BACKTICK_RE = re.compile(r"`([^`\n]+)`")
-_KEY_COLON_RE = re.compile(r"^(?:\*\*)?[A-Za-z][A-Za-z0-9 _/-]{1,30}(?:\*\*)?\s*:")
+_KEY_COLON_RE = re.compile(r"^(?:[-*+]\s+|\d+[.)]\s+)?(?:\*\*)?[A-Za-z\u4e00-\u9fff][A-Za-z0-9\u4e00-\u9fff _/-]{0,30}(?:\*\*)?\s*:")
+_OWNED_PROHIBITION_RE = re.compile(r"(?i)\b(?:do\s+not|don't|must\s+not|should\s+not|cannot|can't|never|forbid(?:den)?|prohibit(?:ed)?|exclud(?:e|ed|ing)|except\b|outside\b|untouched|unmodified|not\s+(?:modify|edit|touch|change|write|owned|allowed)|no\s+(?:edits?|modif\w+|changes?|touch\w*|writes?)\b)|严禁|禁止|不得|切勿|勿改|不可|不改|不修改|不触碰|排除|除外|只读")
+_TRAILING_OWNED_NOTE_RE = re.compile(r"(?:\s*(?:\([^\)\n]*\)|（[^）\n]*）))+\s*$")
 def _split_owned_items(text: str) -> list[str]:
-    items, start, depth = [], 0, 0
+    items, start, depth, in_backticks = [], 0, 0, False
     for index, char in enumerate(text):
-        if char == "{": depth += 1
-        elif char == "}" and depth: depth -= 1
-        elif char in ",;" and not depth:
-            items.append(text[start:index].strip()); start = index + 1
-    items.append(text[start:].strip())
-    return [item for item in items if item]
+        if char == "`": in_backticks = not in_backticks
+        elif not in_backticks and char == "{": depth += 1
+        elif not in_backticks and char == "}" and depth: depth -= 1
+        elif char in ",;" and not depth and not in_backticks: items.append(text[start:index].strip()); start = index + 1
+    items.append(text[start:].strip()); return [item for item in items if item]
+def _extract_strict_owned_tokens(segment: str) -> list[str]:
+    cleaned = _TRAILING_OWNED_NOTE_RE.sub("", segment).strip()
+    if _OWNED_PROHIBITION_RE.search(_BACKTICK_RE.sub(" ", cleaned)): return []
+    tokens: list[str] = []
+    for part in _split_owned_items(cleaned):
+        if "`" in part:
+            match = re.fullmatch(r"`([^`\n]+)`", part)
+            if not match: continue
+            candidates = [match.group(1)]
+        elif re.search(r"\s", part):
+            continue
+        else: candidates = [part]
+        tokens.extend(candidate for token in candidates for candidate in _expand_owned_brace(token))
+    return tokens
 def _expand_owned_brace(token: str) -> list[str]:
     match = re.fullmatch(r"([^{}\s]*/[^{}\s]*)\{([^{}\s,]+(?:,[^{}\s,]+)+)\}([^{}\s]*)", token)
     if not match: return [token]
@@ -574,23 +589,20 @@ def extract_owned_paths_from_brief(brief_text: str) -> list[str]:
         stripped, hdr_match = line.strip(), _BRIEF_OWNED_HDR_RE.match(line.strip())
         if hdr_match:
             in_owned, base_indent = True, len(line) - len(line.lstrip(" "))
-            suffix = hdr_match.group(1) or ""
-            tokens = _BACKTICK_RE.findall(suffix) if "`" in suffix else _split_owned_items(suffix)
+            qualifier = re.search(r"(?:\([^\)\n]*\)|（[^）\n]*）)", stripped)
+            tokens = [] if qualifier and _OWNED_PROHIBITION_RE.search(qualifier.group(0)) else _extract_strict_owned_tokens(hdr_match.group(1) or "")
         elif not in_owned: continue
         else:
             if re.match(r"^#{1,6}(?:\s|$)", stripped): break
             indent = len(line) - len(line.lstrip(" "))
-            if indent <= base_indent and stripped and (re.match(r"^[-*+]\s+\*\*[^*]+\*\*\s*:", stripped) or _KEY_COLON_RE.match(stripped)): break
+            if indent <= base_indent and stripped and _KEY_COLON_RE.match(stripped): break
             if not stripped: continue
-            tokens = _BACKTICK_RE.findall(stripped) if "`" in stripped else []
-            if not tokens:
-                bullet = re.match(r"^[-*+]\s+(.+)$", stripped)
-                if not bullet: continue
-                tokens = _split_owned_items(bullet.group(1))
+            bullet = re.match(r"^(?:[-*+]|\d+[.)])\s+(.+)$", stripped)
+            if not bullet: break
+            tokens = _extract_strict_owned_tokens(bullet.group(1))
         for token in tokens:
-            for expanded in _expand_owned_brace(token):
-                norm = _normalize_owned_token(expanded)
-                if norm and norm not in owned: owned.append(norm)
+            norm = _normalize_owned_token(token)
+            if norm and norm not in owned: owned.append(norm)
     return owned
 def _normalize_owned_token(raw: str) -> str:
     token = raw.strip().strip("\"'")

@@ -110,6 +110,33 @@ class TeamLeadAgentRetroLockTests(unittest.TestCase):
         self.assertEqual(module.extract_owned_paths_from_brief(
             "## Owned Paths（严格范围）\n- `skills/team-lead/SKILL.md`\n"
         ), ["skills/team-lead/SKILL.md"])
+        cases = {
+            "Owned Paths:\n- Do not modify `scripts/x.py`\n": [],
+            "Owned Paths:\n- 严禁修改 `.github/workflows/ci.yml`\n": [],
+            "Owned Paths: never touch `scripts/x.py`\n": [],
+            "Owned Paths:\n- `skills/team-lead/SKILL.md`\n- Do not modify `scripts/x.py`\n": ["skills/team-lead/SKILL.md"],
+            "Owned Paths:\n- `skills/team-lead/SKILL.md` (do not modify `scripts/x.py`)\n": ["skills/team-lead/SKILL.md"],
+            "Owned Paths:\n- See `docs/spec.md` for context\n": [],
+            "Owned Paths:\n- Modify ONLY files matching `Owned Paths` (`quality-orchestrator/**`)\n": [],
+            "Owned Paths:\n- `skills/team-lead/SKILL.md`\nForbidden Paths:\n- `scripts/x.py`\n": ["skills/team-lead/SKILL.md"],
+            "Owned Paths:\n- `skills/team-lead/SKILL.md`\nThis prose mentions `scripts/x.py`.\n": ["skills/team-lead/SKILL.md"],
+            "Owned Paths:\n1. `skills/a.py`\n": ["skills/a.py"],
+            "Owned Paths: a/b.py; c/{d,e}.py\n": ["a/b.py", "c/d.py", "c/e.py"],
+        }
+        for brief_text, expected in cases.items():
+            with self.subTest(brief=brief_text):
+                self.assertEqual(module.extract_owned_paths_from_brief(brief_text), expected)
+
+    def test_cli_rejects_backticked_prohibitions(self) -> None:
+        root, brief, receipt, _ = self.fixture_repo(1)
+        (root / "scripts").mkdir()
+        (root / "scripts/x.py").write_text("changed\n", encoding="utf-8")
+        self.git(root, "add", ".")
+        self.git(root, "commit", "-qm", "outside change")
+        brief.write_text("Owned Paths:\n- Do not modify `scripts/x.py`\n", encoding="utf-8")
+        report, result = self.run_guard(root, brief, receipt)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("empty_owned_paths", {item["code"] for item in report["violations"]})
 
     def test_feedback_guard_budget_and_trace_positive_and_counter_cases(self) -> None:
         for role in ("m1_tl", "magpie/group/steering", "`group/steering`"):
