@@ -581,8 +581,6 @@ def _parse_owned_and_excluded_from_brief(brief_text: str) -> tuple[list[str], li
             parts = _split_owned_items(bullet.group(1))
         else: continue
         parsed_parts = [_owned_item_parts(part)[0] for part in parts]
-        if any(not candidates for candidates in parsed_parts):
-            return [], []
         for candidates in parsed_parts:
             for token in candidates:
                 norm = _normalize_owned_token(token)

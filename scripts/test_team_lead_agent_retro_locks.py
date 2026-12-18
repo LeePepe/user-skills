@@ -82,6 +82,7 @@ class TeamLeadAgentRetroLockTests(unittest.TestCase):
         module = load_module(FEEDBACK_GUARD, "feedback_owned_paths_strict")
         frozen = ("Owned Paths:\n"
                   "- `skills/team-lead/scripts/{herdr-dispatch.sh,jev_client.py,goal-supervisor.py}`\n"
+                  "- 相关 scripts/test_*.py\n"
                   "Interfaces: `not-owned`\n")
         self.assertEqual(module.extract_owned_paths_from_brief(frozen), [
             "skills/team-lead/scripts/herdr-dispatch.sh",
@@ -117,7 +118,8 @@ class TeamLeadAgentRetroLockTests(unittest.TestCase):
             "Owned Paths:\n- Do not modify `scripts/x.py`\n": [],
             "Owned Paths:\n- 严禁修改 `.github/workflows/ci.yml`\n": [],
             "Owned Paths: never touch `scripts/x.py`\n": [],
-            "Owned Paths:\n- `skills/team-lead/SKILL.md`\n- Do not modify `scripts/x.py`\n": [],
+            "Owned Paths:\n- `skills/team-lead/SKILL.md`\n- Do not modify `scripts/x.py`\n": ["skills/team-lead/SKILL.md"],
+            "- Owned Paths: `skills/a.py`; `skills/b.py` (read-only); `skills/c.py`.\n": ["skills/a.py", "skills/c.py"],
             "Owned Paths:\n- `skills/team-lead/SKILL.md` (do not modify `scripts/x.py`)\n": [],
             "Owned Paths:\n- See `docs/spec.md` for context\n": [],
             "Owned Paths:\n- Modify ONLY files matching `Owned Paths` (`quality-orchestrator/**`)\n": [],
