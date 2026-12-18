@@ -1367,7 +1367,12 @@ class _LocalWarehouseEvidenceResolver:
                         item = json.loads(line)
                     except (TypeError, ValueError):
                         continue
-                    if not isinstance(item, Mapping) or not _is_user_message(item):
+                    if not isinstance(item, Mapping):
+                        continue
+                    if item.get("collector") == "gtt" and item.get("record_type") == "receipt":
+                        intent = f"Verify engineering receipt for goal {item.get('goal_id') or 'workspace'}"
+                        break
+                    if not _is_user_message(item):
                         continue
                     message = item.get("message")
                     intent = _intent_from_value(
