@@ -562,7 +562,8 @@ def _parse_owned_and_excluded_from_brief(brief_text: str) -> tuple[list[str], li
         if hdr_match:
             in_owned = True
             qualifier = re.search(r"(?:\([^\)\n]*\)|（[^）\n]*）)", stripped)
-            prohibited_header = qualifier and _OWNED_PROHIBITION_RE.search(qualifier.group(0)) and not re.search(r"(?i)\bunless\b", qualifier.group(0))
+            qualifier_text = qualifier.group(0) if qualifier else ""
+            prohibited_header = bool(qualifier and _OWNED_PROHIBITION_RE.search(qualifier_text) and not (re.search(r"(?i)\bread[-\s]?only\s+unless\s+(?:explicitly\s+)?writable\s+below\b", qualifier_text) and not re.search(r"(?i)(?:\b(?:do\s+not|don't|must\s+not|should\s+not|cannot|can't|never|forbid|prohibit)\b|严禁|禁止|不得|切勿|勿动|勿改|不可)", qualifier_text)))
             if prohibited_header:
                 in_owned, tokens = False, []
             else:
@@ -615,7 +616,6 @@ def _owned_paths_for_worktree(owned_paths: Sequence[str], worktree: Path) -> lis
             if path.startswith(prefix): path = path[len(prefix):]
         if path not in normalized: normalized.append(path)
     return normalized
-
 def _matches_owned_path(rel_path: str, owned_patterns: Sequence[str]) -> bool:
     norm_file = PurePosixPath(rel_path.removeprefix("./")).as_posix()
     for raw_pat in owned_patterns:
