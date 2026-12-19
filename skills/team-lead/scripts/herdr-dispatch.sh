@@ -16,6 +16,7 @@ EOF
 }
 NAME=""; KIND=""; CWD=""; PROMPT=""; HANDOFF_DIR="${HERDR_HANDOFF_DIR:-}"
 CALLER_AGENT_ROLE="${HERDR_AGENT_ROLE:-}"
+CALLER_DISPATCH_MANAGED="${HERDR_DISPATCH_MANAGED:-}"
 SRC_PANE="${HERDR_PANE_ID:-}"
 DIRECTION="right"
 NEW_WORKSPACE=0; NO_REUSE_EXISTING=0; WORKSPACE_LABEL=""; NEW_WORKSPACE_ID=""; TARGET_WORKSPACE_ID=""; TAB_LABEL=""; NEW_TAB_ID=""
@@ -205,17 +206,18 @@ esac
 ORIGIN_ROLE="writer"
 if [[ "$RAW_ROLE" == "m2" || "$RAW_ROLE" == "m2-dispatcher" || "$RAW_ROLE" == "m2_dispatcher" || ( -z "$RAW_ROLE" && "$ORIGINAL_NAME" =~ ^m2- ) ]]; then ORIGIN_ROLE="m2"
 elif [[ "$ROLE" == "team_lead" || "$ORIGINAL_NAME" =~ -goal-tl- ]]; then ORIGIN_ROLE="m1"
+elif [[ "$ROLE" == "planner" ]]; then ORIGIN_ROLE="planner"
 elif [[ "$ROLE" == "code_reviewer" || "$ROLE" == "planner_reviewer" || "$ROLE" == "fresh_eyes" || "$ORIGINAL_NAME" =~ -reviewer- ]]; then ORIGIN_ROLE="reviewer"
 elif [[ "$ROLE" == "explorer" || "$ORIGINAL_NAME" =~ -explorer- ]]; then ORIGIN_ROLE="explorer"
 elif [[ "$ROLE" == "pr_monitor" || "$ORIGINAL_NAME" =~ -pr-monitor- ]]; then ORIGIN_ROLE="pr_monitor"
 elif [[ "$ROLE" == "designer" ]]; then ORIGIN_ROLE="designer"
 fi
 PARENT_PANE="${SRC_PANE:-${HERDR_PANE_ID:-}}"
-ORIGIN_SENDER="${HERDR_ORIGIN_SENDER:-${HERDR_AGENT_NAME:-${PARENT_PANE:-${HERDR_AGENT_ROLE:-cli}}}}"
+ORIGIN_SENDER="${HERDR_ORIGIN_SENDER:-${HERDR_AGENT_NAME:-${PARENT_PANE:-${CALLER_AGENT_ROLE:-cli}}}}"
 ORIGIN_GOAL="${HERDR_ORIGIN_GOAL:-${GOAL_NAME:-${WORKSPACE_LABEL:-${TAB_LABEL:-${ORIGINAL_NAME%-goal-tl-r*}}}}}"
 ORIGIN_SENDER="$(printf '%s' "$ORIGIN_SENDER" | tr '[:space:]>' '-')"
 ORIGIN_GOAL="$(printf '%s' "$ORIGIN_GOAL" | tr '[:space:]>' '-')"
-export HERDR_SPAWN_ORIGIN="agent_dispatch" HERDR_AGENT_ROLE="$ORIGIN_ROLE" HERDR_PARENT_PANE="$PARENT_PANE"
+export HERDR_SPAWN_ORIGIN="agent_dispatch" HERDR_AGENT_ROLE="$ORIGIN_ROLE" HERDR_PARENT_PANE="$PARENT_PANE" HERDR_DISPATCH_MANAGED="1"
 USER_SKILLS_DIR="$HOME/Development/user-skills"; WORKTREES_ROOT="${HERDR_WORKTREES_ROOT:-$HOME/Development/worktrees}"; REQUESTED_CWD="$CWD"; INFERRED_GOAL_CONTEXT=0
 if [[ "$ROLE" == "team_lead" && "$ORIGINAL_NAME" =~ ^([a-z0-9][a-z0-9_-]*)-goal-tl-r[0-9]+$ ]]; then
   GOAL_NAME="${BASH_REMATCH[1]}"
@@ -236,9 +238,14 @@ if [[ "$ROLE" == "team_lead" && "$ORIGINAL_NAME" =~ ^([a-z0-9][a-z0-9_-]*)-goal-
     INFERRED_GOAL_CONTEXT=1
   fi
 fi
-# Engineering writes are TL-owned; fail closed before any Writer process starts.
+# Cooperative env-var caller guardrails: explorer is strictly leaf-only (no nesting); engineering writes are TL-owned.
+CALLER_ROLE_LC="$(printf '%s' "$CALLER_AGENT_ROLE" | tr '[:upper:]' '[:lower:]')"
+case "$CALLER_ROLE_LC" in explorer|exp) die_usage "explorer is a strict read-only leaf and cannot dispatch any role (${ROLE:-$ORIGINAL_NAME})" ;; esac
 if [[ "$ROLE" == "writer" ]]; then
-  case "$CALLER_AGENT_ROLE" in ""|m1|team_lead|team-lead|tl|steering|m1_tl|m1-tl) ;; *) die_usage "writer dispatch must originate from team_lead, not $CALLER_AGENT_ROLE" ;; esac
+  if [[ "$CALLER_DISPATCH_MANAGED" == "1" && -z "$CALLER_ROLE_LC" ]]; then
+    die_usage "writer dispatch must originate from team_lead, not unmanaged/empty managed pane"
+  fi
+  case "$CALLER_ROLE_LC" in ""|m1|team_lead|team-lead|tl|steering|m1_tl|m1-tl) ;; *) die_usage "writer dispatch must originate from team_lead, not $CALLER_AGENT_ROLE" ;; esac
   python3 "$(dirname "${BASH_SOURCE[0]}")/workflow_state.py" writer-guard "$HANDOFF_DIR" "${HERDR_HANDOFF_ROOT:-$HOME/Development/handoff}" "$ORIGIN_GOAL" "$NAME" "$PROMPT" "$CWD"
 fi
 if [[ "$INFERRED_GOAL_CONTEXT" -eq 1 ]]; then
@@ -798,6 +805,27 @@ elif kind == "codex":
 PY
 fi
 # For copilot subagents, auto-inject --allow-all + safety --deny-tool redlines + baseline --add-dir so background panes do not block.
+if [[ "$KIND" == "codex" ]]; then
+  case "$ROLE" in
+    explorer|code_reviewer|planner_reviewer|research_primary|research_co|fresh_eyes)
+      HAS_READONLY_SANDBOX=0; prev_was_sandbox=0
+      for arg in "${AGENT_ARGS[@]+"${AGENT_ARGS[@]}"}"; do
+        if [[ "$prev_was_sandbox" -eq 1 ]]; then
+          [[ "$arg" == "read-only" ]] || die_usage "read-only role '$ROLE' requires 'read-only' sandbox (got '$arg')"
+          HAS_READONLY_SANDBOX=1; prev_was_sandbox=0; continue
+        fi
+        case "$arg" in
+          -s|--sandbox) prev_was_sandbox=1 ;;
+          -s=*|--sandbox=*) [[ "${arg#*=}" == "read-only" ]] || die_usage "read-only role '$ROLE' requires 'read-only' sandbox (got '$arg')"; HAS_READONLY_SANDBOX=1 ;;
+          -s?*) [[ "${arg#-s}" == "read-only" ]] || die_usage "read-only role '$ROLE' requires 'read-only' sandbox (got '$arg')"; HAS_READONLY_SANDBOX=1 ;;
+          --dangerously-bypass-approvals-and-sandbox|--full-auto) die_usage "read-only role '$ROLE' requires 'read-only' sandbox (forbidden '$arg')" ;;
+        esac
+      done
+      [[ "$prev_was_sandbox" -eq 0 ]] || die_usage "read-only role '$ROLE' requires 'read-only' sandbox (missing sandbox mode)"
+      [[ "$HAS_READONLY_SANDBOX" -eq 1 ]] || AGENT_ARGS+=(-s read-only)
+      ;;
+  esac
+fi
 if [[ "$KIND" == "copilot" ]]; then
   HAS_ALLOW_ALL=0; HAS_NO_ASK=0
   EXISTING_ADD_DIRS=()
