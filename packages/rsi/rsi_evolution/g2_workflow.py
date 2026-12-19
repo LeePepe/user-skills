@@ -5,7 +5,10 @@ import argparse
 import hashlib
 import json
 import os
+import re
+import subprocess
 import tempfile
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Mapping, Sequence
@@ -50,40 +53,52 @@ class G2WorkflowEngine:
                 return False
         return True
 
-    def discover(self, inputs: Mapping[str, Any]) -> dict[str, Any]:
+    def discover(self, inputs: Mapping[str, Any], *, require_recorded_invocations: bool = False) -> dict[str, Any]:
         self._admit(inputs)
         records = inputs.get("records", inputs)
         if not isinstance(records, Mapping):
             raise ValueError("inputs.records must be an object")
+        raw_invocations = inputs.get("tool_invocations")
+        require = require_recorded_invocations or inputs.get("require_recorded_invocations") is True
+        if require and raw_invocations is None:
+            raise ValueError("tool_invocations are required")
+        inv_by_tool: dict[str, dict[str, Any]] = {}
+        if raw_invocations is not None:
+            values = raw_invocations.values() if isinstance(raw_invocations, Mapping) else raw_invocations
+            if not isinstance(values, Sequence) or isinstance(values, (str, bytes)):
+                values = list(values)
+            for raw in values:
+                if not isinstance(raw, Mapping):
+                    raise ValueError("tool_invocations must contain objects")
+                inv = validate_tool_investigation(raw)
+                if inv.get("exit_code", 0) != 0:
+                    raise ValueError("tool invocation must complete successfully")
+                if require and (not isinstance(inv.get("output_artifact_ref"), str) or not inv["output_artifact_ref"] or not isinstance(inv.get("output_sha256"), str) or not re.fullmatch(r"[0-9a-fA-F]{64}", inv["output_sha256"])):
+                    raise ValueError("recorded tool invocation requires artifact ref and sha256")
+                inv_by_tool[str(inv["tool_name"])] = dict(inv)
         tools: dict[str, dict[str, Any]] = {}
         findings: dict[str, dict[str, Any]] = {}
-        for index, rule in enumerate(self.scenario.signal_extractors):
+        for rule in self.scenario.signal_extractors:
             tool = str(rule["tool_name"])
             source = records.get(rule["source"], [])
             if not isinstance(source, Sequence) or isinstance(source, (str, bytes)):
                 raise ValueError(f"source {rule['source']} must be a list")
+            if raw_invocations is not None and source and tool not in inv_by_tool:
+                raise ValueError(f"missing completed tool invocation: {tool}")
             matches = [dict(row) for row in source if isinstance(row, Mapping) and self._matches(rule, row)]
-            invocation = validate_tool_investigation({
-                "tool_name": tool, "selection_rationale": "declarative scenario extractor",
-                "tool_version": "scenario-config-v1", "input_basis": rule["source"],
-                "output_summary": f"{len(matches)} matching records", "contribution": rule["finding_key"],
-                "execution_kind": "deterministic_execution",
-                "cost": {"monetary_cost_usd": 0.0, "cost_status": "verified_zero_local_deterministic"},
-            })
+            if not source:
+                continue
+            invocation = inv_by_tool.get(tool)
+            if invocation is None:
+                invocation = validate_tool_investigation({"tool_name": tool, "selection_rationale": "declarative scenario extractor", "tool_version": "scenario-config-v1", "input_basis": rule["source"], "output_summary": f"{len(matches)} matching records", "contribution": rule["finding_key"], "execution_kind": "deterministic_execution", "cost": {"monetary_cost_usd": 0.0, "cost_status": "verified_zero_local_deterministic"}})
             tools.setdefault(tool, {"tool": tool, "investigation": invocation, "matches": 0})["matches"] += len(matches)
             if matches:
                 key = str(rule["finding_key"])
-                item = findings.setdefault(key, {
-                    "finding_key": key, "landing_dimension": rule["landing_dimension"],
-                    "compute_tier": rule["compute_tier"], "title": rule.get("title", key),
-                    "proposed_intervention": rule.get("proposed_intervention", "Review declarative evidence"),
-                    "independent_families": set(), "tools": set(), "records": [],
-                })
+                item = findings.setdefault(key, {"finding_key": key, "landing_dimension": rule["landing_dimension"], "compute_tier": rule["compute_tier"], "title": rule.get("title", key), "proposed_intervention": rule.get("proposed_intervention", "Review declarative evidence"), "independent_families": set(), "tools": set(), "records": []})
                 item["tools"].add(tool)
                 for owned_path in rule.get("owned_paths", ()):
                     normalized = os.path.normpath(owned_path)
-                    if normalized not in item.setdefault("owned_paths", []):
-                        item["owned_paths"].append(normalized)
+                    if normalized not in item.setdefault("owned_paths", []): item["owned_paths"].append(normalized)
                 item["records"].extend(matches)
                 for row in matches:
                     family = row.get("family_id") or row.get("task_family") or row.get("family")
@@ -92,15 +107,32 @@ class G2WorkflowEngine:
             raise ValueError("insufficient distinct discovery tools")
         admitted, parked = [], []
         for item in findings.values():
-            item["independent_family_count"] = len(item["independent_families"])
-            item["tool_count"] = len(item["tools"])
-            item.pop("independent_families")
-            item["tools"] = sorted(item["tools"])
-            if item["independent_family_count"] >= self.scenario.min_independent_families:
-                admitted.append(item)
-            else:
-                parked.append({**item, "status": "evidence_supplement"})
-        return {"scenario_id": self.scenario.scenario_id, "tools": list(tools.values()), "admitted": admitted, "parked": parked}
+            item["independent_family_count"] = len(item["independent_families"]); item["tool_count"] = len(item["tools"]); item.pop("independent_families"); item["tools"] = sorted(item["tools"])
+            (admitted if item["independent_family_count"] >= self.scenario.min_independent_families else parked).append(item if item["independent_family_count"] >= self.scenario.min_independent_families else {**item, "status": "evidence_supplement"})
+        result = {"scenario_id": self.scenario.scenario_id, "tools": list(tools.values()), "admitted": admitted, "parked": parked}
+        if raw_invocations is not None: result["recorded_tool_invocations"] = [inv_by_tool[t] for t in sorted(inv_by_tool)]
+        return result
+
+    def execute_discovery_tools(self, tool_specs: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+        records: dict[str, list[Any]] = {}
+        invocations = []
+        for spec in tool_specs:
+            started = time.monotonic(); command = spec.get("command")
+            if not isinstance(spec.get("tool_name"), str) or not isinstance(command, list) or not all(isinstance(x, str) for x in command): raise ValueError("invalid tool spec")
+            completed = subprocess.run(command, cwd=spec.get("cwd"), env=({**os.environ, **spec["env"]} if isinstance(spec.get("env"), Mapping) else None), capture_output=True, text=True, check=False)
+            if completed.returncode != 0: raise RuntimeError(f"discovery tool failed: {spec['tool_name']}")
+            artifact = Path(str(spec["output_artifact_path"]))
+            if spec.get("stdout_to_artifact"): artifact.write_text(completed.stdout, encoding="utf-8")
+            if not artifact.is_file(): raise RuntimeError(f"missing discovery artifact: {artifact}")
+            data = json.loads(artifact.read_text(encoding="utf-8")); wall = int((time.monotonic() - started) * 1000)
+            for source, key in spec.get("records_from_json_key", {}).items():
+                value = data
+                for part in str(key).split("."): value = value[part]
+                if not isinstance(value, list): raise ValueError("records mapping must resolve to a list")
+                records[source] = value
+            digest = hashlib.sha256(artifact.read_bytes()).hexdigest()
+            invocations.append({"tool_name": spec["tool_name"], "selection_rationale": spec["selection_rationale"], "tool_version": spec["tool_version"], "input_basis": spec["input_basis"], "output_summary": spec["contribution"], "contribution": spec["contribution"], "execution_kind": "deterministic_execution", "cost": {"monetary_cost_usd": 0.0, "cost_status": "verified_zero_local_deterministic", "wall_clock_ms": wall}, "exit_code": 0, "wall_clock_ms": wall, "output_artifact_ref": spec["output_artifact_ref"], "output_sha256": digest})
+        return {"records": records, "tool_invocations": invocations}
 
     def validate_candidate(self, candidate: Mapping[str, Any]) -> dict[str, Any]:
         """Apply immutable rubric gates before a hypothesis can be scheduled."""
@@ -176,8 +208,8 @@ class G2WorkflowEngine:
                 "live_exposure_status": "observed" if live_exposure_samples else "pending_verification", "offline_effective": bool(offline_effective),
                 "replay_kind": replay_kind, "realized_benefit": realized_benefit, "cost": chosen_cost}
 
-    def run(self, inputs: Mapping[str, Any], recovery_ledger: Path | None = None) -> dict[str, Any]:
-        result = self.discover(inputs)
+    def run(self, inputs: Mapping[str, Any], recovery_ledger: Path | None = None, *, require_recorded_invocations: bool = False) -> dict[str, Any]:
+        result = self.discover(inputs, require_recorded_invocations=require_recorded_invocations)
         if recovery_ledger:
             ledger = BranchRecoveryLedger(recovery_ledger)
             for item in result["parked"]:
@@ -192,9 +224,17 @@ def main(argv: Sequence[str] | None = None) -> int:
     sub = parser.add_subparsers(dest="command", required=True)
     run = sub.add_parser("run-scenario")
     run.add_argument("--scenario", type=Path, required=True); run.add_argument("--inputs", type=Path, required=True); run.add_argument("--out", type=Path, required=True); run.add_argument("--recovery-ledger", type=Path)
+    run.add_argument("--tool-specs", type=Path); run.add_argument("--require-recorded-invocations", action="store_true")
     args = parser.parse_args(argv)
     if args.command == "run-scenario":
-        result = G2WorkflowEngine(load_scenario_config(args.scenario)).run(json.loads(args.inputs.read_text(encoding="utf-8")), args.recovery_ledger)
+        inputs = json.loads(args.inputs.read_text(encoding="utf-8"))
+        if args.tool_specs:
+            extracted = G2WorkflowEngine(load_scenario_config(args.scenario)).execute_discovery_tools(json.loads(args.tool_specs.read_text(encoding="utf-8")))
+            merged_records = dict(inputs.get("records", {}))
+            merged_records.update(extracted["records"])
+            inputs.update({"records": merged_records, "tool_invocations": extracted["tool_invocations"]})
+            args.require_recorded_invocations = True
+        result = G2WorkflowEngine(load_scenario_config(args.scenario)).run(inputs, args.recovery_ledger, require_recorded_invocations=args.require_recorded_invocations)
         payload = (json.dumps(result, indent=2, sort_keys=True, default=list) + "\n").encode("utf-8")
         fd, temporary = tempfile.mkstemp(prefix=f".{args.out.name}.", dir=str(args.out.parent))
         try:
