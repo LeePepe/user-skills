@@ -276,7 +276,6 @@ if [[ "${#NAME}" -gt 32 && "$NAME" =~ ^[a-z][a-z0-9_-]*$ ]]; then
   NAME="${NAME_PREFIX}-${NAME_HASH}"
   printf "[herdr-dispatch] Advisory: --name '%s' (%d chars > 32) auto-truncated to '%s'. See skills/team-lead/references/bots-and-agents.md\n" "$ORIGINAL_NAME" "${#ORIGINAL_NAME}" "$NAME" >&2
 fi
-# Reject invalid names before pane split so a failed start cannot leave an orphan pane.
 if [[ ! "$NAME" =~ ^[a-z][a-z0-9_-]{0,31}$ ]]; then
   die_usage "--name '$NAME' must match ^[a-z][a-z0-9_-]{0,31}$ (<=32 chars) before splitting pane"
 fi
