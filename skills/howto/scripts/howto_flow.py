@@ -79,7 +79,7 @@ _CYBERNETIC_PYRAMID: tuple[dict[str, Any], ...] = (
         "skills": [
             "howto", "workflow-hub", "my-designer", "design-studio", "codebase-design",
             "linear-board", "issue-brief", "knowledge-digest", "save-tool", "story-craft",
-            "nas-smart-home", "xcode-cli",
+            "nas-smart-home", "xcode-cli", "ios-concurrency-swiftui", "ios-architecture-testing", "ios-debugging-performance", "apple-qa-explorer",
         ],
         "summary": "标准业务节点执行（研发交付 E1–E5/E7–E9/E12/Q1–Q3、信息与看板 I1–I6/G1–G2、个人知识与云/家居底座 P1/P4–P6/P9/O1–O6），其中 I5/G1 桥接 L4 人类门禁",
     },

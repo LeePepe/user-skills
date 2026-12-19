@@ -215,9 +215,9 @@ def _compact_reuse_manifest(
             must_scripts.append(name)
 
     nodes_top = matched_nodes[:6]
-    skills_top = must_skills[:6]
+    skills_top = must_skills[:8]
     kits_top = must_kits[:4]
-    scripts_top = must_scripts[:4]
+    scripts_top = must_scripts[:6]
 
     parts: list[str] = []
     if nodes_top:
@@ -251,9 +251,39 @@ def _compact_reuse_manifest(
     }
 
 
+def build_reuse_manifest_query(
+    message: str,
+    targets: list[dict[str, Any]] | None = None,
+) -> str:
+    """Append matched target_repo / topic_id / space signals to the reuse-manifest lookup query without mutating sub_prompt."""
+    base = strip_herdr_origin_comments(_text(message))
+    extras: list[str] = []
+    seen = {base.casefold()} if base else set()
+    low_base = base.casefold()
+    for target in targets or []:
+        if not isinstance(target, dict):
+            continue
+        for key in ("target_repo", "topic_id", "space"):
+            val = _text(target.get(key))
+            if not val or val.casefold() in {"unspecified", "m2", "auto", "new-domain", "user-skills"}:
+                continue
+            # Keep user-skills internal maintenance topics (`skills-*`) from inflating generic queries.
+            if val.casefold().startswith("skills-"):
+                continue
+            low = val.casefold()
+            if low in low_base or low in seen:
+                continue
+            seen.add(low)
+            extras.append(val)
+    if not extras:
+        return base
+    return f"{base} {' '.join(extras)}".strip()
+
+
 def resolve_howto_reuse_manifest(
     query: str,
     *,
+    targets: list[dict[str, Any]] | None = None,
     howto_script: Path = HOWTO_FLOW_SCRIPT_PATH,
     runner: CommandRunner | None = None,
     timeout: float = 4.0,
@@ -263,7 +293,8 @@ def resolve_howto_reuse_manifest(
     Uses direct in-process import by default for ~1ms latency (zero subprocess spawn cost),
     while honoring an explicit custom `runner` for subprocess/mocked callers.
     """
-    clean_query = strip_herdr_origin_comments(_text(query))[:320]
+    enriched = build_reuse_manifest_query(query, targets) if targets else strip_herdr_origin_comments(_text(query))
+    clean_query = enriched[:320]
     if not clean_query:
         return {"ok": False, "skipped": True, "reason": "empty_query", "node_ids": [], "must_reuse_skills": [], "must_reuse_scripts": [], "compact_hint": ""}
     if not howto_script.is_file():

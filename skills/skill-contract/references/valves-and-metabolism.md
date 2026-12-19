@@ -16,7 +16,7 @@ Executable `.py`, `.sh`, and `.ts` files under `skills/*/scripts/**` above 800 l
 
 ## Valve 4 — sharing and metabolism
 
-S1 reports absolute or missing `broken-symlink` targets. S2 includes sibling documents for `orphan-reference`. S3 reports divergent same-named non-wrapper scripts; ignore `__init__.py` and relative directory symlinks. Pure `<15`-non-empty-body-line scriptless skills whose body merely delegates `Call the Skill tool with "<other>"` emit `two-hop-skill-stub`. `boilerplate-table-decay` (`soft_advisory_exit_0`) flags `references/*.md` tables (`>=8` data rows) where `>=50%` of rows repeat an identical `>=20`-character cell. Replace the least useful L1 row One-In-One-Out.
+S1 reports absolute or missing `broken-symlink` targets. S2 includes sibling documents for `orphan-reference`. S3 reports divergent same-named non-wrapper scripts; ignore `__init__.py` and relative directory symlinks. Pure `<15`-non-empty-body-line scriptless skills whose body merely delegates `Call the Skill tool with "<other>"` emit `two-hop-skill-stub`. Canonical skills under `skills/*/SKILL.md` must also be wired into `skills/howto/scripts/howto_reuse_rules.py` (`REUSE_SKILL_RULES` / `STANDALONE_SKILL_ROUTES`), `howto_map_sink.py` (`FLOW_MAP_SCENARIOS`), or `howto_flow.py` (`_CYBERNETIC_PYRAMID` / `_SKILL_CLI_ROUTES`); missing entries emit `unwired-canonical-skill`. `boilerplate-table-decay` (`soft_advisory_exit_0`) flags `references/*.md` tables (`>=8` data rows) where `>=50%` of rows repeat an identical `>=20`-character cell. Replace the least useful L1 row One-In-One-Out.
 
 ### Role & Domain Purity Rule (`sink-rule` / 落实到skill)
 

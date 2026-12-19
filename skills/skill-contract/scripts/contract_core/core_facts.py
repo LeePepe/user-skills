@@ -4,6 +4,7 @@ from .core_common import *
 from .core_eval import *
 from .core_hygiene import *
 from .core_swift_theme import *
+from .core_wiring import check_canonical_skill_wiring, collect_wired_canonical_skills
 from .core_sink_guard import drawer_route, guard_preservation, incremental_add, section_bounds, skill_line_cap, within_budget
 
 def _diff_facts(repo_root: Path) -> list[str]:
@@ -752,6 +753,12 @@ def audit(args: argparse.Namespace, discover_packages=None) -> int:
                 findings.append({"code": "duplicate-script-fork", "script": name, "paths": [str(path) for path in real]})
     if repo_arg and not skill_names:
         findings.extend(check_repo_appearance_hygiene(repo_arg))
+    if not skill_names:
+        wiring_root = Path(repo_arg).expanduser().resolve() if repo_arg else ROOT
+        canonical_root = (wiring_root / "skills").resolve()
+        canonical_pkgs = [p for p in selected if p.parent.resolve() == canonical_root]
+        if canonical_pkgs:
+            findings.extend(check_canonical_skill_wiring(wiring_root, canonical_pkgs))
     findings = [_enrich_finding(item) for item in findings]
     result: dict[str, Any] = {"ok": not findings, "skills": len(selected), "findings": findings, "advisories": advisories}
     if findings:

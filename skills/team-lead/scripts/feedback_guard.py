@@ -14,6 +14,7 @@ _SCRIPT_DIR = Path(__file__).resolve().parent
 if str(_SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPT_DIR))
 from skill_runtime.cli_contract import SelfDisclosingArgumentParser  # noqa: E402
+from swift_pre_review_audit import run_swift_best_practice_audit  # noqa: E402
 from ui_closeout_guard import PLAYBOOK_GUIDANCE, evaluate_pre_review_ui_gate  # noqa: E402
 from fact_collectors import add_cli_parsers, run_cli_command  # noqa: E402
 from feedback_guard_cache import run_cached  # noqa: E402
@@ -850,6 +851,7 @@ def run_pre_review_check(
     events_jsonl: Path | None = None,
     require_ui_traceback: bool = False,
     design_spec: Path | None = None,
+    swift_audit: bool = True,
 ) -> dict[str, Any]:
     """Deterministic pre-review gate catching recurring R1 Writer failures before Reviewer dispatch."""
     wt = worktree.expanduser().resolve()
@@ -998,6 +1000,10 @@ def run_pre_review_check(
             combined_diff_parts.append(working_diff_proc.stdout or "")
     combined_diff = "\n".join(combined_diff_parts)
     violations.extend(check_swiftui_and_error_retry_guards(wt, changed_files, combined_diff))
+    swift_audit_summary, swift_audit_violations = run_swift_best_practice_audit(
+        wt, changed_files, enabled=swift_audit,
+    )
+    violations.extend(swift_audit_violations)
     current_file = ""
     leaked_paths: list[str] = []
     leaked_tokens: list[str] = []
@@ -1122,6 +1128,7 @@ def run_pre_review_check(
         "head_ref": target_head,
         "owned_paths": owned_paths,
         "changed_files": changed_files,
+        "swift_best_practice_audit": swift_audit_summary,
         "violations": violations,
     }
     if ui_enforced or ui_violations:
@@ -1263,6 +1270,7 @@ def _build_cli_parser() -> argparse.ArgumentParser:
     p_pre.add_argument("--events-jsonl", "--trace-jsonl", dest="events_jsonl", type=Path, default=None, help="Optional events.jsonl trace for R10 verification grounding")
     p_pre.add_argument("--require-ui-traceback", action="store_true", help="Require UI PNG snapshot, whitespace check, and Designer Visual Traceback in R10 receipt")
     p_pre.add_argument("--design-spec", type=Path, default=None, help="Explicit design.md path triggering UI closeout verification")
+    p_pre.add_argument("--skip-swift-audit", action="store_true", help="Skip 0-token Swift expert static audit (CS-*/AT-*/DP-*) on changed .swift files")
     p_pre.add_argument("--no-cache", action="store_true", help="Bypass the short-TTL pre-review cache")
     p_pre.add_argument("--json", action="store_true", default=True, help="Emit JSON output (default True)")
     p_diff = sub.add_parser("diff-check", aliases=["whitespace-check"], help="Report git whitespace/conflict issues as a soft advisory")
@@ -1287,7 +1295,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             base_ref=args.base_ref, head_ref=args.head_ref, allow_dirty=args.allow_dirty,
             actor_role=args.actor_role, max_inline_files=args.max_inline_files,
             events_jsonl=args.events_jsonl, require_ui_traceback=args.require_ui_traceback,
-            design_spec=args.design_spec,
+            design_spec=args.design_spec, swift_audit=not args.skip_swift_audit,
         )
         print(json.dumps(report, ensure_ascii=False, indent=2))
         if not report["ok"] and report.get("guidance"):

@@ -1,0 +1,379 @@
+#!/usr/bin/env python3
+"""Regression tests for Swift expert skill wiring, pre-review Swift static audit hook,
+and the `unwired-canonical-skill` anti-orphan physical lock in `skill-contract`.
+"""
+from __future__ import annotations
+
+import importlib.util
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+HOWTO_FLOW = ROOT / "skills" / "howto" / "scripts" / "howto_flow.py"
+M2_ROUTER = ROOT / "skills" / "personal-m2-assistant" / "scripts" / "m2-router.py"
+FEEDBACK_GUARD = ROOT / "skills" / "team-lead" / "scripts" / "feedback_guard.py"
+SKILL_CONTRACT = ROOT / "skills" / "skill-contract" / "scripts" / "skill_contract.py"
+
+M2_SCRIPTS = ROOT / "skills" / "personal-m2-assistant" / "scripts"
+if str(M2_SCRIPTS) not in sys.path:
+    sys.path.insert(0, str(M2_SCRIPTS))
+
+from m2_router_core.plan_builder import build_plan  # noqa: E402
+
+
+def _load_module(name: str, path: Path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[name] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _init_git_repo(root: Path) -> None:
+    subprocess.run(["git", "init", str(root)], check=True, capture_output=True, text=True)
+    subprocess.run(["git", "-C", str(root), "config", "user.name", "Test Bot"], check=True)
+    subprocess.run(["git", "-C", str(root), "config", "user.email", "bot@example.com"], check=True)
+    (root / "Sources").mkdir(parents=True, exist_ok=True)
+    (root / "Sources" / "Base.swift").write_text("struct Base {}\n", encoding="utf-8")
+    (root / "README.md").write_text("# Demo\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(root), "add", "-A"], check=True)
+    subprocess.run(["git", "-C", str(root), "commit", "-m", "initial"], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(root), "branch", "-M", "main"], check=True)
+    subprocess.run(["git", "-C", str(root), "checkout", "-b", "feat/swift-audit"], check=True, capture_output=True)
+
+
+class SwiftSkillsWiringAndLockTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.fg = _load_module("swift_lock_feedback_guard", FEEDBACK_GUARD)
+
+    # --- 1. Natural language + Swift repo auto-wiring in howto_flow & m2-router ---
+    def test_natural_language_swift_request_hits_swift_expert_skills_and_scanners(self) -> None:
+        query = "给 VoxPocket 加一个录音快捷键设置页"
+        proc = subprocess.run(
+            [sys.executable, str(HOWTO_FLOW), "--reuse-manifest", query, "--json"],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        manifest = json.loads(proc.stdout)
+        skills = {item["skill"] for item in manifest["must_reuse_skills"]}
+        scripts = {item["script"] for item in manifest["must_reuse_scripts"]}
+        self.assertIn("ios-concurrency-swiftui", skills)
+        self.assertIn("ios-architecture-testing", skills)
+        self.assertIn("xcode-cli", skills)
+        self.assertIn("skills/ios-concurrency-swiftui/scripts/audit_concurrency_swiftui.py", scripts)
+        self.assertIn("skills/ios-architecture-testing/scripts/audit_arch_testing.py", scripts)
+        self.assertIn("skills/ios-debugging-performance/scripts/audit_debug_perf_release.py", scripts)
+
+        # Performance / MenuBar / privacy release prompt also surfaces ios-debugging-performance
+        perf_proc = subprocess.run(
+            [sys.executable, str(HOWTO_FLOW), "--reuse-manifest", "排查 VoxPocket macOS MenuBar 内存泄漏与提审隐私清单", "--json"],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(perf_proc.returncode, 0, perf_proc.stderr)
+        perf_skills = {item["skill"] for item in json.loads(perf_proc.stdout)["must_reuse_skills"]}
+        self.assertIn("ios-debugging-performance", perf_skills)
+
+        # L1 pyramid includes all 3 Swift expert skills
+        pyr_proc = subprocess.run(
+            [sys.executable, str(HOWTO_FLOW), "--pyramid", "--json"],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(pyr_proc.returncode, 0, pyr_proc.stderr)
+        l1_skills = set(json.loads(pyr_proc.stdout)["cybernetic_pyramid"]["L1"]["skills"])
+        for sk in ("ios-concurrency-swiftui", "ios-architecture-testing", "ios-debugging-performance"):
+            self.assertIn(sk, l1_skills)
+
+        # m2-router --plan CLI end-to-end with natural language + Swift repo
+        router_proc = subprocess.run(
+            [
+                sys.executable,
+                str(M2_ROUTER),
+                "--plan",
+                "--message",
+                query,
+                "--no-herdr",
+                "--no-sync-linear",
+                "--json",
+            ],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(router_proc.returncode, 0, router_proc.stderr)
+        plan_json = json.loads(router_proc.stdout)
+        rm = plan_json["reuse_manifest"]
+        self.assertTrue(rm["ok"])
+        self.assertIn("ios-concurrency-swiftui", rm["must_reuse_skills"])
+        self.assertIn("ios-architecture-testing", rm["must_reuse_skills"])
+        self.assertIn("skills/ios-concurrency-swiftui/scripts/audit_concurrency_swiftui.py", rm["must_reuse_scripts"])
+        self.assertIn("skills/ios-architecture-testing/scripts/audit_arch_testing.py", rm["must_reuse_scripts"])
+
+        # Short natural language without repo name still gets Swift skills via target_repo enrichment,
+        # without polluting sub_prompt.
+        short_plan = build_plan(
+            "加一个快捷键设置页",
+            [],
+            targets_json=[{"topic_id": "voxpocket", "target_repo": "VoxPocket", "sub_prompt": "加一个快捷键设置页"}],
+            transport="stdout",
+            no_sync_linear=True,
+        )
+        self.assertEqual(short_plan["targets"][0]["sub_prompt"], "加一个快捷键设置页")
+        self.assertIn("VoxPocket", short_plan["reuse_manifest"]["query"])
+        self.assertIn("ios-concurrency-swiftui", short_plan["reuse_manifest"]["must_reuse_skills"])
+        self.assertIn("ios-architecture-testing", short_plan["reuse_manifest"]["must_reuse_skills"])
+        self.assertIn(
+            "skills/ios-concurrency-swiftui/scripts/audit_concurrency_swiftui.py",
+            short_plan["reuse_manifest"]["must_reuse_scripts"],
+        )
+
+    # --- 2. feedback_guard.py pre-review-check Swift best-practice static audit hook ---
+    def test_pre_review_check_catches_cs_at_dp_on_swift_and_skips_non_swift(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            wt = base / "wt"
+            wt.mkdir()
+            _init_git_repo(wt)
+
+            # 2a. Non-Swift change skips Swift audit with zero overhead
+            (wt / "README.md").write_text("# Updated\n", encoding="utf-8")
+            subprocess.run(["git", "-C", str(wt), "commit", "-am", "docs only"], check=True, capture_output=True)
+            brief_doc = base / "brief-doc.md"
+            brief_doc.write_text("# Brief\n- **Owned Paths**: `README.md`\n", encoding="utf-8")
+            doc_report = self.fg.run_pre_review_check(worktree=wt, brief_path=brief_doc)
+            self.assertTrue(doc_report["ok"], doc_report)
+            self.assertFalse(doc_report["swift_best_practice_audit"]["triggered"])
+            self.assertEqual(doc_report["swift_best_practice_audit"]["skipped_reason"], "no_swift_files")
+            self.assertEqual(doc_report["swift_best_practice_audit"]["files_scanned"], 0)
+
+            # 2b. Clean Swift change passes pre-review-check with triggered=True and 0 blocking findings
+            clean_swift = (
+                "import SwiftUI\n"
+                "struct ShortcutSettingsView: View {\n"
+                "    var body: some View {\n"
+                '        NavigationStack { Text("Shortcuts") }\n'
+                "    }\n"
+                "}\n"
+            )
+            (wt / "Sources" / "ShortcutSettingsView.swift").write_text(clean_swift, encoding="utf-8")
+            subprocess.run(["git", "-C", str(wt), "add", "-A"], check=True)
+            subprocess.run(["git", "-C", str(wt), "commit", "-m", "add clean swift"], check=True, capture_output=True)
+            brief_swift = base / "brief-swift.md"
+            brief_swift.write_text(
+                "# Brief\n- **Owned Paths**: `README.md`, `Sources/**`\n",
+                encoding="utf-8",
+            )
+            clean_report = self.fg.run_pre_review_check(worktree=wt, brief_path=brief_swift)
+            self.assertTrue(clean_report["ok"], clean_report)
+            audit_clean = clean_report["swift_best_practice_audit"]
+            self.assertTrue(audit_clean["triggered"])
+            self.assertEqual(audit_clean["files_scanned"], 1)
+            self.assertEqual(audit_clean["blocking_count"], 0)
+            self.assertEqual(len(audit_clean["scanners"]), 3)
+            self.assertLess(audit_clean["duration_ms"], 500.0)
+
+            # 2c. Violating Swift change triggers CS-*, AT-*, and DP-* blocking findings
+            bad_swift = (
+                "import SwiftUI\n"
+                "final class UnsafeBox: @unchecked Sendable {}\n"
+                "struct BadSettingsView: View {\n"
+                "    func launch() {\n"
+                "        Task.detached { let _ = try? save() }\n"
+                "    }\n"
+                "    var body: some View {\n"
+                '        NavigationView { Text("Bad") }\n'
+                "    }\n"
+                "}\n"
+            )
+            (wt / "Sources" / "ShortcutSettingsView.swift").write_text(bad_swift, encoding="utf-8")
+            subprocess.run(["git", "-C", str(wt), "commit", "-am", "add bad swift"], check=True, capture_output=True)
+
+            bad_proc = subprocess.run(
+                [
+                    sys.executable,
+                    str(FEEDBACK_GUARD),
+                    "pre-review-check",
+                    "--worktree",
+                    str(wt),
+                    "--brief",
+                    str(brief_swift),
+                    "--no-cache",
+                ],
+                cwd=ROOT,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(bad_proc.returncode, 1, bad_proc.stdout + bad_proc.stderr)
+            bad_report = json.loads(bad_proc.stdout)
+            self.assertFalse(bad_report["ok"])
+            swift_audit = bad_report["swift_best_practice_audit"]
+            self.assertTrue(swift_audit["triggered"])
+            self.assertGreaterEqual(swift_audit["blocking_count"], 4)
+            rule_ids = {f["rule_id"] for f in swift_audit["findings"]}
+            self.assertIn("CS-001", rule_ids)
+            self.assertIn("CS-003", rule_ids)
+            self.assertIn("AT-001", rule_ids)
+            self.assertIn("DP-001", rule_ids)
+            violation_rules = {
+                v.get("rule_id")
+                for v in bad_report["violations"]
+                if v.get("code") == "swift_best_practice_violation"
+            }
+            self.assertTrue({"CS-001", "CS-003", "AT-001", "DP-001"}.issubset(violation_rules))
+
+            # --skip-swift-audit explicitly bypasses the Swift static scanner hook
+            skip_proc = subprocess.run(
+                [
+                    sys.executable,
+                    str(FEEDBACK_GUARD),
+                    "pre-review-check",
+                    "--worktree",
+                    str(wt),
+                    "--brief",
+                    str(brief_swift),
+                    "--skip-swift-audit",
+                    "--no-cache",
+                ],
+                cwd=ROOT,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(skip_proc.returncode, 0, skip_proc.stdout + skip_proc.stderr)
+            skip_report = json.loads(skip_proc.stdout)
+            self.assertFalse(skip_report["swift_best_practice_audit"]["triggered"])
+
+    # --- 3. skill_contract.py audit --all --strict anti-orphan physical lock ---
+    def test_unwired_canonical_skill_lock_passes_repo_and_blocks_orphan_skill(self) -> None:
+        # 3a. Current repo passes 100% (all 31 canonical skills wired)
+        live = subprocess.run(
+            [sys.executable, str(SKILL_CONTRACT), "audit", "--all", "--strict", "--no-cache"],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(live.returncode, 0, live.stdout + live.stderr)
+        live_payload = json.loads(live.stdout)
+        self.assertTrue(live_payload["ok"])
+        self.assertGreaterEqual(live_payload["skills"], 31)
+        self.assertEqual(live_payload["findings"], [])
+
+        # 3b. Synthetic repo with a newly added skill missing from howto routing fails strict audit
+        with tempfile.TemporaryDirectory(prefix="unwired-skill-lock-") as tmp:
+            repo = Path(tmp)
+            howto_scripts = repo / "skills" / "howto" / "scripts"
+            howto_scripts.mkdir(parents=True)
+            (repo / "skills" / "howto" / ".claude-plugin").mkdir(parents=True)
+            (repo / "skills" / "howto" / "references").mkdir(parents=True)
+            (repo / "skills" / "howto" / ".claude-plugin" / "plugin.json").write_text(
+                json.dumps({"name": "howto", "description": "How-To routing skill.", "version": "1.0.0"}),
+                encoding="utf-8",
+            )
+            (repo / "skills" / "howto" / "SKILL.md").write_text(
+                '---\nname: howto\ndescription: "How-To routing skill."\n---\n'
+                "# How-To\n"
+                + "\n".join(f"- Line {i} routing protocol contract." for i in range(1, 17))
+                + "\nSee [eval-cases.json](references/eval-cases.json).\n",
+                encoding="utf-8",
+            )
+            (repo / "skills" / "howto" / "references" / "eval-cases.json").write_text(
+                json.dumps(
+                    {
+                        "schema": "skill-eval-cases/v1",
+                        "version": 1,
+                        "active_cases": [],
+                        "trigger_evals": [
+                            {"query": "route howto workflow", "should_trigger": True},
+                            {"query": "unrelated gardening question", "should_trigger": False},
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            (howto_scripts / "howto_reuse_rules.py").write_text(
+                'REUSE_SKILL_RULES = ({"skill": "howto", "role": "howto", "pattern": r"howto"},)\n'
+                "STANDALONE_SKILL_ROUTES = {}\n",
+                encoding="utf-8",
+            )
+
+            # Create an unwired new skill
+            orphan = repo / "skills" / "brand-new-orphan"
+            (orphan / ".claude-plugin").mkdir(parents=True)
+            (orphan / "references").mkdir(parents=True)
+            (orphan / ".claude-plugin" / "plugin.json").write_text(
+                json.dumps({"name": "brand-new-orphan", "description": "Orphan skill test fixture.", "version": "1.0.0"}),
+                encoding="utf-8",
+            )
+            (orphan / "SKILL.md").write_text(
+                '---\nname: brand-new-orphan\ndescription: "Orphan skill test fixture."\n---\n'
+                "# Orphan\n"
+                + "\n".join(f"- Line {i} orphan skill contract." for i in range(1, 17))
+                + "\nSee [eval-cases.json](references/eval-cases.json).\n",
+                encoding="utf-8",
+            )
+            (orphan / "references" / "eval-cases.json").write_text(
+                json.dumps(
+                    {
+                        "schema": "skill-eval-cases/v1",
+                        "version": 1,
+                        "active_cases": [],
+                        "trigger_evals": [
+                            {"query": "use orphan skill fixture", "should_trigger": True},
+                            {"query": "unrelated cooking recipe", "should_trigger": False},
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            blocked = subprocess.run(
+                [sys.executable, str(SKILL_CONTRACT), "audit", "--repo", str(repo), "--all", "--strict", "--no-cache"],
+                cwd=ROOT,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(blocked.returncode, 1, blocked.stdout + blocked.stderr)
+            blocked_payload = json.loads(blocked.stdout)
+            self.assertFalse(blocked_payload["ok"])
+            unwired = [f for f in blocked_payload["findings"] if f["code"] == "unwired-canonical-skill"]
+            self.assertEqual(len(unwired), 1)
+            self.assertEqual(unwired[0]["skill"], "brand-new-orphan")
+            self.assertIn("howto_reuse_rules.py", unwired[0]["hint"])
+
+            # Wiring it into STANDALONE_SKILL_ROUTES clears the lock
+            (howto_scripts / "howto_reuse_rules.py").write_text(
+                'REUSE_SKILL_RULES = ({"skill": "howto", "role": "howto", "pattern": r"howto"},)\n'
+                'STANDALONE_SKILL_ROUTES = {"brand-new-orphan": "Explicit standalone route"}\n',
+                encoding="utf-8",
+            )
+            cleared = subprocess.run(
+                [sys.executable, str(SKILL_CONTRACT), "audit", "--repo", str(repo), "--all", "--strict", "--no-cache"],
+                cwd=ROOT,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(cleared.returncode, 0, cleared.stdout + cleared.stderr)
+            self.assertTrue(json.loads(cleared.stdout)["ok"])
+
+
+if __name__ == "__main__":
+    unittest.main()

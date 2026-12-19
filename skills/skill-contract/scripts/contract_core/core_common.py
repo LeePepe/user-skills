@@ -189,6 +189,10 @@ VALVE_FINDING_GUIDANCE: dict[str, tuple[str, str]] = {
         f"{VALVE_REFERENCE_BASE}#valve-4--sharing-and-metabolism",
         "Link every references/* file from SKILL.md, a sibling drawer, or archive unused drawers.",
     ),
+    "unwired-canonical-skill": (
+        f"{VALVE_REFERENCE_BASE}#valve-4--sharing-and-metabolism",
+        "Wire every canonical skills/*/SKILL.md into skills/howto/scripts/howto_reuse_rules.py (REUSE_SKILL_RULES or STANDALONE_SKILL_ROUTES), howto_map_sink.py (FLOW_MAP_SCENARIOS), or howto_flow.py (_CYBERNETIC_PYRAMID / _SKILL_CLI_ROUTES) so new skills cannot become silent orphans.",
+    ),
     "duplicate-skill": (
         f"{VALVE_REFERENCE_BASE}#valve-4--sharing-and-metabolism",
         "Deduplicate identically named skill directories within the same root.",
