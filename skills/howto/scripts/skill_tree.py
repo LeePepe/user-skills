@@ -2,34 +2,45 @@
 """Elastic Skill Mount Tree & Role-Affinity Layering (primary / reference / gate_first).
 
 Single source of truth for all 31 canonical skills:
-  - attach_to: tree trunk branch (`dev`, `design`, `qa_release`, `ops_board`, `orchestration`, `meta_rsi`, `standalone`)
+  - attach_to: tree trunk branch (`orchestration`, `design`, `dev`, `qa_release`, `ops_board`, `meta_rsi`, `standalone`)
   - stacks: applicable tech-stack tags (e.g. `("swift", "apple")`, `("python",)`, or `()` for stack-agnostic)
-  - primary_roles: roles that receive full recommendation by default
-  - reference_roles: cross-boundary roles that receive a 1-line capability index (never locked out, never spammed)
+  - primary_roles: canonical roles from `skills/team-lead/references/runtime-profiles.yaml` (full recommendation)
+  - reference_roles: canonical cross-boundary roles (1-line capability index; never locked out, never spammed)
   - trigger_mode: `"gate_first"` | `"prompt_on_demand"` | `"standalone"` (+ optional `gate_script`)
 
-Authoritative role names come from `skills/team-lead/references/runtime-profiles.yaml`
-plus explicit entry aliases (`m3`, `m2`, `specialist`).
+Strict separation between authoritative schema and CLI entry aliases:
+  - `SKILL_TREE_METADATA` ONLY uses canonical runtime roles from `runtime-profiles.yaml`.
+  - CLI entry aliases (`m3 -> planner`, `m2 -> planner`, `specialist -> explorer`, `tl/m1 -> team_lead`, etc.)
+    are normalized solely at the CLI / caller boundary via `normalize_role()`.
 """
 from __future__ import annotations
 
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
+# Authoritative canonical roles sourced strictly from `skills/team-lead/references/runtime-profiles.yaml`
 RUNTIME_CANONICAL_ROLES: frozenset[str] = frozenset({
     "team_lead", "planner", "arbitration", "explorer", "writer",
     "code_reviewer", "planner_reviewer", "designer", "fresh_eyes",
     "pr_monitor", "mechanical", "research_primary", "research_co", "research_arbiter",
 })
 
-ENTRY_ALIAS_ROLES: frozenset[str] = frozenset({"m3", "m2", "specialist"})
-VALID_ROLES: frozenset[str] = RUNTIME_CANONICAL_ROLES | ENTRY_ALIAS_ROLES
-
-ROLE_INPUT_ALIASES: dict[str, str] = {
-    "tl": "team_lead", "m1": "team_lead", "reviewer": "code_reviewer",
-    "design": "designer", "research": "research_primary",
-    "researcher": "research_primary", "scout": "explorer",
+# CLI/entry-point shorthand aliases normalized to canonical runtime roles (NEVER allowed in SKILL_TREE_METADATA)
+ENTRY_ALIAS_MAP: dict[str, str] = {
+    "m3": "planner",
+    "m2": "planner",
+    "specialist": "explorer",
+    "tl": "team_lead",
+    "m1": "team_lead",
+    "reviewer": "code_reviewer",
+    "design": "designer",
+    "research": "research_primary",
+    "researcher": "research_primary",
+    "scout": "explorer",
 }
+ENTRY_ALIAS_ROLES: frozenset[str] = frozenset({"m3", "m2", "specialist"})
+ROLE_INPUT_ALIASES: dict[str, str] = dict(ENTRY_ALIAS_MAP)
+VALID_ROLES: frozenset[str] = RUNTIME_CANONICAL_ROLES
 
 VALID_ATTACH_TO: tuple[str, ...] = (
     "orchestration", "design", "dev", "qa_release", "ops_board", "meta_rsi", "standalone",
@@ -48,13 +59,13 @@ BRANCH_LABELS: dict[str, str] = {
 }
 
 # Complete elastic skill mount metadata for all 31 canonical skills under `skills/*/SKILL.md`.
-# Zero hardcoded product names; strictly generic tech stacks and canonical runtime roles.
+# Zero hardcoded product names; strictly generic tech stacks and canonical runtime-profiles.yaml roles.
 SKILL_TREE_METADATA: dict[str, dict[str, Any]] = {
     # --- orchestration ---
     "personal-m2-assistant": {
         "attach_to": "orchestration",
         "stacks": (),
-        "primary_roles": ("m3", "m2", "planner"),
+        "primary_roles": ("planner", "arbitration"),
         "reference_roles": ("team_lead", "explorer"),
         "reference_hint": "跨 M2 统一入口、4 级分流、Space 绑定与 Owner Gate 派发",
         "trigger_mode": "prompt_on_demand",
@@ -63,8 +74,8 @@ SKILL_TREE_METADATA: dict[str, dict[str, Any]] = {
     "m2-dispatcher": {
         "attach_to": "orchestration",
         "stacks": (),
-        "primary_roles": ("m2", "planner", "team_lead"),
-        "reference_roles": ("m3", "arbitration", "planner_reviewer"),
+        "primary_roles": ("planner", "team_lead"),
+        "reference_roles": ("arbitration", "planner_reviewer"),
         "reference_hint": "Phase 0 Spec 冻结、M2 写入边界与 M1 TL 生命周期调度",
         "trigger_mode": "prompt_on_demand",
         "l1_entry": "skills/m2-dispatcher/SKILL.md",
@@ -73,7 +84,7 @@ SKILL_TREE_METADATA: dict[str, dict[str, Any]] = {
         "attach_to": "orchestration",
         "stacks": (),
         "primary_roles": ("team_lead", "arbitration", "writer"),
-        "reference_roles": ("m2", "planner", "code_reviewer", "pr_monitor"),
+        "reference_roles": ("planner", "code_reviewer", "pr_monitor"),
         "reference_hint": "Goal/Task 独立 Worktree 波次编排、pre-review-check 与 R10 回执",
         "trigger_mode": "gate_first",
         "gate_script": "skills/team-lead/scripts/feedback_guard.py",
@@ -82,7 +93,7 @@ SKILL_TREE_METADATA: dict[str, dict[str, Any]] = {
     "howto": {
         "attach_to": "orchestration",
         "stacks": (),
-        "primary_roles": ("m3", "m2", "planner", "team_lead"),
+        "primary_roles": ("planner", "team_lead"),
         "reference_roles": ("writer", "designer", "code_reviewer", "explorer"),
         "reference_hint": "流程节点查询、事前必复用清单、弹性挂载树与 Jev 四级下沉",
         "trigger_mode": "prompt_on_demand",
@@ -91,8 +102,8 @@ SKILL_TREE_METADATA: dict[str, dict[str, Any]] = {
     "workflow-hub": {
         "attach_to": "orchestration",
         "stacks": (),
-        "primary_roles": ("m2", "planner", "arbitration"),
-        "reference_roles": ("m3", "team_lead", "explorer"),
+        "primary_roles": ("planner", "arbitration"),
+        "reference_roles": ("team_lead", "explorer"),
         "reference_hint": "开放能力图谱、how-to-nodes 全景节点与 capability_radar 盘点",
         "trigger_mode": "prompt_on_demand",
         "l1_entry": "skills/workflow-hub/references/how-to-nodes.md",
@@ -100,8 +111,8 @@ SKILL_TREE_METADATA: dict[str, dict[str, Any]] = {
     "cindy-runtime": {
         "attach_to": "orchestration",
         "stacks": (),
-        "primary_roles": ("m3", "m2", "team_lead"),
-        "reference_roles": ("planner", "specialist"),
+        "primary_roles": ("team_lead", "arbitration"),
+        "reference_roles": ("planner", "explorer"),
         "reference_hint": "Cindy 原生运行时子智能体、持久团队与定时调度原语路由",
         "trigger_mode": "standalone",
         "l1_entry": "skills/cindy-runtime/SKILL.md",
@@ -111,7 +122,7 @@ SKILL_TREE_METADATA: dict[str, dict[str, Any]] = {
         "attach_to": "design",
         "stacks": ("swift", "apple"),
         "primary_roles": ("designer", "fresh_eyes"),
-        "reference_roles": ("writer", "planner", "m2", "code_reviewer"),
+        "reference_roles": ("writer", "planner", "code_reviewer"),
         "reference_hint": "SwiftUI 视觉契约、120Hz PreviewHostKit、OS 原生动态外观与 Visual Traceback",
         "trigger_mode": "gate_first",
         "gate_script": "skills/my-designer/scripts/verify_design_cases.py",
@@ -121,7 +132,7 @@ SKILL_TREE_METADATA: dict[str, dict[str, Any]] = {
         "attach_to": "design",
         "stacks": (),
         "primary_roles": ("designer", "fresh_eyes"),
-        "reference_roles": ("planner", "m2", "writer"),
+        "reference_roles": ("planner", "writer"),
         "reference_hint": "设计灵感库入库、60-30-10 实测色板 (--measure-palette) 与 Web 画廊演示",
         "trigger_mode": "prompt_on_demand",
         "l1_entry": "skills/design-studio/SKILL.md",
@@ -131,7 +142,7 @@ SKILL_TREE_METADATA: dict[str, dict[str, Any]] = {
         "attach_to": "dev",
         "stacks": (),
         "primary_roles": ("planner", "writer", "team_lead"),
-        "reference_roles": ("m2", "planner_reviewer", "code_reviewer", "designer"),
+        "reference_roles": ("planner_reviewer", "code_reviewer", "designer"),
         "reference_hint": "深模块边界、领域建模 CONTEXT.md/ADR 与分层数仓 ODS/DWD/DWS/ADS 蓝图",
         "trigger_mode": "prompt_on_demand",
         "l1_entry": "skills/codebase-design/SKILL.md",
@@ -149,7 +160,7 @@ SKILL_TREE_METADATA: dict[str, dict[str, Any]] = {
         "attach_to": "dev",
         "stacks": ("swift", "apple"),
         "primary_roles": ("writer", "code_reviewer"),
-        "reference_roles": ("designer", "planner", "m2", "fresh_eyes"),
+        "reference_roles": ("designer", "planner", "fresh_eyes"),
         "reference_hint": "动效/弹簧/触觉/Liquid Glass 约束与 Swift 6 Sendable/MainActor 隔离边界",
         "trigger_mode": "gate_first",
         "gate_script": "skills/ios-concurrency-swiftui/scripts/audit_concurrency_swiftui.py",
@@ -159,7 +170,7 @@ SKILL_TREE_METADATA: dict[str, dict[str, Any]] = {
         "attach_to": "dev",
         "stacks": ("swift", "apple"),
         "primary_roles": ("writer", "code_reviewer"),
-        "reference_roles": ("designer", "planner", "m2", "planner_reviewer"),
+        "reference_roles": ("designer", "planner", "planner_reviewer"),
         "reference_hint": "macOS/iOS 导航分流、SwiftData 迁移与 Apple Intelligence 5 端能力矩阵",
         "trigger_mode": "gate_first",
         "gate_script": "skills/ios-architecture-testing/scripts/audit_arch_testing.py",
@@ -169,7 +180,7 @@ SKILL_TREE_METADATA: dict[str, dict[str, Any]] = {
         "attach_to": "dev",
         "stacks": ("swift", "apple"),
         "primary_roles": ("writer", "code_reviewer", "explorer"),
-        "reference_roles": ("designer", "team_lead", "m2"),
+        "reference_roles": ("designer", "team_lead", "planner"),
         "reference_hint": "Instruments 掉帧/内存剖析、MenuBar 签名公证与 App Store 隐私提审红线",
         "trigger_mode": "gate_first",
         "gate_script": "skills/ios-debugging-performance/scripts/audit_debug_perf_release.py",
@@ -208,8 +219,8 @@ SKILL_TREE_METADATA: dict[str, dict[str, Any]] = {
     "linear-board": {
         "attach_to": "ops_board",
         "stacks": (),
-        "primary_roles": ("m2", "m3", "specialist"),
-        "reference_roles": ("planner", "team_lead", "pr_monitor"),
+        "primary_roles": ("planner", "explorer"),
+        "reference_roles": ("team_lead", "pr_monitor"),
         "reference_hint": "Linear TIA Idea Inbox、Global Goal Status Board 与 06:00 Daily Brief",
         "trigger_mode": "prompt_on_demand",
         "l1_entry": "skills/linear-board/SKILL.md",
@@ -217,7 +228,7 @@ SKILL_TREE_METADATA: dict[str, dict[str, Any]] = {
     "issue-brief": {
         "attach_to": "ops_board",
         "stacks": (),
-        "primary_roles": ("m2", "planner", "specialist"),
+        "primary_roles": ("planner", "explorer"),
         "reference_roles": ("team_lead", "writer"),
         "reference_hint": "Multica/Linear 双区 Issue 格式合同与 <=45 行人类摘要校验",
         "trigger_mode": "gate_first",
@@ -227,8 +238,8 @@ SKILL_TREE_METADATA: dict[str, dict[str, Any]] = {
     "knowledge-digest": {
         "attach_to": "ops_board",
         "stacks": (),
-        "primary_roles": ("specialist", "research_primary"),
-        "reference_roles": ("m2", "explorer", "research_co"),
+        "primary_roles": ("research_primary", "explorer"),
+        "reference_roles": ("planner", "research_co"),
         "reference_hint": "日常概念/视频脚本拆解与 Personal Knowledge Vault (TL;DR + FAQ) 沉淀",
         "trigger_mode": "prompt_on_demand",
         "l1_entry": "skills/knowledge-digest/SKILL.md",
@@ -236,8 +247,8 @@ SKILL_TREE_METADATA: dict[str, dict[str, Any]] = {
     "save-tool": {
         "attach_to": "ops_board",
         "stacks": (),
-        "primary_roles": ("specialist", "explorer"),
-        "reference_roles": ("m2", "designer", "research_primary"),
+        "primary_roles": ("explorer",),
+        "reference_roles": ("planner", "designer", "research_primary"),
         "reference_hint": "工具/仓库/链接零执行收藏、Hybrid RAG 去重检索与灵感雷达",
         "trigger_mode": "prompt_on_demand",
         "l1_entry": "skills/save-tool/SKILL.md",
@@ -245,8 +256,8 @@ SKILL_TREE_METADATA: dict[str, dict[str, Any]] = {
     "story-craft": {
         "attach_to": "ops_board",
         "stacks": (),
-        "primary_roles": ("specialist", "planner"),
-        "reference_roles": ("m2", "research_primary"),
+        "primary_roles": ("planner", "research_primary"),
+        "reference_roles": ("explorer", "research_co"),
         "reference_hint": "从已验收 Handoff 证据链抽取四元素叙事、脱敏博客与发布状态盘点",
         "trigger_mode": "prompt_on_demand",
         "l1_entry": "skills/story-craft/SKILL.md",
@@ -254,8 +265,8 @@ SKILL_TREE_METADATA: dict[str, dict[str, Any]] = {
     "nas-smart-home": {
         "attach_to": "ops_board",
         "stacks": (),
-        "primary_roles": ("specialist", "mechanical"),
-        "reference_roles": ("m2", "explorer"),
+        "primary_roles": ("mechanical", "explorer"),
+        "reference_roles": ("planner",),
         "reference_hint": "脱敏 NAS 存储架构、Alist 增量媒体同步与智能家居拓扑参考",
         "trigger_mode": "standalone",
         "l1_entry": "skills/nas-smart-home/SKILL.md",
@@ -265,7 +276,7 @@ SKILL_TREE_METADATA: dict[str, dict[str, Any]] = {
         "attach_to": "meta_rsi",
         "stacks": ("python",),
         "primary_roles": ("code_reviewer", "mechanical", "team_lead"),
-        "reference_roles": ("writer", "planner", "m2"),
+        "reference_roles": ("writer", "planner"),
         "reference_hint": "技能包渐进式披露四道防爆阀门 (audit/eval/hygiene-facts) 与孤儿锁",
         "trigger_mode": "gate_first",
         "gate_script": "skills/skill-contract/scripts/skill_contract.py",
@@ -275,7 +286,7 @@ SKILL_TREE_METADATA: dict[str, dict[str, Any]] = {
         "attach_to": "meta_rsi",
         "stacks": (),
         "primary_roles": ("team_lead", "planner", "research_primary"),
-        "reference_roles": ("m2", "code_reviewer", "arbitration"),
+        "reference_roles": ("code_reviewer", "arbitration"),
         "reference_hint": "3 阶段 Skill 渐进自演进、Handoff 蒸馏与采纳率/冗余消融",
         "trigger_mode": "prompt_on_demand",
         "l1_entry": "skills/skill-retro/SKILL.md",
@@ -284,7 +295,7 @@ SKILL_TREE_METADATA: dict[str, dict[str, Any]] = {
         "attach_to": "meta_rsi",
         "stacks": (),
         "primary_roles": ("team_lead", "research_primary", "arbitration"),
-        "reference_roles": ("m2", "planner", "code_reviewer"),
+        "reference_roles": ("planner", "code_reviewer"),
         "reference_hint": "6 层多智能体轨迹首错归因、工具死循环摩擦诊断与 R10 丢失探针",
         "trigger_mode": "prompt_on_demand",
         "l1_entry": "skills/agent-retro/SKILL.md",
@@ -293,7 +304,7 @@ SKILL_TREE_METADATA: dict[str, dict[str, Any]] = {
         "attach_to": "meta_rsi",
         "stacks": ("python",),
         "primary_roles": ("planner", "research_primary", "team_lead"),
-        "reference_roles": ("m2", "explorer"),
+        "reference_roles": ("explorer",),
         "reference_hint": "基于 aidata L1-L4 发现产品/工程异常、3 把物理锁与 proposals 回流",
         "trigger_mode": "prompt_on_demand",
         "l1_entry": "skills/retro-loop/SKILL.md",
@@ -302,7 +313,7 @@ SKILL_TREE_METADATA: dict[str, dict[str, Any]] = {
         "attach_to": "meta_rsi",
         "stacks": ("python",),
         "primary_roles": ("planner", "writer", "explorer"),
-        "reference_roles": ("designer", "m2", "code_reviewer"),
+        "reference_roles": ("designer", "code_reviewer"),
         "reference_hint": "AIDash AI 指标与 aidata (L1_raw -> L5_apps) 血缘先于 UI 门禁",
         "trigger_mode": "prompt_on_demand",
         "l1_entry": "skills/aidash-metrics/SKILL.md",
@@ -311,8 +322,8 @@ SKILL_TREE_METADATA: dict[str, dict[str, Any]] = {
     "agent-bootstrap": {
         "attach_to": "standalone",
         "stacks": (),
-        "primary_roles": ("mechanical", "specialist"),
-        "reference_roles": ("m2", "team_lead"),
+        "primary_roles": ("mechanical", "explorer"),
+        "reference_roles": ("planner", "team_lead"),
         "reference_hint": "跨 Agent ~/.agents 挂载、网关配置与 symlink 自愈",
         "trigger_mode": "standalone",
         "l1_entry": "skills/agent-bootstrap/SKILL.md",
@@ -321,7 +332,7 @@ SKILL_TREE_METADATA: dict[str, dict[str, Any]] = {
         "attach_to": "standalone",
         "stacks": (),
         "primary_roles": ("research_primary", "research_co", "research_arbiter"),
-        "reference_roles": ("planner", "m2", "explorer"),
+        "reference_roles": ("planner", "explorer"),
         "reference_hint": "多源深度调研、主源交叉核查、置信度分级与对抗性验证",
         "trigger_mode": "standalone",
         "l1_entry": "skills/deep-research/SKILL.md",
@@ -329,8 +340,8 @@ SKILL_TREE_METADATA: dict[str, dict[str, Any]] = {
     "asset-screener": {
         "attach_to": "standalone",
         "stacks": (),
-        "primary_roles": ("research_primary", "specialist"),
-        "reference_roles": ("m2", "research_co"),
+        "primary_roles": ("research_primary", "explorer"),
+        "reference_roles": ("planner", "research_co"),
         "reference_hint": "客观基金/ETF/黄金/债券筛选、晨星评级与估值分位分析",
         "trigger_mode": "standalone",
         "l1_entry": "skills/asset-screener/SKILL.md",
@@ -338,8 +349,8 @@ SKILL_TREE_METADATA: dict[str, dict[str, Any]] = {
     "portfolio-advisor": {
         "attach_to": "standalone",
         "stacks": (),
-        "primary_roles": ("specialist", "research_primary"),
-        "reference_roles": ("m2", "planner"),
+        "primary_roles": ("research_primary", "explorer"),
+        "reference_roles": ("planner",),
         "reference_hint": "个人持仓账本诊断、FIFO 免赎回费窗口与全天候哑铃调仓",
         "trigger_mode": "standalone",
         "l1_entry": "skills/portfolio-advisor/SKILL.md",
@@ -348,14 +359,16 @@ SKILL_TREE_METADATA: dict[str, dict[str, Any]] = {
 
 
 def normalize_role(role: str | None) -> str:
-    """Normalize a role name to the authoritative canonical role vocabulary."""
+    """Normalize a CLI role or entry alias (`m2 -> planner`, `m3 -> planner`, `specialist -> explorer`, etc.)
+    to an authoritative canonical runtime role from `runtime-profiles.yaml`.
+    """
     raw = str(role or "").strip().lower().replace("-", "_")
     if not raw:
         return ""
-    resolved = ROLE_INPUT_ALIASES.get(raw, raw)
-    if resolved not in VALID_ROLES:
+    resolved = ENTRY_ALIAS_MAP.get(raw, raw)
+    if resolved not in RUNTIME_CANONICAL_ROLES:
         raise ValueError(
-            f"Unsupported role '{role}'; valid canonical roles: {', '.join(sorted(VALID_ROLES))}"
+            f"Unsupported role '{role}'; valid canonical roles: {', '.join(sorted(RUNTIME_CANONICAL_ROLES))}"
         )
     return resolved
 
@@ -366,11 +379,25 @@ def get_skill_meta(skill_name: str) -> dict[str, Any]:
     return dict(meta) if isinstance(meta, dict) else {}
 
 
-def _stack_matches(skill_stacks: Sequence[str], active_stacks: set[str]) -> bool:
+def _stack_matches(
+    skill_stacks: Sequence[str],
+    active_stacks: set[str],
+    *,
+    repo_scoped: bool = False,
+) -> bool:
+    """Match a skill's declared stacks against detected stacks.
+
+    - Universal (`skill_stacks == ()`) always matches.
+    - When `repo_scoped=True` (explicit `--repo-dir` supplied) and `active_stacks` is empty
+      (unknown/empty repository), fail closed for stack-specific skills so Swift/Python-only
+      skills are never spuriously recommended.
+    - When `repo_scoped=False` and `active_stacks` is empty (global tree inspection without
+      `--repo-dir`), show all skills.
+    """
     if not skill_stacks:
         return True
     if not active_stacks:
-        return True
+        return not repo_scoped
     return bool({s.lower() for s in skill_stacks} & active_stacks)
 
 
@@ -378,17 +405,12 @@ def resolve_role_skill_layers(
     role: str,
     *,
     detected_stacks: Sequence[str] = (),
+    repo_scoped: bool = False,
     candidate_skills: Sequence[str] | None = None,
     skill_descriptions: Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
     """Partition skills into `primary_skills`, `reference_index`, `gate_first_scripts`, and `filtered_out`
     for a canonical role under the detected tech stacks.
-
-    - When `candidate_skills` is supplied (e.g., from `--reuse-manifest` query/stack matching),
-      `primary_skills` only keeps skills relevant to both the task/stack AND the role's primary affinity,
-      while cross-boundary stack/task skills land in `reference_index` (1-line index, never locked out).
-    - When `candidate_skills` is None (e.g., `--tree --role <role>`), evaluates all 31 canonical skills
-      filtered by `detected_stacks`.
     """
     norm_role = normalize_role(role)
     active_stacks = {str(s).strip().lower() for s in detected_stacks if str(s).strip()}
@@ -404,14 +426,12 @@ def resolve_role_skill_layers(
             if name and name not in seen_pool:
                 seen_pool.add(name)
                 pool.append(name)
-        # Also pull stack-matched reference skills for this role so e.g. designer on a Swift repo
-        # always gets the 1-line Apple concurrency/architecture capability boundary index.
         if active_stacks:
             for sk, meta in SKILL_TREE_METADATA.items():
                 if sk in seen_pool:
                     continue
                 sk_stacks = meta.get("stacks") or ()
-                if sk_stacks and _stack_matches(sk_stacks, active_stacks):
+                if sk_stacks and _stack_matches(sk_stacks, active_stacks, repo_scoped=repo_scoped):
                     if norm_role in (meta.get("primary_roles") or ()) or norm_role in (meta.get("reference_roles") or ()):
                         seen_pool.add(sk)
                         pool.append(sk)
@@ -429,8 +449,8 @@ def resolve_role_skill_layers(
             filtered_out.append(sk)
             continue
         sk_stacks = tuple(meta.get("stacks") or ())
-        stack_ok = _stack_matches(sk_stacks, active_stacks)
-        if active_stacks and sk_stacks and not stack_ok:
+        stack_ok = _stack_matches(sk_stacks, active_stacks, repo_scoped=repo_scoped)
+        if sk_stacks and not stack_ok:
             filtered_out.append(sk)
             continue
 
@@ -453,12 +473,7 @@ def resolve_role_skill_layers(
             })
             if t_mode == "gate_first" and gate_script and gate_script not in seen_gates:
                 seen_gates.add(gate_script)
-                gate_first_scripts.append({
-                    "skill": sk,
-                    "script": gate_script,
-                    "trigger_mode": t_mode,
-                    "hint": hint,
-                })
+                gate_first_scripts.append({"skill": sk, "script": gate_script, "trigger_mode": t_mode, "hint": hint})
         elif norm_role in r_roles:
             reference_index.append({
                 "skill": sk,
@@ -470,13 +485,8 @@ def resolve_role_skill_layers(
             })
             if t_mode == "gate_first" and gate_script and gate_script not in seen_gates:
                 seen_gates.add(gate_script)
-                gate_first_scripts.append({
-                    "skill": sk,
-                    "script": gate_script,
-                    "trigger_mode": t_mode,
-                    "hint": hint,
-                })
-            if norm_role in {"m2", "m3", "planner"} and any(r in p_roles for r in ("writer", "code_reviewer", "designer")):
+                gate_first_scripts.append({"skill": sk, "script": gate_script, "trigger_mode": t_mode, "hint": hint})
+            if norm_role == "planner" and any(r in p_roles for r in ("writer", "code_reviewer", "designer")):
                 downstream_handoff.append({
                     "skill": sk,
                     "target_roles": [r for r in p_roles if r in {"writer", "code_reviewer", "designer", "fresh_eyes", "mechanical"}],
@@ -484,7 +494,7 @@ def resolve_role_skill_layers(
                 })
         else:
             filtered_out.append(sk)
-            if norm_role in {"m2", "m3", "planner"} and any(r in p_roles for r in ("writer", "code_reviewer", "designer", "mechanical")):
+            if norm_role == "planner" and any(r in p_roles for r in ("writer", "code_reviewer", "designer", "mechanical")):
                 downstream_handoff.append({
                     "skill": sk,
                     "target_roles": [r for r in p_roles if r in {"writer", "code_reviewer", "designer", "fresh_eyes", "mechanical"}],
@@ -492,15 +502,11 @@ def resolve_role_skill_layers(
                 })
                 if t_mode == "gate_first" and gate_script and gate_script not in seen_gates:
                     seen_gates.add(gate_script)
-                    gate_first_scripts.append({
-                        "skill": sk,
-                        "script": gate_script,
-                        "trigger_mode": t_mode,
-                        "hint": hint,
-                    })
+                    gate_first_scripts.append({"skill": sk, "script": gate_script, "trigger_mode": t_mode, "hint": hint})
 
     return {
         "role": norm_role,
+        "repo_scoped": bool(repo_scoped),
         "detected_stacks": list(detected_stacks),
         "primary_skills": primary_skills,
         "reference_index": reference_index,
@@ -514,6 +520,7 @@ def apply_role_layering_to_manifest(
     manifest: Mapping[str, Any],
     *,
     role: str,
+    repo_scoped: bool = False,
 ) -> dict[str, Any]:
     """Enrich a `build_reuse_manifest` payload with role-affinity layering while preserving all legacy fields."""
     out = dict(manifest)
@@ -521,16 +528,14 @@ def apply_role_layering_to_manifest(
         item for item in (manifest.get("must_reuse_skills") or [])
         if isinstance(item, Mapping) and str(item.get("skill") or "").strip()
     ]
-    desc_map = {
-        str(item["skill"]).strip(): str(item.get("role") or "")
-        for item in raw_skills
-    }
+    desc_map = {str(item["skill"]).strip(): str(item.get("role") or "") for item in raw_skills}
     candidate_slugs = [str(item["skill"]).strip() for item in raw_skills]
     detected_stacks = [str(s) for s in (manifest.get("detected_stacks") or []) if str(s).strip()]
 
     layered = resolve_role_skill_layers(
         role,
         detected_stacks=detected_stacks,
+        repo_scoped=repo_scoped,
         candidate_skills=candidate_slugs,
         skill_descriptions=desc_map,
     )
@@ -553,9 +558,7 @@ def apply_role_layering_to_manifest(
         md_lines.append(f"- **探测技术栈 (`detected_stacks`)**：{', '.join(f'`{s}`' for s in detected_stacks)}")
 
     if primary_skills:
-        pri_md = "；".join(
-            f"`{it['skill']}`（{it['role_desc']}）" for it in primary_skills
-        )
+        pri_md = "；".join(f"`{it['skill']}`（{it['role_desc']}）" for it in primary_skills)
         md_lines.append(f"- **本角色必带 Skills (`primary_skills`)**：{pri_md}")
     else:
         md_lines.append("- **本角色必带 Skills (`primary_skills`)**：无强绑定（保持轻量聚焦，按需查看下方轻索引）")
@@ -565,17 +568,15 @@ def apply_role_layering_to_manifest(
         for ref in reference_index:
             md_lines.append(f"  - `{ref['skill']}`：{ref['hint']}（按需读 `{ref['l1_entry']}`）")
 
-    if norm_role in {"m2", "m3", "planner"} and downstream_handoff:
-        handoff_md = "；".join(
-            f"`{it['skill']}` → [{','.join(it['target_roles'])}]" for it in downstream_handoff
-        )
+    if norm_role == "planner" and downstream_handoff:
+        handoff_md = "；".join(f"`{it['skill']}` → [{','.join(it['target_roles'])}]" for it in downstream_handoff)
         md_lines.append(f"- **透传给下游执行角色的清单 (`downstream_handoff`)**：{handoff_md}")
 
     if gate_first_scripts:
         gate_md = "；".join(f"`{g['script']}`（`{g['skill']}`）" for g in gate_first_scripts)
         md_lines.append(f"- **0-Token 门禁优先脚本 (`gate_first_scripts`，改代码/提审自动跑，全绿省 Token)**：{gate_md}")
 
-    if norm_role not in {"m2", "m3", "planner"}:
+    if norm_role != "planner":
         if matched_kits:
             kits_md = "；".join(f"`{it['kit']}` · {it['component']}" for it in matched_kits)
             md_lines.append(f"- **必复用 Shared 组件 (`must_reuse_shared_kits`)**：{kits_md}")
@@ -589,28 +590,37 @@ def apply_role_layering_to_manifest(
         md_lines.append(f"- **一句盲测法与事后审计**：{rule_txt}（{audit_txt}）。")
 
     out["role"] = norm_role
+    requested_raw = str(role or "").strip().lower().replace("-", "_")
+    if requested_raw and requested_raw != norm_role:
+        out["requested_role_alias"] = requested_raw
     out["primary_skills"] = primary_skills
     out["reference_index"] = reference_index
     out["gate_first_scripts"] = gate_first_scripts
-    if norm_role in {"m2", "m3", "planner"}:
+    if norm_role == "planner":
         out["downstream_handoff"] = downstream_handoff
     out["reuse_manifest_markdown"] = "\n".join(md_lines)
     return out
 
 
 def maybe_log_manifest_adoption(
-    manifest: Mapping[str, Any],
+    manifest: dict[str, Any],
     *,
     clean_query: str,
     role: str | None = None,
     log_adoption: bool | None = None,
     adoption_surface: str = "howto",
     adoption_log_path: str | Path | None = None,
-) -> None:
-    """Fail-open adoption logging hook invoked by `howto_flow.generate_reuse_manifest`."""
+    session_id: str | None = None,
+) -> str | None:
+    """Fail-open adoption logging hook invoked by `howto_flow.generate_reuse_manifest`.
+
+    Always attaches a deterministic `recommendation_id` (`rec-<12-hex>`) to `manifest` when
+    logging runs so downstream `record-usage` / `record-gate` callers can correlate directly.
+    """
     try:
         from skill_adoption_log import (
             compute_query_fingerprint,
+            generate_recommendation_id,
             record_recommendation,
             should_auto_log,
         )
@@ -620,7 +630,8 @@ def maybe_log_manifest_adoption(
             else should_auto_log(log_path=adoption_log_path)
         )
         if not do_log:
-            return
+            return None
+        rec_id = str(manifest.get("recommendation_id") or "") or generate_recommendation_id()
         pri = (
             [str(it["skill"]) for it in (manifest.get("primary_skills") or []) if isinstance(it, Mapping) and it.get("skill")]
             if role
@@ -628,7 +639,7 @@ def maybe_log_manifest_adoption(
         )
         refs = [str(it["skill"]) for it in (manifest.get("reference_index") or []) if isinstance(it, Mapping) and it.get("skill")]
         gates = [str(it["script"]) for it in (manifest.get("gate_first_scripts") or []) if isinstance(it, Mapping) and it.get("script")]
-        record_recommendation(
+        res = record_recommendation(
             surface=adoption_surface,
             role=str(manifest.get("role") or "unscoped"),
             stacks=list(manifest.get("detected_stacks") or []),
@@ -636,10 +647,16 @@ def maybe_log_manifest_adoption(
             reference_skills=refs,
             gate_scripts=gates,
             query_fingerprint=compute_query_fingerprint(clean_query),
+            recommendation_id=rec_id,
+            session_id=session_id,
             log_path=adoption_log_path,
         )
+        if res.get("ok"):
+            manifest["recommendation_id"] = res["recommendation_id"]
+            return str(res["recommendation_id"])
     except Exception:
         pass
+    return None
 
 
 def build_skill_tree(
@@ -647,10 +664,12 @@ def build_skill_tree(
     role: str | None = None,
     detected_stacks: Sequence[str] = (),
     repo_dir: str | Path | None = None,
+    repo_scoped: bool | None = None,
 ) -> dict[str, Any]:
     """Build structured JSON and readable ASCII/Unicode tree view for all 31 canonical skills."""
     norm_role = normalize_role(role) if role else ""
     active_stacks = [str(s).strip().lower() for s in detected_stacks if str(s).strip()]
+    is_repo_scoped = bool(repo_dir) if repo_scoped is None else bool(repo_scoped)
 
     branches: list[dict[str, Any]] = []
     for branch_id in VALID_ATTACH_TO:
@@ -678,13 +697,18 @@ def build_skill_tree(
 
     role_view: dict[str, Any] | None = None
     if norm_role:
-        role_view = resolve_role_skill_layers(norm_role, detected_stacks=active_stacks)
+        role_view = resolve_role_skill_layers(
+            norm_role,
+            detected_stacks=active_stacks,
+            repo_scoped=is_repo_scoped,
+        )
 
     text = _format_tree_text(
         branches=branches,
         role=norm_role or None,
         detected_stacks=active_stacks,
         repo_dir=str(repo_dir) if repo_dir else None,
+        repo_scoped=is_repo_scoped,
         role_view=role_view,
     )
 
@@ -693,6 +717,7 @@ def build_skill_tree(
         "mode": "tree",
         "total_skills": len(SKILL_TREE_METADATA),
         "branch_count": len(branches),
+        "repo_scoped": is_repo_scoped,
         "detected_stacks": active_stacks,
         "role": norm_role or None,
         "branches": branches,
@@ -709,6 +734,7 @@ def _format_tree_text(
     role: str | None,
     detected_stacks: Sequence[str],
     repo_dir: str | None,
+    repo_scoped: bool,
     role_view: Mapping[str, Any] | None,
 ) -> str:
     total = sum(int(b.get("skill_count") or 0) for b in branches)
@@ -717,6 +743,8 @@ def _format_tree_text(
         header_parts.append(f"role={role}")
     if detected_stacks:
         header_parts.append(f"stacks=[{', '.join(detected_stacks)}]")
+    elif repo_scoped:
+        header_parts.append("stacks=[unknown:fail-closed]")
     lines: list[str] = [" · ".join(header_parts)]
     if repo_dir:
         lines.append(f"  repo_dir: {repo_dir}")

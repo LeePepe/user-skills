@@ -198,7 +198,7 @@ def infer_reuse_role(
         if bound_role:
             return bound_role
     if route_tier == "L1":
-        return "specialist"
+        return "explorer"
     if route_tier == "L3":
         return "explorer"
     return "planner"
@@ -320,6 +320,9 @@ def _compact_reuse_manifest(
         "compact_hint": compact_hint,
         "source": "howto_flow",
     }
+    rec_id = _text(manifest.get("recommendation_id"))
+    if rec_id:
+        result["recommendation_id"] = rec_id
     if role_name:
         result["role"] = role_name
         result["primary_skills"] = primary_top
@@ -361,6 +364,7 @@ def resolve_howto_reuse_manifest(
     repo_dirs: list[str | Path] | None = None,
     role: str | None = None,
     surface: str = "m2-router",
+    session_id: str | None = None,
     log_adoption: bool | None = None,
     howto_script: Path = HOWTO_FLOW_SCRIPT_PATH,
     runner: CommandRunner | None = None,
@@ -409,6 +413,7 @@ def resolve_howto_reuse_manifest(
                     role=clean_role or None,
                     log_adoption=log_adoption,
                     adoption_surface=surface,
+                    session_id=session_id,
                 )
             except Exception as exc:
                 warnings.append(f"howto_manifest_err:{exc}")
@@ -572,6 +577,8 @@ def apply_target_surface_and_reuse(
             "must_reuse_scripts": list(reuse_manifest.get("must_reuse_scripts") or []),
             "compact_hint": _text(reuse_manifest.get("compact_hint")),
         }
+        if _text(reuse_manifest.get("recommendation_id")):
+            target_rm["recommendation_id"] = _text(reuse_manifest.get("recommendation_id"))
         if _text(reuse_manifest.get("role")):
             target_rm["role"] = _text(reuse_manifest.get("role"))
             target_rm["primary_skills"] = list(reuse_manifest.get("primary_skills") or [])
@@ -656,6 +663,7 @@ def resolve_plan_reuse_manifest(
     requested_transport: str,
     matched_rule: dict[str, Any] | None = None,
     phase0_discussion_only: bool = False,
+    session_id: str | None = None,
     runner: CommandRunner | None = None,
 ) -> dict[str, Any]:
     """Policy-gated, role-aware reuse manifest resolution for `build_plan`."""
@@ -692,6 +700,7 @@ def resolve_plan_reuse_manifest(
         targets=targets,
         role=reuse_role,
         surface=reuse_surface,
+        session_id=session_id,
         runner=runner,
     )
 

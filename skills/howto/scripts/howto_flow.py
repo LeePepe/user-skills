@@ -695,19 +695,21 @@ def scaffold_tuple(
 
 def render_skill_tree(*, role: str | None = None, repo_dir: str | Path | None = None, repo_dirs: Sequence[str | Path] | None = None, detected_stacks: Sequence[str] | None = None) -> dict[str, Any]:
     stacks = normalize_detected_stacks(repo_dir=repo_dir, repo_dirs=repo_dirs, detected_stacks=detected_stacks)
+    repo_scoped = bool(repo_dir or repo_dirs)
     display_repo = redact_text(str(repo_dir or (repo_dirs[0] if repo_dirs else ""))) or None
-    return build_skill_tree(role=role, detected_stacks=stacks, repo_dir=display_repo)
+    return build_skill_tree(role=role, detected_stacks=stacks, repo_dir=display_repo, repo_scoped=repo_scoped)
 
 
-def generate_reuse_manifest(task_query: str, *, nodes_doc: Path = DEFAULT_NODES_DOC, repo_dir: str | Path | None = None, repo_dirs: Sequence[str | Path] | None = None, detected_stacks: Sequence[str] | None = None, role: str | None = None, log_adoption: bool | None = None, adoption_surface: str = "howto", adoption_log_path: str | Path | None = None) -> dict[str, Any]:
+def generate_reuse_manifest(task_query: str, *, nodes_doc: Path = DEFAULT_NODES_DOC, repo_dir: str | Path | None = None, repo_dirs: Sequence[str | Path] | None = None, detected_stacks: Sequence[str] | None = None, role: str | None = None, log_adoption: bool | None = None, adoption_surface: str = "howto", adoption_log_path: str | Path | None = None, session_id: str | None = None) -> dict[str, Any]:
     clean_query = redact_text(str(task_query or "").strip())
     if not clean_query:
         raise ValueError("task_query for --reuse-manifest must be non-empty")
     lookup = lookup_howto(clean_query, nodes_doc=nodes_doc, summary=True)
     manifest = enrich_manifest(build_reuse_manifest(clean_query, lookup_payload=lookup, repo_dir=repo_dir, repo_dirs=repo_dirs, detected_stacks=detected_stacks), lookup)
+    repo_scoped = bool(repo_dir or repo_dirs)
     if role:
-        manifest = apply_role_layering_to_manifest(manifest, role=role)
-    maybe_log_manifest_adoption(manifest, clean_query=clean_query, role=role, log_adoption=log_adoption, adoption_surface=adoption_surface, adoption_log_path=adoption_log_path)
+        manifest = apply_role_layering_to_manifest(manifest, role=role, repo_scoped=repo_scoped)
+    maybe_log_manifest_adoption(manifest, clean_query=clean_query, role=role, log_adoption=log_adoption, adoption_surface=adoption_surface, adoption_log_path=adoption_log_path, session_id=session_id)
     return manifest
 
 

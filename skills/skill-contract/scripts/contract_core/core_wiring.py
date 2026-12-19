@@ -1,9 +1,13 @@
 """Canonical skill wiring & elastic tree metadata lock for `skill_contract.py audit`.
 
 Prevents newly authored canonical skills under `skills/*/SKILL.md` from becoming
-silent orphans, and validates `SKILL_TREE_METADATA` entries (`attach_to`,
-`trigger_mode`, and authoritative role names against `runtime-profiles.yaml` +
-allowed entry aliases).
+silent orphans, and strictly validates `SKILL_TREE_METADATA`:
+  - Exact 1:1 key parity with canonical skills (no missing skills, no orphan/extra keys).
+  - Required fields (`attach_to`, `stacks`, `primary_roles`, `reference_roles`, `trigger_mode`)
+    explicitly present and validly typed.
+  - `primary_roles` and `reference_roles` MUST contain ONLY authoritative canonical roles
+    from `skills/team-lead/references/runtime-profiles.yaml` (never non-canonical aliases
+    like `m2`, `m3`, or `specialist`), with zero overlap between primary and reference.
 """
 from __future__ import annotations
 
@@ -33,7 +37,9 @@ VALID_TRIGGER_MODES = frozenset({
     "prompt_on_demand",
     "standalone",
 })
-ENTRY_ALIAS_ROLES = frozenset({"m3", "m2", "specialist"})
+REQUIRED_TREE_FIELDS = ("attach_to", "stacks", "primary_roles", "reference_roles", "trigger_mode")
+_STACK_TAG_RE = re.compile(r"^[a-z][a-z0-9_-]{0,24}$")
+
 DEFAULT_RUNTIME_ROLES = frozenset({
     "team_lead",
     "planner",
@@ -53,25 +59,21 @@ DEFAULT_RUNTIME_ROLES = frozenset({
 
 
 def _load_authoritative_roles(repo_root: Path) -> set[str]:
-    """Extract canonical roles from `skills/team-lead/references/runtime-profiles.yaml` + entry aliases."""
-    roles: set[str] = set(DEFAULT_RUNTIME_ROLES) | set(ENTRY_ALIAS_ROLES)
+    """Extract canonical roles strictly from `skills/team-lead/references/runtime-profiles.yaml`."""
     rp = repo_root / "skills" / "team-lead" / "references" / "runtime-profiles.yaml"
     if not rp.is_file():
-        return roles
+        return set(DEFAULT_RUNTIME_ROLES)
     try:
         text = rp.read_text(encoding="utf-8", errors="replace")
     except OSError:
-        return roles
+        return set(DEFAULT_RUNTIME_ROLES)
     extracted: set[str] = set()
-    # Parse flow-style role lists (`roles: [a, b, c]`) and tier lists (`strong: [a, b]`)
     for match in re.finditer(r"^\s*(?:roles|strong|mid|worker|research)\s*:\s*\[([^\]]+)\]", text, re.MULTILINE):
         for raw_tok in match.group(1).split(","):
             tok = raw_tok.strip().strip("\"'")
             if tok and re.fullmatch(r"[a-z][a-z0-9_]*", tok):
                 extracted.add(tok)
-    if extracted:
-        return extracted | set(ENTRY_ALIAS_ROLES)
-    return roles
+    return extracted if extracted else set(DEFAULT_RUNTIME_ROLES)
 
 
 def _extract_string_literals_from_assign(tree: ast.AST, target_names: set[str]) -> set[str]:
@@ -158,8 +160,9 @@ def validate_skill_tree_metadata(
     repo_root: Path,
     canonical_packages: list[Path],
 ) -> list[dict[str, Any]]:
-    """Validate every entry in `skills/howto/scripts/skill_tree.py` (`SKILL_TREE_METADATA`)
-    for valid `attach_to`, `trigger_mode`, authoritative role names, and full canonical coverage.
+    """Validate `skills/howto/scripts/skill_tree.py` (`SKILL_TREE_METADATA`):
+    exact key parity with canonical skills, all required fields explicitly present & valid,
+    and roles strictly sourced from `runtime-profiles.yaml`.
     """
     skill_tree_py = repo_root / "skills" / "howto" / "scripts" / "skill_tree.py"
     metadata, present = _extract_skill_tree_metadata_ast(skill_tree_py)
@@ -169,22 +172,42 @@ def validate_skill_tree_metadata(
     findings: list[dict[str, Any]] = []
     valid_roles = _load_authoritative_roles(repo_root)
     rel_file = "skills/howto/scripts/skill_tree.py"
+    canonical_names = {pkg.name for pkg in canonical_packages}
 
-    for pkg in canonical_packages:
-        name = pkg.name
-        if name not in metadata:
+    for name in sorted(canonical_names - set(metadata.keys())):
+        findings.append({
+            "skill": name,
+            "code": "unwired-canonical-skill",
+            "file": rel_file,
+            "detail": f"Canonical skill '{name}' is missing from SKILL_TREE_METADATA in {rel_file}.",
+        })
+
+    for extra_name in sorted(set(metadata.keys()) - canonical_names):
+        findings.append({
+            "skill": extra_name,
+            "code": "invalid-skill-tree-metadata",
+            "file": rel_file,
+            "detail": (
+                f"Orphan key '{extra_name}' in SKILL_TREE_METADATA does not correspond to any canonical "
+                f"skills/*/SKILL.md package."
+            ),
+        })
+
+    for skill_name, entry in sorted(metadata.items()):
+        missing_fields = [field for field in REQUIRED_TREE_FIELDS if field not in entry]
+        if missing_fields:
             findings.append({
-                "skill": name,
-                "code": "unwired-canonical-skill",
+                "skill": skill_name,
+                "code": "invalid-skill-tree-metadata",
                 "file": rel_file,
                 "detail": (
-                    f"Canonical skill '{name}' is missing from SKILL_TREE_METADATA in {rel_file}."
+                    f"Skill '{skill_name}' is missing required SKILL_TREE_METADATA field(s): "
+                    f"{', '.join(missing_fields)}."
                 ),
             })
 
-    for skill_name, entry in sorted(metadata.items()):
-        attach_to = str(entry.get("attach_to") or "").strip()
-        if attach_to not in VALID_ATTACH_TO:
+        attach_to = str(entry.get("attach_to") or "").strip() if "attach_to" in entry else ""
+        if "attach_to" in entry and attach_to not in VALID_ATTACH_TO:
             findings.append({
                 "skill": skill_name,
                 "code": "invalid-skill-tree-metadata",
@@ -195,8 +218,24 @@ def validate_skill_tree_metadata(
                 ),
             })
 
-        trigger_mode = str(entry.get("trigger_mode") or "").strip()
-        if trigger_mode not in VALID_TRIGGER_MODES:
+        if "stacks" in entry:
+            stacks_val = entry.get("stacks")
+            if not isinstance(stacks_val, (list, tuple)) or any(
+                not isinstance(s, str) or not _STACK_TAG_RE.fullmatch(s)
+                for s in stacks_val
+            ):
+                findings.append({
+                    "skill": skill_name,
+                    "code": "invalid-skill-tree-metadata",
+                    "file": rel_file,
+                    "detail": (
+                        f"Skill '{skill_name}' stacks must be a tuple/list of lowercase stack identifiers "
+                        f"(got {stacks_val!r})."
+                    ),
+                })
+
+        trigger_mode = str(entry.get("trigger_mode") or "").strip() if "trigger_mode" in entry else ""
+        if "trigger_mode" in entry and trigger_mode not in VALID_TRIGGER_MODES:
             findings.append({
                 "skill": skill_name,
                 "code": "invalid-skill-tree-metadata",
@@ -208,48 +247,49 @@ def validate_skill_tree_metadata(
             })
 
         primary_roles = entry.get("primary_roles")
-        reference_roles = entry.get("reference_roles")
-        if not isinstance(primary_roles, (list, tuple, set)) or not primary_roles:
-            findings.append({
-                "skill": skill_name,
-                "code": "invalid-skill-tree-metadata",
-                "file": rel_file,
-                "detail": f"Skill '{skill_name}' must declare non-empty primary_roles.",
-            })
-        else:
-            invalid_primary = sorted(str(r) for r in primary_roles if str(r) not in valid_roles)
-            if invalid_primary:
-                findings.append({
-                    "skill": skill_name,
-                    "code": "invalid-skill-tree-role",
-                    "file": rel_file,
-                    "detail": (
-                        f"Skill '{skill_name}' declares unknown primary_roles {invalid_primary}; "
-                        f"roles must come from runtime-profiles.yaml or {sorted(ENTRY_ALIAS_ROLES)}."
-                    ),
-                })
-
-        if reference_roles is not None:
-            if not isinstance(reference_roles, (list, tuple, set)):
+        if "primary_roles" in entry:
+            if not isinstance(primary_roles, (list, tuple)) or not primary_roles or any(not isinstance(r, str) for r in primary_roles):
                 findings.append({
                     "skill": skill_name,
                     "code": "invalid-skill-tree-metadata",
                     "file": rel_file,
-                    "detail": f"Skill '{skill_name}' reference_roles must be a tuple/list of role names.",
+                    "detail": f"Skill '{skill_name}' must declare non-empty tuple/list of string primary_roles.",
                 })
             else:
-                invalid_ref = sorted(str(r) for r in reference_roles if str(r) not in valid_roles)
+                invalid_primary = sorted(r for r in primary_roles if r not in valid_roles)
+                if invalid_primary:
+                    findings.append({
+                        "skill": skill_name,
+                        "code": "invalid-skill-tree-role",
+                        "file": rel_file,
+                        "detail": (
+                            f"Skill '{skill_name}' declares non-canonical primary_roles {invalid_primary}; "
+                            f"must use exact roles from runtime-profiles.yaml."
+                        ),
+                    })
+
+        if "reference_roles" in entry:
+            reference_roles = entry.get("reference_roles")
+            if not isinstance(reference_roles, (list, tuple)) or any(not isinstance(r, str) for r in reference_roles):
+                findings.append({
+                    "skill": skill_name,
+                    "code": "invalid-skill-tree-metadata",
+                    "file": rel_file,
+                    "detail": f"Skill '{skill_name}' reference_roles must be a tuple/list of role name strings.",
+                })
+            else:
+                invalid_ref = sorted(r for r in reference_roles if r not in valid_roles)
                 if invalid_ref:
                     findings.append({
                         "skill": skill_name,
                         "code": "invalid-skill-tree-role",
                         "file": rel_file,
                         "detail": (
-                            f"Skill '{skill_name}' declares unknown reference_roles {invalid_ref}; "
-                            f"roles must come from runtime-profiles.yaml or {sorted(ENTRY_ALIAS_ROLES)}."
+                            f"Skill '{skill_name}' declares non-canonical reference_roles {invalid_ref}; "
+                            f"must use exact roles from runtime-profiles.yaml."
                         ),
                     })
-                if isinstance(primary_roles, (list, tuple, set)):
+                if isinstance(primary_roles, (list, tuple)):
                     overlap = sorted(set(str(r) for r in primary_roles) & set(str(r) for r in reference_roles))
                     if overlap:
                         findings.append({

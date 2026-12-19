@@ -195,11 +195,11 @@ VALVE_FINDING_GUIDANCE: dict[str, tuple[str, str]] = {
     ),
     "invalid-skill-tree-metadata": (
         f"{VALVE_REFERENCE_BASE}#valve-4--sharing-and-metabolism",
-        "Ensure every entry in skills/howto/scripts/skill_tree.py (SKILL_TREE_METADATA) declares a valid attach_to branch, valid trigger_mode, and non-empty primary_roles.",
+        "Ensure SKILL_TREE_METADATA keys exactly match canonical skills/*/SKILL.md (no missing or orphan keys) and every entry explicitly declares valid attach_to, stacks, primary_roles, reference_roles, and trigger_mode.",
     ),
     "invalid-skill-tree-role": (
         f"{VALVE_REFERENCE_BASE}#valve-4--sharing-and-metabolism",
-        "Use only authoritative canonical role names from skills/team-lead/references/runtime-profiles.yaml (plus m3/m2/specialist entry aliases) in SKILL_TREE_METADATA primary_roles and reference_roles without overlap.",
+        "Use ONLY exact canonical role names from skills/team-lead/references/runtime-profiles.yaml in SKILL_TREE_METADATA primary_roles and reference_roles (never CLI entry aliases like m2/m3/specialist) with zero overlap.",
     ),
     "duplicate-skill": (
         f"{VALVE_REFERENCE_BASE}#valve-4--sharing-and-metabolism",

@@ -629,6 +629,7 @@ def build_plan(
         requested_transport=transport,
         matched_rule=tier_info.get("matched_rule") if isinstance(tier_info.get("matched_rule"), dict) else None,
         phase0_discussion_only=phase0_discussion_only,
+        session_id=plan_id,
         runner=howto_runner,
     )
     reuse_hint_line = format_reuse_hint_line(reuse_manifest)
