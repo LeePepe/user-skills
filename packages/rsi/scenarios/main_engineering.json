@@ -4,12 +4,49 @@
   "active_round_id": "rsi-v4-g2",
   "min_independent_families": 2,
   "required_discovery_tool_count": 2,
-  "compute_tiers": ["tier0_deterministic", "tier1_jev_fast", "tier2_fast_semantic", "tier3_frontier_review"],
+  "compute_tiers": [
+    "tier0_deterministic",
+    "tier1_jev_fast",
+    "tier2_fast_semantic",
+    "tier3_frontier_review"
+  ],
   "signal_extractors": [
-    {"tool_name":"structural_signals","source":"warehouse_sessions","finding_key":"repeated_tool_failure","landing_dimension":"tool_aci_guard","compute_tier":"tier0_deterministic","when":{"error":true},"title":"Repeated tool failure","proposed_intervention":"Harden tool admission"},
-    {"tool_name":"handoff_patterns","source":"handoff_units","finding_key":"missing_r10","landing_dimension":"context_handoff_memory","compute_tier":"tier0_deterministic","when":{"missing_structured_r10":true},"title":"Missing structured R10","proposed_intervention":"Require structured receipts"}
+    {
+      "tool_name": "structural_signals",
+      "source": "warehouse_sessions",
+      "finding_key": "repeated_tool_failure",
+      "landing_dimension": "tool_aci_guard",
+      "compute_tier": "tier0_deterministic",
+      "when": {
+        "error": true
+      },
+      "title": "Repeated tool failure",
+      "proposed_intervention": "Harden tool admission",
+      "owned_paths": [
+        "packages/rsi/main_engineering/repeated_tool_failure.py"
+      ]
+    },
+    {
+      "tool_name": "handoff_patterns",
+      "source": "handoff_units",
+      "finding_key": "missing_r10",
+      "landing_dimension": "context_handoff_memory",
+      "compute_tier": "tier0_deterministic",
+      "when": {
+        "missing_structured_r10": true
+      },
+      "title": "Missing structured R10",
+      "proposed_intervention": "Require structured receipts",
+      "owned_paths": [
+        "packages/rsi/main_engineering/missing_r10.py"
+      ]
+    }
   ],
   "excluded_baseline_ids": [],
   "privacy_require_rg01": true,
-  "transfer_metadata": {"config_changes":"Main engineering defaults", "extra_cost":"deterministic extraction only", "non_reusable_parts":"scenario-specific source schemas"}
+  "transfer_metadata": {
+    "config_changes": "Main engineering defaults",
+    "extra_cost": "deterministic extraction only",
+    "non_reusable_parts": "scenario-specific source schemas"
+  }
 }

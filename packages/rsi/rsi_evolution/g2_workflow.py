@@ -4,6 +4,8 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Mapping, Sequence
@@ -33,11 +35,24 @@ class G2WorkflowEngine:
     @staticmethod
     def _matches(rule: Mapping[str, Any], record: Mapping[str, Any]) -> bool:
         expected = rule.get("when", rule.get("match", {}))
-        return isinstance(expected, Mapping) and all(record.get(k) == v for k, v in expected.items())
+        if not isinstance(expected, Mapping):
+            return False
+        for key, value in expected.items():
+            actual = record.get(key)
+            if isinstance(value, Mapping):
+                if "gte" in value and not (isinstance(actual, (int, float)) and not isinstance(actual, bool) and actual >= value["gte"]):
+                    return False
+                if "in" in value and actual not in value["in"]:
+                    return False
+                if not any(k in value for k in ("gte", "in")):
+                    return False
+            elif actual != value:
+                return False
+        return True
 
     def discover(self, inputs: Mapping[str, Any]) -> dict[str, Any]:
         self._admit(inputs)
-        records = inputs.get("records", {})
+        records = inputs.get("records", inputs)
         if not isinstance(records, Mapping):
             raise ValueError("inputs.records must be an object")
         tools: dict[str, dict[str, Any]] = {}
@@ -67,15 +82,17 @@ class G2WorkflowEngine:
                 item["tools"].add(tool)
                 item["records"].extend(matches)
                 for row in matches:
-                    family = row.get("task_family", row.get("family"))
+                    family = row.get("family_id") or row.get("task_family") or row.get("family")
                     if family is not None: item["independent_families"].add(str(family))
+        if len(tools) < self.scenario.required_discovery_tool_count:
+            raise ValueError("insufficient distinct discovery tools")
         admitted, parked = [], []
         for item in findings.values():
             item["independent_family_count"] = len(item["independent_families"])
             item["tool_count"] = len(item["tools"])
             item.pop("independent_families")
             item["tools"] = sorted(item["tools"])
-            if item["tool_count"] >= self.scenario.required_discovery_tool_count and item["independent_family_count"] >= self.scenario.min_independent_families:
+            if item["independent_family_count"] >= self.scenario.min_independent_families:
                 admitted.append(item)
             else:
                 parked.append({**item, "status": "evidence_supplement"})
@@ -94,12 +111,31 @@ class G2WorkflowEngine:
         return self.plan_waves(candidates)
 
     def plan_waves(self, candidates: Sequence[Mapping[str, Any]]) -> list[list[dict[str, Any]]]:
+        by_id = {str(c.get("candidate_id", c.get("finding_key", i))): c for i, c in enumerate(candidates)}
+        visiting: set[str] = set()
+        visited: set[str] = set()
+        def deps(cid: str) -> None:
+            if cid in visiting: raise ValueError("dependency cycle")
+            if cid in visited: return
+            visiting.add(cid)
+            for dep in by_id[cid].get("depends_on", ()):
+                dep_id = str(dep)
+                if dep_id not in by_id: raise ValueError(f"unknown dependency: {dep_id}")
+                deps(dep_id)
+            visiting.remove(cid); visited.add(cid)
+        for cid in by_id: deps(cid)
+        def overlap(left: str, right: str) -> bool:
+            a, b = Path(os.path.normpath(left)), Path(os.path.normpath(right))
+            if str(a) == os.sep or str(b) == os.sep: return str(a) == str(b)
+            return a == b or a.is_relative_to(b) or b.is_relative_to(a)
         waves: list[list[dict[str, Any]]] = []
         for candidate in candidates:
-            paths = set(candidate.get("owned_paths", ()))
-            for wave in waves:
-                occupied = {p for item in wave for p in item.get("owned_paths", ())}
-                if not paths & occupied:
+            paths = tuple(candidate.get("owned_paths", ()))
+            dependency_wave = max((next((i for i, w in enumerate(waves) if any(str(x.get("candidate_id", x.get("finding_key", j))) == str(d) for j, x in enumerate(w))), -1) for d in candidate.get("depends_on", ())), default=-1)
+            for index, wave in enumerate(waves):
+                if index <= dependency_wave: continue
+                occupied = [p for item in wave for p in item.get("owned_paths", ())]
+                if not any(overlap(p, q) for p in paths for q in occupied):
                     wave.append(dict(candidate)); break
             else: waves.append([dict(candidate)])
         return waves
@@ -107,15 +143,21 @@ class G2WorkflowEngine:
     def recover(self, ledger: BranchRecoveryLedger, **kwargs: Any) -> dict[str, Any] | None:
         return ledger.recover(**kwargs)
 
-    def build_g2_separate_ledger(self, *, offline_effective: bool, replay_kind: str, realized_benefit: str = "pending_verification", cost: Mapping[str, Any] | None = None) -> dict[str, Any]:
+    def build_g2_separate_ledger(self, *, offline_effective: bool, replay_kind: str, pr_status: str = "NONE", merged: bool = False, deployed: bool = False, live_exposure_samples: int = 0, realized_benefit: str = "pending_verification", cost: Mapping[str, Any] | None = None) -> dict[str, Any]:
         if replay_kind not in {"real_holdout_ab", "deterministic_holdout_ab", "mixed_replay_not_live_lift"}:
             raise ValueError("invalid replay_kind")
         if replay_kind == "mixed_replay_not_live_lift" and offline_effective:
             raise ValueError("mixed replay cannot claim empirical live lift")
-        return {"pr_status": "NONE", "merged": False, "deployed": False, "live_exposure_samples": 0,
-                "live_exposure_status": "pending_verification", "offline_effective": bool(offline_effective),
-                "replay_kind": replay_kind, "realized_benefit": realized_benefit,
-                "cost": dict(cost or {"monetary_cost_usd": None, "cost_status": "unknown_unit_price_not_zero"})}
+        if pr_status == "OPEN" and merged:
+            raise ValueError("G2 hold policy forbids merge while PR is open")
+        if live_exposure_samples > 0 and not deployed:
+            raise ValueError("undeployed ledger cannot contain live exposure samples")
+        chosen_cost = dict(cost or {"monetary_cost_usd": None, "cost_status": "unknown_unit_price_not_zero"})
+        if chosen_cost.get("monetary_cost_usd") == 0 and "unknown" in str(chosen_cost.get("cost_status", "")):
+            raise ValueError("unknown cost cannot be recorded as zero")
+        return {"pr_status": pr_status, "merged": bool(merged), "deployed": bool(deployed), "live_exposure_samples": live_exposure_samples,
+                "live_exposure_status": "observed" if live_exposure_samples else "pending_verification", "offline_effective": bool(offline_effective),
+                "replay_kind": replay_kind, "realized_benefit": realized_benefit, "cost": chosen_cost}
 
     def run(self, inputs: Mapping[str, Any], recovery_ledger: Path | None = None) -> dict[str, Any]:
         result = self.discover(inputs)
@@ -136,7 +178,16 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if args.command == "run-scenario":
         result = G2WorkflowEngine(load_scenario_config(args.scenario)).run(json.loads(args.inputs.read_text(encoding="utf-8")), args.recovery_ledger)
-        args.out.write_text(json.dumps(result, indent=2, sort_keys=True, default=list) + "\n", encoding="utf-8")
+        payload = (json.dumps(result, indent=2, sort_keys=True, default=list) + "\n").encode("utf-8")
+        fd, temporary = tempfile.mkstemp(prefix=f".{args.out.name}.", dir=str(args.out.parent))
+        try:
+            with os.fdopen(fd, "wb") as handle:
+                handle.write(payload)
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(temporary, args.out)
+        finally:
+            if os.path.exists(temporary): os.unlink(temporary)
     return 0
 
 if __name__ == "__main__":

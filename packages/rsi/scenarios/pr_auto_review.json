@@ -4,13 +4,66 @@
   "active_round_id": "rsi-v4-g2",
   "min_independent_families": 2,
   "required_discovery_tool_count": 2,
-  "compute_tiers": ["tier0_deterministic", "tier1_jev_fast", "tier2_fast_semantic", "tier3_frontier_review"],
+  "compute_tiers": [
+    "tier0_deterministic",
+    "tier1_jev_fast",
+    "tier2_fast_semantic",
+    "tier3_frontier_review"
+  ],
   "signal_extractors": [
-    {"tool_name":"session_errors","source":"warehouse_sessions","finding_key":"unknown_tool_error_count","landing_dimension":"tool_aci_guard","compute_tier":"tier0_deterministic","when":{"unknown_tool_error_count":1},"title":"Unknown tool errors","proposed_intervention":"Improve tool error routing"},
-    {"tool_name":"review_state","source":"state_records","finding_key":"quarantined_reviews","landing_dimension":"orchestration_policy","compute_tier":"tier0_deterministic","when":{"quarantined":true},"title":"Quarantined reviews","proposed_intervention":"Add quarantine recovery"},
-    {"tool_name":"handoff_r10","source":"handoff_units","finding_key":"missing_structured_r10","landing_dimension":"context_handoff_memory","compute_tier":"tier0_deterministic","when":{"missing_structured_r10":true},"title":"Missing structured R10","proposed_intervention":"Require structured R10"}
+    {
+      "tool_name": "session_errors",
+      "source": "warehouse_sessions",
+      "finding_key": "unknown_tool_error_count",
+      "landing_dimension": "tool_aci_guard",
+      "compute_tier": "tier0_deterministic",
+      "when": {
+        "unknown_tool_error_count": {
+          "gte": 1
+        }
+      },
+      "title": "Unknown tool errors",
+      "proposed_intervention": "Improve tool error routing",
+      "owned_paths": [
+        "packages/rsi/pr_auto_review/unknown_tool_error_count.py"
+      ]
+    },
+    {
+      "tool_name": "review_state",
+      "source": "state_records",
+      "finding_key": "quarantined_reviews",
+      "landing_dimension": "orchestration_policy",
+      "compute_tier": "tier0_deterministic",
+      "when": {
+        "quarantined": true
+      },
+      "title": "Quarantined reviews",
+      "proposed_intervention": "Add quarantine recovery",
+      "owned_paths": [
+        "packages/rsi/pr_auto_review/quarantined_reviews.py"
+      ]
+    },
+    {
+      "tool_name": "handoff_r10",
+      "source": "handoff_units",
+      "finding_key": "missing_structured_r10",
+      "landing_dimension": "context_handoff_memory",
+      "compute_tier": "tier0_deterministic",
+      "when": {
+        "missing_structured_r10": true
+      },
+      "title": "Missing structured R10",
+      "proposed_intervention": "Require structured R10",
+      "owned_paths": [
+        "packages/rsi/pr_auto_review/missing_structured_r10.py"
+      ]
+    }
   ],
   "excluded_baseline_ids": [],
   "privacy_require_rg01": true,
-  "transfer_metadata": {"config_changes":"PR review sources and routing", "extra_cost":"deterministic source scans", "non_reusable_parts":"PR review state fields"}
+  "transfer_metadata": {
+    "config_changes": "PR review sources and routing",
+    "extra_cost": "deterministic source scans",
+    "non_reusable_parts": "PR review state fields"
+  }
 }
