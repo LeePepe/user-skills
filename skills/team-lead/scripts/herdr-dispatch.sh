@@ -922,12 +922,12 @@ PTY_CHECK_OUT=(); while IFS= read -r -d '' _ptok; do PTY_CHECK_OUT+=("$_ptok"); 
 k,p,enf,a = sys.argv[2],sys.argv[3],sys.argv[4]=="1",sys.argv[5:]
 lb = lambda x: max(len(s.encode("utf-8")) for c in ([shlex.join([k,*x])]+([shlex.join([k,*x,p])] if enf else [])) for s in (c.splitlines() or [""]))
 if lb(a) >= 1000:
-    keep,out,i = set(compact_add_dirs([a[j+1] for j in range(len(a)-1) if a[j]=="--add-dir"])),[],0
+    keep,out,i = set(compact_add_dirs([a[j+1] for j in range(len(a)-1) if a[j]=="--add-dir"] + [a[j][10:] for j in range(len(a)) if a[j].startswith("--add-dir=") and len(a[j]) > 10])),[],0
     while i < len(a):
         if a[i] == "--add-dir" and i+1 < len(a): n = os.path.normpath(os.path.expanduser(a[i+1])); (out.extend(["--add-dir", n]), keep.discard(n)) if n in keep else None; i += 2
+        elif a[i].startswith("--add-dir=") and len(a[i]) > 10: n = os.path.normpath(os.path.expanduser(a[i][10:])); (out.append(f"--add-dir={n}"), keep.discard(n)) if n in keep else None; i += 1
         else: out.append(a[i]); i += 1
-    a = out
-sys.stdout.write(("OK" if lb(a)<1000 else "OVER")+"\0"+"".join(x+"\0" for x in a))' "${BASH_SOURCE[0]}" "$KIND" "$PROMPT" "${HERDR_ENFORCE_PTY_LIMIT:-0}" "${AGENT_ARGS[@]+"${AGENT_ARGS[@]}"}")
+a = out if lb(a) >= 1000 else a; sys.stdout.write(("OK" if lb(a)<1000 else "OVER")+"\0"+"".join(x+"\0" for x in a))' "${BASH_SOURCE[0]}" "$KIND" "$PROMPT" "${HERDR_ENFORCE_PTY_LIMIT:-0}" "${AGENT_ARGS[@]+"${AGENT_ARGS[@]}"}")
 [[ "${PTY_CHECK_OUT[0]:-OVER}" == "OK" ]] || { printf '%s\n' 'Error: agent startup command exceeds 1000-byte canonical PTY limit' >&2; exit 2; }; AGENT_ARGS=(); [[ ${#PTY_CHECK_OUT[@]} -gt 1 ]] && AGENT_ARGS=("${PTY_CHECK_OUT[@]:1}")
 CREATED_WS=0; CREATED_PANE=0
 if [[ "$NEW_WORKSPACE" -eq 1 || -n "$TARGET_WORKSPACE_ID" ]]; then

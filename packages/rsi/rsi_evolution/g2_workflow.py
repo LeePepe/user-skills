@@ -119,7 +119,11 @@ class G2WorkflowEngine:
         for spec in tool_specs:
             started = time.monotonic(); command = spec.get("command")
             if not isinstance(spec.get("tool_name"), str) or not isinstance(command, list) or not all(isinstance(x, str) for x in command): raise ValueError("invalid tool spec")
-            completed = subprocess.run(command, cwd=spec.get("cwd"), env=({**os.environ, **spec["env"]} if isinstance(spec.get("env"), Mapping) else None), capture_output=True, text=True, check=False)
+            timeout = spec.get("timeout_sec", 60.0)
+            if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or timeout <= 0: raise ValueError("timeout_sec must be a positive number")
+            try:
+                completed = subprocess.run(command, cwd=spec.get("cwd"), env=({**os.environ, **spec["env"]} if isinstance(spec.get("env"), Mapping) else None), capture_output=True, text=True, check=False, timeout=float(timeout))
+            except subprocess.TimeoutExpired as exc: raise RuntimeError(f"discovery tool timed out: {spec['tool_name']}") from exc
             if completed.returncode != 0: raise RuntimeError(f"discovery tool failed: {spec['tool_name']}")
             artifact = Path(str(spec["output_artifact_path"]))
             if spec.get("stdout_to_artifact"): artifact.write_text(completed.stdout, encoding="utf-8")

@@ -72,6 +72,19 @@ class TestRsiV4G2Workflow(unittest.TestCase):
             self.assertEqual(result["scenario_id"], name)
             self.assertGreaterEqual(len(result["admitted"]), 1)
 
+    def test_execute_discovery_tools_bounds_timeout_and_rejects_invalid_timeout(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            artifact = Path(td) / "result.json"
+            spec = {
+                "tool_name": "slow-tool", "command": [sys.executable, "-c", "import time; time.sleep(2)"],
+                "timeout_sec": 0.05, "output_artifact_path": str(artifact),
+            }
+            with self.assertRaisesRegex(RuntimeError, r"^discovery tool timed out: slow-tool$"):
+                engine().execute_discovery_tools([spec])
+            for timeout in (0, -1, True):
+                with self.subTest(timeout=timeout), self.assertRaisesRegex(ValueError, "timeout_sec must be a positive number"):
+                    engine().execute_discovery_tools([{**spec, "timeout_sec": timeout}])
+
     def test_main_engineering_discovers_g2_problem_families(self) -> None:
         result = engine().discover({"records": {
             "dev_miner_events": [

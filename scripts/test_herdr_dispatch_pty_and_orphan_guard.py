@@ -74,6 +74,21 @@ elif args[:2]==['pane','close']: print('{}')
         self.assertIn(str(deep), start)
         self.assertTrue(all(str(path) not in start for path in paths))
 
+    def test_compacts_equals_form_nested_dirs_above_1024(self):
+        td = tempfile.mkdtemp()
+        root = Path(td)
+        deep = Path('/parent')
+        paths = [deep / ('sub' + str(i).zfill(2)) for i in range(1, 80)]
+        args = tuple(f'--add-dir={path}' for path in (deep, *paths))
+        worktree = root / 'worktree'
+        worktree.mkdir()
+        result, log = self.run_case(args=args, cwd=worktree, base_dir=root)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        start = next(call for call in self.calls(log) if call[:2] == ['agent', 'start'])
+        self.assertLess(len(' '.join(start).encode()), 1000)
+        self.assertTrue(any(str(deep) in token for token in start))
+        self.assertTrue(all(not any(str(path) in token for token in start) for path in paths))
+
     def test_rejects_uncompactable_args_before_split(self):
         result, log = self.run_case(args=('x' * 2000,))
         self.assertEqual(result.returncode, 2)
