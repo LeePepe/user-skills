@@ -620,12 +620,30 @@ class ReplayHostCliTests(ReplayHarness):
         self.assertEqual(self.queue(goal)["authorization_budget"]["remaining_repair_rounds"], 0)
 
     def test_role_guard_rejects_recursive_writer_and_m2_before_any_host_call(self):
-        for role in ("writer", "m2", "m2_dispatcher", "reviewer", "explorer", "designer", "pr_monitor"):
+        for role in ("writer", "m2", "m2_dispatcher", "reviewer", "explorer", "exp", "planner", "designer", "pr_monitor"):
             for target in ("writer",):
                 denied = self.cli(DISPATCH, "--role", target, "--name", "isolated-writer-r1",
                                   "--cwd", self.root, "--prompt", "must not dispatch",
                                   env={**self.env, "HERDR_AGENT_ROLE": role}, code=2)
-                self.assertIn("must originate from team_lead", denied.stderr)
+                if role in ("explorer", "exp"):
+                    self.assertIn("strict read-only leaf", denied.stderr)
+                else:
+                    self.assertIn("must originate from team_lead", denied.stderr)
+        for env_patch in (
+            {"HERDR_DISPATCH_MANAGED": "1"},
+            {"HERDR_DISPATCH_MANAGED": "1", "HERDR_AGENT_ROLE": ""},
+            {"HERDR_DISPATCH_MANAGED": "1", "HERDR_AGENT_ROLE": "unknown"},
+        ):
+            denied = self.cli(DISPATCH, "--role", "writer", "--name", "managed-unknown-writer-r1",
+                              "--cwd", self.root, "--prompt", "must fail closed",
+                              env={**self.env, **env_patch}, code=2)
+            self.assertIn("must originate from team_lead", denied.stderr)
+        for leaf_role in ("explorer", "exp", "EXPLORER"):
+            for target in ("explorer", "code_reviewer", "writer"):
+                denied = self.cli(DISPATCH, "--role", target, "--name", "leaf-child-r1",
+                                  "--cwd", self.root, "--prompt", "no nesting",
+                                  env={**self.env, "HERDR_AGENT_ROLE": leaf_role}, code=2)
+                self.assertIn("strict read-only leaf", denied.stderr)
 
     def test_guard_resolves_explicit_environment_origin_and_name_prefix_queues(self):
         goal = self.goal("host-goal", rounds=1)

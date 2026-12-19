@@ -37,6 +37,10 @@
 
 - **三层设计契约**：上游 `shared-design-system/ai/DESIGN-CONTRACT.md` → 项目 `docs/design-contract.md`（四态＋双外观）→ 静态门禁 `shared-ci/scripts/context/design_contract.py`。`Steering` 加载 `my-designer` 产出 `design.md`（`writes: handoff-only`），`Writer` 直接在产品代码中实现（Zero Demo）。
 - **非阻塞后台派发与冲突自治**：M2 只改文档并启 M1；M1 负责任务拆分与冲突判定，选用 `herdr-dispatch.sh` 或 CLI 原生子任务时使用 `background` 模式（**Single-Stream Mode** 派 1 个 `Writer` · **Parallel Wave Mode** 无冲突并发子 Worktree 验证后本地 `keep` 合回）。
+- **两级 Plan 契约（Two-Level Plan Contract）**：
+  - **Level-1 顶层冻结 Plan**：由单 `planner`（或 `Steering`）起草并经独立异构 `planner_reviewer` 审查，只冻结目标、非目标、共享接口/Schema/类型契约、互斥 `Owned Paths`、跨区依赖与确定性验收命令，不过度指定行级实现细节。
+  - **Level-2 局部实现自治**：并行 `writer` 在各自 `Owned Paths` 与冻结共享契约内自主制定并迭代局部实现 Plan 与测试；若发现必须变更共享契约，必须 `handback` 升级回 Level-1 重审，严禁私自漂移。
+- **`planner → 只读 explorer` 叶子扇出规则**：当规划上下文不足时，允许 `planner` 与 `Steering` 并行扇出只读 `explorer` 叶子（默认 `max_fanout: 4`）；`explorer` 严格叶子禁套娃（不能派发任何下级角色），`goal-queue.py` 硬锁无写路径（`paths` / `owned_resources` 为空），`herdr-dispatch.sh` 施加协作式环境变量护栏（拒绝 `explorer` 派发任何角色、拒绝 `planner` 或非 TL 派发 `writer`，托管 pane 缺身份时 fail-closed）并叠加各 CLI best-effort 只读参数（`codex -s read-only`、Copilot git-write `--deny-tool`）。`planner` 绝不可直派 `writer`。
 - **冻结与裁决**：同目标内顺带文件遗漏或非公共接口微调且不触四红线时追加 `EVT=RULING`；第 1–2 轮 V5 `FAIL` 均由普通 Writer 修复（`group/coding`），最多 2 轮，仍败转 `blocked`。
 - **CLI 原生 Goal 引擎挂载与 Sticky TL**：`ledger.md` 为跨进程事实源，同步挂载 Codex `create_goal`/`update_goal`、Copilot `sql` `todos`/`todo_deps` 或 Claude `TodoWrite`。Sticky TL 会话内追问自动继承合同，只读诊断上限 `≤3` 次。
 
