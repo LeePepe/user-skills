@@ -663,15 +663,21 @@ def validate_r10_receipt(receipt_text: str) -> list[str]:
     populated_model = lambda value: _is_populated_token(value) and not re.search(r"not\s+exposed|unavailable|current\s+cli\s+model|model\s+identifier\s+is\s+not\s+exposed", value, re.I)
     has_role = has_model = False
     combined = re.search(r"(?im)^[\s>*-]*(?:\*\*)?role\s*/\s*model(?:\*\*)?[\s*`]*[:|=-][ \t]*(.+)$", receipt_text)
-    if combined and re.search(r"\s*/\s*", combined.group(1)):
-        role, model = re.split(r"\s*/\s*", combined.group(1), maxsplit=1)
+    if combined:
+        raw = combined.group(1).strip()
+        if re.search(r"\s+/\s+", raw):
+            role, model = re.split(r"\s+/\s+", raw, maxsplit=1)
+        elif not raw.startswith("magpie/") and "/" in raw:
+            role, model = raw.rsplit("/", 1)
+        else:
+            role, model = "", raw
         has_role, has_model = _is_populated_token(role), populated_model(model)
     role_key = r"role|agent(?:\s*/\s*run\s+id)?|run\s*/\s*agent\s+id|(?:reviewer|writer|explorer)(?:\s+run\s*/\s*agent\s+id)?"
     role = re.search(rf"(?im)^[\s>*-]*(?:\*\*)?(?:{role_key})(?:\*\*)?[\s*`]*[:|=-][ \t]*(.+)$", receipt_text)
     has_role = has_role or bool(role and _is_populated_token(role.group(1)))
     model = re.search(r"(?im)^[\s>*-]*(?:\*\*)?(?:actual\s+model|reviewer\s+model(?:\s*/\s*vendor)?|resolved_model|model)(?:\*\*)?[\s*`]*[:|=-][ \t]*(.+)$", receipt_text)
     has_model = has_model or bool(model and populated_model(model.group(1)))
-    inline = re.search(r"(?im)^[\s>*-]*(?:\*\*)?(?:reviewer|writer|explorer|agent)[^\n]*\(\s*`?((?:gpt|gemini|claude|grok|magpie/group)[a-z0-9./_-]+)", receipt_text)
+    inline = re.search(r"(?im)^[\s>*-]*(?:\*\*)?(?:reviewer|writer|explorer|agent)(?:\*\*)?[\s*`]*[:|=-][^\n]*\([^\n)]*?\b((?:gpt|gemini|claude|grok|magpie/group)[a-z0-9./_-]+)", receipt_text)
     has_role = has_role or bool(inline)
     has_model = has_model or bool(inline)
     if not (has_role and has_model):
@@ -680,7 +686,13 @@ def validate_r10_receipt(receipt_text: str) -> list[str]:
     valid = bool(value and _is_populated_token(value.group(1)))
     if not valid:
         section = re.search(r"(?ims)^#{1,4}\s+[^\n]*(?:verification|verify|validation|v5)[^\n]*\n(.+?)(?=^#{1,4}\s+|\Z)", receipt_text)
-        valid = bool(section and any((line := ln.strip()) and not re.fullmatch(r"\|\s*[-:|\s]+", line) and line.lower() != "| command | result |" for ln in section.group(1).splitlines()))
+        valid = bool(section and any(
+            _is_populated_token(line.lstrip("-*0123456789.| "))
+            and not re.fullmatch(r"\|\s*[-:|\s]+", line)
+            and line.lower() != "| command | result |"
+            for ln in section.group(1).splitlines()
+            if (line := ln.strip())
+        ))
     if not valid:
         violations.append("missing_receipt_verification: R10 receipt must record a non-empty V5 verdict or verification command result")
     return violations
