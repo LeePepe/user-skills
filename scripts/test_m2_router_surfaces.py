@@ -267,7 +267,50 @@ class SurfaceConfigAndOrcaRouterTests(unittest.TestCase):
         self.assertTrue(synth_tl_fb["execution_binding"]["used_fallback"])
         self.assertEqual(synth_tl_fb["execution_binding"]["delegation_unavailable_surface"], "herdr")
 
-        # Built-in DEFAULT_SURFACES_CONFIG (no config dir) has 100% parity with surface-config-example
+        # Built-in DEFAULT_SURFACES_CONFIG (no config dir) has 100% parity with raw unmerged surface-config-example
+        raw_policy_tmpl = parse_surface_config_text((example_dir / "policy.yaml").read_text(encoding="utf-8"))
+        raw_orca_tmpl = parse_surface_config_text((example_dir / "surfaces" / "orca.yaml").read_text(encoding="utf-8"))
+        self.assertEqual(
+            raw_policy_tmpl["policy"]["role_enforcement"],
+            DEFAULT_SURFACES_CONFIG["policy"]["role_enforcement"],
+        )
+        self.assertEqual(
+            raw_orca_tmpl["bot_base_contract"],
+            DEFAULT_SURFACES_CONFIG["surfaces"]["orca"]["bot_base_contract"],
+        )
+        self.assertEqual(
+            raw_orca_tmpl["ingress_bot"],
+            DEFAULT_SURFACES_CONFIG["surfaces"]["orca"]["ingress_bot"],
+        )
+        self.assertEqual(
+            raw_orca_tmpl["specialists"],
+            DEFAULT_SURFACES_CONFIG["surfaces"]["orca"]["specialists"],
+        )
+        self.assertEqual(
+            raw_orca_tmpl["primitives"],
+            DEFAULT_SURFACES_CONFIG["surfaces"]["orca"]["primitives"],
+        )
+        for role_name in (
+            "explorer",
+            "research_primary",
+            "research_co",
+            "planner",
+            "planner_reviewer",
+            "code_reviewer",
+            "team_lead",
+            "writer",
+        ):
+            self.assertIn(role_name, raw_orca_tmpl["role_dispatch"])
+            self.assertEqual(
+                raw_orca_tmpl["role_dispatch"][role_name],
+                DEFAULT_SURFACES_CONFIG["surfaces"]["orca"]["role_dispatch"][role_name],
+                f"unmerged orca.yaml role_dispatch drift for '{role_name}'",
+            )
+        self.assertEqual(
+            raw_orca_tmpl["role_dispatch"],
+            DEFAULT_SURFACES_CONFIG["surfaces"]["orca"]["role_dispatch"],
+        )
+
         with patch.dict(os.environ, {}, clear=False):
             os.environ.pop(CONFIG_DIR_ENV_VAR, None)
             os.environ.pop(SURFACES_CONFIG_ENV_VAR, None)
