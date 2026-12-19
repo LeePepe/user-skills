@@ -654,64 +654,49 @@ def _receipt_failed(text: str) -> bool:
             return True
     return False
 def validate_r10_receipt(receipt_text: str) -> list[str]:
-    """Check required R10 receipt sections/fields (real Commit SHA, actual Role + Model, non-empty Verification/V5)."""
+    """Check required R10 receipt fields while allowing canonical header variants."""
     violations: list[str] = ["failed_receipt_verification: R10 records failed verification/status"] if _receipt_failed(receipt_text) else []
-    sha_match = re.search(
-        r"(?im)^[\s>*-]*(?:\*\*)?(?:commit(?:\s+sha)?|head(?:\s+sha)?)(?:\*\*)?[\s*`]*[:|=-][ \t]*(.+)$",
-        receipt_text,
-    )
-    sha_val = _clean_receipt_value(sha_match.group(1)) if sha_match else ""
-    if not re.search(r"\b[0-9a-f]{7,40}\b", sha_val, re.IGNORECASE):
+    key = r"commit(?:\s+sha|\s+reviewed)?|commits|pr\s*&\s*commit\s+sha|reviewed\s+head(?:\s+sha)?|accurate\s+git\s+head|base\s*/\s*working-tree\s+head|base\s+ref(?:erence)?|merge\s+sha|repo\s+head|head(?:\s+sha)?|base"
+    sha = re.search(rf"(?im)^[\s>*-]*(?:\*\*)?(?:{key})(?:\*\*)?[\s*`]*[:|=-][^\n]*?\b([0-9a-f]{{7,40}})\b", receipt_text)
+    table_label = r"(?:~/(?![^|\n]*\.(?:md|json|html)[`\s]*\|)[^|\n`]*|/(?![^|\n]*\.(?:md|json|html)[`\s]*\|)[^|\n`]*|[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(?![^|\n]*\.(?:md|json|html)[`\s]*\|)[^|\n`]*|commit(?:\s+sha|\s+reviewed)?|reviewed\s+head(?:\s+sha)?|head(?:\s+sha)?|merge\s+sha|base(?:\s+sha|\s+ref(?:erence)?)?)"
+    table_excluded = r"(?:contract|brief|playbook|spec|rubric|artifact|file|sha-?256|receipt|roadmap|skill\.md)"
+    table_sha = re.search(rf"(?im)^\|\s*(?![^|\n]*\b{table_excluded}\b)(?![^|\n]*\.(?:md|json|html)[`\s]*\|)`?{table_label}`?\s*\|\s*`?([0-9a-f]{{40}})`?\s*\|", receipt_text)
+    if not (sha or table_sha):
         violations.append("missing_receipt_commit_sha: R10 receipt must record a real 7-40 hex Commit SHA")
+    populated_model = lambda value: _is_populated_token(value) and not re.search(r"not\s+exposed|unavailable|current\s+cli\s+model|model\s+identifier\s+is\s+not\s+exposed", value, re.I)
     has_role = has_model = False
-    combined_rm = re.search(
-        r"(?im)^[\s>*-]*(?:\*\*)?role\s*/\s*model(?:\*\*)?[\s*`]*[:|=-][ \t]*(.+)$",
-        receipt_text,
-    )
-    if combined_rm:
-        raw_rm = combined_rm.group(1).strip()
-        if " / " in raw_rm:
-            role_part, model_part = re.split(r"\s+/\s+", raw_rm, maxsplit=1)
-        elif "/" in raw_rm:
-            role_part, model_part = raw_rm.rsplit("/", 1)
+    combined = re.search(r"(?im)^[\s>*-]*(?:\*\*)?role\s*/\s*model(?:\*\*)?[\s*`]*[:|=-][ \t]*(.+)$", receipt_text)
+    if combined:
+        raw = combined.group(1).strip()
+        if re.search(r"\s+/\s+", raw):
+            role, model = re.split(r"\s+/\s+", raw, maxsplit=1)
+        elif not raw.startswith("magpie/") and "/" in raw:
+            role, model = raw.rsplit("/", 1)
         else:
-            role_part, model_part = "", ""
-        if _is_populated_token(role_part):
-            has_role = True
-        if _is_populated_token(model_part):
-            has_model = True
-    if not has_role:
-        role_only = re.search(
-            r"(?im)^[\s>*-]*(?:\*\*)?(?:role|agent)(?:\*\*)?[\s*`]*[:|=-][ \t]*(.+)$",
-            receipt_text,
-        )
-        if role_only and _is_populated_token(role_only.group(1)):
-            has_role = True
-    if not has_model:
-        model_only = re.search(
-            r"(?im)^[\s>*-]*(?:\*\*)?(?:resolved_model|model)(?:\*\*)?[\s*`]*[:|=-][ \t]*(.+)$",
-            receipt_text,
-        )
-        if model_only and _is_populated_token(model_only.group(1)):
-            has_model = True
+            role, model = "", raw
+        has_role, has_model = _is_populated_token(role), populated_model(model)
+    role_key = r"role|agent(?:\s*/\s*run\s+id)?|run\s*/\s*agent\s+id|(?:reviewer|writer|explorer)(?:\s+run\s*/\s*agent\s+id)?"
+    role = re.search(rf"(?im)^[\s>*-]*(?:\*\*)?(?:{role_key})(?:\*\*)?[\s*`]*[:|=-][ \t]*(.+)$", receipt_text)
+    has_role = has_role or bool(role and _is_populated_token(role.group(1)))
+    model = re.search(r"(?im)^[\s>*-]*(?:\*\*)?(?:actual\s+model|reviewer\s+model(?:\s*/\s*vendor)?|resolved_model|model)(?:\*\*)?[\s*`]*[:|=-][ \t]*(.+)$", receipt_text)
+    has_model = has_model or bool(model and populated_model(model.group(1)))
+    inline = re.search(r"(?im)^[\s>*-]*(?:\*\*)?(?:reviewer|writer|explorer|agent)(?:\*\*)?[\s*`]*[:|=-][^\n]*\([^\n)]*?\b((?:gpt|gemini|claude|grok|magpie/group)[a-z0-9./_-]+)", receipt_text)
+    has_role = has_role or bool(inline)
+    has_model = has_model or bool(inline)
     if not (has_role and has_model):
-        violations.append(
-            "missing_receipt_role_or_model: R10 receipt must record both a non-empty Role and an actual Model value"
-        )
-    has_verif_value = False
-    v5_line = re.search(
-        r"(?im)^[\s>*-]*(?:\*\*)?(?:v5(?:\s+verdict)?|verdict|verification(?:\s+commands?)?)(?:\*\*)?[\s*`]*[:|=-][ \t]*(.+)$",
-        receipt_text,
-    )
-    if v5_line:
-        v5_val = _clean_receipt_value(v5_line.group(1))
-        if v5_val and v5_val.lower() not in {"n/a", "na", "none", "tbd", "todo", "-", "—"}:
-            has_verif_value = True
-    if not has_verif_value:
-        sec_match = re.search(r"(?ims)^#{1,4}\s+[^\n]*(?:verification|verify|v5)[^\n]*\n(.+?)(?=^#{1,4}\s+|\Z)", receipt_text)
-        has_verif_value = bool(sec_match and any(ln.strip() and _clean_receipt_value(ln.lstrip("-*0123456789. "))
-                                                for ln in sec_match.group(1).splitlines()))
-    if not has_verif_value:
+        violations.append("missing_receipt_role_or_model: R10 receipt must record both a non-empty Role and an actual Model value")
+    value = re.search(r"(?im)^[\s>*-]*(?:\*\*)?(?:v5(?:\s+verdict)?|verdict(?:\s*\(v5\))?|result|verification(?:\s+commands?)?|validation)(?:\*\*)?[\s*`]*[:|=-][ \t]*(.+)$", receipt_text)
+    valid = bool(value and _is_populated_token(value.group(1)))
+    if not valid:
+        section = re.search(r"(?ims)^#{1,4}\s+[^\n]*(?:verification|verify|validation|v5)[^\n]*\n(.+?)(?=^#{1,4}\s+|\Z)", receipt_text)
+        valid = bool(section and any(
+            _is_populated_token(line.lstrip("-*0123456789.| "))
+            and not re.fullmatch(r"\|\s*[-:|\s]+", line)
+            and not re.fullmatch(r"\|\s*command\s*\|\s*result\s*\|", line, re.I)
+            for ln in section.group(1).splitlines()
+            if (line := ln.strip())
+        ))
+    if not valid:
         violations.append("missing_receipt_verification: R10 receipt must record a non-empty V5 verdict or verification command result")
     return violations
 def _mask_swift_source(text: str) -> str:

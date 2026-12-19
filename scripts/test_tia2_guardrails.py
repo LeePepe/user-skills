@@ -139,6 +139,47 @@ class Tia2TeamLeadGuardrailTests(unittest.TestCase):
             "Commit SHA: 7a193be9b1879cdb82f7f56a150fd42648908e6b\nRole: writer\nModel: gpt-5.6-luna\nV5 Verdict: PASS\n"
         )
         self.assertEqual(separate_rm_ok, [])
+        self.assertIn("missing_receipt_role_or_model", self.fg.validate_r10_receipt(
+            "Commit SHA: 7a193be9b1879cdb82f7f56a150fd42648908e6b\nRole / Model: magpie/group/coding\nV5 Verdict: PASS\n"
+        )[0])
+        self.assertEqual(self.fg.validate_r10_receipt(
+            "Commit SHA: 7a193be9b1879cdb82f7f56a150fd42648908e6b\n- Reviewer: `r` (`copilot` `gemini-4-argon`)\nV5 Verdict: PASS\n"
+        ), [])
+        self.assertIn("missing_receipt_verification", self.fg.validate_r10_receipt(
+            "Commit SHA: 7a193be9b1879cdb82f7f56a150fd42648908e6b\nRole: writer\nModel: gpt-5.6-luna\n## Verification\n- TBD\n"
+        )[0])
+
+    def test_validate_r10_receipt_accepts_canonical_variants_and_rejects_vague_models(self):
+        valid = [
+            "Reviewed Head SHA: 7a193be9b1879cdb82f7f56a150fd42648908e6b\nReviewer Run / Agent ID: rev-r1\nActual Model: gpt-5.3-codex\nResult: PASS\n",
+            "PR & Commit SHA: 7a193be9b1879cdb82f7f56a150fd42648908e6b\nReviewer: rev-r1\nVerdict (V5): PASS\nReviewer Model / Vendor: gemini-4-argon\n",
+            "- Reviewer: `rev-r1` (`gpt-5.3-codex`)\nCommit SHA: 7a193be9b1879cdb82f7f56a150fd42648908e6b\n## Tests and validation\n- pytest (exit=0)\n",
+        ]
+        valid.extend([
+            "| `~/Development/worktrees/demo` | `7a193be9b1879cdb82f7f56a150fd42648908e6b` |\nRole: writer\nModel: gpt-5.6-luna\nV5 Verdict: PASS\n",
+            "| Commit SHA | 7a193be9b1879cdb82f7f56a150fd42648908e6b |\nRole: writer\nModel: gpt-5.6-luna\nV5 Verdict: PASS\n",
+        ])
+        for receipt in valid:
+            self.assertEqual(self.fg.validate_r10_receipt(receipt), [], receipt)
+        for label in ("Contract SHA", "Brief SHA", "Playbook SHA", "`docs/guide.md`", "Unrelated Metric"):
+            receipt = f"| {label} | `7a193be9b1879cdb82f7f56a150fd42648908e6b` |\nRole: writer\nModel: gpt-5.6-luna\nV5 Verdict: PASS\n"
+            self.assertTrue(any(v.startswith("missing_receipt_commit_sha") for v in self.fg.validate_r10_receipt(receipt)))
+        self.assertIn("missing_receipt_commit_sha", self.fg.validate_r10_receipt(
+            "Contract SHA: abcdef1\nRole: writer\nModel: gpt-5.6-luna\nV5 Verdict: PASS\n"
+        )[0])
+        self.assertIn("missing_receipt_role_or_model", self.fg.validate_r10_receipt(
+            "Commit SHA: abcdef1\nRole: writer\nModel: current CLI model\nV5 Verdict: PASS\n"
+        )[0])
+        self.assertIn("missing_receipt_role_or_model", self.fg.validate_r10_receipt(
+            "Commit SHA: abcdef1\nRole: writer\nActual model: model identifier is not exposed\nV5 Verdict: PASS\n"
+        )[0])
+        for header in ("|command|result|", "|  Command  |  Result  |"):
+            receipt = (
+                "Commit SHA: abcdef1\nRole: writer\nModel: gpt-5.6-luna\n"
+                "## Verification\n"
+                f"{header}\n| --- | --- |\n"
+            )
+            self.assertIn("missing_receipt_verification", self.fg.validate_r10_receipt(receipt)[0])
 
         with tempfile.TemporaryDirectory() as tmp:
             wt = Path(tmp) / "wt"
