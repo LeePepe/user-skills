@@ -236,7 +236,6 @@ if [[ "$ROLE" == "team_lead" && "$ORIGINAL_NAME" =~ ^([a-z0-9][a-z0-9_-]*)-goal-
     INFERRED_GOAL_CONTEXT=1
   fi
 fi
-# Engineering writes are TL-owned; fail closed before any Writer process starts.
 if [[ "$ROLE" == "writer" ]]; then
   case "$CALLER_AGENT_ROLE" in ""|m1|team_lead|team-lead|tl|steering|m1_tl|m1-tl) ;; *) die_usage "writer dispatch must originate from team_lead, not $CALLER_AGENT_ROLE" ;; esac
   python3 "$(dirname "${BASH_SOURCE[0]}")/workflow_state.py" writer-guard "$HANDOFF_DIR" "${HERDR_HANDOFF_ROOT:-$HOME/Development/handoff}" "$ORIGIN_GOAL" "$NAME" "$PROMPT" "$CWD"
@@ -245,8 +244,6 @@ if [[ "$INFERRED_GOAL_CONTEXT" -eq 1 ]]; then
   printf '[herdr-dispatch] Advisory: inferred --cwd/--prompt from %s/spec.md. See skills/team-lead/references/bots-and-agents.md\n' "$GOAL_HANDOFF_DIR" >&2
 fi
 if [[ -n "$CWD" && ! -d "$CWD" ]]; then REQUESTED_CWD="${REQUESTED_CWD:-$CWD}"; FALLBACK_CWD="$USER_SKILLS_DIR"; if [[ ! -d "$FALLBACK_CWD" ]]; then FALLBACK_CWD="$CWD"; while [[ ! -d "$FALLBACK_CWD" && "$FALLBACK_CWD" != "/" ]]; do FALLBACK_CWD="$(dirname "$FALLBACK_CWD")"; done; [[ "$FALLBACK_CWD" == "/" || "$FALLBACK_CWD" == "$HOME" || ! -d "$FALLBACK_CWD" ]] && FALLBACK_CWD="$HOME/Development"; fi; printf '[herdr-dispatch] Advisory: requested --cwd %s does not exist; using existing fallback %s. See skills/team-lead/references/bots-and-agents.md\n' "$CWD" "$FALLBACK_CWD" >&2; CWD="$FALLBACK_CWD"; fi; REQUESTED_CWD_PARENT="${REQUESTED_CWD:+$(dirname "$REQUESTED_CWD")}"
-# Entry coordinators (normal CLI, Grok Bot local-exec-daemon, Cindy) launching a Goal Steering TL
-# outside a Herdr pane automatically bootstrap a background Herdr workspace.
 if [[ "$ROLE" == "team_lead" && -z "$TARGET_WORKSPACE_ID" && ( "${HERDR_ENV:-}" != "1" || -z "$SRC_PANE" ) ]]; then
   NEW_WORKSPACE=1
 fi
@@ -279,7 +276,6 @@ if [[ "${#NAME}" -gt 32 && "$NAME" =~ ^[a-z][a-z0-9_-]*$ ]]; then
   NAME="${NAME_PREFIX}-${NAME_HASH}"
   printf "[herdr-dispatch] Advisory: --name '%s' (%d chars > 32) auto-truncated to '%s'. See skills/team-lead/references/bots-and-agents.md\n" "$ORIGINAL_NAME" "${#ORIGINAL_NAME}" "$NAME" >&2
 fi
-# Reject invalid names before pane split so a failed start cannot leave an orphan pane.
 if [[ ! "$NAME" =~ ^[a-z][a-z0-9_-]{0,31}$ ]]; then
   die_usage "--name '$NAME' must match ^[a-z][a-z0-9_-]{0,31}$ (<=32 chars) before splitting pane"
 fi
@@ -363,7 +359,6 @@ if override:
 if os.environ.get("MOCK_HERDR_LOG"):
     print("ok\tdirect")
     sys.exit(0)
-# If reusing an existing live Goal TL workspace, skip preflight probe.
 if new_ws == "1":
     try:
         proc = subprocess.run(["herdr", "agent", "get", agent_name], capture_output=True, text=True, timeout=1.5)
@@ -917,24 +912,23 @@ if [[ "$KIND" == "copilot" ]]; then
     fi
   fi
   for req_dir in "${BASELINE_ADD_DIRS[@]}"; do
-    [[ -n "$req_dir" ]] || continue
-    already_present=0
-    for ex_dir in "${EXISTING_ADD_DIRS[@]+"${EXISTING_ADD_DIRS[@]}"}"; do
-      if [[ "$ex_dir" == "$req_dir" ]]; then
-        already_present=1
-        break
-      fi
-    done
-    if [[ "$already_present" -eq 0 ]]; then
-      [[ -d "$req_dir" || -n "${MOCK_HERDR_LOG:-}" ]] || continue
-      AGENT_ARGS+=(--add-dir "$req_dir")
-      EXISTING_ADD_DIRS+=("$req_dir")
-    fi
+    [[ -n "$req_dir" && ( -d "$req_dir" || -n "${MOCK_HERDR_LOG:-}" ) ]] || continue
+    already_present=0; for ex_dir in "${EXISTING_ADD_DIRS[@]+"${EXISTING_ADD_DIRS[@]}"}"; do [[ "$ex_dir" == "$req_dir" ]] && already_present=1 && break; done
+    [[ "$already_present" -eq 1 ]] || { AGENT_ARGS+=(--add-dir "$req_dir"); EXISTING_ADD_DIRS+=("$req_dir"); }
   done
-  if [[ "$HAS_NO_ASK" -eq 0 ]]; then
-    AGENT_ARGS+=(--no-ask-user)
-  fi
+  [[ "$HAS_NO_ASK" -eq 0 ]] && AGENT_ARGS+=(--no-ask-user)
 fi
+PTY_CHECK_OUT=(); while IFS= read -r -d '' _ptok; do PTY_CHECK_OUT+=("$_ptok"); done < <(PYTHONPATH="$(dirname "${BASH_SOURCE[0]}")/../../../packages/rsi" python3 -c 'import os,sys; from rsi_control.dispatch_preflight import compact_add_dirs
+k,p,enf,a = sys.argv[1],sys.argv[2],sys.argv[3]=="1",sys.argv[4:]
+lb = lambda x: max(len(s.encode("utf-8")) for c in ([(" ".join([k,*x]))]+([(" ".join([k,*x,p]))] if enf else [])) for s in (c.splitlines() or [""]))
+if lb(a) >= 1024:
+    keep,out,i = set(compact_add_dirs([a[j+1] for j in range(len(a)-1) if a[j]=="--add-dir"])),[],0
+    while i < len(a):
+        if a[i] == "--add-dir" and i+1 < len(a): n = os.path.normpath(os.path.expanduser(a[i+1])); (out.extend(["--add-dir", n]), keep.discard(n)) if n in keep else None; i += 2
+        else: out.append(a[i]); i += 1
+    a = out
+sys.stdout.write(("OK" if lb(a)<1024 else "OVER")+"\0"+"".join(x+"\0" for x in a))' "$KIND" "$PROMPT" "${HERDR_ENFORCE_PTY_LIMIT:-0}" "${AGENT_ARGS[@]+"${AGENT_ARGS[@]}"}")
+[[ "${PTY_CHECK_OUT[0]:-OVER}" == "OK" ]] || { printf '%s\n' 'Error: agent startup command exceeds 1024-byte canonical PTY limit' >&2; exit 2; }; AGENT_ARGS=("${PTY_CHECK_OUT[@]:1}")
 if [[ "$NEW_WORKSPACE" -eq 1 || -n "$TARGET_WORKSPACE_ID" ]]; then
   if [[ "$NO_REUSE_EXISTING" -eq 1 ]]; then STEM="$(printf '%s' "$NAME" | sed -E 's/-r[0-9]+$//')"; REVISION=2; while herdr agent get "$NAME" >/dev/null 2>&1; do SUFFIX="-r${REVISION}"; MAX_STEM=$((32 - ${#SUFFIX})); NAME="${STEM:0:MAX_STEM}${SUFFIX}"; REVISION=$((REVISION + 1)); done; fi
   EXISTING_INFO="$(
@@ -1056,6 +1050,7 @@ ws = ws.strip() if isinstance(ws, str) and ws.strip() else (pane.split(":")[0] i
 print(f"{ws}\t{pane.strip()}")
 '
   )"
+  CREATED_WS=1
 else
   SPLIT_JSON="$(
     herdr pane split \
@@ -1077,6 +1072,7 @@ if not isinstance(p, str) or not p.strip():
 print(p.strip())
 '
   )"
+  CREATED_PANE=1
 fi
 test -n "$NEW_PANE_ID"
 START_CMD=(herdr agent start "$NAME" --kind "$KIND" --pane "$NEW_PANE_ID")
@@ -1095,10 +1091,12 @@ for attempt in 1 2 3 4 5; do
     continue
   fi
   printf '%s\n' "$START_ERR" >&2
+  [[ "${CREATED_PANE:-0}" -eq 1 && -n "$NEW_PANE_ID" ]] && herdr pane close "$NEW_PANE_ID" >/dev/null 2>&1 || true
   exit 1
 done
 if [[ "$START_OK" -ne 1 ]]; then
   printf '%s\n' "$START_ERR" >&2
+  [[ "${CREATED_PANE:-0}" -eq 1 && -n "$NEW_PANE_ID" ]] && herdr pane close "$NEW_PANE_ID" >/dev/null 2>&1 || true
   exit 1
 fi
 # herdr agent get → one scalar field (interactive_ready / agent_status).
