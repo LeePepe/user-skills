@@ -13,7 +13,7 @@ description: "个人跨 M2 唯一入口 (/m2)：拆解派发任务到 M2 窗口�
 - **宿主无关三层角色契约与 `Default = M2`（`Explicit-M3-Only`）**：
   - **默认角色 `M2`（`Explicit-M3-Only`）**：只有 Owner 明确指定为 `M3` 的会话（或显式 `/m2` M3 入口）才作为 `M3`；其余一律默认 `Domain M2`。
   - **角色层（Tool-Agnostic）**：显式 M3 只管按业务话题直接转发给常驻 **`Domain M2`**（讨论与 `spec.md`/`design.md` 定标）；代码实现交**单层 `M1`**。`Hot-Append` vs 新建 `handoff/<goal-2>/spec.md` 归 `M2-Dispatcher` 判定。
-  - **运行态派发适配器（`Runtime Dispatch Adapter`）**：`--transport orca|cindy|herdr|dsh|stdout`；由 `--surface-config-dir`（`policy.yaml`+`surfaces/*.yaml`，[`surface-config-example/policy.yaml`](references/surface-config-example/policy.yaml) / [`surfaces.example.yaml`](references/surfaces.example.yaml)）加载；角色复用 `runtime-profiles.yaml`，`--resolve-role` 解析最优 `role_dispatch`。
+  - **运行态派发适配器（`Runtime Dispatch Adapter`）**：`--transport orca|cindy|herdr|dsh|stdout`；由 `--surface-config-dir`/`M2_ROUTER_CONFIG_DIR`（[`policy.yaml`](references/surface-config-example/policy.yaml)+`surfaces/*.yaml`）加载；`--init-surface-config` 幂等落盘不覆盖自定义；`--resolve-role` 解 `role_dispatch`；`--resolve-pr-merge` 联动 `operator-policy.json` 与 `policy.pr_merge` 并注入 `--plan`/派发。
   - **四档分流 + 隐形 Skill + Bunny 预算**：`--plan` 判 `L0`/`L1`/`L2`/`L3`/`M1_code`（`L0` 返 `bypass_global_context=true`），非 `L0` 注入 `howto_flow.py` `reuse_manifest`；`--check-router-budget` 控 `router_max_lookup_rounds`。
 - **M3 补全 Context 与改写 `sub_prompt`**：
   - `sub_prompt`（`[Dispatched instruction]`）保持目标专属自包含中文指令；`rag_context_hint`（`[RAG/context hint]`）仅补 2~5 行已核实短指针。
@@ -26,7 +26,7 @@ description: "个人跨 M2 唯一入口 (/m2)：拆解派发任务到 M2 窗口�
 
 ## Owner Gate 与 Phase 0
 
-1. `--plan` 只读发现、Jev/Falcon、Magpie 与缓存，不建会话、关窗或投递消息；默认展开 `~`。子参数为 `status` / `--status` / `汇总` / `查状态`（`is_status_subcommand_query` 命中 `subcommand_only`）时短路至 `supervision_status(..., sync_linear=True)`（`sync_linear_on_status=true`），跳过 `--plan` 与 `ask_user` 输出 `unified_rollup_markdown`。
+1. `--plan` 只读发现、Jev/Falcon、Magpie 与缓存，不建会话、关窗或投递；默认展开 `~`。子参数为 `status`/`--status`/`汇总`/`查状态`（`is_status_subcommand_query` 命中 `subcommand_only`）时短路至 `supervision_status(..., sync_linear=True)`（`sync_linear_on_status=true`），跳过 `--plan` 与 `ask_user` 输出 `unified_rollup_markdown`。
 2. 计划输出 `plan.json`、`preview_markdown` 与 `preview_text`，同步 Linear Team TIA；用 `ask_user` 请 Owner 确认。
 3. 仅 Owner 批准后跑 `--apply --plan-file <plan.json> --approve`；缺 `--approve` 必须 fail-closed。
 4. 含“先讨论”“讨论一下”“先聊聊”“看看有哪些”“先调研”“不改代码”等探索意图时，`--plan` 设 `phase0_discussion_only=true`，保留目标专属 `sub_prompt`，不预锁架构/`Hot-Append`。`is_exploratory_discussion_message` 为确定性入口；“请直接修改代码”不匹配。
@@ -34,7 +34,7 @@ description: "个人跨 M2 唯一入口 (/m2)：拆解派发任务到 M2 窗口�
 
 ## Grok Bot quota protection
 
-`grok_bot_no_supervision` 在 `--caller-bot grok`、`--no-supervision`、`--no-routine` 或 Grok 模型环境启用：只执行 `--plan` → `ask_user` → `--apply`，不启动后台 `--watch` 或 Routine；返回 `watchdog_tasks: []`、`watchdog_cmd: null`。误调 `--watch` 会在 0 秒短路并返回 `grok_bot_supervision_disabled`；`--force-watch` 可显式覆盖。
+`grok_bot_no_supervision` 在 `--caller-bot grok`、`--no-supervision`、`--no-routine` 或 Grok 环境下启用：仅走 `--plan`→`ask_user`→`--apply`，不启 `--watch`/Routine；返 `watchdog_tasks: []`、`watchdog_cmd: null`。误调 `--watch` 0s 短路返 `grok_bot_supervision_disabled`；`--force-watch` 可覆盖。
 
 ## 派发、监督与安全
 
@@ -69,7 +69,7 @@ python3 skills/personal-m2-assistant/scripts/m2-router.py --watch \
   --plan-file /tmp/m2-plan.json --watch-target sapphire-notification --interval 15 --max-wait 2400 --json
 ```
 
-常用离线参数：`--targets-json`、`--mock-jev-json`、`--mock-magpie-json`、`--mock-cindy-mcp-json`、`--mock-orca-json`、`--surface-config-dir`、`--surface-config`、`--domain-map-file`、`--handoff-root`、`--transport orca|cindy|herdr|dsh|stdout`、`--include-orca`、`--check-router-budget`、`--resolve-role`、`--no-herdr`、`--no-dsh`。完整参数以 `--help` 为准。
+常用离线参数：`--targets-json`、`--mock-jev-json`、`--mock-magpie-json`、`--mock-cindy-mcp-json`、`--mock-orca-json`、`--surface-config-dir`、`--surface-config`、`--domain-map-file`、`--handoff-root`、`--transport orca|cindy|herdr|dsh|stdout`、`--include-orca`、`--check-router-budget`、`--resolve-role`、`--resolve-pr-merge`、`--init-surface-config`、`--no-herdr`、`--no-dsh`。完整参数以 `--help` 为准。
 
 JSON 输出默认启用 stdout 预算锁：`--json` `<=12288` bytes，`--summary`/`--compact` `<=4096` bytes，`--full` 输出完整负载，`--max-bytes <N>` 覆盖预算（`N>=1`）。`--plan-out`/`--output` 将完整 `--plan` JSON 落盘；`--dir`/`--handoff-dir` 为 `--handoff-root` 别名。
 

@@ -10,7 +10,14 @@ from typing import Any
 
 from .constants_and_paths import CommandRunner, _run_command, _text, strip_herdr_origin_comments
 from .orca_bridge import match_orca_specialist
-from .surface_config import get_surface_primitives, load_surface_config, match_route_rule, resolve_role_dispatch
+from .surface_config import (
+    format_pr_merge_policy_hint,
+    get_surface_primitives,
+    load_surface_config,
+    match_route_rule,
+    resolve_pr_merge_policy,
+    resolve_role_dispatch,
+)
 
 HOWTO_FLOW_SCRIPT_PATH = Path(__file__).resolve().parents[3] / "howto" / "scripts" / "howto_flow.py"
 _HOWTO_FLOW_MODULE_CACHE: dict[str, Any] = {}
@@ -401,8 +408,10 @@ def apply_target_surface_and_reuse(
     orca_state: dict[str, Any] | None,
     reuse_manifest: dict[str, Any],
     reuse_hint_line: str,
+    domain_map: dict[str, Any] | None = None,
+    topic: dict[str, Any] | None = None,
 ) -> None:
-    """Attach Orca native binding and compact howto reuse manifest to one plan target."""
+    """Attach Orca native binding, PR merge delivery contract, and howto reuse manifest to one target."""
     if _text(target.get("transport")) == "orca":
         from .orca_bridge import resolve_orca_target_binding
         binding = resolve_orca_target_binding(
@@ -432,6 +441,35 @@ def apply_target_surface_and_reuse(
         }
         if reuse_hint_line:
             target["reuse_context_hint"] = reuse_hint_line
+
+    target_repo = _text(target.get("target_repo"))
+    if target_repo == "unspecified":
+        target_repo = ""
+    topic_group = _text(
+        target.get("group")
+        or (topic.get("group") if isinstance(topic, dict) else "")
+        or ((target.get("proposed_domain") or {}).get("group") if isinstance(target.get("proposed_domain"), dict) else "")
+    )
+    pr_policy = resolve_pr_merge_policy(
+        target_repo or topic_group,
+        surface_config,
+        group=topic_group,
+        domain_map=domain_map,
+    )
+    pr_hint = format_pr_merge_policy_hint(pr_policy)
+    target["pr_merge_policy"] = pr_policy
+    target["pr_merge_policy_hint"] = pr_hint
+    dispatch_contract = dict(target.get("dispatch_contract")) if isinstance(target.get("dispatch_contract"), dict) else {}
+    dispatch_contract["pr_merge_policy"] = pr_policy
+    if pr_hint:
+        dispatch_contract["pr_merge_policy_hint"] = pr_hint
+    target["dispatch_contract"] = dispatch_contract
+    # Only inject [PR Merge Policy] into live prompt text for coding/PR execution tiers
+    # (or when an explicit surface config is loaded) so non-PR discussion/param prompts stay clean.
+    target["inject_pr_merge_prompt"] = bool(
+        route_tier == "M1_code"
+        or bool(re.search(r"(?:\bpr\b|pull\s+request|merge|合并|合入|提\s*pr|开\s*pr)", f"{message} {_text(target.get('sub_prompt'))}", re.I))
+    )
 
 
 def resolve_plan_role_binding(

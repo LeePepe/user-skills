@@ -672,6 +672,8 @@ def build_plan(
             orca_state=orca_state,
             reuse_manifest=reuse_manifest,
             reuse_hint_line=reuse_hint_line,
+            domain_map=loaded_domain_map,
+            topic=topic,
         )
         if _text(target.get("transport")) == "cindy" and _text(target.get("source")) not in {"", "cindy"}:
             target["m2_status"] = "NEW_M2"
@@ -798,6 +800,22 @@ def build_plan(
         "surface_config_source": _text(loaded_surface_cfg.get("config_source"), "builtin_default"),
         "surface_primitives": surface_primitives,
         "role_binding": role_binding,
+        "pr_merge_policy": (
+            targets[0].get("pr_merge_policy")
+            if len(targets) == 1 and isinstance(targets[0], dict) and isinstance(targets[0].get("pr_merge_policy"), dict)
+            else {
+                "source": "operator_policy+surface_policy",
+                "per_target": [
+                    {
+                        "topic_id": _text(t.get("topic_id")),
+                        "target_repo": _text(t.get("target_repo")),
+                        **(t.get("pr_merge_policy") if isinstance(t.get("pr_merge_policy"), dict) else {}),
+                    }
+                    for t in targets
+                    if isinstance(t, dict)
+                ],
+            }
+        ),
         "default_model": DEFAULT_M2_MODEL,
         "default_context": DEFAULT_M2_CONTEXT,
         "default_model_label": DEFAULT_M2_MODEL_LABEL,

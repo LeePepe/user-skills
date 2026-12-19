@@ -18,6 +18,15 @@ import os
 from pathlib import Path
 from typing import Any
 
+from .pr_merge_and_sync import (
+    DEFAULT_PR_MERGE_POLICY,
+    REPO_OPERATOR_POLICY_PATH,
+    format_pr_merge_policy_hint,
+    init_surface_config,
+    load_operator_delivery_policy,
+    merge_pr_merge_policy,
+    resolve_pr_merge_policy,
+)
 from .yaml_subset import parse_surface_config_text
 
 DEFAULT_CONFIG_DIR = Path("~/.config/m2-router")
@@ -60,6 +69,8 @@ DEFAULT_SURFACES_CONFIG: dict[str, Any] = {
             "personal": "linear",
             "privacy_wall": "one-way-work-board-never-leaks-out",
         },
+        "operator_policy_ref": "~/.agents/skills/team-lead/references/operator-policy.json",
+        "pr_merge": copy.deepcopy(DEFAULT_PR_MERGE_POLICY),
     },
     "roles_ref": {
         "canonical_source": "~/.agents/skills/team-lead/references/runtime-profiles.yaml",
@@ -467,6 +478,7 @@ def load_surface_config(
     *,
     config_dir: str | Path | None = None,
     runtime_profiles_path: str | Path | None = None,
+    operator_policy_path: str | Path | None = None,
 ) -> dict[str, Any]:
     """Load shared m2-router policy, per-surface profiles, and canonical roles with zero-crash fallback."""
     base = copy.deepcopy(DEFAULT_SURFACES_CONFIG)
@@ -522,6 +534,22 @@ def load_surface_config(
         policy["space_context_max_lines"] = 60
     if not isinstance(policy.get("ssot"), dict):
         policy["ssot"] = copy.deepcopy(DEFAULT_SURFACES_CONFIG["policy"]["ssot"])
+
+    # Load authoritative operator-policy.json delivery_requirements and merge with policy.pr_merge.
+    op_ref = operator_policy_path or policy.get("operator_policy_ref") or merged.get("operator_policy_ref")
+    op_bundle = load_operator_delivery_policy(op_ref)
+    warnings.extend(op_bundle["warnings"])
+    loaded_policy = loaded.get("policy") if isinstance(loaded.get("policy"), dict) else {}
+    user_pr_merge = loaded_policy.get("pr_merge") if isinstance(loaded_policy.get("pr_merge"), dict) else None
+    policy["pr_merge"] = merge_pr_merge_policy(
+        user_pr_merge,
+        op_bundle["delivery_requirements"],
+    )
+    merged["operator_policy"] = {
+        "source": op_bundle["source"],
+        "path": op_bundle["path"],
+        "delivery_requirements": op_bundle["delivery_requirements"],
+    }
 
     # Normalize every surface profile (hoisting `primitives.*` & deriving `code_backend`).
     raw_surfaces = merged.get("surfaces") if isinstance(merged.get("surfaces"), dict) else {}

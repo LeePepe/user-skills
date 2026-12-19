@@ -6,7 +6,7 @@ from .constants_and_paths import _run_command, append_herdr_origin_tag, merge_ta
 
 from .apply_engine import _post_json
 from .orca_bridge import _apply_orca
-from .surface_config import load_surface_config
+from .surface_config import format_pr_merge_policy_hint, load_surface_config, resolve_pr_merge_policy
 
 def apply_plan(plan: dict[str, Any], *, approve: bool = False, register_new_domains: bool = False, cleanup_duplicates: bool = False, replace_stale_m2: bool = False, domain_map_file: str | Path | None = None, plan_file: str | Path | None = None, apply_receipt_file: str | Path | None = None, state_file: str | Path | None = None, reset_state: bool = False, handoff_root: str | Path | None = None, agent_records: list[dict[str, Any]] | None = None, transport: str = "auto", sync_linear: bool = False, no_sync_linear: bool = False, hub_issue: str | None = None, local_hostname: str | None = None, linear_runner: CommandRunner | None = None, hub_issue_payload: dict[str, Any] | None = None, caller_bot: str = "", no_supervision: bool = False, no_routine: bool = False, spawn_background_sync: bool = False, source_cindy_session_id: str = "", source_cindy_device_id: str = "", source_cindy_workspace_kind: str = "", auto_detect_cindy_source: bool = False, verify_cindy_source: bool = False, cindy_mcp_caller: Callable[..., dict[str, Any]] | None = None, mock_cindy_mcp: dict[str, Any] | None = None, surface_config: dict[str, Any] | None = None, surface_config_file: str | Path | None = None, surface_config_dir: str | Path | None = None, orca_bin: str | None = None, mock_orca: dict[str, Any] | None = None, runner: Callable[..., subprocess.CompletedProcess[str]] = _run_command, poster: Callable[..., dict[str, Any]] = _post_json) -> dict[str, Any]:
     """Dispatch approved work; stdout previews persist only explicitly supplied state/receipt paths."""
@@ -138,7 +138,21 @@ def apply_plan(plan: dict[str, Any], *, approve: bool = False, register_new_doma
             raw_sub_prompt = strip_herdr_origin_comments(merge_target_prompt(dispatch_target, _text(plan.get("message"))))
             hint = _text(dispatch_target.get("rag_context_hint"))
             reuse_hint = _text(dispatch_target.get("reuse_context_hint"))
-            combined_hint = "\n".join(part for part in (hint, reuse_hint) if part)
+            should_inject_pr_hint = bool(dispatch_target.get("inject_pr_merge_prompt")) or _text(plan.get("route_tier")) == "M1_code"
+            pr_merge_hint = _text(dispatch_target.get("pr_merge_policy_hint")) if should_inject_pr_hint else ""
+            if should_inject_pr_hint and not pr_merge_hint and isinstance(dispatch_target.get("pr_merge_policy"), dict):
+                pr_merge_hint = format_pr_merge_policy_hint(dispatch_target["pr_merge_policy"])
+            if should_inject_pr_hint and not pr_merge_hint:
+                loaded_sc_for_pr = surface_config if isinstance(surface_config, dict) else load_surface_config(surface_config_file, config_dir=surface_config_dir)
+                resolved_pr = resolve_pr_merge_policy(
+                    _text(dispatch_target.get("target_repo")),
+                    loaded_sc_for_pr,
+                    group=_text(dispatch_target.get("group")),
+                )
+                dispatch_target["pr_merge_policy"] = resolved_pr
+                pr_merge_hint = format_pr_merge_policy_hint(resolved_pr)
+                dispatch_target["pr_merge_policy_hint"] = pr_merge_hint
+            combined_hint = "\n".join(part for part in (hint, reuse_hint, pr_merge_hint) if part)
             if combined_hint:
                 prompt_body = f"[RAG/context hint]\n{combined_hint}\n\n[Dispatched instruction]\n{raw_sub_prompt}"
             else:
