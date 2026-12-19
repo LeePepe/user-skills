@@ -10,7 +10,8 @@ DISPATCH = ROOT / "skills/team-lead/scripts/herdr-dispatch.sh"
 
 
 class HerdrDispatchPtyAndOrphanTests(unittest.TestCase):
-    def run_case(self, start_exit=0, args=(), cwd=None, new_workspace=False, base_dir=None):
+    def run_case(self, start_exit=0, args=(), cwd=None, new_workspace=False, base_dir=None,
+                 dispatch=DISPATCH, env_overrides=None):
         td = None if base_dir else tempfile.mkdtemp()
         root = Path(base_dir or td)
         log = root / "log"
@@ -32,11 +33,14 @@ elif args[:2]==['pane','close']: print('{}')
                    MOCK_HERDR_LOG=str(log), CWD=str(cwd or root), HERDR_ENV='1', HERDR_PANE_ID='p1',
                    HERDR_PROMPT_IDLE_GRACE='0', HERDR_DISPATCH_RETRY_SLEEP='0',
                    **({'FAIL_START': '1'} if start_exit else {}))
+        if env_overrides:
+            env.update(env_overrides)
         command = [str(DISPATCH), '--name', 'goal-tk7-writer-r1', '--kind', 'copilot',
                    '--cwd', str(cwd or root), '--prompt', 'x', '--role', 'writer']
         if new_workspace:
             command.append('--new-workspace')
         command += ['--', *args]
+        command[0] = str(dispatch)
         return subprocess.run(command, env=env, cwd=cwd or root, capture_output=True, text=True), log
 
     @staticmethod
@@ -75,6 +79,31 @@ elif args[:2]==['pane','close']: print('{}')
         self.assertEqual(result.returncode, 2)
         calls = self.calls(log)
         self.assertFalse(any(call[:2] in (['pane', 'split'], ['workspace', 'create']) for call in calls))
+
+    def test_symlinked_invocation_and_inherited_created_pane_env(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            symlink = root / 'symlinked-herdr-dispatch.sh'
+            symlink.symlink_to(DISPATCH)
+            worktree = root / 'worktree'
+            worktree.mkdir()
+            deep = Path('/opt/custom_anc')
+            paths = [deep / ('sub_long_name_' + str(i).zfill(2)) for i in range(1, 16)]
+            args = ('--add-dir', str(deep), *[
+                item for path in paths for item in ('--add-dir', str(path))
+            ])
+            result, log = self.run_case(args=args, cwd=worktree, base_dir=root,
+                                        dispatch=symlink, env_overrides={'CREATED_PANE': '1'})
+            self.assertEqual(result.returncode, 0, result.stderr)
+            start = next(call for call in self.calls(log) if call[:2] == ['agent', 'start'])
+            self.assertLess(len(' '.join(start).encode()), 1000)
+            self.assertIn(str(deep), start)
+            self.assertTrue(all(str(path) not in start for path in paths))
+
+            result, log = self.run_case(args=('x' * 2000,), base_dir=root,
+                                        env_overrides={'CREATED_PANE': '1'})
+            self.assertEqual(result.returncode, 2)
+            self.assertFalse(any(call[:2] == ['pane', 'close'] for call in self.calls(log)))
 
     def test_closes_orphan_pane_on_split_and_new_workspace(self):
         for new_workspace, pane in ((False, 'w99:p2'), (True, 'w88:p1')):
