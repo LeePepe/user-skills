@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import uuid
 
 from rsi_control.scenario_config import ScenarioConfig, load_scenario_config
 from rsi_evolution.g1_cycle_slice import BranchRecoveryLedger
@@ -191,9 +192,62 @@ class TestRsiV4G2Workflow(unittest.TestCase):
             )
 
     def test_privacy_guard_fails_closed(self) -> None:
-        synthetic_uuid = "-".join(("550e8400", "e29b", "41d4", "a716", "446655440000"))
+        synthetic_uuid = str(uuid.uuid4())
         with self.assertRaises(ValueError):
             engine().discover({"records": {}, "raw_uuid": synthetic_uuid})
+
+    def test_discover_requires_distinct_tools(self) -> None:
+        with self.assertRaisesRegex(ValueError, "insufficient distinct discovery tools"):
+            engine().discover({"records": {}})
+        with self.assertRaisesRegex(ValueError, "insufficient distinct discovery tools"):
+            engine().discover({"records": {
+                "warehouse_sessions": [{"error": True, "family_id": "a"}, {"error": True, "family_id": "b"}],
+                "handoff_units": [],
+            }})
+
+    def test_recorded_invocations_are_strictly_validated(self) -> None:
+        records = {"warehouse_sessions": [{"error": True, "family_id": "a"}, {"error": True, "family_id": "b"}], "handoff_units": [{"missing_structured_r10": True, "family_id": "a"}, {"missing_structured_r10": True, "family_id": "b"}]}
+        base = {
+            "tool_name": "structural_signals", "selection_rationale": "test", "tool_version": "v1",
+            "input_basis": "warehouse_sessions", "output_summary": "test", "contribution": "test",
+            "execution_kind": "deterministic_execution", "cost": {"monetary_cost_usd": 0, "cost_status": "verified_zero_local_deterministic"},
+            "exit_code": 0, "output_artifact_ref": "artifact.json", "output_sha256": "a" * 64,
+        }
+        with self.assertRaisesRegex(ValueError, "tool_invocations are required"):
+            engine().discover({"records": records}, require_recorded_invocations=True)
+        for exit_code in (1, False):
+            with self.assertRaisesRegex(ValueError, "tool invocation must complete successfully"):
+                engine().discover({"records": records, "tool_invocations": [{**base, "tool_name": "structural_signals", "exit_code": exit_code}, {**base, "tool_name": "handoff_patterns"}]}, require_recorded_invocations=True)
+        for digest in (None, "not-a-sha"):
+            invocation = {**base, "tool_name": "structural_signals"}
+            if digest is None:
+                invocation.pop("output_sha256")
+            else:
+                invocation["output_sha256"] = digest
+            with self.assertRaisesRegex(ValueError, "artifact ref and sha256"):
+                engine().discover({"records": records, "tool_invocations": [invocation, {**base, "tool_name": "handoff_patterns"}]}, require_recorded_invocations=True)
+
+    def test_cli_records_real_tool_invocations(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            outputs = [root / "one.json", root / "two.json"]
+            specs = []
+            payloads = [
+                {"warehouse_sessions": [{"error": True, "family_id": "cli-a"}, {"error": True, "family_id": "cli-b"}]},
+                {"handoff_units": [{"missing_structured_r10": True, "family_id": "cli-a"}, {"missing_structured_r10": True, "family_id": "cli-b"}]},
+            ]
+            names = ["structural_signals", "handoff_patterns"]
+            for name, output, payload in zip(names, outputs, payloads):
+                code = "import json; json.dump(" + repr(payload) + ", open(" + repr(str(output)) + ", 'w'))"
+                specs.append({"tool_name": name, "command": [sys.executable, "-c", code], "output_artifact_path": str(output), "output_artifact_ref": output.name, "records_from_json_key": {next(iter(payload)): next(iter(payload))}, "selection_rationale": "CLI test", "tool_version": "test-v1", "input_basis": "synthetic records", "contribution": name})
+            spec_path, input_path, out_path = root / "specs.json", root / "inputs.json", root / "result.json"
+            spec_path.write_text(json.dumps(specs), encoding="utf-8")
+            input_path.write_text(json.dumps({"records": {}}), encoding="utf-8")
+            subprocess.run([sys.executable, "-m", "rsi_evolution.g2_workflow", "run-scenario", "--scenario", str(SCENARIOS / "main_engineering.json"), "--inputs", str(input_path), "--tool-specs", str(spec_path), "--out", str(out_path), "--require-recorded-invocations"], cwd=str(ROOT), env={**os.environ, "PYTHONPATH": str(ROOT / "packages/rsi")}, check=True)
+            result = json.loads(out_path.read_text(encoding="utf-8"))
+            self.assertEqual(len(result["recorded_tool_invocations"]), 2)
+            self.assertTrue(all(item["exit_code"] == 0 and len(item["output_sha256"]) == 64 for item in result["recorded_tool_invocations"]))
+            self.assertTrue(result["admitted"])
 
     def test_atomic_cli_output(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

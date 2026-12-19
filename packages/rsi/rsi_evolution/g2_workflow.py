@@ -71,7 +71,7 @@ class G2WorkflowEngine:
                 if not isinstance(raw, Mapping):
                     raise ValueError("tool_invocations must contain objects")
                 inv = validate_tool_investigation(raw)
-                if inv.get("exit_code", 0) != 0:
+                if type(inv.get("exit_code", 0)) is not int or inv.get("exit_code", 0) != 0:
                     raise ValueError("tool invocation must complete successfully")
                 if require and (not isinstance(inv.get("output_artifact_ref"), str) or not inv["output_artifact_ref"] or not isinstance(inv.get("output_sha256"), str) or not re.fullmatch(r"[0-9a-fA-F]{64}", inv["output_sha256"])):
                     raise ValueError("recorded tool invocation requires artifact ref and sha256")

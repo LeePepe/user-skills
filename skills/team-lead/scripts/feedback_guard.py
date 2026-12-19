@@ -657,9 +657,9 @@ def validate_r10_receipt(receipt_text: str) -> list[str]:
     violations: list[str] = ["failed_receipt_verification: R10 records failed verification/status"] if _receipt_failed(receipt_text) else []
     key = r"commit(?:\s+sha|\s+reviewed)?|commits|pr\s*&\s*commit\s+sha|reviewed\s+head(?:\s+sha)?|accurate\s+git\s+head|base\s*/\s*working-tree\s+head|base\s+ref(?:erence)?|merge\s+sha|repo\s+head|head(?:\s+sha)?|base"
     sha = re.search(rf"(?im)^[\s>*-]*(?:\*\*)?(?:{key})(?:\*\*)?[\s*`]*[:|=-][^\n]*?\b([0-9a-f]{{7,40}})\b", receipt_text)
-    table_label = r"(?:~/(?![^|\n]*\.(?:md|json|html)\s*$)[^|\n]*|/(?![^|\n]*\.(?:md|json|html)\s*$)[^|\n]*|[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(?![^|\n]*\.(?:md|json|html)\s*$)[^|\n]*|commit(?:\s+sha|\s+reviewed)?|reviewed\s+head(?:\s+sha)?|head(?:\s+sha)?|merge\s+sha|base(?:\s+sha|\s+ref(?:erence)?)?)"
+    table_label = r"(?:~/(?![^|\n]*\.(?:md|json|html)[`\s]*\|)[^|\n`]*|/(?![^|\n]*\.(?:md|json|html)[`\s]*\|)[^|\n`]*|[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(?![^|\n]*\.(?:md|json|html)[`\s]*\|)[^|\n`]*|commit(?:\s+sha|\s+reviewed)?|reviewed\s+head(?:\s+sha)?|head(?:\s+sha)?|merge\s+sha|base(?:\s+sha|\s+ref(?:erence)?)?)"
     table_excluded = r"(?:contract|brief|playbook|spec|rubric|artifact|file|sha-?256|receipt|roadmap|skill\.md)"
-    table_sha = re.search(rf"(?im)^\|\s*(?![^|\n]*\b{table_excluded}\b)\s*{table_label}\s*\|\s*`?([0-9a-f]{{40}})`?\s*\|", receipt_text)
+    table_sha = re.search(rf"(?im)^\|\s*(?![^|\n]*\b{table_excluded}\b)(?![^|\n]*\.(?:md|json|html)[`\s]*\|)`?{table_label}`?\s*\|\s*`?([0-9a-f]{{40}})`?\s*\|", receipt_text)
     if not (sha or table_sha):
         violations.append("missing_receipt_commit_sha: R10 receipt must record a real 7-40 hex Commit SHA")
     populated_model = lambda value: _is_populated_token(value) and not re.search(r"not\s+exposed|unavailable|current\s+cli\s+model|model\s+identifier\s+is\s+not\s+exposed", value, re.I)

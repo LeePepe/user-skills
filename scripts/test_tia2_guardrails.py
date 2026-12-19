@@ -155,8 +155,15 @@ class Tia2TeamLeadGuardrailTests(unittest.TestCase):
             "PR & Commit SHA: 7a193be9b1879cdb82f7f56a150fd42648908e6b\nReviewer: rev-r1\nVerdict (V5): PASS\nReviewer Model / Vendor: gemini-4-argon\n",
             "- Reviewer: `rev-r1` (`gpt-5.3-codex`)\nCommit SHA: 7a193be9b1879cdb82f7f56a150fd42648908e6b\n## Tests and validation\n- pytest (exit=0)\n",
         ]
+        valid.extend([
+            "| `~/Development/worktrees/demo` | `7a193be9b1879cdb82f7f56a150fd42648908e6b` |\nRole: writer\nModel: gpt-5.6-luna\nV5 Verdict: PASS\n",
+            "| Commit SHA | 7a193be9b1879cdb82f7f56a150fd42648908e6b |\nRole: writer\nModel: gpt-5.6-luna\nV5 Verdict: PASS\n",
+        ])
         for receipt in valid:
             self.assertEqual(self.fg.validate_r10_receipt(receipt), [], receipt)
+        for label in ("Contract SHA", "Brief SHA", "Playbook SHA", "`docs/guide.md`", "Unrelated Metric"):
+            receipt = f"| {label} | `7a193be9b1879cdb82f7f56a150fd42648908e6b` |\nRole: writer\nModel: gpt-5.6-luna\nV5 Verdict: PASS\n"
+            self.assertTrue(any(v.startswith("missing_receipt_commit_sha") for v in self.fg.validate_r10_receipt(receipt)))
         self.assertIn("missing_receipt_commit_sha", self.fg.validate_r10_receipt(
             "Contract SHA: abcdef1\nRole: writer\nModel: gpt-5.6-luna\nV5 Verdict: PASS\n"
         )[0])
