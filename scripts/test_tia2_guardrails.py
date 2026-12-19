@@ -140,6 +140,24 @@ class Tia2TeamLeadGuardrailTests(unittest.TestCase):
         )
         self.assertEqual(separate_rm_ok, [])
 
+    def test_validate_r10_receipt_accepts_canonical_variants_and_rejects_vague_models(self):
+        valid = [
+            "Reviewed Head SHA: 7a193be9b1879cdb82f7f56a150fd42648908e6b\nReviewer Run / Agent ID: rev-r1\nActual Model: gpt-5.3-codex\nResult: PASS\n",
+            "PR & Commit SHA: 7a193be9b1879cdb82f7f56a150fd42648908e6b\nReviewer: rev-r1\nVerdict (V5): PASS\nReviewer Model / Vendor: gemini-4-argon\n",
+            "- Reviewer: `rev-r1` (`gpt-5.3-codex`)\nCommit SHA: 7a193be9b1879cdb82f7f56a150fd42648908e6b\n## Tests and validation\n- pytest (exit=0)\n",
+        ]
+        for receipt in valid:
+            self.assertEqual(self.fg.validate_r10_receipt(receipt), [], receipt)
+        self.assertIn("missing_receipt_commit_sha", self.fg.validate_r10_receipt(
+            "Contract SHA: abcdef1\nRole: writer\nModel: gpt-5.6-luna\nV5 Verdict: PASS\n"
+        )[0])
+        self.assertIn("missing_receipt_role_or_model", self.fg.validate_r10_receipt(
+            "Commit SHA: abcdef1\nRole: writer\nModel: current CLI model\nV5 Verdict: PASS\n"
+        )[0])
+        self.assertIn("missing_receipt_role_or_model", self.fg.validate_r10_receipt(
+            "Commit SHA: abcdef1\nRole: writer\nActual model: model identifier is not exposed\nV5 Verdict: PASS\n"
+        )[0])
+
         with tempfile.TemporaryDirectory() as tmp:
             wt = Path(tmp) / "wt"
             wt.mkdir()
