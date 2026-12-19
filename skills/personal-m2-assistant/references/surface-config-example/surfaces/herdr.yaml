@@ -1,0 +1,52 @@
+# Herdr Surface Profile (Sanitized Example)
+surface: herdr
+enabled: true
+
+primitives:
+  space_binding: "herdr_workspace"
+  ephemeral_primitive: "cli_oneshot"
+  gate_primitive: "cli_confirm"
+  async_wait_primitive: "launchd_precheck"
+
+role_dispatch:
+  team_lead:
+    primitive: "herdr_dispatch"
+    command: "herdr-dispatch.sh --new-workspace --role team_lead"
+  writer:
+    primitive: "herdr_dispatch"
+    command: "herdr-dispatch.sh --role writer"
+  mechanical:
+    primitive: "herdr_dispatch"
+    command: "herdr-dispatch.sh --role mechanical"
+  explorer:
+    primitive: "herdr_dispatch"
+    command: "herdr-dispatch.sh --role explorer"
+  code_reviewer:
+    primitive: "herdr_dispatch"
+    command: "herdr-dispatch.sh --role code_reviewer"
+    cross_vendor_from_runtime_profiles: true
+  planner:
+    primitive: "herdr_dispatch"
+    command: "herdr-dispatch.sh --role planner"
+  planner_reviewer:
+    primitive: "herdr_dispatch"
+    command: "herdr-dispatch.sh --role planner_reviewer"
+  designer:
+    primitive: "herdr_dispatch"
+    command: "herdr-dispatch.sh --role designer"
+  fresh_eyes:
+    primitive: "herdr_dispatch"
+    command: "herdr-dispatch.sh --role fresh_eyes"
+  research_primary:
+    primitive: "herdr_dispatch"
+    command: "herdr-dispatch.sh --role research_primary"
+  research_co:
+    primitive: "herdr_dispatch"
+    command: "herdr-dispatch.sh --role research_co"
+  pr_monitor:
+    primitive: "layer0_script"
+    command: "ci-monitor.py"
+    fallback_role: "pr_monitor"
+  specialist:
+    primitive: "read_headless_state"
+    state_root: "~/.local/state"

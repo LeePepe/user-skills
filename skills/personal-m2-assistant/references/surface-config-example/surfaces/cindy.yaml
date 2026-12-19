@@ -1,0 +1,60 @@
+# Cindy Surface Profile (Sanitized Example)
+surface: cindy
+enabled: true
+
+primitives:
+  space_binding: "cindy_session"
+  session_title_prefix: "[M2] "
+  ephemeral_primitive: "cindy_subagent"
+  gate_primitive: "rich_ask_user"
+  async_wait_primitive: "cindy_scheduler"
+  persistent_team_primitive: "cindy_orca"
+
+role_dispatch:
+  explorer:
+    primitive: "cindy_subagent"
+    subagent_role: "scout"
+    async: true
+    max_fanout: 8
+  research_primary:
+    primitive: "cindy_subagent"
+    subagent_role: "scout"
+    async: true
+  research_co:
+    primitive: "cindy_subagent"
+    subagent_role: "scout"
+    async: true
+  planner:
+    primitive: "cindy_subagent"
+    subagent_role: "planner"
+    async: true
+  planner_reviewer:
+    primitive: "cindy_subagent"
+    subagent_role: "reviewer"
+    async: true
+  code_reviewer:
+    primitive: "cindy_subagent"
+    subagent_role: "reviewer"
+    async: true
+    cross_vendor_from_runtime_profiles: true
+  fresh_eyes:
+    primitive: "delegate_surface"
+    target_surface: "herdr"
+  designer:
+    primitive: "cindy_session"
+  team_lead:
+    primitive: "delegate_surface"
+    target_surface: "herdr"
+  writer:
+    primitive: "delegate_surface"
+    target_surface: "herdr"
+  mechanical:
+    primitive: "delegate_surface"
+    target_surface: "herdr"
+  pr_monitor:
+    primitive: "cindy_scheduler"
+    pre_run_hook_required: true
+  specialist:
+    primitive: "delegate_surface"
+    target_surface: "orca"
+    fallback_primitive: "read_headless_state"

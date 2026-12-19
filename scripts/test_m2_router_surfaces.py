@@ -31,12 +31,15 @@ from m2_router_core.orca_bridge import (
 )
 from m2_router_core.plan_builder import build_plan
 from m2_router_core.surface_config import (
+    CONFIG_DIR_ENV_VAR,
     DEFAULT_SURFACES_CONFIG,
     SURFACES_CONFIG_ENV_VAR,
     get_surface_primitives,
+    load_canonical_roles,
     load_surface_config,
     match_route_rule,
     parse_surface_config_text,
+    resolve_role_dispatch,
 )
 from m2_router_core.tier_and_reuse import classify_route_tier, resolve_howto_reuse_manifest
 
@@ -100,6 +103,113 @@ class SurfaceConfigAndOrcaRouterTests(unittest.TestCase):
         # JSON string parsing works too
         json_cfg = parse_surface_config_text('{"policy": {"l0_direct_bypass": false}}')
         self.assertFalse(json_cfg["policy"]["l0_direct_bypass"])
+
+    # --- 1b. Split-dir config loading (policy.yaml + surfaces/*.yaml) + canonical runtime-profiles roles + role_dispatch ---
+    def test_split_dir_config_canonical_roles_and_per_surface_role_dispatch(self) -> None:
+        example_dir = REPO_ROOT / "skills" / "personal-m2-assistant" / "references" / "surface-config-example"
+        self.assertTrue((example_dir / "policy.yaml").is_file())
+        for surf in ("orca", "cindy", "herdr"):
+            self.assertTrue((example_dir / "surfaces" / f"{surf}.yaml").is_file())
+
+        # Load split dir explicitly + via M2_ROUTER_CONFIG_DIR env var
+        cfg = load_surface_config(config_dir=example_dir)
+        self.assertEqual(cfg["config_mode"], "split_dir")
+        self.assertEqual(cfg["config_source"], "cli_dir")
+        self.assertEqual(cfg["canonical_roles_source"], "runtime_profiles")
+        self.assertTrue(cfg["canonical_roles_path"].endswith("runtime-profiles.yaml"))
+        self.assertEqual(len(cfg["loaded_files"]), 4)
+        self.assertEqual(cfg["surfaces"]["orca"]["space_binding"], "bot_chat")
+        self.assertEqual(cfg["surfaces"]["cindy"]["persistent_team_primitive"], "cindy_orca")
+        self.assertEqual(cfg["surfaces"]["herdr"]["code_backend"], "herdr_team_lead")
+
+        with patch.dict(os.environ, {CONFIG_DIR_ENV_VAR: str(example_dir)}, clear=False):
+            env_cfg = load_surface_config()
+            self.assertEqual(env_cfg["config_mode"], "split_dir")
+            self.assertEqual(env_cfg["config_source"], "env_dir")
+
+        # Missing runtime-profiles.yaml falls back cleanly to policy.yaml canonical_roles index
+        fallback_roles = load_canonical_roles(
+            {"canonical_source": str(self.tmp_dir / "missing-runtime-profiles.yaml"), "canonical_roles": cfg["roles_ref"]["canonical_roles"]},
+            runtime_profiles_path=str(self.tmp_dir / "missing-runtime-profiles.yaml"),
+        )
+        self.assertEqual(fallback_roles["roles"]["explorer"]["group"], "group/coding")
+        self.assertEqual(fallback_roles["roles"]["team_lead"]["tier"], "strong")
+
+        # Same canonical role resolves to each surface's optimal native dispatch primitive
+        exp_orca = resolve_role_dispatch("explorer", "orca", surface_config=cfg)
+        exp_cindy = resolve_role_dispatch("explorer", "cindy", surface_config=cfg)
+        exp_herdr = resolve_role_dispatch("explorer", "herdr", surface_config=cfg)
+        self.assertTrue(exp_orca["ok"] and exp_cindy["ok"] and exp_herdr["ok"])
+        self.assertEqual(exp_orca["canonical_role"]["group"], "group/coding")
+        self.assertEqual(exp_orca["canonical_role"]["tier"], "worker")
+        self.assertEqual(exp_orca["execution_binding"]["primitive"], "invoke_subagent")
+        self.assertEqual(exp_orca["execution_binding"]["subagent_type"], "research")
+        self.assertEqual(exp_orca["execution_binding"]["worktree"], "none")
+        self.assertEqual(exp_cindy["execution_binding"]["primitive"], "cindy_subagent")
+        self.assertEqual(exp_cindy["execution_binding"]["subagent_role"], "scout")
+        self.assertEqual(exp_cindy["execution_binding"]["max_fanout"], 8)
+        self.assertEqual(exp_herdr["execution_binding"]["primitive"], "herdr_dispatch")
+
+        # delegate_surface expands target surface binding while preserving delegated_from & fallback
+        tl_orca = resolve_role_dispatch("team_lead", "orca", surface_config=cfg)
+        self.assertTrue(tl_orca["ok"])
+        self.assertTrue(tl_orca["delegated"])
+        self.assertEqual(tl_orca["delegated_from"], "orca")
+        self.assertEqual(tl_orca["effective_surface"], "herdr")
+        self.assertEqual(tl_orca["execution_binding"]["primitive"], "herdr_dispatch")
+        self.assertEqual(tl_orca["fallback"]["primitive"], "orca_worker")
+
+        tl_cindy = resolve_role_dispatch("team_lead", "cindy", surface_config=cfg)
+        self.assertTrue(tl_cindy["delegated"])
+        self.assertEqual(tl_cindy["delegated_from"], "cindy")
+        self.assertEqual(tl_cindy["effective_surface"], "herdr")
+
+        # When delegated target surface is disabled, fallback binding activates safely
+        disabled_herdr_cfg = load_surface_config(config_dir=example_dir)
+        disabled_herdr_cfg["surfaces"]["herdr"]["enabled"] = False
+        tl_orca_fb = resolve_role_dispatch("team_lead", "orca", surface_config=disabled_herdr_cfg)
+        self.assertTrue(tl_orca_fb["ok"])
+        self.assertFalse(tl_orca_fb["delegated"])
+        self.assertEqual(tl_orca_fb["effective_surface"], "orca")
+        self.assertEqual(tl_orca_fb["execution_binding"]["primitive"], "orca_worker")
+        self.assertTrue(tl_orca_fb["execution_binding"]["used_fallback"])
+
+        # CLI --resolve-role end-to-end + --plan role_binding attachment
+        cli_role = subprocess.run(
+            [
+                sys.executable,
+                str(ROUTER_SCRIPT),
+                "--resolve-role",
+                "team_lead",
+                "--surface",
+                "orca",
+                "--surface-config-dir",
+                str(example_dir),
+                "--json",
+            ],
+            cwd=REPO_ROOT,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(cli_role.returncode, 0, cli_role.stderr)
+        cli_role_json = json.loads(cli_role.stdout)
+        self.assertEqual(cli_role_json["effective_surface"], "herdr")
+        self.assertEqual(cli_role_json["delegated_from"], "orca")
+        self.assertEqual(cli_role_json["canonical_role"]["group"], "group/steering")
+
+        plan_with_role = build_plan(
+            "直接修改代码：重构 SwiftUI 运动页并补单测",
+            [],
+            targets_json=[{"topic_id": "vitalstride", "target_repo": "VitalStride", "sub_prompt": "重构 SwiftUI 运动页并补单测"}],
+            transport="orca",
+            surface_config_dir=example_dir,
+            mock_orca={"bots": [], "chats": [], "worktrees": []},
+            no_sync_linear=True,
+        )
+        self.assertEqual(plan_with_role["role_binding"]["role"], "team_lead")
+        self.assertEqual(plan_with_role["role_binding"]["effective_surface"], "herdr")
+        self.assertEqual(plan_with_role["role_binding"]["delegated_from"], "orca")
 
     # --- 2. Orca transport: specialist bot routing, multi-chat reuse/create, fail-closed approve, status ---
     def test_orca_specialist_routing_and_multi_chat_space_binding(self) -> None:

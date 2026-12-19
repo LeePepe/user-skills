@@ -13,8 +13,8 @@ description: "个人跨 M2 唯一入口 (/m2)：拆解派发任务到 M2 窗口�
 - **宿主无关三层角色契约与 `Default = M2`（`Explicit-M3-Only`）**：
   - **默认角色 `M2`（`Explicit-M3-Only`）**：只有 Owner 明确指定为 `M3` 的会话（或显式 `/m2` M3 入口）才作为 `M3`；其余一律默认 `Domain M2`。
   - **角色层（Tool-Agnostic）**：显式 M3 只管按业务话题直接转发给常驻 **`Domain M2`**（讨论与 `spec.md`/`design.md` 定标）；代码实现交**单层 `M1`**。`Hot-Append` vs 新建 `handoff/<goal-2>/spec.md` 归 `M2-Dispatcher` 判定。
-  - **运行态派发适配器（`Runtime Dispatch Adapter`）**：`--transport orca|cindy|herdr|dsh|stdout`；共性策略与 Surface 能力由 `--surface-config` / `M2_ROUTER_SURFACES_CONFIG` / `~/.config/m2-router/surfaces.yaml`（[`surfaces.example.yaml`](references/surfaces.example.yaml)）驱动，缺失零崩溃降级。
-  - **四档分流 + 隐形 Skill 路由 + Bunny 预算**：`--plan` 判 `route_tier`（`L0`/`L1`/`L2`/`L3`/`M1_code`）；`L0` 返 `bypass_global_context=true`；非 `L0` 调 `howto_flow.py` 注入 `reuse_manifest`；`--check-router-budget` 按 `router_max_lookup_rounds` 拦截重调研。
+  - **运行态派发适配器（`Runtime Dispatch Adapter`）**：`--transport orca|cindy|herdr|dsh|stdout`；由 `--surface-config-dir`（`policy.yaml`+`surfaces/*.yaml`，[`surface-config-example/policy.yaml`](references/surface-config-example/policy.yaml) / [`surfaces.example.yaml`](references/surfaces.example.yaml)）加载；角色复用 `runtime-profiles.yaml`，`--resolve-role` 解析最优 `role_dispatch`。
+  - **四档分流 + 隐形 Skill + Bunny 预算**：`--plan` 判 `L0`/`L1`/`L2`/`L3`/`M1_code`（`L0` 返 `bypass_global_context=true`），非 `L0` 注入 `howto_flow.py` `reuse_manifest`；`--check-router-budget` 控 `router_max_lookup_rounds`。
 - **M3 补全 Context 与改写 `sub_prompt`**：
   - `sub_prompt`（`[Dispatched instruction]`）保持目标专属自包含中文指令；`rag_context_hint`（`[RAG/context hint]`）仅补 2~5 行已核实短指针。
   - **M3 硬规则**：非阻塞、零直接查源码/日志/DB。L1 契约与只读门禁见 [`references/m3-orchestration-contract.md`](references/m3-orchestration-contract.md)（`--check-m3-boundary --events-jsonl <file> --json`）。
@@ -69,7 +69,7 @@ python3 skills/personal-m2-assistant/scripts/m2-router.py --watch \
   --plan-file /tmp/m2-plan.json --watch-target sapphire-notification --interval 15 --max-wait 2400 --json
 ```
 
-常用离线参数：`--targets-json`、`--mock-jev-json`、`--mock-magpie-json`、`--mock-cindy-mcp-json`、`--mock-orca-json`、`--surface-config`、`--domain-map-file`、`--handoff-root`、`--rag-top-k`、`--preview-md-file`、`--transport orca|cindy|herdr|dsh|stdout`、`--include-orca`、`--check-router-budget`、`--no-herdr`、`--no-dsh`。完整参数以 `--help` 为准。
+常用离线参数：`--targets-json`、`--mock-jev-json`、`--mock-magpie-json`、`--mock-cindy-mcp-json`、`--mock-orca-json`、`--surface-config-dir`、`--surface-config`、`--domain-map-file`、`--handoff-root`、`--transport orca|cindy|herdr|dsh|stdout`、`--include-orca`、`--check-router-budget`、`--resolve-role`、`--no-herdr`、`--no-dsh`。完整参数以 `--help` 为准。
 
 JSON 输出默认启用 stdout 预算锁：`--json` `<=12288` bytes，`--summary`/`--compact` `<=4096` bytes，`--full` 输出完整负载，`--max-bytes <N>` 覆盖预算（`N>=1`）。`--plan-out`/`--output` 将完整 `--plan` JSON 落盘；`--dir`/`--handoff-dir` 为 `--handoff-root` 别名。
 

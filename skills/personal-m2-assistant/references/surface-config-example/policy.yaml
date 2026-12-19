@@ -1,0 +1,51 @@
+# m2-router Shared Policy & Canonical Role Reference (Sanitized Example)
+# Copy directory to ~/.config/m2-router/ (or pass --surface-config-dir <dir>)
+# Canonical role contract lives in skills/team-lead/references/runtime-profiles.yaml; never duplicate model/vendor tables here.
+schema_version: 2
+
+policy:
+  l0_direct_bypass: true
+  router_max_lookup_rounds: 2
+  auto_inject_reuse_manifest: true
+  space_context_max_lines: 60
+  ssot:
+    work: "work-board"
+    personal: "linear"
+    privacy_wall: "one-way-work-board-never-leaks-out"
+
+roles_ref:
+  canonical_source: "~/.agents/skills/team-lead/references/runtime-profiles.yaml"
+  canonical_roles:
+    team_lead:        { group: "group/steering",         tier: "strong",   access: "orchestrate" }
+    planner:          { group: "group/steering",         tier: "mid",      access: "plan_only" }
+    arbitration:      { group: "group/steering",         tier: "strong",   access: "arbitrate" }
+    explorer:         { group: "group/coding",           tier: "worker",   access: "read_only" }
+    writer:           { group: "group/coding",           tier: "worker",   access: "write_worktree" }
+    code_reviewer:    { group: "group/reviewing",        tier: "mid",      access: "read_only_cross_vendor" }
+    planner_reviewer: { group: "group/reviewing",        tier: "mid",      access: "read_only" }
+    designer:         { group: "group/designer",         tier: "mid",      access: "design_only" }
+    fresh_eyes:       { group: "group/design-reviewing", tier: "mid",      access: "read_only_visual" }
+    pr_monitor:       { group: "group/coding",           tier: "worker",   access: "monitor_only" }
+    mechanical:       { group: "group/coding",           tier: "worker",   access: "write_worktree" }
+    research_primary: { group: "group/reviewing",        tier: "research", access: "read_only" }
+    research_co:      { group: "group/reviewing",        tier: "research", access: "read_only" }
+    specialist:       { group: "surface_native",         tier: "service",  access: "domain_channel" }
+
+surfaces_dir: "./surfaces"
+
+routes:
+  - id: l0-direct
+    when: { tier: "L0" }
+    action: { surface: "current", mode: "ephemeral_primitive", load_global_context: false }
+  - id: l1-specialist-email-teams
+    when: { tier: "L1", domain: ["email", "teams"] }
+    action: { surface: "orca", role: "specialist", mode: "specialist_bot" }
+  - id: l2-domain-space
+    when: { tier: "L2" }
+    action: { surface: "current", mode: "space_binding", inject_space_context: true, inject_reuse_manifest: true }
+  - id: l3-global-rollup
+    when: { tier: "L3" }
+    action: { surface: "current", mode: "global_rollup", read_only_fast_lookup: true }
+  - id: m1-code-execution
+    when: { tier: "M1_code" }
+    action: { surface: "herdr", fallback_surface: "orca", role: "team_lead", mode: "role_dispatch", inject_reuse_manifest: true }

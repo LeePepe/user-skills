@@ -10,7 +10,7 @@ from typing import Any
 
 from .constants_and_paths import CommandRunner, _run_command, _text, strip_herdr_origin_comments
 from .orca_bridge import match_orca_specialist
-from .surface_config import get_surface_primitives, load_surface_config, match_route_rule
+from .surface_config import get_surface_primitives, load_surface_config, match_route_rule, resolve_role_dispatch
 
 HOWTO_FLOW_SCRIPT_PATH = Path(__file__).resolve().parents[3] / "howto" / "scripts" / "howto_flow.py"
 _HOWTO_FLOW_MODULE_CACHE: dict[str, Any] = {}
@@ -432,6 +432,42 @@ def apply_target_surface_and_reuse(
         }
         if reuse_hint_line:
             target["reuse_context_hint"] = reuse_hint_line
+
+
+def resolve_plan_role_binding(
+    surface_config: dict[str, Any],
+    *,
+    route_tier: str,
+    requested_transport: str,
+    targets: list[dict[str, Any]],
+    matched_rule: dict[str, Any] | None = None,
+    phase0_discussion_only: bool = False,
+) -> dict[str, Any]:
+    """Attach canonical role + surface `role_dispatch` binding to `--plan` output."""
+    surface_name = requested_transport if requested_transport in {"orca", "cindy", "herdr"} else ""
+    if not surface_name:
+        for t in targets:
+            if isinstance(t, dict) and _text(t.get("transport")) in {"orca", "cindy", "herdr"}:
+                surface_name = _text(t.get("transport"))
+                break
+    if not surface_name:
+        surface_name = "herdr"
+
+    action = (matched_rule or {}).get("action") if isinstance(matched_rule, dict) else {}
+    role_name = _text((action or {}).get("role"))
+    if not role_name:
+        if route_tier == "L1":
+            role_name = "specialist"
+        elif route_tier == "M1_code":
+            role_name = "team_lead"
+        elif phase0_discussion_only:
+            role_name = "planner"
+        elif route_tier == "L3":
+            role_name = "explorer"
+        else:
+            role_name = "planner"
+    resolved = resolve_role_dispatch(role_name, surface_name, surface_config=surface_config)
+    return resolved if resolved.get("ok") else {"ok": False, "role": role_name, "requested_surface": surface_name}
 
 
 def resolve_plan_surface_primitives(

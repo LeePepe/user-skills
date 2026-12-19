@@ -19,6 +19,7 @@ from .tier_and_reuse import (
     classify_route_tier,
     format_reuse_hint_line,
     resolve_howto_reuse_manifest,
+    resolve_plan_role_binding,
     resolve_plan_surface_primitives,
 )
 
@@ -483,6 +484,7 @@ def build_plan(
     mock_cindy_mcp: dict[str, Any] | None = None,
     surface_config: dict[str, Any] | None = None,
     surface_config_file: str | Path | None = None,
+    surface_config_dir: str | Path | None = None,
     orca_bin: str | None = None,
     mock_orca: dict[str, Any] | None = None,
     howto_runner: CommandRunner | None = None,
@@ -491,7 +493,11 @@ def build_plan(
     if not message:
         raise RouterError("message is required")
     plan_id = f"m2p-{uuid.uuid4().hex[:10]}"
-    loaded_surface_cfg = surface_config if isinstance(surface_config, dict) else load_surface_config(surface_config_file)
+    loaded_surface_cfg = (
+        surface_config
+        if isinstance(surface_config, dict)
+        else load_surface_config(surface_config_file, config_dir=surface_config_dir)
+    )
     surface_policy = loaded_surface_cfg.get("policy") if isinstance(loaded_surface_cfg.get("policy"), dict) else {}
     cindy_callback = resolve_cindy_callback_config(
         source_cindy_session_id=source_cindy_session_id,
@@ -773,6 +779,14 @@ def build_plan(
         requested_transport=transport,
         targets=targets,
     )
+    role_binding = resolve_plan_role_binding(
+        loaded_surface_cfg,
+        route_tier=route_tier,
+        requested_transport=transport,
+        targets=targets,
+        matched_rule=tier_info.get("matched_rule") if isinstance(tier_info.get("matched_rule"), dict) else None,
+        phase0_discussion_only=phase0_discussion_only,
+    )
     plan: dict[str, Any] = {
         "schema_version": SCHEMA_VERSION,
         "plan_id": plan_id,
@@ -783,6 +797,7 @@ def build_plan(
         "reuse_manifest": reuse_manifest,
         "surface_config_source": _text(loaded_surface_cfg.get("config_source"), "builtin_default"),
         "surface_primitives": surface_primitives,
+        "role_binding": role_binding,
         "default_model": DEFAULT_M2_MODEL,
         "default_context": DEFAULT_M2_CONTEXT,
         "default_model_label": DEFAULT_M2_MODEL_LABEL,
