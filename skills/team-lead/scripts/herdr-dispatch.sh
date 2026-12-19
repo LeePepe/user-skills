@@ -911,30 +911,24 @@ if [[ "$KIND" == "copilot" ]]; then
       fi
     fi
   fi
-  compact_dirs() { PYTHONPATH="$(dirname "${BASH_SOURCE[0]}")/../../../packages/rsi" python3 -c 'import sys; from rsi_control.dispatch_preflight import compact_add_dirs; print("\n".join(compact_add_dirs(sys.stdin.read().splitlines())))'; }
-  mapfile -t BASELINE_ADD_DIRS < <(printf '%s\n' "${BASELINE_ADD_DIRS[@]}" "${EXISTING_ADD_DIRS[@]}" | compact_dirs)
-  BASELINE_ADD_DIRS+=("$REQUESTED_CWD")
   for req_dir in "${BASELINE_ADD_DIRS[@]}"; do
     [[ -n "$req_dir" && ( -d "$req_dir" || -n "${MOCK_HERDR_LOG:-}" ) ]] || continue
     already_present=0; for ex_dir in "${EXISTING_ADD_DIRS[@]+"${EXISTING_ADD_DIRS[@]}"}"; do [[ "$ex_dir" == "$req_dir" ]] && already_present=1 && break; done
-    [[ "$already_present" -eq 1 ]] || AGENT_ARGS+=(--add-dir "$req_dir")
+    [[ "$already_present" -eq 1 ]] || { AGENT_ARGS+=(--add-dir "$req_dir"); EXISTING_ADD_DIRS+=("$req_dir"); }
   done
-  if [[ "$HAS_NO_ASK" -eq 0 ]]; then
-    AGENT_ARGS+=(--no-ask-user)
-  fi
+  [[ "$HAS_NO_ASK" -eq 0 ]] && AGENT_ARGS+=(--no-ask-user)
 fi
-pty_check() { local payload="$1"; PYTHONPATH="$(dirname "${BASH_SOURCE[0]}")/../../../packages/rsi" python3 -c 'import json,sys; a=json.loads(sys.argv[1]); line=" ".join([sys.argv[2],*a]); lines=[line]+([line+" "+sys.argv[3]] if sys.argv[4]=="1" else []); print(json.dumps({"ok":all(len(x.encode())<1024 for x in lines),"bytes":max(map(lambda x:len(x.encode()),lines))}))' "$payload" "$KIND" "$PROMPT" "${HERDR_ENFORCE_PTY_LIMIT:-0}"; }
-pty_args=$(printf '%s\n' "${AGENT_ARGS[@]}" | python3 -c 'import json,sys; print(json.dumps(sys.stdin.read().splitlines()))')
-pty_result=$(pty_check "$pty_args")
-if [[ "$(printf '%s' "$pty_result" | python3 -c 'import json,sys; print(json.load(sys.stdin)["bytes"])')" -ge 1024 ]]; then
-  pty_args=$(printf '%s' "$pty_args" | PYTHONPATH="$(dirname "${BASH_SOURCE[0]}")/../../../packages/rsi" python3 -c 'import json,sys; from rsi_control.dispatch_preflight import compact_add_dirs; a=json.load(sys.stdin); d=[a[i+1] for i,x in enumerate(a[:-1]) if x=="--add-dir"]; keep=set(compact_add_dirs(d)); print(json.dumps([x for i,x in enumerate(a) if x not in d or x in keep]))')
-  mapfile -t AGENT_ARGS < <(printf '%s' "$pty_args" | python3 -c 'import json,sys; print("\n".join(json.load(sys.stdin)))')
-  pty_result=$(pty_check "$pty_args")
-fi
-if [[ "$(printf '%s' "$pty_result" | python3 -c 'import json,sys; print(json.load(sys.stdin)["ok"])')" != "True" ]]; then
-  printf '%s\n' 'Error: agent startup command exceeds 1024-byte canonical PTY limit' >&2
-  exit 2
-fi
+PTY_CHECK_OUT=(); while IFS= read -r -d '' _ptok; do PTY_CHECK_OUT+=("$_ptok"); done < <(PYTHONPATH="$(dirname "${BASH_SOURCE[0]}")/../../../packages/rsi" python3 -c 'import os,sys; from rsi_control.dispatch_preflight import compact_add_dirs
+k,p,enf,a = sys.argv[1],sys.argv[2],sys.argv[3]=="1",sys.argv[4:]
+lb = lambda x: max(len(s.encode("utf-8")) for c in ([(" ".join([k,*x]))]+([(" ".join([k,*x,p]))] if enf else [])) for s in (c.splitlines() or [""]))
+if lb(a) >= 1024:
+    keep,out,i = set(compact_add_dirs([a[j+1] for j in range(len(a)-1) if a[j]=="--add-dir"])),[],0
+    while i < len(a):
+        if a[i] == "--add-dir" and i+1 < len(a): n = os.path.normpath(os.path.expanduser(a[i+1])); (out.extend(["--add-dir", n]), keep.discard(n)) if n in keep else None; i += 2
+        else: out.append(a[i]); i += 1
+    a = out
+sys.stdout.write(("OK" if lb(a)<1024 else "OVER")+"\0"+"".join(x+"\0" for x in a))' "$KIND" "$PROMPT" "${HERDR_ENFORCE_PTY_LIMIT:-0}" "${AGENT_ARGS[@]+"${AGENT_ARGS[@]}"}")
+[[ "${PTY_CHECK_OUT[0]:-OVER}" == "OK" ]] || { printf '%s\n' 'Error: agent startup command exceeds 1024-byte canonical PTY limit' >&2; exit 2; }; AGENT_ARGS=("${PTY_CHECK_OUT[@]:1}")
 if [[ "$NEW_WORKSPACE" -eq 1 || -n "$TARGET_WORKSPACE_ID" ]]; then
   if [[ "$NO_REUSE_EXISTING" -eq 1 ]]; then STEM="$(printf '%s' "$NAME" | sed -E 's/-r[0-9]+$//')"; REVISION=2; while herdr agent get "$NAME" >/dev/null 2>&1; do SUFFIX="-r${REVISION}"; MAX_STEM=$((32 - ${#SUFFIX})); NAME="${STEM:0:MAX_STEM}${SUFFIX}"; REVISION=$((REVISION + 1)); done; fi
   EXISTING_INFO="$(
