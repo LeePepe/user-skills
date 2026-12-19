@@ -30,6 +30,8 @@
 - **Pre-Phase-0 Idea triage**：未冻结 Idea 记入 Linear Team `TIA`（`linear-sync.py idea`）；Phase 1 调 `ensure-goal` 绑定 `TIA-xx`，以本地 `ledger.md` 为唯一权威源。
 - **Goal（`planning → in_progress → accepting → done | blocked | cancelled`）**：声明最终可观察结果、不做项、端到端验收命令、依赖 DAG 与红线路径；`1 Goal = 1 Branch / 最多 1 PR`。
 - **Task（`planned → ready → in_progress → in_review → done | changes_requested | blocked | cancelled`）**：垂直演进切片（或 `Expand → Migrate → Contract`），brief 含 `Background / Owned Paths / Interfaces / Dependencies / Acceptance / Handoff`。
+  - Prefer a canonical ```owned-paths``` JSON block (`{"allow": [...], "exclude": [...]}`) to keep authorization data separate from prose.
+  - Legacy `Owned Paths` bullets remain pure paths only; do not attach free-text modifiers or carveouts.
 
 ### 1.2 设计驱动开发与三档弹性执行模式
 

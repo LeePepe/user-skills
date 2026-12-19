@@ -78,6 +78,107 @@ class TeamLeadAgentRetroLockTests(unittest.TestCase):
         )
         return json.loads(result.stdout), result
 
+    def test_strict_owned_paths_syntax_and_absolute_path_rejection(self) -> None:
+        module = load_module(FEEDBACK_GUARD, "feedback_owned_paths_strict")
+        frozen = ("Owned Paths:\n"
+                  "- `skills/team-lead/scripts/{herdr-dispatch.sh,jev_client.py,goal-supervisor.py}`\n"
+                  "- 相关 scripts/test_*.py\n"
+                  "Interfaces: `not-owned`\n")
+        self.assertEqual(module.extract_owned_paths_from_brief(frozen), [
+            "skills/team-lead/scripts/herdr-dispatch.sh",
+            "skills/team-lead/scripts/jev_client.py",
+            "skills/team-lead/scripts/goal-supervisor.py",
+        ])
+        self.assertEqual(module.extract_owned_paths_from_brief(
+            "Owned Paths: skills/team-lead/SKILL.md; scripts/test_team_lead_modular.py\n"
+        ), ["skills/team-lead/SKILL.md", "scripts/test_team_lead_modular.py"])
+        for brief in ("Owned Paths: **", "../secret.py", "No Paths: scripts/x.py"):
+            self.assertEqual(module.extract_owned_paths_from_brief(brief), [])
+        self.assertEqual(module.extract_owned_paths_from_brief(
+            "Owned Paths:\n- Do not modify scripts/verify_runner.py\n"
+        ), [])
+        self.assertEqual(module.extract_owned_paths_from_brief(
+            "Owned Paths: `TBD`; `workflow_state`\n"
+        ), [])
+        worktree = (self.scratch / "wt-abs").resolve()
+        worktree.mkdir(parents=True, exist_ok=True)
+        self.assertEqual(module._owned_paths_for_worktree(
+            ["/etc/passwd", "/other/repo/.github/workflows/ci.yml", "/other/mount/skills/team-lead/SKILL.md"], worktree
+        ), [])
+        self.assertEqual(module._owned_paths_for_worktree(
+            [str(worktree / "skills/team-lead/SKILL.md")], worktree
+        ), ["skills/team-lead/SKILL.md"])
+        self.assertEqual(module.extract_owned_paths_from_brief(
+            "## Owned Paths（严格范围）\n- `skills/team-lead/SKILL.md`\n"
+        ), ["skills/team-lead/SKILL.md"])
+        self.assertEqual(module.extract_owned_paths_from_brief(
+            "- **Owned Paths**:\n  - `skills/team-lead/SKILL.md`\n  - **Interfaces**: `scripts/x.py`\n"
+        ), ["skills/team-lead/SKILL.md"])
+        cases = {
+            "Owned Paths:\n- Do not modify `scripts/x.py`\n": [],
+            "Owned Paths:\n- 严禁修改 `.github/workflows/ci.yml`\n": [],
+            "Owned Paths: never touch `scripts/x.py`\n": [],
+            "Owned Paths:\n- `skills/team-lead/SKILL.md`\n- Do not modify `scripts/x.py`\n": ["skills/team-lead/SKILL.md"],
+            "- Owned Paths: `skills/a.py`; `skills/b.py` (read-only); `skills/c.py`.\n": ["skills/a.py", "skills/c.py"],
+            "Owned Paths:\n- `skills/team-lead/SKILL.md` (do not modify `scripts/x.py`)\n": [],
+            "Owned Paths:\n- See `docs/spec.md` for context\n": [],
+            "Owned Paths:\n- Modify ONLY files matching `Owned Paths` (`quality-orchestrator/**`)\n": [],
+            "Owned Paths:\n- `skills/team-lead/SKILL.md`\nForbidden Paths:\n- `scripts/x.py`\n": ["skills/team-lead/SKILL.md"],
+            "Owned Paths:\n- `skills/team-lead/SKILL.md`\nThis prose mentions `scripts/x.py`.\n": ["skills/team-lead/SKILL.md"],
+            "Owned Paths:\n1. `skills/a.py`\n": ["skills/a.py"],
+            "Owned Paths: a/b.py; c/{d,e}.py\n": ["a/b.py", "c/d.py", "c/e.py"],
+        }
+        for brief_text, expected in cases.items():
+            with self.subTest(brief=brief_text):
+                self.assertEqual(module.extract_owned_paths_from_brief(brief_text), expected)
+
+    def test_owned_and_excluded_paths_parser_and_cli_boundaries(self) -> None:
+        module = load_module(FEEDBACK_GUARD, "feedback_owned_paths_boundaries")
+        cases = {
+            "Owned Paths:\n- `scripts/x.py` (do not modify)\n": [],
+            "Owned Paths:\n- `scripts/x.py` (read-only)\n": [],
+            "Owned Paths:\n- `scripts/x.py`（只读）\n": [],
+            "Owned Paths:\n- `scripts/x.py` (do not modify `scripts/x.py`)\n": [],
+            "## Owned Paths (do not modify):\n- `scripts/x.py` \n": [],
+            "Owned Paths (do not modify unless approved):\n- `scripts/x.py`\n": [],
+            "Owned Paths (read-only unless approved):\n- `scripts/x.py`\n": [],
+            "- Owned Paths (full branch context, read-only unless explicitly writable below):\n  - `scripts/x.py`\n": [],
+            "Owned Paths: `a/b.py`; `c/d.py`.\n": ["a/b.py", "c/d.py"],
+            "Owned Paths:\n- `skills/foo.py` (minimal surgical hooks, default OFF; see `other.py`)\n": [],
+        }
+        for brief_text, expected in cases.items():
+            with self.subTest(brief=brief_text):
+                self.assertEqual(module.extract_owned_paths_from_brief(brief_text), expected)
+        root, brief, receipt, _ = self.fixture_repo(1)
+        (root / "skills/team-lead/SKILL.md").write_text("changed\n", encoding="utf-8")
+        self.git(root, "add", ".")
+        self.git(root, "commit", "-qm", "outside owned change")
+        brief.write_text(
+            "```owned-paths\n{\"allow\": [\"skills/team-lead/**\"], \"exclude\": [\"skills/team-lead/SKILL.md\"]}\n```\n"
+            "## Notes\n- Keep (excluding `skills/team-lead/scripts/feedback_guard.py`)\n",
+            encoding="utf-8",
+        )
+        self.assertEqual(module.extract_owned_paths_from_brief(brief.read_text(encoding="utf-8")), ["skills/team-lead/**"])
+        self.assertEqual(module._extract_excluded_owned_paths_from_brief(brief.read_text(encoding="utf-8")), {"skills/team-lead/SKILL.md"})
+        self.assertEqual(module.extract_owned_paths_from_brief(
+            "Owned Paths:\n- `skills/team-lead/**` (excluding `skills/team-lead/SKILL.md`)\n"
+        ), [])
+        report, result = self.run_guard(root, brief, receipt)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("outside_owned_paths", {item["code"] for item in report["violations"]})
+        self.assertEqual(module._owned_paths_for_worktree(["other_repo/skills/team-lead/SKILL.md"], root), ["other_repo/skills/team-lead/SKILL.md"])
+
+    def test_cli_rejects_backticked_prohibitions(self) -> None:
+        root, brief, receipt, _ = self.fixture_repo(1)
+        (root / "scripts").mkdir()
+        (root / "scripts/x.py").write_text("changed\n", encoding="utf-8")
+        self.git(root, "add", ".")
+        self.git(root, "commit", "-qm", "outside change")
+        brief.write_text("Owned Paths:\n- Do not modify `scripts/x.py`\n", encoding="utf-8")
+        report, result = self.run_guard(root, brief, receipt)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("empty_owned_paths", {item["code"] for item in report["violations"]})
+
     def test_feedback_guard_budget_and_trace_positive_and_counter_cases(self) -> None:
         for role in ("m1_tl", "magpie/group/steering", "`group/steering`"):
             root, brief, receipt, _ = self.fixture_repo(4, role=role)

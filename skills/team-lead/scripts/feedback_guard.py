@@ -1,8 +1,6 @@
 #!/usr/bin/env python3
 """Validation helpers for structured original-feedback queue metadata."""
-
 from __future__ import annotations
-
 import argparse
 import fnmatch
 import json
@@ -12,7 +10,6 @@ import shlex
 import subprocess
 import sys
 from typing import Any, Mapping, Sequence
-
 _SCRIPT_DIR = Path(__file__).resolve().parent
 if str(_SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPT_DIR))
@@ -31,11 +28,9 @@ from receipt_grounding import (  # noqa: E402
     _successful_event_commands,
     _successful_event_statuses,
 )
-
 FEEDBACK_SCHEMA_VERSION = 1
 FEEDBACK_VALIDATION_VERIFIED = "verified"
 FEEDBACK_VALIDATION_LEGACY = "unverified_legacy"
-
 _MANIFEST_KEYS = {"schema_version", "entries", "task_mappings"}
 _ENTRY_KEYS = {"feedback_id", "acceptance"}
 _ACCEPTANCE_KEYS = {"acceptance_id", "text"}
@@ -66,7 +61,6 @@ TRACKED_TASK_FIELDS = frozenset(
         "replacement_of",
     }
 )
-
 def parse_json_argument(raw: str, option_name: str) -> Any:
     """Parse an inline JSON value or a safe repository/handoff JSON file."""
     stripped = raw.strip()
@@ -77,7 +71,6 @@ def parse_json_argument(raw: str, option_name: str) -> Any:
             return json.loads(stripped)
         except json.JSONDecodeError as exc:
             raise ValueError(f"{option_name} contains malformed JSON: {exc.msg}") from exc
-
     path = Path(stripped).expanduser()
     if ".." in path.parts or path.is_symlink():
         raise ValueError(f"Refusing unsafe {option_name} path: {raw}")
@@ -87,7 +80,6 @@ def parse_json_argument(raw: str, option_name: str) -> Any:
         raise ValueError(f"{option_name} file does not exist: {path}") from exc
     except json.JSONDecodeError as exc:
         raise ValueError(f"{option_name} file contains malformed JSON: {exc.msg}") from exc
-
 def _require_keys(value: Any, allowed: set[str], label: str) -> dict[str, Any]:
     if not isinstance(value, dict):
         raise ValueError(f"{label} must be a JSON object")
@@ -95,12 +87,10 @@ def _require_keys(value: Any, allowed: set[str], label: str) -> dict[str, Any]:
     if unknown:
         raise ValueError(f"{label} contains unsupported metadata: {', '.join(unknown)}")
     return value
-
 def _required_string(value: Any, label: str) -> str:
     if not isinstance(value, str) or not value.strip():
         raise ValueError(f"{label} must be a non-empty string")
     return value.strip()
-
 def _string_list(value: Any, label: str, *, unique: bool = True) -> list[str]:
     if not isinstance(value, list) or not value:
         raise ValueError(f"{label} must be a non-empty JSON array")
@@ -111,7 +101,6 @@ def _string_list(value: Any, label: str, *, unique: bool = True) -> list[str]:
             raise ValueError(f"{label} contains duplicate value '{text}'")
         result.append(text)
     return result
-
 def _acceptance_pairs(
     manifest: dict[str, Any],
 ) -> tuple[dict[str, dict[str, Any]], dict[tuple[str, str], str]]:
@@ -154,7 +143,6 @@ def _acceptance_pairs(
             "acceptance": normalized_acceptance,
         }
     return feedback_entries, acceptance_by_pair
-
 def validate_feedback_manifest(
     manifest: Any,
     tasks: Sequence[dict[str, Any]],
@@ -171,12 +159,10 @@ def validate_feedback_manifest(
         raise ValueError("feedback manifest entries must be a non-empty JSON array")
     if not isinstance(mappings, list) or not mappings:
         raise ValueError("feedback manifest task_mappings must be a non-empty JSON array")
-
     feedback_entries, acceptance_by_pair = _acceptance_pairs(data)
     task_by_id = {str(task.get("task_id")): task for task in tasks}
     if len(task_by_id) != len(tasks):
         raise ValueError("queue contains duplicate task_id values")
-
     mapping_by_task: dict[str, dict[str, Any]] = {}
     for mapping_index, raw_mapping in enumerate(mappings):
         mapping = _require_keys(raw_mapping, _MAPPING_KEYS, f"task_mappings[{mapping_index}]")
@@ -202,7 +188,6 @@ def validate_feedback_manifest(
             )
             _required_string(root_cause.get("summary"), "common_root_cause_evidence.summary")
             _string_list(root_cause.get("references"), "common_root_cause_evidence.references")
-
         raw_acceptance_mapping = mapping.get("acceptance_mapping")
         if not isinstance(raw_acceptance_mapping, list) or not raw_acceptance_mapping:
             raise ValueError(f"task mapping '{task_id}' requires acceptance_mapping")
@@ -240,11 +225,9 @@ def validate_feedback_manifest(
                 if pair in mapped_pairs:
                     raise ValueError(f"task mapping '{task_id}' repeats acceptance pair {pair!r}")
                 mapped_pairs.add(pair)
-
         if mapped_feedback != set(feedback_ids):
             raise ValueError(f"task mapping '{task_id}' feedback_ids and acceptance_mapping disagree")
         mapping_by_task[task_id] = mapping
-
     expected_task_ids = set(task_by_id)
     if set(mapping_by_task) != expected_task_ids:
         missing = sorted(expected_task_ids - set(mapping_by_task))
@@ -274,7 +257,6 @@ def validate_feedback_manifest(
         raise ValueError(
             "feedback manifest acceptance coverage is incomplete (" + "; ".join(details) + ")"
         )
-
     pending_replacements = pending_replacements or {}
     for replacement_task_id, original_task_id in pending_replacements.items():
         if replacement_task_id not in task_by_id or original_task_id not in task_by_id:
@@ -291,7 +273,6 @@ def validate_feedback_manifest(
             mapping_by_task[original_task_id]
         ):
             raise ValueError("a new replacement task must preserve exactly the original acceptance mapping")
-
     for task_id, task in task_by_id.items():
         superseded_by = str(task.get("superseded_by") or "").strip()
         if str(task.get("status")) == "cancelled" and superseded_by:
@@ -303,7 +284,6 @@ def validate_feedback_manifest(
                 raise ValueError(
                     f"task '{task_id}' replacement does not preserve every original acceptance"
                 )
-
     owners_by_pair: dict[tuple[str, str], set[str]] = {}
     authorized_cancellations_by_pair: dict[tuple[str, str], bool] = {}
     for task_id, mapping in mapping_by_task.items():
@@ -317,7 +297,6 @@ def validate_feedback_manifest(
             continue
         for pair in pairs:
             owners_by_pair.setdefault(pair, set()).add(terminal_owner)
-
     for pair in expected_pairs:
         owners = owners_by_pair.get(pair, set())
         if len(owners) > 1:
@@ -325,7 +304,6 @@ def validate_feedback_manifest(
         if not owners and not authorized_cancellations_by_pair.get(pair):
             raise ValueError(f"acceptance pair {pair!r} has no active terminal owner")
     return mapping_by_task
-
 def _resolve_terminal_owner(
     task_id: str,
     task_by_id: Mapping[str, dict[str, Any]],
@@ -358,7 +336,6 @@ def _resolve_terminal_owner(
         raise ValueError(
             f"cancelled task '{current}' requires superseded_by or cancellation_authorization"
         )
-
 def _is_pending_replacement(
     task_id: str,
     task_by_id: Mapping[str, dict[str, Any]],
@@ -374,7 +351,6 @@ def _is_pending_replacement(
     return str(task.get("status")) != "cancelled" and str(
         task_by_id[original_task_id].get("superseded_by") or ""
     ) != task_id
-
 def validate_manifest_preserves_original_entries(
     original_manifest: Any,
     replacement_manifest: Any,
@@ -404,7 +380,6 @@ def validate_manifest_preserves_original_entries(
                     f"replacement manifest cannot rewrite acceptance text "
                     f"'{feedback_id}/{acceptance_id}'"
                 )
-
 def mapping_pairs(
     mapping: dict[str, Any],
 ) -> set[tuple[str, str]]:
@@ -414,7 +389,6 @@ def mapping_pairs(
         for item in mapping["acceptance_mapping"]
         for acceptance_id in item["acceptance_ids"]
     }
-
 def validate_completion_evidence(
     manifest: Any,
     tasks: Sequence[dict[str, Any]],
@@ -491,20 +465,17 @@ def validate_completion_evidence(
             "completion evidence must cover every original acceptance: "
             + ", ".join(f"{feedback_id}/{acceptance_id}" for feedback_id, acceptance_id in missing)
         )
-
     if status == "done":
         if superseded_by or authorization:
             raise ValueError("done cannot carry supersession or cancellation metadata")
         if any(item["status"] != "passed" for item in normalized_items):
             raise ValueError("done requires status=passed evidence for every acceptance")
         return
-
     if status != "cancelled":
         raise ValueError(f"completion evidence is only valid for terminal status, not '{status}'")
     note_values = [str(item.get("evidence", "")) for item in normalized_items]
     if any(_looks_like_ci_failure(value) for value in note_values):
         raise ValueError("CI/build/check failures cannot be used as cancellation evidence")
-
     task_by_id = {str(task["task_id"]): task for task in candidate_tasks}
     if superseded_by:
         if superseded_by == task_id or superseded_by not in task_by_id:
@@ -520,7 +491,6 @@ def validate_completion_evidence(
         if task_by_id[superseded_by].get("status") == "cancelled":
             raise ValueError("superseded_by task cannot already be cancelled")
         return
-
     if not authorization:
         raise ValueError("authorized cancellation requires --authorization")
     for item in normalized_items:
@@ -529,14 +499,12 @@ def validate_completion_evidence(
         item_authorization = str(item.get("authorization") or authorization)
         if not item_authorization.strip():
             raise ValueError("authorized cancellation requires non-empty authorization")
-
 def _looks_like_ci_failure(value: str) -> bool:
     lowered = value.lower()
     return any(
         marker in lowered
         for marker in ("ci failure", "ci failed", "build failed", "pipeline failed", "check failed")
     )
-
 def attach_task_mapping(task: dict[str, Any], mapping: dict[str, Any]) -> None:
     """Copy validated mapping identifiers without normalizing away source metadata."""
     task["feedback_ids"] = list(mapping["feedback_ids"])
@@ -547,76 +515,107 @@ def attach_task_mapping(task: dict[str, Any], mapping: dict[str, Any]) -> None:
         }
         for item in mapping["acceptance_mapping"]
     ]
-
 _PERSONAL_HOME_RE = re.compile(r"(?:/" + r"Users|/home)/[A-Za-z0-9._-]+")
 _TOKEN_LEAK_RE = re.compile(
     r"(?:ghp_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9_-]{20,}|"
     r"lin_api_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{16,})"
 )
-_BRIEF_OWNED_HDR_RE = re.compile(r"(?i)^(?:#{1,6}\s*|[-*+]\s*(?:\*\*)?)owned\s+paths(?:\*\*)?\b(.*)$")
+_BRIEF_OWNED_HDR_RE = re.compile(
+    r"(?i)^(?:#{1,6}\s*|[-*+]\s*)?(?:\*\*)?owned\s+paths(?:\*\*)?"
+    r"(?:\s*(\([^\)\n]*\)|（[^）\n]*）))?\s*(?::(.*))?$"
+)
 _BACKTICK_RE = re.compile(r"`([^`\n]+)`")
-
-def extract_owned_paths_from_brief(brief_text: str) -> list[str]:
-    """Extract repo-relative Owned Paths patterns from a Markdown task brief."""
-    owned: list[str] = []
-    lines = brief_text.splitlines()
-    in_owned = False
-    base_indent = 0
-    for line in lines:
-        stripped = line.strip()
-        hdr_match = _BRIEF_OWNED_HDR_RE.match(stripped)
+_KEY_COLON_RE = re.compile(r"^(?:[-*+]\s+|\d+[.)]\s+)?(?:\*\*)?[A-Za-z\u4e00-\u9fff][A-Za-z0-9\u4e00-\u9fff _/-]{0,30}(?:\*\*)?\s*:")
+def _split_owned_items(text: str) -> list[str]:
+    items, start, brace_depth, in_backticks = [], 0, 0, False
+    for index, char in enumerate(text):
+        if char == "`": in_backticks = not in_backticks
+        elif not in_backticks and char == "{": brace_depth += 1
+        elif not in_backticks and char == "}" and brace_depth: brace_depth -= 1
+        elif char in ",;" and not in_backticks and not brace_depth: items.append(text[start:index].strip()); start = index + 1
+    items.append(text[start:].strip()); return [item for item in items if item]
+def _owned_item_parts(part: str) -> tuple[list[str], set[str]]:
+    match = re.fullmatch(r"`([^`\n()（）\s]+)`(?:\s*(?:\(new\)|（新建）))?[。.]?", part, re.IGNORECASE)
+    if match:
+        return _expand_owned_brace(match.group(1)), set()
+    match = re.fullmatch(r"([^\s`()（）]+?)[。]?", part)
+    if match:
+        return _expand_owned_brace(match.group(1)), set()
+    return [], set()
+def _parse_owned_and_excluded_from_brief(brief_text: str) -> tuple[list[str], list[str]]:
+    fence = re.findall(r"(?m)^```owned-paths(?:-json)?\b", brief_text)
+    if fence:
+        blocks = re.findall(r"(?ms)^```owned-paths(?:-json)?[ \t]*\n(.*?)\n```[ \t]*$", brief_text)
+        if len(fence) != 1 or len(blocks) != 1:
+            return [], []
+        try: obj = json.loads(blocks[0])
+        except (TypeError, ValueError): return [], []
+        if not isinstance(obj, dict) or "allow" not in obj or set(obj) - {"allow", "exclude"}:
+            return [], []
+        allow, exclude = obj["allow"], obj.get("exclude", [])
+        if not isinstance(allow, list) or not isinstance(exclude, list): return [], []
+        expanded = []
+        for entries in (allow, exclude):
+            if any(not isinstance(entry, str) or re.search(r"[\s`()（）]", entry.strip()) for entry in entries): return [], []
+            for entry in entries:
+                for token in _expand_owned_brace(entry):
+                    if not _normalize_owned_token(token): return [], []
+                    expanded.append(token)
+        allow_tokens = [_normalize_owned_token(token) for entry in allow for token in _expand_owned_brace(entry)]
+        exclude_tokens = sorted({_normalize_owned_token(token) for entry in exclude for token in _expand_owned_brace(entry)})
+        return list(dict.fromkeys(token for token in allow_tokens if token not in set(exclude_tokens))), exclude_tokens
+    owned, in_owned = [], False
+    for line in brief_text.splitlines():
+        stripped, hdr_match = line.strip(), _BRIEF_OWNED_HDR_RE.match(line.strip())
         if hdr_match:
+            qual = (hdr_match.group(1) or "").strip()
+            if qual and not re.fullmatch(r"(?i)(?:\(\s*inside(?:\s+worktree)?\s+`[^`\n]+`\s*\)|（\s*严格范围\s*）)", qual):
+                in_owned = False; continue
             in_owned = True
-            base_indent = len(line) - len(line.lstrip(" "))
-            for token in _BACKTICK_RE.findall(hdr_match.group(1)):
+            parts = _split_owned_items(hdr_match.group(2) or "")
+        elif in_owned:
+            if re.match(r"^#{1,6}(?:\s|$)", stripped) or (stripped and _KEY_COLON_RE.match(stripped)): break
+            if not stripped: continue
+            bullet = re.match(r"^(?:[-*+]|\d+[.)])\s+(.+)$", stripped)
+            if not bullet: break
+            parts = _split_owned_items(bullet.group(1))
+        else: continue
+        parsed_parts = [_owned_item_parts(part)[0] for part in parts]
+        for candidates in parsed_parts:
+            for token in candidates:
                 norm = _normalize_owned_token(token)
-                if norm and norm not in owned:
-                    owned.append(norm)
-            continue
-        if not in_owned:
-            continue
-        if stripped.startswith("#"):
-            break
-        indent = len(line) - len(line.lstrip(" "))
-        if stripped and re.match(r"^[-*+]\s+\*\*[^*]+\*\*\s*:", stripped) and indent <= base_indent:
-            break
-        if not stripped:
-            continue
-        tokens = _BACKTICK_RE.findall(stripped)
-        if not tokens and re.match(r"^[-*+]\s+\S+", stripped):
-            raw_item = re.sub(r"^[-*+]\s+", "", stripped).split()[0].strip(",;:")
-            tokens = [raw_item]
-        for token in tokens:
-            norm = _normalize_owned_token(token)
-            if norm and norm not in owned:
-                owned.append(norm)
-    return owned
-
+                if norm and norm not in owned: owned.append(norm)
+    return owned, []
+def _extract_excluded_owned_paths_from_brief(brief_text: str) -> set[str]:
+    return set(_parse_owned_and_excluded_from_brief(brief_text)[1])
+def _expand_owned_brace(token: str) -> list[str]:
+    match = re.fullmatch(r"([^{}\s]*/[^{}\s]*)\{([^{}\s,]+(?:,[^{}\s,]+)+)\}([^{}\s]*)", token)
+    if not match: return [token]
+    prefix, choices, suffix = match.groups()
+    return [f"{prefix}{choice}{suffix}" for choice in choices.split(",")]
+def extract_owned_paths_from_brief(brief_text: str) -> list[str]:
+    return _parse_owned_and_excluded_from_brief(brief_text)[0]
 def _normalize_owned_token(raw: str) -> str:
     token = raw.strip().strip("\"'")
-    while token.startswith("./"):
-        token = token[2:]
-    if not token or " " in token or token.startswith(("-", "http://", "https://", "~/")):
-        return ""
-    # Only known metadata owners are excluded; casing/hyphens also occur in project paths.
-    if re.fullmatch(r"(?:LeePepe|octo)/[A-Za-z0-9_.-]+", token, re.I):
-        return ""
-    if "/" not in token and "." not in token and "*" not in token:
-        return ""
+    if token.count("{") == token.count("}"): token = token.rstrip(",;").strip().strip("\"'")
+    if token in {"*", "**", "/**", "./*", "./**"}: return ""
+    while token.startswith("./"): token = token[2:]
+    if (not token or re.search(r"\s", token) or "=" in token or ":" in token or token.startswith(("-", "http://", "https://", "~/")) or ".." in PurePosixPath(token).parts): return ""
+    if "/" not in token and "." not in token and "*" not in token: return ""
+    if re.fullmatch(r"(?:LeePepe|octo)/[A-Za-z0-9_.-]+", token, re.I): return ""
     return token.rstrip("/") if not token.endswith("/**") else token
-
-
 def _owned_paths_for_worktree(owned_paths: Sequence[str], worktree: Path) -> list[str]:
-    """Relativize absolute brief paths when the brief and worktree use different mounts."""
-    normalized: list[str] = []
-    for path in owned_paths:
-        match = re.search(r"(?:^|/)((?:\.agents/skills|skills|scripts)/)", path)
-        if match:
-            path = path[match.start(1):]
-        if path not in normalized:
-            normalized.append(path)
+    normalized, root = [], worktree.expanduser().resolve()
+    for raw_path in owned_paths:
+        path = raw_path
+        if raw_path.startswith("/"):
+            try: path = Path(raw_path).expanduser().resolve().relative_to(root).as_posix()
+            except ValueError: continue
+        else:
+            prefix = f"{root.name}/"
+            if path.startswith(prefix): path = path[len(prefix):]
+        if path not in normalized: normalized.append(path)
     return normalized
-
 def _matches_owned_path(rel_path: str, owned_patterns: Sequence[str]) -> bool:
     norm_file = PurePosixPath(rel_path.removeprefix("./")).as_posix()
     for raw_pat in owned_patterns:
@@ -636,16 +635,12 @@ def _matches_owned_path(rel_path: str, owned_patterns: Sequence[str]) -> bool:
         if fnmatch.fnmatchcase(norm_file, pat):
             return True
     return False
-
 def _clean_receipt_value(raw: str) -> str:
     return raw.strip().strip("*`'\"").strip()
-
 _PLACEHOLDER_VALS = {"n/a", "na", "none", "null", "unknown", "tbd", "todo", "-", "—"}
-
 def _is_populated_token(val: str) -> bool:
     cleaned = _clean_receipt_value(val)
     return bool(cleaned) and cleaned.lower() not in _PLACEHOLDER_VALS
-
 def _receipt_failed(text: str) -> bool:
     for match in re.finditer(
         r"(?im)^[\s>*-]*[*`]*\s*(?:verification(?:\s+commands?)?|v5(?:\s+verdict)?|verdict|status)[\s*`]*[:|=-][\s*`\"']*([^\n]+)",
@@ -657,7 +652,6 @@ def _receipt_failed(text: str) -> bool:
         if re.match(r"(?:fail(?:ed|ure)?|error|blocked|cancelled)\b", value, re.IGNORECASE):
             return True
     return False
-
 def validate_r10_receipt(receipt_text: str) -> list[str]:
     """Check required R10 receipt sections/fields (real Commit SHA, actual Role + Model, non-empty Verification/V5)."""
     violations: list[str] = ["failed_receipt_verification: R10 records failed verification/status"] if _receipt_failed(receipt_text) else []
@@ -668,7 +662,6 @@ def validate_r10_receipt(receipt_text: str) -> list[str]:
     sha_val = _clean_receipt_value(sha_match.group(1)) if sha_match else ""
     if not re.search(r"\b[0-9a-f]{7,40}\b", sha_val, re.IGNORECASE):
         violations.append("missing_receipt_commit_sha: R10 receipt must record a real 7-40 hex Commit SHA")
-
     has_role = has_model = False
     combined_rm = re.search(
         r"(?im)^[\s>*-]*(?:\*\*)?role\s*/\s*model(?:\*\*)?[\s*`]*[:|=-][ \t]*(.+)$",
@@ -704,7 +697,6 @@ def validate_r10_receipt(receipt_text: str) -> list[str]:
         violations.append(
             "missing_receipt_role_or_model: R10 receipt must record both a non-empty Role and an actual Model value"
         )
-
     has_verif_value = False
     v5_line = re.search(
         r"(?im)^[\s>*-]*(?:\*\*)?(?:v5(?:\s+verdict)?|verdict|verification(?:\s+commands?)?)(?:\*\*)?[\s*`]*[:|=-][ \t]*(.+)$",
@@ -721,15 +713,12 @@ def validate_r10_receipt(receipt_text: str) -> list[str]:
     if not has_verif_value:
         violations.append("missing_receipt_verification: R10 receipt must record a non-empty V5 verdict or verification command result")
     return violations
-
 def _mask_swift_source(text: str) -> str:
     pattern = re.compile(r'("(?:\\.|[^"\\])*"|//[^\n]*|/\*[\s\S]*?\*/)')
     return pattern.sub(lambda match: ''.join('\n' if char == '\n' else ' ' for char in match.group()), text)
-
 def _strip_swift_comments_preserve_strings(text: str) -> str:
     pattern = re.compile(r'//[^\n]*|/\*[\s\S]*?\*/')
     return pattern.sub(lambda match: ''.join('\n' if char == '\n' else ' ' for char in match.group()), text)
-
 def check_swiftui_and_error_retry_guards(
     worktree: Path,
     changed_files: Sequence[str],
@@ -767,9 +756,7 @@ def check_swiftui_and_error_retry_guards(
             if not has_retry:
                 violations.append({'code': 'missing_error_state_retry_action', 'file': str(relative), 'detail': 'explicit error UI branch has no retry/recovery action'})
     return violations
-
 M1_STEERING_ROLES = {"m1", "m1_tl", "m1-tl", "tl", "team-lead", "team_lead", "steering", "group/steering", "magpie/group/steering"}
-
 def _receipt_role(receipt_text: str) -> str | None:
     match = re.search(
         r"(?im)^\s*[>*-]*\s*(?:\*\*)?role\s*/\s*model(?:\*\*)?\s*[:|=-]\s*([^\n]+)",
@@ -786,7 +773,6 @@ def _receipt_role(receipt_text: str) -> str | None:
         return _clean_receipt_value(role_part).lower()
     match = re.search(r"(?im)^\s*[>*-]*\s*(?:\*\*)?role(?:\*\*)?\s*[:|=-]\s*([^\n]+)", receipt_text)
     return _clean_receipt_value(match.group(1)).lower() if match else None
-
 def _normalize_shell_command(command: str) -> str:
     normalized = command.strip()
     while True:
@@ -796,7 +782,6 @@ def _normalize_shell_command(command: str) -> str:
         normalized = normalized.strip().strip("`").strip()
         if normalized == previous:
             return normalized
-
 def _command_argv(command: str) -> list[str]:
     argv = shlex.split(command, comments=False)
     while argv:
@@ -816,7 +801,6 @@ def _command_argv(command: str) -> list[str]:
         else:
             break
     return argv
-
 def _command_was_successful(claim: str, executed: list[str]) -> bool:
     try:
         claimed = _command_argv(_normalize_shell_command(claim))
@@ -853,7 +837,6 @@ def _command_was_successful(claim: str, executed: list[str]) -> bool:
         except ValueError:
             continue
     return False
-
 def run_pre_review_check(
     *,
     worktree: Path,
@@ -879,16 +862,15 @@ def run_pre_review_check(
         return {"ok": False, "violations": [{"code": "missing_brief", "detail": str(brief)}]}
     brief_text = brief.read_text(encoding="utf-8")
     owned_paths = _owned_paths_for_worktree(extract_owned_paths_from_brief(brief_text), wt)
+    excluded_paths = _owned_paths_for_worktree(_extract_excluded_owned_paths_from_brief(brief_text), wt)
     if not owned_paths:
         violations.append({"code": "empty_owned_paths", "detail": f"No Owned Paths parsed from {brief}"})
-
     status_proc = subprocess.run(["git", "-C", str(wt), "status", "--porcelain", "--untracked-files=no"], capture_output=True, text=True, check=False)
     if status_proc.returncode != 0:
         return {"ok": False, "violations": [{"code": "invalid_git_worktree", "detail": status_proc.stderr.strip() or str(wt)}]}
     dirty_tracked = [line[3:].strip() for line in status_proc.stdout.splitlines() if line.strip()]
     if dirty_tracked and not allow_dirty:
         violations.append({"code": "dirty_tracked_worktree", "files": dirty_tracked, "detail": "Tracked modifications must be committed before Reviewer dispatch"})
-
     head_probe = subprocess.run(
         ["git", "-C", str(wt), "rev-parse", "--verify", f"{target_head}^{{commit}}"],
         capture_output=True,
@@ -900,7 +882,6 @@ def run_pre_review_check(
             "code": "unverified_head_commit",
             "detail": head_probe.stderr.strip() or f"Worktree has no verifiable commit for head_ref '{target_head}'",
         })
-
     resolved_base: str | None = None
     if base_ref:
         explicit_probe = subprocess.run(
@@ -958,7 +939,6 @@ def run_pre_review_check(
                 "code": "unresolvable_base_ref",
                 "detail": f"Could not resolve any valid git comparison base (origin/main, main, or {target_head}~1)",
             })
-
     changed_files: list[str] = []
     combined_diff_parts: list[str] = []
     if resolved_base and head_probe.returncode == 0:
@@ -977,7 +957,6 @@ def run_pre_review_check(
             changed_files.extend(
                 f.strip() for f in diff_names.stdout.splitlines() if f.strip()
             )
-
         diff_proc = subprocess.run(
             ["git", "-C", str(wt), "--no-pager", "diff", "--unified=0", f"{resolved_base}..{target_head}"],
             capture_output=True,
@@ -991,13 +970,11 @@ def run_pre_review_check(
             })
         else:
             combined_diff_parts.append(diff_proc.stdout or "")
-
     for df in dirty_tracked:
         if df not in changed_files:
             changed_files.append(df)
-
     if owned_paths and changed_files:
-        outside = [f for f in changed_files if not _matches_owned_path(f, owned_paths)]
+        outside = [f for f in changed_files if not _matches_owned_path(f, owned_paths) or _matches_owned_path(f, excluded_paths)]
         if outside:
             violations.append({
                 "code": "outside_owned_paths",
@@ -1005,7 +982,6 @@ def run_pre_review_check(
                 "owned_paths": owned_paths,
                 "detail": "Modified tracked files fall outside brief Owned Paths",
             })
-
     if head_probe.returncode == 0 and target_head == "HEAD":
         working_diff_proc = subprocess.run(
             ["git", "-C", str(wt), "--no-pager", "diff", "--unified=0", "HEAD"],
@@ -1020,7 +996,6 @@ def run_pre_review_check(
             })
         else:
             combined_diff_parts.append(working_diff_proc.stdout or "")
-
     combined_diff = "\n".join(combined_diff_parts)
     violations.extend(check_swiftui_and_error_retry_guards(wt, changed_files, combined_diff))
     current_file = ""
@@ -1037,7 +1012,6 @@ def run_pre_review_check(
             leaked_paths.append(f"{current_file}: {added_line.strip()[:120]}")
         if _TOKEN_LEAK_RE.search(added_line):
             leaked_tokens.append(f"{current_file}: [REDACTED_SECRET_PATTERN]")
-
     if leaked_paths:
         violations.append({
             "code": "hardcoded_personal_path",
@@ -1050,7 +1024,6 @@ def run_pre_review_check(
             "matches": leaked_tokens[:20],
             "detail": "Secret/token pattern detected in added lines",
         })
-
     receipt_text = ""
     if receipt_path is not None:
         rcpt = receipt_path.expanduser().resolve()
@@ -1064,7 +1037,6 @@ def run_pre_review_check(
             for msg in validate_r10_receipt(receipt_text):
                 code, _, detail = msg.partition(": ")
                 violations.append({"code": code, "detail": detail or msg})
-
     effective_role = (actor_role or _receipt_role(receipt_text) or "").strip().lower()
     if effective_role in M1_STEERING_ROLES and len(changed_files) > max_inline_files:
         violations.append({
@@ -1074,7 +1046,6 @@ def run_pre_review_check(
             "files": changed_files,
             "detail": f"M1/Steering inline edit touched {len(changed_files)} files (max {max_inline_files}); dispatch a leaf Writer instead",
         })
-
     receipt_claims = _receipt_verification_claims(receipt_text) if receipt_path is not None else []
     receipt_statuses = _receipt_status_claims(receipt_text) if receipt_path is not None else []
     missing_exit_claims = [command for command, has_exit_zero in receipt_claims if not has_exit_zero]
@@ -1091,7 +1062,6 @@ def run_pre_review_check(
             "code": "cancelled_check_marked_failed",
             "detail": "CANCELLED CI checks must remain distinct from PR_CHECK_FAILED in the R10 receipt",
         })
-
     events_file = events_jsonl.expanduser().resolve() if events_jsonl is not None else _discover_events_jsonl(wt, receipt_path)
     if receipt_claims or any(status in {"PR_MERGED", "PR_CHECKS_GREEN", "WORKFLOW_SUCCESS"} for status in receipt_statuses):
         if events_file is None:
@@ -1135,7 +1105,6 @@ def run_pre_review_check(
                 missing_statuses = [status for status in receipt_statuses if status in {"PR_MERGED", "PR_CHECKS_GREEN", "WORKFLOW_SUCCESS"} and status not in successful_statuses]
                 if missing_statuses:
                     violations.append({"code": "ungrounded_receipt_status", "missing_statuses": missing_statuses, "detail": "R10 monitor status claims do not match a successful status event in events.jsonl"})
-
     ui_enforced, ui_violations = evaluate_pre_review_ui_gate(
         brief_path=brief, brief_text=brief_text, owned_paths=owned_paths, changed_files=changed_files,
         receipt_path=receipt_path, receipt_text=receipt_text,
@@ -1159,7 +1128,6 @@ def run_pre_review_check(
         report["ui_closeout_enforced"] = ui_enforced
         report["guidance"] = PLAYBOOK_GUIDANCE
     return report
-
 def _feedback_cli_error(message: str, reference: str) -> int:
     sys.stderr.write(
         f"[feedback_guard] CLI error: {message}\n"
@@ -1167,7 +1135,6 @@ def _feedback_cli_error(message: str, reference: str) -> int:
         f"  Reference: {reference} | skills/team-lead/references/playbook-narrative-extract.md | skills/team-lead/references/playbook-retro-loop.md | skills/team-lead/references/runtime-profiles.yaml | skills/team-lead/references/workflow-refine-roadmap.md\n"
     )
     return 2
-
 def _run_diff_check(worktree: Path, base_ref: str | None, head_ref: str | None) -> tuple[dict[str, Any] | None, int]:
     wt = worktree.expanduser()
     if not wt.is_dir() or not (wt / ".git").exists():
@@ -1193,7 +1160,6 @@ def _run_diff_check(worktree: Path, base_ref: str | None, head_ref: str | None) 
         "reference": "skills/team-lead/references/playbook.md",
     }
     return payload, 0
-
 def _receipt_summary(path: Path) -> dict[str, Any]:
     text = path.read_text(encoding="utf-8", errors="replace")
     data: dict[str, Any] = {}
@@ -1238,7 +1204,6 @@ def _receipt_summary(path: Path) -> dict[str, Any]:
         "valid": not violations,
         "violations": violations,
     }
-
 def _list_receipts(target: Path) -> tuple[dict[str, Any] | None, int]:
     directory = target.expanduser()
     if directory.is_dir() and directory.name != "receipts" and (directory / "receipts").is_dir():
@@ -1262,7 +1227,6 @@ def _list_receipts(target: Path) -> tuple[dict[str, Any] | None, int]:
         "receipts": receipts,
         "reference": "skills/team-lead/references/ledger.md",
     }, 0
-
 class _SelfDisclosingFeedbackGuardParser(SelfDisclosingArgumentParser):
     def error(self, message: str) -> None:
         reference = getattr(self, "feedback_reference", "skills/team-lead/references/eval-cases.json | skills/team-lead/references/playbook.md")
@@ -1277,7 +1241,6 @@ class _SelfDisclosingFeedbackGuardParser(SelfDisclosingArgumentParser):
             f"  Reference: {reference}\n"
         )
         raise SystemExit(2)
-
 def _build_cli_parser() -> argparse.ArgumentParser:
     parser = _SelfDisclosingFeedbackGuardParser(
         prog="feedback_guard.py",
@@ -1285,7 +1248,6 @@ def _build_cli_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--json", action="store_true", default=True)
     sub = parser.add_subparsers(dest="command", required=True)
-
     p_pre = sub.add_parser(
         "pre-review-check",
         help="Validate Owned Paths, clean git status, personal path/token leaks, and R10 receipt headers",
@@ -1303,7 +1265,6 @@ def _build_cli_parser() -> argparse.ArgumentParser:
     p_pre.add_argument("--design-spec", type=Path, default=None, help="Explicit design.md path triggering UI closeout verification")
     p_pre.add_argument("--no-cache", action="store_true", help="Bypass the short-TTL pre-review cache")
     p_pre.add_argument("--json", action="store_true", default=True, help="Emit JSON output (default True)")
-
     p_diff = sub.add_parser("diff-check", aliases=["whitespace-check"], help="Report git whitespace/conflict issues as a soft advisory")
     p_diff.feedback_reference = "skills/team-lead/references/playbook.md"
     p_diff.add_argument("--worktree", "--cwd", "--dir", "--root", dest="worktree", type=Path, default=Path("."))
@@ -1311,7 +1272,6 @@ def _build_cli_parser() -> argparse.ArgumentParser:
     p_diff.add_argument("--head-ref", "--head", dest="head_ref", default="HEAD")
     p_diff.add_argument("--strict", action="store_true", help="Treat reported issues as exit 1")
     p_diff.add_argument("--json", action="store_true", default=True)
-
     p_receipts = sub.add_parser("list-receipts", aliases=["inspect-receipts"], help="List top-level R10 receipts as soft facts")
     p_receipts.feedback_reference = "skills/team-lead/references/ledger.md"
     p_receipts.add_argument("target", nargs="?", type=Path, default=None)
@@ -1319,7 +1279,6 @@ def _build_cli_parser() -> argparse.ArgumentParser:
     p_receipts.add_argument("--json", action="store_true", default=True)
     add_cli_parsers(sub)
     return parser
-
 def main(argv: Sequence[str] | None = None) -> int:
     args = _build_cli_parser().parse_args(argv)
     if args.command == "pre-review-check":
@@ -1357,6 +1316,5 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(json.dumps(payload, ensure_ascii=False, indent=2))
         return code
     return 2
-
 if __name__ == "__main__":
     raise SystemExit(main())

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sqlite3
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -530,6 +531,16 @@ class CopilotCLICollectorAdapter:
         seen_call_scopes: dict[tuple[str, bool, str], tuple[str, str]] = {}
         quarantined_routing_ids: set[str] = set()
 
+        receipt_call_re = re.compile(
+            r"(?:python3|bash|sh)\b[^\n`]*?\bskills/([a-z0-9_-]+)/scripts/([A-Za-z0-9_.-]+)"
+            r"|(?:`|(?:^|\|\s*|[-*+]\s+))(feedback_guard\.py|goal-queue\.py|goal-supervisor\.py|skill_contract\.py|discover_review_context\.py|m2_preflight\.py)"
+            r"\s+(pre-review-check|audit|eval|status|scan|enqueue|next-wave|set-status|--repo|--validate-findings)\b"
+        )
+        narration_re = re.compile(r"\b(?:earlier|previous|prior|historical|quoted|before\s+the\s+fix|without\s+the\s+fix|prior\s+to|previously|baseline\s+reproduction|counterexample|hypothetical)\b|\bif\s+|\bwhen\s+|修复前|基线复现|反例|此前|旧版|\b(?:summary\s+note|note)\s*:", re.IGNORECASE)
+        receipt_skill_map = {"feedback_guard.py": "team-lead", "goal-queue.py": "team-lead", "goal-supervisor.py": "team-lead", "skill_contract.py": "skill-contract", "discover_review_context.py": "code-review", "m2_preflight.py": "m2-dispatcher"}
+        exit_re = re.compile(r"(?:\|\s*(0|1|2)\s*(?:\||:)|exit(?:\s*code)?\s*(?:=|:|\s)\s*\*{0,2}(\d+)\*{0,2})", re.IGNORECASE)
+
+        in_cmd_table = False
         for line_idx, (start_off, end_off, raw_line) in enumerate(lines):
             stripped = raw_line.strip()
             if not stripped:
@@ -542,6 +553,63 @@ class CopilotCLICollectorAdapter:
                 continue
             if not isinstance(obj, dict):
                 line_scopes.append((start_off, end_off, None, None))
+                continue
+
+            if (
+                obj.get("schema_version") == 1
+                and obj.get("collector") == "gtt"
+                and obj.get("record_type") == "receipt"
+                and isinstance(obj.get("content"), str)
+            ):
+                trusted = obj.get("privacy_tier") == "public" and (
+                    obj.get("scope_id") in self._trusted_public_scopes
+                    or obj.get("repo") in self._trusted_public_repos
+                )
+                line_scope = ("public", "global_public") if trusted else QUARANTINE_SCOPE
+                receipt_id = f"gtt-receipt-{obj.get('goal_id', 'goal')}-{str(obj.get('content_sha256', ''))[:12]}"
+                ts_ms = parse_timestamp_utc_ms(
+                    obj.get("timestamp") or obj.get("mtime_iso") or obj.get("observed_at"),
+                    fallback_utc_ms=ingested_at,
+                )
+                line_sha = sha256_bytes(raw_line)
+                acc = _CopilotSessionAcc(external_session_id=receipt_id, privacy_tier=line_scope[0], scope_id=line_scope[1], started_at_utc_ms=ts_ms, ended_at_utc_ms=ts_ms, byte_offset_start=start_off, byte_offset_end=end_off, seen_scopes={line_scope})
+                acc.raw_chunks.append(raw_line); acc.line_spans.append((start_off, end_off)); acc.line_scope_indices.append(len(line_scopes))
+                acc.turn_count = 1; sessions_map[receipt_id] = acc
+                line_scopes.append((start_off, end_off, line_scope, receipt_id))
+                content_lines = []
+                in_cmd_table = False
+                for line in obj["content"].splitlines():
+                    s = line.strip()
+                    if s.startswith("|"):
+                        if re.match(r"^\|\s*(?:\*\*)?(?:command|cmd|check|验证项?|实际执行命令|执行命令|验证命令)(?:\*\*)?\s*\|", s, re.IGNORECASE):
+                            in_cmd_table = True
+                            continue
+                        if re.match(r"^\|\s*[-:|\s]+$", s):
+                            continue
+                        if not in_cmd_table:
+                            continue
+                    else:
+                        in_cmd_table = False
+                    if any(marker in line for marker in ("如实记录", "自述", "实跑 `feedback_guard.py pre-review-check` 至", "记录 `feedback_guard.py")):
+                        continue
+                    if narration_re.search(line):
+                        continue
+                    content_lines.append(line)
+                for match_index, content_line in enumerate(content_lines, 1):
+                    match = receipt_call_re.search(content_line)
+                    exit_match = exit_re.search(content_line)
+                    if not match or not exit_match:
+                        continue
+                    script = match.group(2) or match.group(3)
+                    slug = match.group(1) or receipt_skill_map.get(script or "")
+                    if not slug or (self._known_public_skills and slug not in self._known_public_skills):
+                        continue
+                    exit_code = int(exit_match.group(1) if exit_match.group(1) is not None else exit_match.group(2))
+                    failed = exit_code != 0 or ("FAIL" in content_line and not re.search(r"exit(?:\s*code)?\s*=?\s*0|\|\s*0\s*\|", content_line))
+                    call_id = f"gtt-receipt-call-{line_idx}-{match_index}-{slug}"
+                    rel_path = f"skills/{slug}/scripts/{script}"
+                    tool_events.append(ToolEventRecord(device_id=device_id, agent_host=self.agent_host, external_session_id=receipt_id, tool_call_natural_id=call_id, occurred_at_utc_ms=ts_ms, ingested_at_utc_ms=ingested_at, event_date_cst=utc_ms_to_cst_date(ts_ms), tool_name="bash", command_category="shell", is_error=int(failed), is_retry_loop=0, exit_code=1 if failed else 0, duration_ms=None, byte_offset_start=start_off, byte_offset_end=end_off, excerpt_sha256=line_sha, target_artifact=rel_path, attribution_relation="direct", attributed_skill_slug=slug, attribution_reason="gtt_receipt_script_execution", attribution_version="v1") )
+                    skill_exposures.append(SkillExposureRecord(device_id=device_id, agent_host=self.agent_host, external_session_id=receipt_id, exposure_natural_id=f"gtt-receipt-exp-{line_idx}-{match_index}-{slug}", skill_slug=slug, privacy_tier=line_scope[0], scope_id=line_scope[1], version_resolution_status="auto" if line_scope[0] == "public" else "unknown_historical", rule_id=None, exposure_kind="script", artifact_rel_path=rel_path, occurred_at_utc_ms=ts_ms, ingested_at_utc_ms=ingested_at, event_date_cst=utc_ms_to_cst_date(ts_ms), post_exposure_errors=0, edit_churn_lines=0, exposure_tokens=0, byte_offset_start=start_off, byte_offset_end=end_off, excerpt_sha256=line_sha, exposure_evidence_kind="script_execution", tool_call_natural_id=call_id))
                 continue
 
             routing_ids, has_malformed_routing = inspect_routing_session_ids(
