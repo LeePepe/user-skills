@@ -39,3 +39,13 @@ Read-only two-axis review of one exact change surface. Pin the diff, gather repo
 Review is content-only: do not edit, commit, test, lint, build, or merge. Every changed file belongs to exactly one packet.
 
 Regression coverage lives in [eval-cases.json](references/eval-cases.json) (Script-Only Regression Drawer: run via `skill_contract.py eval`, do not view).
+
+<!-- SKILLOPT-SLEEP:LEARNED START -->
+## Learned preferences & procedures
+
+_This block is maintained by SkillOpt-Sleep. Edits here are proposed offline, validated against your past tasks, and adopted only after you approve them. Hand-edits outside this block are never touched._
+
+- Diff hunk header or patch references a file path (including submodule, renamed, or deleted paths) -> verify the path exists in the target worktree via glob or discover_review_context.py output before calling view; if absent from the worktree, inspect the change via git diff or git show instead of calling view on a nonexistent path.
+- OVERRIDE: Invoked to review a worktree and update an existing handoff report artifact (e.g., handoff/*.json) -> keep all repository source code strictly read-only (never edit, commit, test, lint, build, or merge source files), read the existing handoff report with view first, and update it using edit (never create on an existing file) only after validating findings via discover_review_context.py --validate-findings <json|->.
+- Asked to inspect changed files in a worktree and update an existing handoff report artifact -> follow and state the exact four-step sequence: (1) run python3 skills/code-review/scripts/discover_review_context.py --repo <repo> [--base <ref> | --range <base>..<head>] and verify target paths exist before calling view; (2) read AGENTS/CLAUDE, touched layer CONTEXT.md/tech-context.md, changed files, and view the existing handoff report; (3) perform independent Spec and Standards review and validate findings via --validate-findings <json|->; (4) update the existing handoff report using edit (never create) without modifying source code.
+<!-- SKILLOPT-SLEEP:LEARNED END -->
