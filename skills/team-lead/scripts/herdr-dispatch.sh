@@ -236,7 +236,6 @@ if [[ "$ROLE" == "team_lead" && "$ORIGINAL_NAME" =~ ^([a-z0-9][a-z0-9_-]*)-goal-
     INFERRED_GOAL_CONTEXT=1
   fi
 fi
-# Engineering writes are TL-owned; fail closed before any Writer process starts.
 if [[ "$ROLE" == "writer" ]]; then
   case "$CALLER_AGENT_ROLE" in ""|m1|team_lead|team-lead|tl|steering|m1_tl|m1-tl) ;; *) die_usage "writer dispatch must originate from team_lead, not $CALLER_AGENT_ROLE" ;; esac
   python3 "$(dirname "${BASH_SOURCE[0]}")/workflow_state.py" writer-guard "$HANDOFF_DIR" "${HERDR_HANDOFF_ROOT:-$HOME/Development/handoff}" "$ORIGIN_GOAL" "$NAME" "$PROMPT" "$CWD"
