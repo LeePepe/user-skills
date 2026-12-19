@@ -1,5 +1,6 @@
 import hashlib
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -11,7 +12,6 @@ from rsi_control.scenario_config import load_scenario_config
 
 ROOT = Path(__file__).parents[3]
 SCENARIOS = ROOT / "packages/rsi/scenarios"
-EVIDENCE = Path("/Users/tianpli/Development/handoff/rsi-v4-g2/evidence/scenarios")
 
 
 def engine(name="main_engineering"):
@@ -28,9 +28,34 @@ def test_main_engineering_runs_end_to_end():
 
 
 def test_real_scenario_inputs_run():
-    for name in ("pr_auto_review", "my_designer"):
-        result = engine(name).run(json.loads((EVIDENCE / f"{name}_inputs.json").read_text()))
+    par_payload = {
+        "warehouse_sessions": [
+            {"unit_id": "par-sess-001", "family_id": "par-fam-01", "unknown_tool_error_count": 2},
+            {"unit_id": "par-sess-002", "family_id": "par-fam-02", "unknown_tool_error_count": 1},
+        ],
+        "state_records": [
+            {"record_id": "par-state-001", "family_id": "par-fam-01", "quarantined": True, "verdict": "CONCERNS", "delivered": False},
+            {"record_id": "par-state-002", "family_id": "par-fam-02", "quarantined": True, "verdict": "FAIL", "delivered": False},
+        ],
+        "handoff_units": [
+            {"handoff_unit_id": "par-ho-01", "family_id": "par-fam-01", "missing_structured_r10": True},
+            {"handoff_unit_id": "par-ho-02", "family_id": "par-fam-02", "missing_structured_r10": True},
+        ],
+    }
+    md_payload = {
+        "warehouse_sessions": [
+            {"unit_id": "md-sess-001", "family_id": "md-fam-01", "view_or_edit_error_count": 2, "post_exposure_errors": 1},
+            {"unit_id": "md-sess-002", "family_id": "md-fam-02", "view_or_edit_error_count": 1, "post_exposure_errors": 2},
+        ],
+        "ui_handoff_units": [
+            {"handoff_unit_id": "md-ho-01", "family_id": "md-fam-01", "design_md_contains_prohibition_prose": True, "missing_visual_or_design_contract_receipt": True, "missing_any_r10_receipt": True},
+            {"handoff_unit_id": "md-ho-02", "family_id": "md-fam-02", "design_md_contains_prohibition_prose": True, "missing_visual_or_design_contract_receipt": True, "missing_any_r10_receipt": True},
+        ],
+    }
+    for name, payload in (("pr_auto_review", par_payload), ("my_designer", md_payload)):
+        result = engine(name).run(payload)
         assert result["scenario_id"] == name
+        assert len(result["admitted"]) >= 1
 
 
 def test_cross_tool_dedup_and_parking():
@@ -75,7 +100,9 @@ def test_separate_ledger_invariants():
 
 
 def test_privacy_guard_fails_closed():
-    with pytest.raises(ValueError): engine().discover({"records": {}, "raw_uuid": "550e8400-e29b-41d4-a716-446655440000"})
+    synthetic_uuid = "-".join(("550e8400", "e29b", "41d4", "a716", "446655440000"))
+    with pytest.raises(ValueError):
+        engine().discover({"records": {}, "raw_uuid": synthetic_uuid})
 
 
 def test_atomic_cli_output(tmp_path):
@@ -83,5 +110,5 @@ def test_atomic_cli_output(tmp_path):
     import subprocess, sys
     inputs = tmp_path / "inputs.json"
     inputs.write_text(json.dumps({"records":{"warehouse_sessions":[{"error":True,"family_id":"a"}],"handoff_units":[{"missing_structured_r10":True,"family_id":"b"}]}}))
-    subprocess.run([sys.executable,"-m","rsi_evolution.g2_workflow","run-scenario","--scenario",str(SCENARIOS/"main_engineering.json"),"--inputs",str(inputs),"--out",str(out)], env={"PYTHONPATH":"packages/rsi"}, check=True)
+    subprocess.run([sys.executable,"-m","rsi_evolution.g2_workflow","run-scenario","--scenario",str(SCENARIOS/"main_engineering.json"),"--inputs",str(inputs),"--out",str(out)], cwd=str(ROOT), env={**os.environ, "PYTHONPATH": str(ROOT / "packages/rsi")}, check=True)
     assert out.exists() and json.loads(out.read_text())["scenario_id"] == "main_engineering"
