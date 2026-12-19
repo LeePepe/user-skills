@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
 import os
 import re
 import subprocess
@@ -120,7 +121,7 @@ class G2WorkflowEngine:
             started = time.monotonic(); command = spec.get("command")
             if not isinstance(spec.get("tool_name"), str) or not isinstance(command, list) or not all(isinstance(x, str) for x in command): raise ValueError("invalid tool spec")
             timeout = spec.get("timeout_sec", 60.0)
-            if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or timeout <= 0: raise ValueError("timeout_sec must be a positive number")
+            if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not math.isfinite(timeout) or timeout <= 0: raise ValueError("timeout_sec must be a positive finite number")
             try:
                 completed = subprocess.run(command, cwd=spec.get("cwd"), env=({**os.environ, **spec["env"]} if isinstance(spec.get("env"), Mapping) else None), capture_output=True, text=True, check=False, timeout=float(timeout))
             except subprocess.TimeoutExpired as exc: raise RuntimeError(f"discovery tool timed out: {spec['tool_name']}") from exc

@@ -81,8 +81,8 @@ class TestRsiV4G2Workflow(unittest.TestCase):
             }
             with self.assertRaisesRegex(RuntimeError, r"^discovery tool timed out: slow-tool$"):
                 engine().execute_discovery_tools([spec])
-            for timeout in (0, -1, True):
-                with self.subTest(timeout=timeout), self.assertRaisesRegex(ValueError, "timeout_sec must be a positive number"):
+            for timeout in (0, -1, True, float("inf"), float("-inf"), float("nan")):
+                with self.subTest(timeout=timeout), self.assertRaisesRegex(ValueError, "timeout_sec must be a positive finite number"):
                     engine().execute_discovery_tools([{**spec, "timeout_sec": timeout}])
 
     def test_main_engineering_discovers_g2_problem_families(self) -> None:
