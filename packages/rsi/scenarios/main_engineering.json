@@ -40,6 +40,42 @@
       "owned_paths": [
         "packages/rsi/main_engineering/missing_r10.py"
       ]
+    },
+    {
+      "tool_name": "rsi_warehouse_dev_sandbox_miner",
+      "source": "dev_miner_events",
+      "finding_key": "G2-PROB-01",
+      "landing_dimension": "tool_aci_guard",
+      "compute_tier": "tier0_deterministic",
+      "when": {"missed_nonzero_bash_exit": true},
+      "owned_paths": ["packages/rsi/rsi_warehouse/collectors/copilot_cli.py"]
+    },
+    {
+      "tool_name": "rsi_warehouse_dev_sandbox_miner",
+      "source": "dev_miner_events",
+      "finding_key": "G2-PROB-02",
+      "landing_dimension": "orchestration_policy",
+      "compute_tier": "tier1_jev_fast",
+      "when": {"confirmed_pty_or_orphan_failure": true},
+      "owned_paths": ["skills/team-lead/scripts/herdr-dispatch.sh", "packages/rsi/rsi_control/dispatch_preflight.py"]
+    },
+    {
+      "tool_name": "agent_retro.py probe",
+      "source": "agent_retro_findings",
+      "finding_key": "G2-PROB-03",
+      "landing_dimension": "context_handoff_memory",
+      "compute_tier": "tier1_jev_fast",
+      "when": {"r10_variant_false_positive": true},
+      "owned_paths": ["skills/team-lead/scripts/feedback_guard.py"]
+    },
+    {
+      "tool_name": "agent_retro.py probe",
+      "source": "agent_retro_findings",
+      "finding_key": "G2-PROB-04",
+      "landing_dimension": "skill",
+      "compute_tier": "tier2_fast_semantic",
+      "when": {"review_path_or_create_collision": true},
+      "owned_paths": ["skills/code-review/SKILL.md"]
     }
   ],
   "excluded_baseline_ids": [],

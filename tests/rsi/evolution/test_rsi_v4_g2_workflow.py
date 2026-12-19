@@ -71,6 +71,25 @@ class TestRsiV4G2Workflow(unittest.TestCase):
             self.assertEqual(result["scenario_id"], name)
             self.assertGreaterEqual(len(result["admitted"]), 1)
 
+    def test_main_engineering_discovers_g2_problem_families(self) -> None:
+        result = engine().discover({"records": {
+            "dev_miner_events": [
+                {"family_id": "miner-a", "missed_nonzero_bash_exit": True},
+                {"family_id": "miner-b", "missed_nonzero_bash_exit": True},
+                {"family_id": "miner-c", "confirmed_pty_or_orphan_failure": True},
+                {"family_id": "miner-d", "confirmed_pty_or_orphan_failure": True},
+            ],
+            "agent_retro_findings": [
+                {"family_id": "retro-a", "r10_variant_false_positive": True},
+                {"family_id": "retro-b", "r10_variant_false_positive": True},
+                {"family_id": "retro-c", "review_path_or_create_collision": True},
+                {"family_id": "retro-d", "review_path_or_create_collision": True},
+            ],
+        }})
+        self.assertEqual({item["finding_key"] for item in result["admitted"]}, {"G2-PROB-01", "G2-PROB-02", "G2-PROB-03", "G2-PROB-04"})
+        waves = engine().plan_waves(result["admitted"])
+        self.assertEqual({item["finding_key"] for item in waves[0]}, {"G2-PROB-01", "G2-PROB-02", "G2-PROB-03", "G2-PROB-04"})
+
     def test_cross_tool_dedup_and_parking(self) -> None:
         e = G2WorkflowEngine(load_scenario_config(SCENARIOS / "main_engineering.json"))
         inputs = {
