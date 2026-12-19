@@ -658,7 +658,6 @@ if [[ "$KIND" == "copilot" && "$GATEWAY_ONLINE" -eq 0 && -n "$RESOLVED_MODEL" &&
       ;;
   esac
 fi
-# Resolve the main checkout for worktrees so trust and session allowlists cover both roots.
 MAIN_REPO_DIR=""
 if [[ -d "$CWD" ]] && git -C "$CWD" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
   COMMON_GIT_DIR="$(git -C "$CWD" rev-parse --path-format=absolute --git-common-dir 2>/dev/null || git -C "$CWD" rev-parse --git-common-dir 2>/dev/null || true)"
@@ -667,7 +666,6 @@ if [[ -d "$CWD" ]] && git -C "$CWD" rev-parse --is-inside-work-tree >/dev/null 2
     [[ "$(basename "$COMMON_GIT_DIR")" == ".git" ]] && MAIN_REPO_DIR="$(dirname "$COMMON_GIT_DIR")"
   fi
 fi
-# Pre-register folder trust for CWD & shared roots so headless panes never block on startup folder-trust dialogs.
 if [[ -d "$CWD" && "${HERDR_SKIP_GIT_AUTHOR:-0}" != "1" ]]; then
   if git -C "$CWD" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
     ORIGIN_URL="$(git -C "$CWD" config --get remote.origin.url 2>/dev/null || true)"
@@ -740,7 +738,6 @@ for raw in (
     *extra_env,
 ):
     remember(raw)
-# Handoff siblings still need the trusted ancestor after realpath resolution.
 probe = pathlib.Path(cwd_arg).expanduser()
 for _ in range(8):
     if probe.name == "handoff":
@@ -792,7 +789,6 @@ elif kind == "codex":
             atomic_write(toml_path, text)
 PY
 fi
-# For copilot subagents, auto-inject --allow-all + safety --deny-tool redlines + baseline --add-dir so background panes do not block.
 if [[ "$KIND" == "copilot" ]]; then
   HAS_ALLOW_ALL=0; HAS_NO_ASK=0
   EXISTING_ADD_DIRS=()
@@ -847,6 +843,7 @@ if [[ "$KIND" == "copilot" ]]; then
     esac
   done
   [[ "$prev_was_add_dir" -eq 1 ]] && die_usage "--add-dir requires a directory path"
+  CALLER_ADD_DIR_COUNT=0
   AGENT_ARGS=("${SANITIZED_AGENT_ARGS[@]+"${SANITIZED_AGENT_ARGS[@]}"}")
   [[ "$HAS_ALLOW_ALL" -eq 1 ]] || AGENT_ARGS+=(--allow-all)
   REQUIRED_DENY_TOOLS=("shell(rm -rf /:*)" "shell(herdr server stop:*)")
@@ -859,7 +856,6 @@ if [[ "$KIND" == "copilot" ]]; then
     deny_present=0; for ex_deny in "${EXISTING_DENY_TOOLS[@]+"${EXISTING_DENY_TOOLS[@]}"}"; do [[ "$ex_deny" == "$req_deny" ]] && deny_present=1 && break; done
     [[ "$deny_present" -eq 1 ]] || AGENT_ARGS+=(--deny-tool "$req_deny")
   done
-  # Keep static baseline + caller --add-dir + HERDR_EXTRA_ADD_DIRS (including /Volumes/SSD and symlink + /private temp pairs).
   BASELINE_ADD_DIRS=(
     "$CWD"
     "$MAIN_REPO_DIR"
@@ -884,9 +880,6 @@ if [[ "$KIND" == "copilot" ]]; then
       [[ -n "$extra_d" ]] && BASELINE_ADD_DIRS+=("$extra_d")
     done
   fi
-  # If cwd is .../handoff/<goal> and that handoff directory's realpath is not
-  # already under /Volumes/SSD, ~/Development, or ~/orca, add the realpath so
-  # sibling goal dirs are inside the session allowlist (Parent ≥ Child).
   handoff_root=""
   probe="$CWD"
   for _ in 1 2 3 4 5 6 7 8; do
@@ -911,10 +904,19 @@ if [[ "$KIND" == "copilot" ]]; then
       fi
     fi
   fi
-  for req_dir in "${BASELINE_ADD_DIRS[@]}"; do
+  COMPACT_BASELINE=(); while IFS= read -r -d '' req_dir; do COMPACT_BASELINE+=("$req_dir"); done < <(
+    PYTHONPATH="$(dirname "${BASH_SOURCE[0]}")/../../../packages/rsi" python3 -c 'import os,sys; from pathlib import Path; from rsi_control.dispatch_preflight import compact_add_dirs
+n=int(sys.argv[1]); b=sys.argv[2:2+n]; e=sys.argv[2+n:];
+def c(p,q):
+ try: return Path(p)!=Path(q) and Path(q).is_relative_to(Path(p))
+ except: return False
+out=list(compact_add_dirs(b+e)); out += [p for p in (b[0],b[4]) if p and p not in out and (p==b[4] or not p.startswith(os.path.expanduser("~/Development/")))]
+for p in out:
+ if p not in e: print(p,end="\0")' "${#BASELINE_ADD_DIRS[@]}" "${BASELINE_ADD_DIRS[@]}" "${EXISTING_ADD_DIRS[@]+${EXISTING_ADD_DIRS[@]}}"
+  )
+  for req_dir in "${COMPACT_BASELINE[@]+"${COMPACT_BASELINE[@]}"}"; do
     [[ -n "$req_dir" && ( -d "$req_dir" || -n "${MOCK_HERDR_LOG:-}" ) ]] || continue
-    already_present=0; for ex_dir in "${EXISTING_ADD_DIRS[@]+"${EXISTING_ADD_DIRS[@]}"}"; do [[ "$ex_dir" == "$req_dir" ]] && already_present=1 && break; done
-    [[ "$already_present" -eq 1 ]] || { AGENT_ARGS+=(--add-dir "$req_dir"); EXISTING_ADD_DIRS+=("$req_dir"); }
+    AGENT_ARGS+=(--add-dir "$req_dir"); EXISTING_ADD_DIRS+=("$req_dir")
   done
   [[ "$HAS_NO_ASK" -eq 0 ]] && AGENT_ARGS+=(--no-ask-user)
 fi
@@ -922,13 +924,15 @@ PTY_CHECK_OUT=(); while IFS= read -r -d '' _ptok; do PTY_CHECK_OUT+=("$_ptok"); 
 k,p,enf,a = sys.argv[1],sys.argv[2],sys.argv[3]=="1",sys.argv[4:]
 lb = lambda x: max(len(s.encode("utf-8")) for c in ([(" ".join([k,*x]))]+([(" ".join([k,*x,p]))] if enf else [])) for s in (c.splitlines() or [""]))
 if lb(a) >= 1024:
-    keep,out,i = set(compact_add_dirs([a[j+1] for j in range(len(a)-1) if a[j]=="--add-dir"])),[],0
+    dirs = [a[j+1] for j in range(len(a)-1) if a[j]=="--add-dir"]
+    keep = set(compact_add_dirs(dirs))
+    keep,out,i = keep,[],0
     while i < len(a):
         if a[i] == "--add-dir" and i+1 < len(a): n = os.path.normpath(os.path.expanduser(a[i+1])); (out.extend(["--add-dir", n]), keep.discard(n)) if n in keep else None; i += 2
         else: out.append(a[i]); i += 1
     a = out
 sys.stdout.write(("OK" if lb(a)<1024 else "OVER")+"\0"+"".join(x+"\0" for x in a))' "$KIND" "$PROMPT" "${HERDR_ENFORCE_PTY_LIMIT:-0}" "${AGENT_ARGS[@]+"${AGENT_ARGS[@]}"}")
-[[ "${PTY_CHECK_OUT[0]:-OVER}" == "OK" ]] || { printf '%s\n' 'Error: agent startup command exceeds 1024-byte canonical PTY limit' >&2; exit 2; }; AGENT_ARGS=("${PTY_CHECK_OUT[@]:1}")
+[[ "${PTY_CHECK_OUT[0]:-OVER}" == "OK" ]] || { printf '%s\n' 'Error: agent startup command exceeds 1024-byte canonical PTY limit' >&2; exit 2; }; AGENT_ARGS=(); [[ ${#PTY_CHECK_OUT[@]} -gt 1 ]] && AGENT_ARGS=("${PTY_CHECK_OUT[@]:1}")
 if [[ "$NEW_WORKSPACE" -eq 1 || -n "$TARGET_WORKSPACE_ID" ]]; then
   if [[ "$NO_REUSE_EXISTING" -eq 1 ]]; then STEM="$(printf '%s' "$NAME" | sed -E 's/-r[0-9]+$//')"; REVISION=2; while herdr agent get "$NAME" >/dev/null 2>&1; do SUFFIX="-r${REVISION}"; MAX_STEM=$((32 - ${#SUFFIX})); NAME="${STEM:0:MAX_STEM}${SUFFIX}"; REVISION=$((REVISION + 1)); done; fi
   EXISTING_INFO="$(
@@ -1015,8 +1019,6 @@ print(json.dumps(payload, separators=(",", ":")))
 PY
     exit 0
   fi
-  # Normalize handoff/<goal> cwd to shared parent root so Herdr groups the workspace cleanly.
-  # Always create a new independent top-level Herdr Space (never a tab inside an existing workspace).
   WS_CWD="$CWD"
   if [[ "$(basename "$(dirname "$CWD")")" == "handoff" ]]; then
     if [[ "$CWD" == /Volumes/SSD/* ]]; then
@@ -1051,6 +1053,7 @@ print(f"{ws}\t{pane.strip()}")
 '
   )"
   CREATED_WS=1
+  CREATED_PANE=1
 else
   SPLIT_JSON="$(
     herdr pane split \
@@ -1099,7 +1102,6 @@ if [[ "$START_OK" -ne 1 ]]; then
   [[ "${CREATED_PANE:-0}" -eq 1 && -n "$NEW_PANE_ID" ]] && herdr pane close "$NEW_PANE_ID" >/dev/null 2>&1 || true
   exit 1
 fi
-# herdr agent get → one scalar field (interactive_ready / agent_status).
 agent_json_field() {
   local field="$1"
   local raw

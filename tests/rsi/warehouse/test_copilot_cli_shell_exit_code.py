@@ -69,6 +69,24 @@ class CopilotCLIShellExitCodeTests(unittest.TestCase):
         self.assertEqual(output.tool_events[0].exit_code, 0)
         self.assertEqual(output.tool_events[0].is_error, 0)
 
+    def test_non_shell_tool_text_is_not_parsed_as_shell_exit_code(self) -> None:
+        output = self._collect([
+            {
+                "type": "tool_call",
+                "sessionId": "view-session",
+                "data": {
+                    "toolCallId": "view-call",
+                    "toolName": "view",
+                    "result": {"content": "<shellId: 9 completed with exit code 2>"},
+                },
+            }
+        ])
+        self.assertEqual(len(output.tool_events), 1)
+        event = output.tool_events[0]
+        self.assertEqual(event.tool_name, "view")
+        self.assertEqual(event.is_error, 0)
+        self.assertIsNone(event.exit_code)
+
     def test_explicit_exit_code_takes_precedence(self) -> None:
         output = self._collect(
             self._paired_events(
