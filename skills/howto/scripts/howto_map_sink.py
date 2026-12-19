@@ -24,6 +24,8 @@ from howto_reuse_rules import (
     REUSE_SHARED_KIT_RULES,
     REUSE_SKILL_RULES,
     STANDALONE_SKILL_ROUTES,
+    detect_repo_stacks,
+    normalize_detected_stacks,
 )
 
 JEV_CLIENT_PATH = SKILLS_ROOT / "team-lead" / "scripts" / "jev_client.py"
@@ -704,21 +706,42 @@ def render_flow_map(
     }
 
 
+def _rule_matches_stack_or_query(rule: Mapping[str, Any], clean_query: str, stack_set: set[str]) -> str | None:
+    rule_stacks = {str(s).strip().lower() for s in (rule.get("stacks") or ()) if str(s).strip()}
+    if rule_stacks and (rule_stacks & stack_set):
+        return "repo_stack"
+    pattern = str(rule.get("pattern") or "")
+    if pattern and re.search(pattern, clean_query):
+        return "domain_keyword"
+    return None
+
+
 def build_reuse_manifest(
     task_query: str,
     *,
     lookup_payload: Mapping[str, Any] | None = None,
+    repo_dir: str | Path | None = None,
+    repo_dirs: Sequence[str | Path] | None = None,
+    detected_stacks: Sequence[str] | None = None,
 ) -> dict[str, Any]:
     clean_query = redact_text(str(task_query or "").strip())
     if not clean_query:
         raise ValueError("task_query for --reuse-manifest must be non-empty")
 
+    stacks = normalize_detected_stacks(
+        repo_dir=repo_dir,
+        repo_dirs=repo_dirs,
+        detected_stacks=detected_stacks,
+    )
+    stack_set = set(stacks)
+
     matched_skills: list[dict[str, str]] = []
     seen_skills: set[str] = set()
     for rule in REUSE_SKILL_RULES:
-        if re.search(rule["pattern"], clean_query):
+        match_source = _rule_matches_stack_or_query(rule, clean_query, stack_set)
+        if match_source is not None:
             seen_skills.add(rule["skill"])
-            matched_skills.append({"skill": rule["skill"], "role": rule["role"], "source": "domain_keyword"})
+            matched_skills.append({"skill": rule["skill"], "role": rule["role"], "source": match_source})
     if isinstance(lookup_payload, Mapping):
         for sk in lookup_payload.get("target_skills") or ():
             sk_name = str(sk).strip()
@@ -732,7 +755,7 @@ def build_reuse_manifest(
     matched_kits = [
         {"kit": r["kit"], "component": r["component"], "reason": r["reason"]}
         for r in REUSE_SHARED_KIT_RULES
-        if re.search(r["pattern"], clean_query)
+        if _rule_matches_stack_or_query(r, clean_query, stack_set) is not None
     ]
     if not matched_kits:
         matched_kits.append({"kit": "shared-ci", "component": "RG-001..006 Repo Gates", "reason": "复用仓库级确定性门禁与通用基础设施，禁止重造校验轮子"})
@@ -740,7 +763,7 @@ def build_reuse_manifest(
     matched_scripts = [
         {"script": r["script"], "symbol": r["symbol"], "reason": r["reason"]}
         for r in REUSE_SCRIPT_RULES
-        if re.search(r["pattern"], clean_query)
+        if _rule_matches_stack_or_query(r, clean_query, stack_set) is not None
     ]
 
     blind_critique = {
@@ -755,14 +778,19 @@ def build_reuse_manifest(
     md_lines = [
         "## ♻️ 必复用现成资产（禁止重造）",
         f"- **任务范围**：{clean_query}",
+    ]
+    if stacks:
+        md_lines.append(f"- **探测技术栈 (`detected_stacks`)**：{', '.join(f'`{s}`' for s in stacks)}")
+    md_lines.extend([
         f"- **必复用 Skills (`must_reuse_skills`)**：{skills_md}",
         f"- **必复用 Shared 组件 (`must_reuse_shared_kits`)**：{kits_md}",
         f"- **必复用确定性脚本 (`must_reuse_scripts`)**：{scripts_md}",
         f"- **一句盲测法与事后审计**：{blind_critique['rule']}（{blind_critique['post_flight_audit']}）。",
-    ]
+    ])
     reuse_markdown = "\n".join(md_lines)
     return redact_obj({
         "ok": True, "mode": "reuse-manifest", "query": clean_query, "task_query": clean_query,
+        "detected_stacks": stacks,
         "must_reuse_skills": matched_skills, "must_reuse_shared_kits": matched_kits,
         "must_reuse_scripts": matched_scripts, "zero_hint_blind_critique": blind_critique,
         "post_flight_audit": blind_critique["post_flight_audit"], "reuse_manifest_markdown": reuse_markdown,

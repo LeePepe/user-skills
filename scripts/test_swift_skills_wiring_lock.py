@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
-"""Regression tests for Swift expert skill wiring, pre-review Swift static audit hook,
-and the `unwired-canonical-skill` anti-orphan physical lock in `skill-contract`.
+"""Regression tests for filesystem stack-detected Swift expert skill wiring,
+pre-review Swift static audit hook, and the `unwired-canonical-skill` physical lock.
 """
 from __future__ import annotations
 
 import importlib.util
 import json
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -14,6 +15,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 HOWTO_FLOW = ROOT / "skills" / "howto" / "scripts" / "howto_flow.py"
+HOWTO_REUSE_RULES = ROOT / "skills" / "howto" / "scripts" / "howto_reuse_rules.py"
 M2_ROUTER = ROOT / "skills" / "personal-m2-assistant" / "scripts" / "m2-router.py"
 FEEDBACK_GUARD = ROOT / "skills" / "team-lead" / "scripts" / "feedback_guard.py"
 SKILL_CONTRACT = ROOT / "skills" / "skill-contract" / "scripts" / "skill_contract.py"
@@ -23,6 +25,7 @@ if str(M2_SCRIPTS) not in sys.path:
     sys.path.insert(0, str(M2_SCRIPTS))
 
 from m2_router_core.plan_builder import build_plan  # noqa: E402
+from m2_router_core.tier_and_reuse import resolve_howto_reuse_manifest  # noqa: E402
 
 
 def _load_module(name: str, path: Path):
@@ -51,96 +54,147 @@ class SwiftSkillsWiringAndLockTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
         cls.fg = _load_module("swift_lock_feedback_guard", FEEDBACK_GUARD)
+        cls.rules = _load_module("swift_lock_howto_reuse_rules", HOWTO_REUSE_RULES)
 
-    # --- 1. Natural language + Swift repo auto-wiring in howto_flow & m2-router ---
-    def test_natural_language_swift_request_hits_swift_expert_skills_and_scanners(self) -> None:
-        query = "给 VoxPocket 加一个录音快捷键设置页"
-        proc = subprocess.run(
-            [sys.executable, str(HOWTO_FLOW), "--reuse-manifest", query, "--json"],
-            cwd=ROOT,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        self.assertEqual(proc.returncode, 0, proc.stderr)
-        manifest = json.loads(proc.stdout)
-        skills = {item["skill"] for item in manifest["must_reuse_skills"]}
-        scripts = {item["script"] for item in manifest["must_reuse_scripts"]}
-        self.assertIn("ios-concurrency-swiftui", skills)
-        self.assertIn("ios-architecture-testing", skills)
-        self.assertIn("xcode-cli", skills)
-        self.assertIn("skills/ios-concurrency-swiftui/scripts/audit_concurrency_swiftui.py", scripts)
-        self.assertIn("skills/ios-architecture-testing/scripts/audit_arch_testing.py", scripts)
-        self.assertIn("skills/ios-debugging-performance/scripts/audit_debug_perf_release.py", scripts)
+    # --- 1. Zero hardcoded product names + dynamic filesystem stack detection ---
+    def test_no_hardcoded_product_names_in_reuse_rules(self) -> None:
+        rules_text = HOWTO_REUSE_RULES.read_text(encoding="utf-8")
+        for forbidden in ("voxpocket", "voxkit", "vitalstride", "sapphire", "cyclingapp"):
+            self.assertIsNone(
+                re.search(rf"\b{forbidden}\b", rules_text, re.IGNORECASE),
+                f"Product name '{forbidden}' must not be hardcoded in howto_reuse_rules.py",
+            )
 
-        # Performance / MenuBar / privacy release prompt also surfaces ios-debugging-performance
-        perf_proc = subprocess.run(
-            [sys.executable, str(HOWTO_FLOW), "--reuse-manifest", "排查 VoxPocket macOS MenuBar 内存泄漏与提审隐私清单", "--json"],
-            cwd=ROOT,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        self.assertEqual(perf_proc.returncode, 0, perf_proc.stderr)
-        perf_skills = {item["skill"] for item in json.loads(perf_proc.stdout)["must_reuse_skills"]}
-        self.assertIn("ios-debugging-performance", perf_skills)
+    def test_brand_new_repo_with_package_swift_auto_wires_swift_skills_and_scanners(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            # Brand-new fictional repo name with zero swift/ios/vox/vital tokens in name or prompt
+            demo_repo = Path(tmp) / "TmpDemoApp"
+            demo_repo.mkdir()
+            (demo_repo / "Package.swift").write_text("// swift-tools-version: 6.0\n", encoding="utf-8")
 
-        # L1 pyramid includes all 3 Swift expert skills
-        pyr_proc = subprocess.run(
-            [sys.executable, str(HOWTO_FLOW), "--pyramid", "--json"],
-            cwd=ROOT,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        self.assertEqual(pyr_proc.returncode, 0, pyr_proc.stderr)
-        l1_skills = set(json.loads(pyr_proc.stdout)["cybernetic_pyramid"]["L1"]["skills"])
-        for sk in ("ios-concurrency-swiftui", "ios-architecture-testing", "ios-debugging-performance"):
-            self.assertIn(sk, l1_skills)
+            # 1a. Direct filesystem stack detector
+            stacks = self.rules.detect_repo_stacks(demo_repo)
+            self.assertIn("swift", stacks)
+            self.assertIn("apple", stacks)
 
-        # m2-router --plan CLI end-to-end with natural language + Swift repo
-        router_proc = subprocess.run(
-            [
-                sys.executable,
-                str(M2_ROUTER),
-                "--plan",
-                "--message",
-                query,
-                "--no-herdr",
-                "--no-sync-linear",
-                "--json",
-            ],
-            cwd=ROOT,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        self.assertEqual(router_proc.returncode, 0, router_proc.stderr)
-        plan_json = json.loads(router_proc.stdout)
-        rm = plan_json["reuse_manifest"]
-        self.assertTrue(rm["ok"])
-        self.assertIn("ios-concurrency-swiftui", rm["must_reuse_skills"])
-        self.assertIn("ios-architecture-testing", rm["must_reuse_skills"])
-        self.assertIn("skills/ios-concurrency-swiftui/scripts/audit_concurrency_swiftui.py", rm["must_reuse_scripts"])
-        self.assertIn("skills/ios-architecture-testing/scripts/audit_arch_testing.py", rm["must_reuse_scripts"])
+            # 1b. howto_flow.py --reuse-manifest --repo-dir <TmpDemoApp>
+            plain_query = "加一个快捷键设置页"
+            proc = subprocess.run(
+                [
+                    sys.executable,
+                    str(HOWTO_FLOW),
+                    "--reuse-manifest",
+                    plain_query,
+                    "--repo-dir",
+                    str(demo_repo),
+                    "--json",
+                ],
+                cwd=ROOT,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            manifest = json.loads(proc.stdout)
+            self.assertIn("swift", manifest["detected_stacks"])
+            skills = {item["skill"] for item in manifest["must_reuse_skills"]}
+            scripts = {item["script"] for item in manifest["must_reuse_scripts"]}
+            self.assertTrue({"xcode-cli", "ios-concurrency-swiftui", "ios-architecture-testing"}.issubset(skills))
+            self.assertIn("skills/ios-concurrency-swiftui/scripts/audit_concurrency_swiftui.py", scripts)
+            self.assertIn("skills/ios-architecture-testing/scripts/audit_arch_testing.py", scripts)
+            self.assertIn("skills/team-lead/scripts/feedback_guard.py", scripts)
+            # Without perf/bug/release cues, ios-debugging-performance stays clean until needed
+            self.assertNotIn("ios-debugging-performance", skills)
 
-        # Short natural language without repo name still gets Swift skills via target_repo enrichment,
-        # without polluting sub_prompt.
-        short_plan = build_plan(
-            "加一个快捷键设置页",
-            [],
-            targets_json=[{"topic_id": "voxpocket", "target_repo": "VoxPocket", "sub_prompt": "加一个快捷键设置页"}],
-            transport="stdout",
-            no_sync_linear=True,
-        )
-        self.assertEqual(short_plan["targets"][0]["sub_prompt"], "加一个快捷键设置页")
-        self.assertIn("VoxPocket", short_plan["reuse_manifest"]["query"])
-        self.assertIn("ios-concurrency-swiftui", short_plan["reuse_manifest"]["must_reuse_skills"])
-        self.assertIn("ios-architecture-testing", short_plan["reuse_manifest"]["must_reuse_skills"])
-        self.assertIn(
-            "skills/ios-concurrency-swiftui/scripts/audit_concurrency_swiftui.py",
-            short_plan["reuse_manifest"]["must_reuse_scripts"],
-        )
+            # 1c. Same fictional repo + perf/MenuBar/privacy cue also brings in ios-debugging-performance + DP scanner
+            perf_proc = subprocess.run(
+                [
+                    sys.executable,
+                    str(HOWTO_FLOW),
+                    "--reuse-manifest",
+                    "排查 MenuBar 内存泄漏与提审隐私清单",
+                    "--repo-dir",
+                    str(demo_repo),
+                    "--json",
+                ],
+                cwd=ROOT,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(perf_proc.returncode, 0, perf_proc.stderr)
+            perf_payload = json.loads(perf_proc.stdout)
+            perf_skills = {item["skill"] for item in perf_payload["must_reuse_skills"]}
+            perf_scripts = {item["script"] for item in perf_payload["must_reuse_scripts"]}
+            self.assertIn("ios-debugging-performance", perf_skills)
+            self.assertIn("skills/ios-debugging-performance/scripts/audit_debug_perf_release.py", perf_scripts)
+
+            # 1d. m2-router build_plan passes target cwd via --repo-dir and auto-hits Swift skills without polluting sub_prompt
+            plan = build_plan(
+                plain_query,
+                [],
+                targets_json=[
+                    {
+                        "topic_id": "tmp-demo-app",
+                        "target_repo": "TmpDemoApp",
+                        "cwd": str(demo_repo),
+                        "sub_prompt": plain_query,
+                    }
+                ],
+                transport="stdout",
+                no_sync_linear=True,
+            )
+            self.assertEqual(plan["targets"][0]["sub_prompt"], plain_query)
+            rm = plan["reuse_manifest"]
+            self.assertTrue(rm["ok"])
+            self.assertIn("swift", rm["detected_stacks"])
+            self.assertIn("xcode-cli", rm["must_reuse_skills"])
+            self.assertIn("ios-concurrency-swiftui", rm["must_reuse_skills"])
+            self.assertIn("ios-architecture-testing", rm["must_reuse_skills"])
+            self.assertIn("skills/ios-concurrency-swiftui/scripts/audit_concurrency_swiftui.py", rm["must_reuse_scripts"])
+            self.assertIn("skills/ios-architecture-testing/scripts/audit_arch_testing.py", rm["must_reuse_scripts"])
+
+            # 1e. Custom subprocess runner receives --repo-dir <target_cwd>
+            seen_cmds: list[list[str]] = []
+
+            def _fake_runner(cmd: list[str], timeout: float = 4.0):
+                seen_cmds.append(list(cmd))
+                return subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True, check=False, timeout=timeout)
+
+            sub_rm = resolve_howto_reuse_manifest(
+                plain_query,
+                targets=[{"cwd": str(demo_repo)}],
+                runner=_fake_runner,
+            )
+            self.assertTrue(sub_rm["ok"])
+            self.assertIn("swift", sub_rm["detected_stacks"])
+            self.assertTrue(any("--repo-dir" in cmd and str(demo_repo) in cmd for cmd in seen_cmds))
+
+            # 1f. Non-Swift repo (Python/Node) does NOT falsely trigger Swift skills
+            py_repo = Path(tmp) / "TmpPyService"
+            py_repo.mkdir()
+            (py_repo / "pyproject.toml").write_text("[project]\nname='tmp-py'\n", encoding="utf-8")
+            (py_repo / "package.json").write_text('{"name":"tmp-web"}\n', encoding="utf-8")
+            py_stacks = self.rules.detect_repo_stacks(py_repo)
+            self.assertIn("python", py_stacks)
+            self.assertIn("node", py_stacks)
+            self.assertNotIn("swift", py_stacks)
+            py_rm = resolve_howto_reuse_manifest("更新接口文档", repo_dir=py_repo)
+            self.assertNotIn("ios-concurrency-swiftui", py_rm["must_reuse_skills"])
+            self.assertNotIn("ios-architecture-testing", py_rm["must_reuse_skills"])
+
+            # 1g. L1 pyramid includes all 3 Swift expert skills
+            pyr_proc = subprocess.run(
+                [sys.executable, str(HOWTO_FLOW), "--pyramid", "--json"],
+                cwd=ROOT,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(pyr_proc.returncode, 0, pyr_proc.stderr)
+            l1_skills = set(json.loads(pyr_proc.stdout)["cybernetic_pyramid"]["L1"]["skills"])
+            for sk in ("ios-concurrency-swiftui", "ios-architecture-testing", "ios-debugging-performance"):
+                self.assertIn(sk, l1_skills)
 
     # --- 2. feedback_guard.py pre-review-check Swift best-practice static audit hook ---
     def test_pre_review_check_catches_cs_at_dp_on_swift_and_skips_non_swift(self) -> None:
@@ -261,7 +315,6 @@ class SwiftSkillsWiringAndLockTests(unittest.TestCase):
 
     # --- 3. skill_contract.py audit --all --strict anti-orphan physical lock ---
     def test_unwired_canonical_skill_lock_passes_repo_and_blocks_orphan_skill(self) -> None:
-        # 3a. Current repo passes 100% (all 31 canonical skills wired)
         live = subprocess.run(
             [sys.executable, str(SKILL_CONTRACT), "audit", "--all", "--strict", "--no-cache"],
             cwd=ROOT,
@@ -275,7 +328,6 @@ class SwiftSkillsWiringAndLockTests(unittest.TestCase):
         self.assertGreaterEqual(live_payload["skills"], 31)
         self.assertEqual(live_payload["findings"], [])
 
-        # 3b. Synthetic repo with a newly added skill missing from howto routing fails strict audit
         with tempfile.TemporaryDirectory(prefix="unwired-skill-lock-") as tmp:
             repo = Path(tmp)
             howto_scripts = repo / "skills" / "howto" / "scripts"
@@ -313,7 +365,6 @@ class SwiftSkillsWiringAndLockTests(unittest.TestCase):
                 encoding="utf-8",
             )
 
-            # Create an unwired new skill
             orphan = repo / "skills" / "brand-new-orphan"
             (orphan / ".claude-plugin").mkdir(parents=True)
             (orphan / "references").mkdir(parents=True)
@@ -358,7 +409,6 @@ class SwiftSkillsWiringAndLockTests(unittest.TestCase):
             self.assertEqual(unwired[0]["skill"], "brand-new-orphan")
             self.assertIn("howto_reuse_rules.py", unwired[0]["hint"])
 
-            # Wiring it into STANDALONE_SKILL_ROUTES clears the lock
             (howto_scripts / "howto_reuse_rules.py").write_text(
                 'REUSE_SKILL_RULES = ({"skill": "howto", "role": "howto", "pattern": r"howto"},)\n'
                 'STANDALONE_SKILL_ROUTES = {"brand-new-orphan": "Explicit standalone route"}\n',

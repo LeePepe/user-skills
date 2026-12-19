@@ -1,7 +1,10 @@
-"""Pre-flight reuse manifest rule tables (Skills, Shared Kits, Scripts, Standalone Routes)."""
+"""Pre-flight reuse manifest rule tables (Skills, Shared Kits, Scripts, Standalone Routes)
+and lightweight (<5ms) filesystem stack detection (`detect_repo_stacks`).
+"""
 from __future__ import annotations
 
-from typing import Any
+from pathlib import Path
+from typing import Any, Iterable
 
 # Canonical skills that are intentionally standalone / direct-invoked or cross-cutting utilities
 # rather than triggered by every build-task reuse manifest, explicitly registered so the
@@ -14,11 +17,127 @@ STANDALONE_SKILL_ROUTES: dict[str, str] = {
     "portfolio-advisor": "Personal portfolio ledger diagnostics, FIFO redemption windows, and barbell DCA rebalancing.",
 }
 
-_SWIFT_STACK_CUES = (
-    r"\.swift\b|\bswift(?:ui|pm|data|testing)?\b|\bxcode(?:build)?\b|\bios\b|\bmacos\b|\bwatchos\b"
-    r"|\bvoxpocket\b|\bvoxkit\b|\bvitalstride\b|\bcyclingapp\b|\bshared-swift-kits\b|\bshared-design-system\b"
-    r"|\bpreview(?:host(?:kit)?)?\b"
+# Generic Apple/Swift technical cues only — NEVER hardcode product or project names here.
+# Product repositories are detected dynamically from filesystem markers via `detect_repo_stacks(repo_dir)`.
+_SWIFT_TECH_CUES = (
+    r"\.swift\b|\bswift(?:ui|pm|data|testing)?\b|\bxcode(?:build|proj)?\b|\bxcworkspace\b"
+    r"|\bios\b|\bmacos\b|\bwatchos\b|\btvos\b|\bvisionos\b|\bapple\b"
+    r"|\bpreview(?:host(?:kit)?)?\b|\bshared-swift-kits\b"
 )
+
+_SWIFT_TOP_MARKERS = frozenset({"Package.swift", "project.yml", "project.yaml"})
+_PYTHON_TOP_MARKERS = frozenset({"pyproject.toml", "setup.py", "setup.cfg", "requirements.txt"})
+_NODE_TOP_MARKERS = frozenset({"package.json", "tsconfig.json"})
+_SWIFT_SOURCE_SUBDIRS = ("Sources", "Apps", "Packages", "Tests", "Shared", "App", "src")
+
+
+def detect_repo_stacks(repo_dir: str | Path | None) -> list[str]:
+    """Deterministically detect repository tech stacks in <5ms from shallow filesystem markers.
+
+    Detects:
+      - `swift` (+ `apple`): `Package.swift`, `project.yml`, `*.xcodeproj`, `*.xcworkspace`,
+        top-level `*.swift`, or bounded shallow scan under `Sources/`/`Apps/`/`Packages/`/`Tests/`/`Shared/`/`App/`.
+      - `python`: `pyproject.toml`, `setup.py`, `setup.cfg`, `requirements.txt`.
+      - `node`: `package.json`, `tsconfig.json`.
+    """
+    if not repo_dir:
+        return []
+    try:
+        root = Path(repo_dir).expanduser()
+        if not root.exists():
+            return []
+        if root.is_file():
+            root = root.parent
+        if not root.is_dir():
+            return []
+    except OSError:
+        return []
+
+    stacks: list[str] = []
+
+    def _add(tag: str) -> None:
+        if tag not in stacks:
+            stacks.append(tag)
+
+    is_swift = False
+    is_python = False
+    is_node = False
+    candidate_subdirs: list[Path] = []
+
+    try:
+        for entry in root.iterdir():
+            name = entry.name
+            if name.startswith("."):
+                continue
+            if name in _SWIFT_TOP_MARKERS or name.endswith((".xcodeproj", ".xcworkspace", ".swift")):
+                is_swift = True
+            if name in _PYTHON_TOP_MARKERS:
+                is_python = True
+            if name in _NODE_TOP_MARKERS:
+                is_node = True
+            if not is_swift and name in _SWIFT_SOURCE_SUBDIRS and entry.is_dir():
+                candidate_subdirs.append(entry)
+    except OSError:
+        return []
+
+    if not is_swift and candidate_subdirs:
+        # Bounded depth-3 walk (capped at 128 dir entries) to keep detection <5ms even on large repos.
+        budget = 128
+        queue: list[tuple[Path, int]] = [(sub, 1) for sub in candidate_subdirs]
+        while queue and not is_swift and budget > 0:
+            cur, depth = queue.pop(0)
+            try:
+                for child in cur.iterdir():
+                    budget -= 1
+                    if budget <= 0:
+                        break
+                    cname = child.name
+                    if cname.startswith(".") or cname in {".build", "DerivedData", "node_modules", "__pycache__"}:
+                        continue
+                    if cname.endswith((".swift", ".xcodeproj", ".xcworkspace")) or cname in _SWIFT_TOP_MARKERS:
+                        is_swift = True
+                        break
+                    if depth < 3 and child.is_dir():
+                        queue.append((child, depth + 1))
+            except OSError:
+                continue
+
+    if is_swift:
+        _add("swift")
+        _add("apple")
+    if is_python:
+        _add("python")
+    if is_node:
+        _add("node")
+    return stacks
+
+
+def normalize_detected_stacks(
+    *,
+    repo_dir: str | Path | None = None,
+    repo_dirs: Iterable[str | Path] | None = None,
+    detected_stacks: Iterable[str] | None = None,
+) -> list[str]:
+    """Combine explicit stack tags with filesystem-detected stacks from one or more repo directories."""
+    merged: list[str] = []
+
+    def _add_all(items: Iterable[str]) -> None:
+        for raw in items:
+            tag = str(raw or "").strip().lower()
+            if tag and tag not in merged:
+                merged.append(tag)
+
+    if detected_stacks:
+        _add_all(detected_stacks)
+    if repo_dir:
+        _add_all(detect_repo_stacks(repo_dir))
+    if repo_dirs:
+        for rd in repo_dirs:
+            _add_all(detect_repo_stacks(rd))
+    if "swift" in merged and "apple" not in merged:
+        merged.append("apple")
+    return merged
+
 
 REUSE_SKILL_RULES: tuple[dict[str, Any], ...] = (
     {
@@ -34,17 +153,20 @@ REUSE_SKILL_RULES: tuple[dict[str, Any], ...] = (
     {
         "skill": "xcode-cli",
         "role": "SwiftPM / xcodebuild 构建测试路由与 Apple 预推门禁",
-        "pattern": rf"(?i)(?:{_SWIFT_STACK_CUES}|重构|运动页|运动页面|编译|构建)",
+        "stacks": ("swift",),
+        "pattern": rf"(?i)(?:{_SWIFT_TECH_CUES}|重构|运动页|运动页面|编译|构建)",
     },
     {
         "skill": "ios-concurrency-swiftui",
         "role": "Swift 6 Sendable/Actor 隔离、Task 取消生命周期、Observation 状态身份与 120Hz 弹簧/触觉反馈",
-        "pattern": rf"(?i)(?:{_SWIFT_STACK_CUES}|\b120hz\b|\bsendable\b|\bmainactor\b|\bobservation\b|\basyncstream\b|\btaskgroup\b|动画|手势|并发|状态|快捷键|录音|设置页|视图)",
+        "stacks": ("swift",),
+        "pattern": rf"(?i)(?:{_SWIFT_TECH_CUES}|\b120hz\b|\bsendable\b|\bmainactor\b|\bobservation\b|\basyncstream\b|\btaskgroup\b|动画|手势|并发|状态)",
     },
     {
         "skill": "ios-architecture-testing",
         "role": "iOS/macOS 状态驱动导航、SwiftData 迁移、能力协议边界与 Swift Testing 参数化回归门禁",
-        "pattern": rf"(?i)(?:{_SWIFT_STACK_CUES}|\bswift\s*testing\b|\bcloudkit\b|\bhealthkit\b|\bnavigationstack\b|\bnavigationsplitview\b|导航|状态机|迁移|架构|快捷键|设置页|录音)",
+        "stacks": ("swift",),
+        "pattern": rf"(?i)(?:{_SWIFT_TECH_CUES}|\bswift\s*testing\b|\bcloudkit\b|\bhealthkit\b|\bnavigationstack\b|\bnavigationsplitview\b|导航|状态机|迁移|架构)",
     },
     {
         "skill": "ios-debugging-performance",
@@ -123,13 +245,14 @@ REUSE_SHARED_KIT_RULES: tuple[dict[str, Any], ...] = (
         "kit": "shared-swift-kits",
         "component": "PreviewHostKit & Shared Swift Infra",
         "reason": "复用 120Hz 原生 PreviewHostKit 预览容器与跨 App 通用 Swift 基础设施，严禁重造预览宿主或私有容器",
-        "pattern": rf"(?i)(?:{_SWIFT_STACK_CUES}|\b120hz\b|预览|运动页|运动页面)",
+        "stacks": ("swift",),
+        "pattern": rf"(?i)(?:{_SWIFT_TECH_CUES}|\b120hz\b|预览|运动页|运动页面)",
     },
     {
         "kit": "shared-design-system",
         "component": "Strata Tokens & Semantic Dynamic Appearance",
         "reason": "复用 Strata 60-30-10 语义动态色板与通用视觉组件，100% 绑定 OS 原生动态系统外观，严禁硬编码色值或自建 .designTheme",
-        "pattern": r"(?i)(?:\bswiftui\b|\b120hz\b|\bpreview\b|\bui\b|\bdesign\b|\bvitalstride\b|\bvoxpocket\b|运动页|运动页面|页面|界面|设置页|色板|主题|外观|预览|样式)",
+        "pattern": r"(?i)(?:\bswiftui\b|\b120hz\b|\bpreview\b|\bui\b|\bdesign\b|运动页|运动页面|页面|界面|设置页|色板|主题|外观|预览|样式)",
     },
     {
         "kit": "shared-telemetry",
@@ -150,19 +273,21 @@ REUSE_SCRIPT_RULES: tuple[dict[str, Any], ...] = (
         "script": "skills/ios-concurrency-swiftui/scripts/audit_concurrency_swiftui.py",
         "symbol": "audit-source --path <swift>",
         "reason": "0-Token 静态扫描 Swift 6 Sendable/MainActor/Task/ForEach/body/动效反模式 (CS-001..CS-016)",
-        "pattern": rf"(?i)(?:{_SWIFT_STACK_CUES}|\b120hz\b|\bsendable\b|\bmainactor\b|\bobservation\b|动画|手势|并发|快捷键|录音|设置页|视图)",
+        "stacks": ("swift",),
+        "pattern": rf"(?i)(?:{_SWIFT_TECH_CUES}|\b120hz\b|\bsendable\b|\bmainactor\b|\bobservation\b|动画|手势|并发)",
     },
     {
         "script": "skills/ios-architecture-testing/scripts/audit_arch_testing.py",
         "symbol": "audit-source --path <swift>",
         "reason": "0-Token 静态扫描导航分叉、SwiftData 关系/恢复、能力协议边界与 Swift Testing 契约 (AT-001..AT-015)",
-        "pattern": rf"(?i)(?:{_SWIFT_STACK_CUES}|\bswift\s*testing\b|\bcloudkit\b|\bhealthkit\b|导航|状态机|迁移|架构|快捷键|录音|设置页)",
+        "stacks": ("swift",),
+        "pattern": rf"(?i)(?:{_SWIFT_TECH_CUES}|\bswift\s*testing\b|\bcloudkit\b|\bhealthkit\b|导航|状态机|迁移|架构)",
     },
     {
         "script": "skills/ios-debugging-performance/scripts/audit_debug_perf_release.py",
         "symbol": "audit-source --path <swift> / verify-bundle-spec",
         "reason": "0-Token 静态扫描静默吞错、主线程解码、MenuBar NSPanel、冷启权限与 App Store 隐私提审门禁 (DP-001..DP-013)",
-        "pattern": rf"(?i)(?:{_SWIFT_STACK_CUES}|\binstruments\b|\bxctrace\b|\bmenubar\b|\bprivacyinfo\b|掉帧|卡顿|性能|内存|崩溃|bug|排查|调试|公证|签名|打包|提审|上架|隐私清单)",
+        "pattern": r"(?i)(?:\binstruments\b|\bxctrace\b|\bmenubar\b|\bprivacyinfo\b|\bxcprivacy\b|\bnotariz(?:e|ation)\b|\bcodesign\b|掉帧|卡顿|性能|内存|崩溃|bug|排查|调试|公证|签名|打包|提审|上架|隐私清单)",
     },
     {
         "script": "skills/team-lead/scripts/jev_client.py",
@@ -174,7 +299,7 @@ REUSE_SCRIPT_RULES: tuple[dict[str, Any], ...] = (
         "script": "skills/my-designer/scripts/verify_design_cases.py",
         "symbol": "route / jev-gate",
         "reason": "复用设计路由、120Hz 预览证据链与视觉门禁校验",
-        "pattern": r"(?i)(?:\bswiftui\b|\b120hz\b|\bpreview\b|\bvitalstride\b|\bvoxpocket\b|\bui\b|运动页|运动页面|预览|界面|设置页|设计)",
+        "pattern": r"(?i)(?:\bswiftui\b|\b120hz\b|\bpreview\b|\bui\b|运动页|运动页面|预览|界面|设置页|设计)",
     },
     {
         "script": "skills/skill-contract/scripts/skill_contract.py",
@@ -186,6 +311,7 @@ REUSE_SCRIPT_RULES: tuple[dict[str, Any], ...] = (
         "script": "skills/team-lead/scripts/feedback_guard.py",
         "symbol": "pre-review-check",
         "reason": "复用 Owned Paths 隔离、Swift 最佳实践静态门禁、隐私路径脱敏与 R10 回执确定性门禁",
+        "stacks": ("swift",),
         "pattern": r"(?i)(?:\bworktree\b|\br10\b|\bbrief\b|\breview\b|重构|运动页|运动页面|实现|任务)",
     },
     {
