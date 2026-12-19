@@ -139,6 +139,15 @@ class Tia2TeamLeadGuardrailTests(unittest.TestCase):
             "Commit SHA: 7a193be9b1879cdb82f7f56a150fd42648908e6b\nRole: writer\nModel: gpt-5.6-luna\nV5 Verdict: PASS\n"
         )
         self.assertEqual(separate_rm_ok, [])
+        self.assertIn("missing_receipt_role_or_model", self.fg.validate_r10_receipt(
+            "Commit SHA: 7a193be9b1879cdb82f7f56a150fd42648908e6b\nRole / Model: magpie/group/coding\nV5 Verdict: PASS\n"
+        )[0])
+        self.assertEqual(self.fg.validate_r10_receipt(
+            "Commit SHA: 7a193be9b1879cdb82f7f56a150fd42648908e6b\n- Reviewer: `r` (`copilot` `gemini-4-argon`)\nV5 Verdict: PASS\n"
+        ), [])
+        self.assertIn("missing_receipt_verification", self.fg.validate_r10_receipt(
+            "Commit SHA: 7a193be9b1879cdb82f7f56a150fd42648908e6b\nRole: writer\nModel: gpt-5.6-luna\n## Verification\n- TBD\n"
+        )[0])
 
     def test_validate_r10_receipt_accepts_canonical_variants_and_rejects_vague_models(self):
         valid = [
