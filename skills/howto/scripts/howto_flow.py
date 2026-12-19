@@ -18,17 +18,12 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 from howto_porting import ROUTE as PORTING_ROUTE, enrich_lookup, enrich_manifest, enrich_scaffold  # noqa: E402
+from howto_reuse_rules import normalize_detected_stacks  # noqa: E402
+from skill_tree import apply_role_layering_to_manifest, build_skill_tree, maybe_log_manifest_adoption  # noqa: E402
 from howto_map_sink import (  # noqa: E402
-    CRYSTALLIZATION_TIER_OPTIONS,
-    DEFAULT_MAP_OUTPUT,
-    FLOW_MAP_SCENARIOS,
-    SELF_EVOLUTION_LOOPS,
-    SINK_TRIAGE_QUESTIONS,
-    build_flow_map_html,
-    build_reuse_manifest,
-    redact_text,
-    render_flow_map,
-    triage_anomaly_sink, triage_positive_sink,
+    CRYSTALLIZATION_TIER_OPTIONS, DEFAULT_MAP_OUTPUT, FLOW_MAP_SCENARIOS, SELF_EVOLUTION_LOOPS,
+    SINK_TRIAGE_QUESTIONS, build_flow_map_html, build_reuse_manifest, redact_text,
+    render_flow_map, triage_anomaly_sink, triage_positive_sink,
 )
 
 SKILL_DIR = SCRIPT_DIR.parent
@@ -698,36 +693,53 @@ def scaffold_tuple(
     }
 
 
-def generate_reuse_manifest(task_query: str, *, nodes_doc: Path = DEFAULT_NODES_DOC, repo_dir: str | Path | None = None, repo_dirs: Sequence[str | Path] | None = None, detected_stacks: Sequence[str] | None = None) -> dict[str, Any]:
+def render_skill_tree(*, role: str | None = None, repo_dir: str | Path | None = None, repo_dirs: Sequence[str | Path] | None = None, detected_stacks: Sequence[str] | None = None) -> dict[str, Any]:
+    stacks = normalize_detected_stacks(repo_dir=repo_dir, repo_dirs=repo_dirs, detected_stacks=detected_stacks)
+    display_repo = redact_text(str(repo_dir or (repo_dirs[0] if repo_dirs else ""))) or None
+    return build_skill_tree(role=role, detected_stacks=stacks, repo_dir=display_repo)
+
+
+def generate_reuse_manifest(task_query: str, *, nodes_doc: Path = DEFAULT_NODES_DOC, repo_dir: str | Path | None = None, repo_dirs: Sequence[str | Path] | None = None, detected_stacks: Sequence[str] | None = None, role: str | None = None, log_adoption: bool | None = None, adoption_surface: str = "howto", adoption_log_path: str | Path | None = None) -> dict[str, Any]:
     clean_query = redact_text(str(task_query or "").strip())
     if not clean_query:
         raise ValueError("task_query for --reuse-manifest must be non-empty")
     lookup = lookup_howto(clean_query, nodes_doc=nodes_doc, summary=True)
-    return enrich_manifest(build_reuse_manifest(clean_query, lookup_payload=lookup, repo_dir=repo_dir, repo_dirs=repo_dirs, detected_stacks=detected_stacks), lookup)
+    manifest = enrich_manifest(build_reuse_manifest(clean_query, lookup_payload=lookup, repo_dir=repo_dir, repo_dirs=repo_dirs, detected_stacks=detected_stacks), lookup)
+    if role:
+        manifest = apply_role_layering_to_manifest(manifest, role=role)
+    maybe_log_manifest_adoption(manifest, clean_query=clean_query, role=role, log_adoption=log_adoption, adoption_surface=adoption_surface, adoption_log_path=adoption_log_path)
+    return manifest
 
 
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="howto_flow.py", description="Deterministic /howto default entry CLI.")
     mode = parser.add_mutually_exclusive_group(required=False)
-    mode.add_argument("--list-nodes", action="store_true", help="List canonical 30+ How-To nodes and TK-01..TK-16 registry.")
-    mode.add_argument("--graph", "--pyramid", dest="graph", action="store_true", help="Render the L4–L1 Cybernetic Pyramid above the 5-Stage Pipeline.")
-    mode.add_argument("--neighbors", metavar="NODE_ID", help="Render a 1-page Local Neighborhood Card for a canonical node ID (e.g. E2).")
-    mode.add_argument("--lookup", metavar="QUERY", help="Match a task/scenario query to How-To nodes, skills, and CLI commands.")
-    mode.add_argument("--scaffold-tuple", metavar="TASK", help="Generate a howto_guard-validated 5-tuple scaffold.")
-    mode.add_argument("--map", action="store_true", help="Generate the minimalist dual-layer Flow & Self-Evolution Map HTML (>70%% whitespace).")
-    mode.add_argument("--sink-triage", metavar="ANOMALY", help="Run Jev Speculative Fan-Out + 4-Tier Crystallization Funnel triage and emit a 3-line proposal card.")
-    mode.add_argument("--distill", metavar="TEXT_OR_JSON", help="Nominate a positive rule or capability gap with a 3-line distillation card.")
-    parser.add_argument("--positive-discussion", nargs="?", const="", metavar="TEXT_OR_JSON", help="Positive routing; accepts text or modifies --sink-triage/--distill.")
+    for flag, kw in (
+        (("--list-nodes",), {"action": "store_true", "help": "List canonical How-To nodes and TK-01..TK-16."}),
+        (("--graph", "--pyramid"), {"dest": "graph", "action": "store_true", "help": "Render L4–L1 Pyramid and 5-Stage Pipeline."}),
+        (("--tree",), {"action": "store_true", "help": "Render Elastic Skill Mount Tree (optional --role / --repo-dir)."}),
+        (("--neighbors",), {"metavar": "NODE_ID", "help": "Render Local Neighborhood Card for a canonical node ID."}),
+        (("--lookup",), {"metavar": "QUERY", "help": "Match task/scenario query to How-To nodes, skills, and CLI."}),
+        (("--scaffold-tuple",), {"metavar": "TASK", "help": "Generate a howto_guard-validated 5-tuple scaffold."}),
+        (("--map",), {"action": "store_true", "help": "Generate minimalist Flow & Self-Evolution Map HTML."}),
+        (("--sink-triage",), {"metavar": "ANOMALY", "help": "Run Jev + 4-Tier Crystallization Funnel triage."}),
+        (("--distill",), {"metavar": "TEXT_OR_JSON", "help": "Nominate positive rule or capability gap."}),
+        (("--reuse-manifest",), {"metavar": "TASK_QUERY", "help": "Generate pre-flight must-reuse manifest."}),
+    ):
+        mode.add_argument(*flag, **kw)
+    parser.add_argument("--positive-discussion", nargs="?", const="", metavar="TEXT_OR_JSON", help="Positive routing override.")
     parser.add_argument("--radar-json", type=Path, help="Read-only capability-radar/v1 snapshot override.")
-    parser.add_argument("--offline", action="store_true", help="Use deterministic Layer-0 routing without Falcon.")
-    mode.add_argument("--reuse-manifest", metavar="TASK_QUERY", help="Generate a pre-flight must-reuse manifest (Skills, shared-* kits, scripts) for Brief top injection.")
-    parser.add_argument("--repo-dir", dest="repo_dirs", action="append", default=[], help="Target repo directory for <5ms filesystem stack detection (repeatable).")
-    parser.add_argument("--output", type=Path, default=DEFAULT_MAP_OUTPUT, help="Output HTML path for --map (default: /tmp/howto-flow-map.html).")
-    parser.add_argument("--open", dest="open_browser", action="store_true", help="Open generated --map HTML in the default browser.")
-    parser.add_argument("--mock-jev-json", default=None, help="Optional JSON string or file path for offline Jev testing with --sink-triage.")
-    parser.add_argument("--group", choices=("A", "B", "C", "a", "b", "c"), default=None, help="Optional group filter for --list-nodes.")
-    parser.add_argument("--nodes-doc", type=Path, default=DEFAULT_NODES_DOC, help="Path to workflow-hub/references/how-to-nodes.md.")
-    parser.add_argument("--summary", action="store_true", help="Emit bounded summary payloads for graph, lookup, and node listing.")
+    parser.add_argument("--offline", action="store_true", help="Deterministic Layer-0 routing without Falcon.")
+    parser.add_argument("--role", default=None, help="Canonical role layering for --tree and --reuse-manifest.")
+    parser.add_argument("--repo-dir", dest="repo_dirs", action="append", default=[], help="Target repo dir for stack detection.")
+    parser.add_argument("--log-adoption", action="store_true", help="Record sanitized recommendation to adoption JSONL.")
+    parser.add_argument("--no-log-adoption", action="store_true", help="Disable adoption logging.")
+    parser.add_argument("--output", type=Path, default=DEFAULT_MAP_OUTPUT, help="Output HTML path for --map.")
+    parser.add_argument("--open", dest="open_browser", action="store_true", help="Open --map HTML in browser.")
+    parser.add_argument("--mock-jev-json", default=None, help="Offline Jev JSON fixture for --sink-triage.")
+    parser.add_argument("--group", choices=("A", "B", "C", "a", "b", "c"), default=None, help="Group filter for --list-nodes.")
+    parser.add_argument("--nodes-doc", type=Path, default=DEFAULT_NODES_DOC, help="Path to how-to-nodes.md.")
+    parser.add_argument("--summary", action="store_true", help="Emit bounded summary payloads.")
     parser.add_argument("--json", action="store_true", help="Emit JSON output.")
     return parser
 
@@ -740,43 +752,25 @@ def main(argv: Sequence[str] | None = None) -> int:
         positive_input = ns.sink_triage
     if positive_input == "":
         parser.error("--positive-discussion requires text, --distill, or --sink-triage")
-    if not any((
-        ns.list_nodes, ns.graph, ns.neighbors is not None,
-        ns.lookup is not None, ns.scaffold_tuple is not None,
-        ns.map, ns.sink_triage is not None, ns.reuse_manifest is not None, positive_input is not None,
-    )):
-        ns.graph = True
-        ns.summary = True
-
+    if not any((ns.list_nodes, ns.graph, ns.tree, ns.neighbors is not None, ns.lookup is not None, ns.scaffold_tuple is not None, ns.map, ns.sink_triage is not None, ns.reuse_manifest is not None, positive_input is not None)):
+        ns.graph, ns.summary = True, True
     try:
-        if positive_input is not None:
-            payload = triage_positive_sink(positive_input, mock_jev_json=ns.mock_jev_json,
-                                           radar_json=ns.radar_json, offline=ns.offline)
-        elif ns.list_nodes:
-            payload = list_nodes(group=ns.group, nodes_doc=ns.nodes_doc, summary=ns.summary)
-        elif ns.graph:
-            payload = render_macro_graph(nodes_doc=ns.nodes_doc, summary=ns.summary or ns.json)
-        elif ns.neighbors is not None:
-            payload = inspect_neighbors(ns.neighbors, nodes_doc=ns.nodes_doc)
-        elif ns.lookup is not None:
-            payload = lookup_howto(ns.lookup, nodes_doc=ns.nodes_doc, summary=ns.summary)
-        elif ns.map:
-            payload = render_flow_map(output_path=ns.output, open_browser=ns.open_browser)
-        elif ns.sink_triage is not None:
-            payload = triage_anomaly_sink(ns.sink_triage, mock_jev_json=ns.mock_jev_json)
+        if positive_input is not None: payload = triage_positive_sink(positive_input, mock_jev_json=ns.mock_jev_json, radar_json=ns.radar_json, offline=ns.offline)
+        elif ns.list_nodes: payload = list_nodes(group=ns.group, nodes_doc=ns.nodes_doc, summary=ns.summary)
+        elif ns.graph: payload = render_macro_graph(nodes_doc=ns.nodes_doc, summary=ns.summary or ns.json)
+        elif ns.tree: payload = render_skill_tree(role=ns.role, repo_dirs=ns.repo_dirs or None)
+        elif ns.neighbors is not None: payload = inspect_neighbors(ns.neighbors, nodes_doc=ns.nodes_doc)
+        elif ns.lookup is not None: payload = lookup_howto(ns.lookup, nodes_doc=ns.nodes_doc, summary=ns.summary)
+        elif ns.map: payload = render_flow_map(output_path=ns.output, open_browser=ns.open_browser)
+        elif ns.sink_triage is not None: payload = triage_anomaly_sink(ns.sink_triage, mock_jev_json=ns.mock_jev_json)
         elif ns.reuse_manifest is not None:
-            payload = generate_reuse_manifest(ns.reuse_manifest, nodes_doc=ns.nodes_doc, repo_dirs=ns.repo_dirs or None)
-        else:
-            payload = scaffold_tuple(ns.scaffold_tuple, nodes_doc=ns.nodes_doc)
+            log_flag: bool | None = True if ns.log_adoption else (False if ns.no_log_adoption else None)
+            payload = generate_reuse_manifest(ns.reuse_manifest, nodes_doc=ns.nodes_doc, repo_dirs=ns.repo_dirs or None, role=ns.role, log_adoption=log_flag)
+        else: payload = scaffold_tuple(ns.scaffold_tuple, nodes_doc=ns.nodes_doc)
     except (FileNotFoundError, ValueError) as exc:
-        err = {"ok": False, "error": str(exc)}
-        print(json.dumps(err, ensure_ascii=False, indent=2))
+        print(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False, indent=2))
         return 1
-
-    if ns.json or (
-        not ns.scaffold_tuple and not ns.graph and ns.neighbors is None
-        and not ns.map and ns.sink_triage is None and ns.reuse_manifest is None and positive_input is None
-    ):
+    if ns.json or (not ns.scaffold_tuple and not ns.graph and not ns.tree and ns.neighbors is None and not ns.map and ns.sink_triage is None and ns.reuse_manifest is None and positive_input is None):
         print(json.dumps(payload, ensure_ascii=False, indent=2))
     elif ns.scaffold_tuple:
         sys.stdout.write(payload["markdown"])

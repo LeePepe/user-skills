@@ -4,7 +4,28 @@ and lightweight (<5ms) filesystem stack detection (`detect_repo_stacks`).
 from __future__ import annotations
 
 from pathlib import Path
+import sys
 from typing import Any, Iterable
+
+_THIS_DIR = str(Path(__file__).resolve().parent)
+if _THIS_DIR not in sys.path:
+    sys.path.insert(0, _THIS_DIR)
+
+from skill_tree import (  # noqa: F401, E402
+    BRANCH_LABELS,
+    ENTRY_ALIAS_ROLES,
+    ROLE_INPUT_ALIASES,
+    RUNTIME_CANONICAL_ROLES,
+    SKILL_TREE_METADATA,
+    VALID_ATTACH_TO,
+    VALID_ATTACH_TO_SET,
+    VALID_ROLES,
+    VALID_TRIGGER_MODES,
+    build_skill_tree,
+    get_skill_meta,
+    normalize_role,
+    resolve_role_skill_layers,
+)
 
 # Canonical skills that are intentionally standalone / direct-invoked or cross-cutting utilities
 # rather than triggered by every build-task reuse manifest, explicitly registered so the

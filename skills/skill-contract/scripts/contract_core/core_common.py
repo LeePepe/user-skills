@@ -191,7 +191,15 @@ VALVE_FINDING_GUIDANCE: dict[str, tuple[str, str]] = {
     ),
     "unwired-canonical-skill": (
         f"{VALVE_REFERENCE_BASE}#valve-4--sharing-and-metabolism",
-        "Wire every canonical skills/*/SKILL.md into skills/howto/scripts/howto_reuse_rules.py (REUSE_SKILL_RULES or STANDALONE_SKILL_ROUTES), howto_map_sink.py (FLOW_MAP_SCENARIOS), or howto_flow.py (_CYBERNETIC_PYRAMID / _SKILL_CLI_ROUTES) so new skills cannot become silent orphans.",
+        "Wire every canonical skills/*/SKILL.md into skills/howto/scripts/skill_tree.py (SKILL_TREE_METADATA) and skills/howto/scripts/howto_reuse_rules.py (REUSE_SKILL_RULES or STANDALONE_SKILL_ROUTES) so new skills cannot become silent orphans.",
+    ),
+    "invalid-skill-tree-metadata": (
+        f"{VALVE_REFERENCE_BASE}#valve-4--sharing-and-metabolism",
+        "Ensure every entry in skills/howto/scripts/skill_tree.py (SKILL_TREE_METADATA) declares a valid attach_to branch, valid trigger_mode, and non-empty primary_roles.",
+    ),
+    "invalid-skill-tree-role": (
+        f"{VALVE_REFERENCE_BASE}#valve-4--sharing-and-metabolism",
+        "Use only authoritative canonical role names from skills/team-lead/references/runtime-profiles.yaml (plus m3/m2/specialist entry aliases) in SKILL_TREE_METADATA primary_roles and reference_roles without overlap.",
     ),
     "duplicate-skill": (
         f"{VALVE_REFERENCE_BASE}#valve-4--sharing-and-metabolism",
