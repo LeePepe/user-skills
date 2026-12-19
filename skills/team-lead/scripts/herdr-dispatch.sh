@@ -928,7 +928,7 @@ if lb(a) >= 1024:
         else: out.append(a[i]); i += 1
     a = out
 sys.stdout.write(("OK" if lb(a)<1024 else "OVER")+"\0"+"".join(x+"\0" for x in a))' "$KIND" "$PROMPT" "${HERDR_ENFORCE_PTY_LIMIT:-0}" "${AGENT_ARGS[@]+"${AGENT_ARGS[@]}"}")
-[[ "${PTY_CHECK_OUT[0]:-OVER}" == "OK" ]] || { printf '%s\n' 'Error: agent startup command exceeds 1024-byte canonical PTY limit' >&2; exit 2; }; AGENT_ARGS=("${PTY_CHECK_OUT[@]:1}")
+[[ "${PTY_CHECK_OUT[0]:-OVER}" == "OK" ]] || { printf '%s\n' 'Error: agent startup command exceeds 1024-byte canonical PTY limit' >&2; exit 2; }; AGENT_ARGS=(); [[ ${#PTY_CHECK_OUT[@]} -gt 1 ]] && AGENT_ARGS=("${PTY_CHECK_OUT[@]:1}")
 if [[ "$NEW_WORKSPACE" -eq 1 || -n "$TARGET_WORKSPACE_ID" ]]; then
   if [[ "$NO_REUSE_EXISTING" -eq 1 ]]; then STEM="$(printf '%s' "$NAME" | sed -E 's/-r[0-9]+$//')"; REVISION=2; while herdr agent get "$NAME" >/dev/null 2>&1; do SUFFIX="-r${REVISION}"; MAX_STEM=$((32 - ${#SUFFIX})); NAME="${STEM:0:MAX_STEM}${SUFFIX}"; REVISION=$((REVISION + 1)); done; fi
   EXISTING_INFO="$(
@@ -1051,6 +1051,7 @@ print(f"{ws}\t{pane.strip()}")
 '
   )"
   CREATED_WS=1
+  CREATED_PANE=1
 else
   SPLIT_JSON="$(
     herdr pane split \

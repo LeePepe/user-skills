@@ -783,7 +783,7 @@ class CopilotCLICollectorAdapter:
                 success_val = data.get("success") if "success" in data else obj.get("success")
                 is_err = 1 if (success_val is False or data.get("isError") or obj.get("is_error")) else 0
                 exit_code = data.get("exitCode") if "exitCode" in data else obj.get("exit_code")
-                if exit_code is None and ev_type in {"tool.execution_complete", "tool_call"}:
+                if exit_code is None and ev_type in {"tool.execution_complete", "tool_call"} and tool_name.lower() in {"unknown", "bash", "shell"}:
                     res_obj = data.get("result") if "result" in data else obj.get("result")
                     if isinstance(res_obj, str):
                         result_text = res_obj
