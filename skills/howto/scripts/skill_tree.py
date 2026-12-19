@@ -19,11 +19,18 @@ Strict separation between authoritative schema and CLI entry aliases:
 from __future__ import annotations
 
 from pathlib import Path
-import re
+import sys
 from typing import Any, Mapping, Sequence
 
 _SKILLS_ROOT = Path(__file__).resolve().parents[2]
 RUNTIME_PROFILES_PATH = _SKILLS_ROOT / "team-lead" / "references" / "runtime-profiles.yaml"
+_CONTRACT_SCRIPTS_DIR = _SKILLS_ROOT / "skill-contract" / "scripts"
+if str(_CONTRACT_SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(_CONTRACT_SCRIPTS_DIR))
+from skill_runtime.strict_yaml import (  # noqa: E402
+    StrictYamlError,
+    extract_canonical_roles_from_runtime_profiles,
+)
 
 CLI_ROLE_ALIAS_MAP: dict[str, str] = {
     "m3": "planner", "m2": "planner", "specialist": "explorer",
@@ -54,22 +61,17 @@ _RUNTIME_ROLES_CACHE: dict[str, frozenset[str]] = {}
 
 
 def load_runtime_canonical_roles(runtime_profiles_path: Path | None = None) -> frozenset[str]:
-    """Load authoritative canonical role names directly from `runtime-profiles.yaml` (fail-closed)."""
+    """Load authoritative canonical role names directly from `runtime-profiles.yaml`
+    using full YAML syntax + schema validation (strictly fail-closed).
+    """
     rp = (runtime_profiles_path or RUNTIME_PROFILES_PATH).expanduser().resolve()
     key = str(rp)
     if key in _RUNTIME_ROLES_CACHE:
         return _RUNTIME_ROLES_CACHE[key]
-    if not rp.is_file():
-        raise RuntimeError(f"Authoritative runtime-profiles.yaml not found: {rp}")
-    text = rp.read_text(encoding="utf-8")
-    extracted: set[str] = set()
-    for match in re.finditer(r"^\s*(?:roles|strong|mid|worker|research)\s*:\s*\[([^\]]+)\]", text, re.MULTILINE):
-        for raw_tok in match.group(1).split(","):
-            tok = raw_tok.strip().strip("\"'")
-            if tok and re.fullmatch(r"[a-z][a-z0-9_]*", tok):
-                extracted.add(tok)
-    if not extracted:
-        raise RuntimeError(f"No canonical roles parsed from runtime-profiles.yaml: {rp}")
+    try:
+        extracted = extract_canonical_roles_from_runtime_profiles(rp)
+    except StrictYamlError as exc:
+        raise RuntimeError(f"Failed to parse authoritative runtime-profiles.yaml: {exc}") from exc
     frozen = frozenset(extracted)
     _RUNTIME_ROLES_CACHE[key] = frozen
     return frozen

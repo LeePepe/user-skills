@@ -268,7 +268,33 @@ class SkillTreeAndAdoptionTests(unittest.TestCase):
                 encoding="utf-8",
             )
 
-            # 4a. Missing skill_tree.py when howto registry exists MUST fail closed (never fake green)
+            # 4a. Removing ALL How-To registry files MUST fail closed with missing-howto-registry (never fake green)
+            repo_no_reg = Path(tmp) / "no-registry-repo"
+            _make_minimal_skill_repo(repo_no_reg, skills=("howto",), include_runtime_profiles=True)
+            r_no_reg = subprocess.run(
+                [sys.executable, str(SKILL_CONTRACT), "audit", "--repo", str(repo_no_reg), "--all", "--strict", "--no-cache"],
+                cwd=ROOT, capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(r_no_reg.returncode, 1, r_no_reg.stdout + r_no_reg.stderr)
+            p_no_reg = json.loads(r_no_reg.stdout)
+            self.assertTrue(any(f["code"] == "missing-howto-registry" for f in p_no_reg["findings"]))
+
+            # Direct check_canonical_skill_wiring with require_registry=True on arbitrary canonical dir with zero registries
+            sc_scripts = str(ROOT / "skills" / "skill-contract" / "scripts")
+            if sc_scripts not in sys.path:
+                sys.path.insert(0, sc_scripts)
+            from contract_core.core_wiring import check_canonical_skill_wiring
+            repo_no_howto = Path(tmp) / "no-howto-repo"
+            _make_minimal_skill_repo(repo_no_howto, skills=("demo-skill",), include_runtime_profiles=False)
+            direct_findings = check_canonical_skill_wiring(
+                repo_no_howto,
+                [repo_no_howto / "skills" / "demo-skill"],
+                require_registry=True,
+            )
+            self.assertEqual(len(direct_findings), 1)
+            self.assertEqual(direct_findings[0]["code"], "missing-howto-registry")
+
+            # 4b. Missing skill_tree.py when other howto registry exists MUST fail closed (never fake green)
             r_no_tree = subprocess.run(
                 [sys.executable, str(SKILL_CONTRACT), "audit", "--repo", str(repo), "--all", "--strict", "--no-cache"],
                 cwd=ROOT, capture_output=True, text=True, check=False,
@@ -277,7 +303,7 @@ class SkillTreeAndAdoptionTests(unittest.TestCase):
             p_no_tree = json.loads(r_no_tree.stdout)
             self.assertTrue(any(f["code"] == "invalid-skill-tree-metadata" and "missing" in f["detail"].lower() for f in p_no_tree["findings"]))
 
-            # 4b. Unparseable skill_tree.py (syntax error) & missing SKILL_TREE_METADATA MUST fail closed
+            # 4c. Unparseable skill_tree.py (syntax error) & missing SKILL_TREE_METADATA MUST fail closed
             st_file.write_text("SKILL_TREE_METADATA = { broken syntax\n", encoding="utf-8")
             r_syntax = subprocess.run(
                 [sys.executable, str(SKILL_CONTRACT), "audit", "--repo", str(repo), "--all", "--strict", "--no-cache"],
@@ -294,7 +320,9 @@ class SkillTreeAndAdoptionTests(unittest.TestCase):
             self.assertEqual(r_no_var.returncode, 1, r_no_var.stdout + r_no_var.stderr)
             self.assertTrue(any(f["code"] == "invalid-skill-tree-metadata" and "SKILL_TREE_METADATA" in f["detail"] for f in json.loads(r_no_var.stdout)["findings"]))
 
-            # 4c. Valid skill_tree.py but missing OR unparseable runtime-profiles.yaml MUST fail closed (no silent fallback)
+            # 4d. Valid skill_tree.py with missing, empty, OR YAML-syntax-broken runtime-profiles.yaml
+            #     (even when a valid role line `mid: [planner]` is present!) MUST fail closed in BOTH
+            #     skill_tree.load_runtime_canonical_roles() AND core_wiring strict audit.
             valid_tree_src = (
                 'SKILL_TREE_METADATA = {\n'
                 '    "howto": {\n'
@@ -324,6 +352,27 @@ class SkillTreeAndAdoptionTests(unittest.TestCase):
             )
             self.assertEqual(r_bad_rp.returncode, 1, r_bad_rp.stdout + r_bad_rp.stderr)
             self.assertTrue(any(f["code"] == "invalid-skill-tree-role" and "zero canonical roles" in f["detail"] for f in json.loads(r_bad_rp.stdout)["findings"]))
+
+            # Malformed YAML containing valid role line `mid: [planner]` + unclosed bracket AND invalid indent
+            for idx, broken_yaml in enumerate((
+                "tiers:\n  mid: [planner]\nbroken: [unclosed\n",
+                "tiers:\n  mid: [planner]\n   bad_indent: [writer]\n",
+            )):
+                rp_file.write_text(broken_yaml, encoding="utf-8")
+                skill_tree._RUNTIME_ROLES_CACHE.pop(str(rp_file.resolve()), None)
+                with self.assertRaises(RuntimeError, msg=f"skill_tree must reject broken YAML #{idx}"):
+                    skill_tree.load_runtime_canonical_roles(rp_file)
+                r_broken_yaml = subprocess.run(
+                    [sys.executable, str(SKILL_CONTRACT), "audit", "--repo", str(repo), "--all", "--strict", "--no-cache"],
+                    cwd=ROOT, capture_output=True, text=True, check=False,
+                )
+                self.assertEqual(r_broken_yaml.returncode, 1, r_broken_yaml.stdout + r_broken_yaml.stderr)
+                broken_findings = json.loads(r_broken_yaml.stdout)["findings"]
+                self.assertTrue(
+                    any(f["code"] == "invalid-skill-tree-role" and "YAML" in f["detail"] for f in broken_findings),
+                    f"expected strict YAML finding for case #{idx}, got {broken_findings}",
+                )
+
             rp_file.write_text(rp_backup, encoding="utf-8")
 
             # 4d. Non-canonical entry alias ("m2", "specialist") & bogus role ("fake_role") fail strict audit

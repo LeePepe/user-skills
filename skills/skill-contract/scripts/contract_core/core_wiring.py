@@ -20,6 +20,11 @@ from pathlib import Path
 import re
 from typing import Any
 
+from skill_runtime.strict_yaml import (
+    StrictYamlError,
+    extract_canonical_roles_from_runtime_profiles,
+)
+
 WIRING_REMEDIATION_TARGETS = (
     "skills/howto/scripts/skill_tree.py (SKILL_TREE_METADATA)",
     "skills/howto/scripts/howto_reuse_rules.py (REUSE_SKILL_RULES or STANDALONE_SKILL_ROUTES)",
@@ -46,27 +51,15 @@ _STACK_TAG_RE = re.compile(r"^[a-z][a-z0-9_-]{0,24}$")
 
 
 def _load_authoritative_roles(repo_root: Path) -> tuple[set[str], str | None]:
-    """Extract canonical roles strictly from `skills/team-lead/references/runtime-profiles.yaml`.
-
-    Fail-closed: returns `(set(), error_detail)` whenever `runtime-profiles.yaml` is missing,
-    unreadable, or yields zero canonical roles. Never falls back silently to a hardcoded set.
+    """Extract canonical roles strictly from `skills/team-lead/references/runtime-profiles.yaml`
+    using full YAML syntax + schema validation (strictly fail-closed).
     """
     rp = repo_root / "skills" / "team-lead" / "references" / "runtime-profiles.yaml"
     rel_rp = "skills/team-lead/references/runtime-profiles.yaml"
-    if not rp.is_file():
-        return set(), f"Authoritative role catalog '{rel_rp}' is missing (fail-closed)."
     try:
-        text = rp.read_text(encoding="utf-8")
-    except (OSError, UnicodeError) as exc:
-        return set(), f"Authoritative role catalog '{rel_rp}' is unreadable: {exc}"
-    extracted: set[str] = set()
-    for match in re.finditer(r"^\s*(?:roles|strong|mid|worker|research)\s*:\s*\[([^\]]+)\]", text, re.MULTILINE):
-        for raw_tok in match.group(1).split(","):
-            tok = raw_tok.strip().strip("\"'")
-            if tok and re.fullmatch(r"[a-z][a-z0-9_]*", tok):
-                extracted.add(tok)
-    if not extracted:
-        return set(), f"Authoritative role catalog '{rel_rp}' parsed zero canonical roles (fail-closed)."
+        extracted = extract_canonical_roles_from_runtime_profiles(rp)
+    except StrictYamlError as exc:
+        return set(), f"Authoritative role catalog '{rel_rp}' failed strict YAML/schema validation: {exc}"
     return extracted, None
 
 
@@ -352,10 +345,33 @@ def collect_wired_canonical_skills(repo_root: Path) -> tuple[set[str], bool]:
 def check_canonical_skill_wiring(
     repo_root: Path,
     canonical_packages: list[Path],
+    *,
+    require_registry: bool = False,
 ) -> list[dict[str, Any]]:
-    """Flag any canonical skill missing from `howto` routing tables or carrying invalid tree metadata."""
+    """Flag any canonical skill missing from `howto` routing tables, missing How-To registries,
+    or carrying invalid tree metadata (strictly fail-closed).
+
+    `require_registry=True` (or the presence of a `skills/howto` canonical package) guarantees
+    that deleting ALL How-To registry scripts (`skill_tree.py`, `howto_reuse_rules.py`,
+    `howto_map_sink.py`, `howto_flow.py`) produces an explicit `missing-howto-registry` finding
+    instead of silently skipping wiring checks.
+    """
     wired, registry_present = collect_wired_canonical_skills(repo_root)
+    has_howto_pkg = any(pkg.name == "howto" for pkg in canonical_packages)
     if not registry_present:
+        if require_registry or has_howto_pkg:
+            return [
+                {
+                    "skill": "howto",
+                    "code": "missing-howto-registry",
+                    "file": "skills/howto/scripts/skill_tree.py",
+                    "detail": (
+                        "All authoritative How-To routing/tree registry files are missing under "
+                        "skills/howto/scripts/ (expected skill_tree.py, howto_reuse_rules.py, "
+                        "howto_map_sink.py, or howto_flow.py); wiring audit failed closed."
+                    ),
+                }
+            ]
         return []
     findings: list[dict[str, Any]] = []
     seen_unwired: set[str] = set()

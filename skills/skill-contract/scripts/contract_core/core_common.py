@@ -189,6 +189,10 @@ VALVE_FINDING_GUIDANCE: dict[str, tuple[str, str]] = {
         f"{VALVE_REFERENCE_BASE}#valve-4--sharing-and-metabolism",
         "Link every references/* file from SKILL.md, a sibling drawer, or archive unused drawers.",
     ),
+    "missing-howto-registry": (
+        f"{VALVE_REFERENCE_BASE}#valve-4--sharing-and-metabolism",
+        "Restore authoritative How-To routing/tree registry files under skills/howto/scripts/ (including skill_tree.py with SKILL_TREE_METADATA); strict canonical wiring audit fails closed when all registries are absent.",
+    ),
     "unwired-canonical-skill": (
         f"{VALVE_REFERENCE_BASE}#valve-4--sharing-and-metabolism",
         "Wire every canonical skills/*/SKILL.md into skills/howto/scripts/skill_tree.py (SKILL_TREE_METADATA) and skills/howto/scripts/howto_reuse_rules.py (REUSE_SKILL_RULES or STANDALONE_SKILL_ROUTES) so new skills cannot become silent orphans.",

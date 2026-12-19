@@ -758,7 +758,13 @@ def audit(args: argparse.Namespace, discover_packages=None) -> int:
         canonical_root = (wiring_root / "skills").resolve()
         canonical_pkgs = [p for p in selected if p.parent.resolve() == canonical_root]
         if canonical_pkgs:
-            findings.extend(check_canonical_skill_wiring(wiring_root, canonical_pkgs))
+            findings.extend(
+                check_canonical_skill_wiring(
+                    wiring_root,
+                    canonical_pkgs,
+                    require_registry=(repo_arg is None),
+                )
+            )
     findings = [_enrich_finding(item) for item in findings]
     result: dict[str, Any] = {"ok": not findings, "skills": len(selected), "findings": findings, "advisories": advisories}
     if findings:
