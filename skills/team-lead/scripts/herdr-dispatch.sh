@@ -808,11 +808,21 @@ fi
 if [[ "$KIND" == "codex" ]]; then
   case "$ROLE" in
     explorer|code_reviewer|planner_reviewer|research_primary|research_co|fresh_eyes)
-      HAS_SANDBOX_FLAG=0
+      HAS_READONLY_SANDBOX=0; prev_was_sandbox=0
       for arg in "${AGENT_ARGS[@]+"${AGENT_ARGS[@]}"}"; do
-        case "$arg" in -s|--sandbox|--sandbox=*|-s=*) HAS_SANDBOX_FLAG=1; break ;; esac
+        if [[ "$prev_was_sandbox" -eq 1 ]]; then
+          [[ "$arg" == "read-only" ]] || die_usage "read-only role '$ROLE' requires 'read-only' sandbox (got '$arg')"
+          HAS_READONLY_SANDBOX=1; prev_was_sandbox=0; continue
+        fi
+        case "$arg" in
+          -s|--sandbox) prev_was_sandbox=1 ;;
+          -s=*|--sandbox=*) [[ "${arg#*=}" == "read-only" ]] || die_usage "read-only role '$ROLE' requires 'read-only' sandbox (got '$arg')"; HAS_READONLY_SANDBOX=1 ;;
+          -s?*) [[ "${arg#-s}" == "read-only" ]] || die_usage "read-only role '$ROLE' requires 'read-only' sandbox (got '$arg')"; HAS_READONLY_SANDBOX=1 ;;
+          --dangerously-bypass-approvals-and-sandbox|--full-auto) die_usage "read-only role '$ROLE' requires 'read-only' sandbox (forbidden '$arg')" ;;
+        esac
       done
-      [[ "$HAS_SANDBOX_FLAG" -eq 1 ]] || AGENT_ARGS+=(-s read-only)
+      [[ "$prev_was_sandbox" -eq 0 ]] || die_usage "read-only role '$ROLE' requires 'read-only' sandbox (missing sandbox mode)"
+      [[ "$HAS_READONLY_SANDBOX" -eq 1 ]] || AGENT_ARGS+=(-s read-only)
       ;;
   esac
 fi

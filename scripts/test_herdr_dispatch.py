@@ -218,21 +218,56 @@ else:
             self.assertEqual(exp_start[exp_start.index("-s") + 1], "read-only")
             self.assertEqual(exp_start.count("-s"), 1)
 
-            # 3) Existing -s flag is not duplicated when launching codex explorer
-            log.unlink()
-            exp_dedup = subprocess.run(
-                [
-                    str(DISPATCH), "--role", "explorer", "--kind", "codex", "--name", "demo-exp-r2",
-                    "--cwd", str(root), "--prompt", "inspect codebase", "--", "-s", "read-only",
-                ],
-                capture_output=True, text=True,
-                env={**base_env, "HERDR_AGENT_ROLE": "planner", "HERDR_DISPATCH_MANAGED": "1"},
-                check=False,
-            )
-            self.assertEqual(exp_dedup.returncode, 0, exp_dedup.stderr)
-            dedup_calls = [__import__("json").loads(line) for line in log.read_text().splitlines()]
-            dedup_start = next(call for call in dedup_calls if call[:2] == ["agent", "start"])
-            self.assertEqual(dedup_start.count("-s"), 1)
+            # 3) Existing -s read-only / --sandbox=read-only is allowed without duplicating -s read-only;
+            #    any non-read-only sandbox or bypass flag on a read-only codex role fails closed.
+            for ro_args, expected_flag in (
+                (["-s", "read-only"], "-s"),
+                (["--sandbox=read-only"], "--sandbox=read-only"),
+            ):
+                with self.subTest(ro_args=ro_args):
+                    if log.exists():
+                        log.unlink()
+                    exp_dedup = subprocess.run(
+                        [
+                            str(DISPATCH), "--role", "explorer", "--kind", "codex", "--name", "demo-exp-r2",
+                            "--cwd", str(root), "--prompt", "inspect codebase", "--", *ro_args,
+                        ],
+                        capture_output=True, text=True,
+                        env={**base_env, "HERDR_AGENT_ROLE": "planner", "HERDR_DISPATCH_MANAGED": "1"},
+                        check=False,
+                    )
+                    self.assertEqual(exp_dedup.returncode, 0, exp_dedup.stderr)
+                    dedup_calls = [__import__("json").loads(line) for line in log.read_text().splitlines()]
+                    dedup_start = next(call for call in dedup_calls if call[:2] == ["agent", "start"])
+                    self.assertIn(expected_flag, dedup_start)
+                    self.assertEqual(dedup_start.count("-s"), 1 if expected_flag == "-s" else 0)
+
+            for writable_args in (
+                ["-s", "workspace-write"],
+                ["--sandbox=workspace-write"],
+                ["--sandbox", "danger-full-access"],
+                ["-s=danger-full-access"],
+                ["-sworkspace-write"],
+                ["--full-auto"],
+                ["--dangerously-bypass-approvals-and-sandbox"],
+                ["-s", "read-only", "-s", "workspace-write"],
+                ["--sandbox"],
+            ):
+                with self.subTest(writable_args=writable_args):
+                    if log.exists():
+                        log.unlink()
+                    denied = subprocess.run(
+                        [
+                            str(DISPATCH), "--role", "explorer", "--kind", "codex", "--name", "demo-exp-bad-r1",
+                            "--cwd", str(root), "--prompt", "must fail closed", "--", *writable_args,
+                        ],
+                        capture_output=True, text=True,
+                        env={**base_env, "HERDR_AGENT_ROLE": "planner", "HERDR_DISPATCH_MANAGED": "1"},
+                        check=False,
+                    )
+                    self.assertEqual(denied.returncode, 2)
+                    self.assertIn("requires 'read-only' sandbox", denied.stderr)
+                    self.assertFalse(log.exists())
 
             # 4) Explorer / exp (case-insensitive) cannot dispatch ANY role
             for caller_role in ("explorer", "exp", "EXPLORER", "EXP"):
