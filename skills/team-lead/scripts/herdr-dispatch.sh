@@ -238,7 +238,7 @@ if [[ "$ROLE" == "team_lead" && "$ORIGINAL_NAME" =~ ^([a-z0-9][a-z0-9_-]*)-goal-
 fi
 if [[ "$ROLE" == "writer" ]]; then
   case "$CALLER_AGENT_ROLE" in ""|m1|team_lead|team-lead|tl|steering|m1_tl|m1-tl) ;; *) die_usage "writer dispatch must originate from team_lead, not $CALLER_AGENT_ROLE" ;; esac
-  python3 "$(dirname "${BASH_SOURCE[0]}")/workflow_state.py" writer-guard "$HANDOFF_DIR" "${HERDR_HANDOFF_ROOT:-$HOME/Development/handoff}" "$ORIGIN_GOAL" "$NAME" "$PROMPT" "$CWD"
+  python3 "$(dirname "$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "${BASH_SOURCE[0]}")")/workflow_state.py" writer-guard "$HANDOFF_DIR" "${HERDR_HANDOFF_ROOT:-$HOME/Development/handoff}" "$ORIGIN_GOAL" "$NAME" "$PROMPT" "$CWD"
 fi
 if [[ "$INFERRED_GOAL_CONTEXT" -eq 1 ]]; then
   printf '[herdr-dispatch] Advisory: inferred --cwd/--prompt from %s/spec.md. See skills/team-lead/references/bots-and-agents.md\n' "$GOAL_HANDOFF_DIR" >&2
@@ -918,17 +918,18 @@ if [[ "$KIND" == "copilot" ]]; then
   done
   [[ "$HAS_NO_ASK" -eq 0 ]] && AGENT_ARGS+=(--no-ask-user)
 fi
-PTY_CHECK_OUT=(); while IFS= read -r -d '' _ptok; do PTY_CHECK_OUT+=("$_ptok"); done < <(PYTHONPATH="$(dirname "${BASH_SOURCE[0]}")/../../../packages/rsi" python3 -c 'import os,sys; from rsi_control.dispatch_preflight import compact_add_dirs
-k,p,enf,a = sys.argv[1],sys.argv[2],sys.argv[3]=="1",sys.argv[4:]
-lb = lambda x: max(len(s.encode("utf-8")) for c in ([(" ".join([k,*x]))]+([(" ".join([k,*x,p]))] if enf else [])) for s in (c.splitlines() or [""]))
-if lb(a) >= 1024:
+PTY_CHECK_OUT=(); while IFS= read -r -d '' _ptok; do PTY_CHECK_OUT+=("$_ptok"); done < <(python3 -c 'import os,sys,shlex; from pathlib import Path; sys.path.insert(0, str(Path(sys.argv[1]).resolve().parents[3] / "packages/rsi")); from rsi_control.dispatch_preflight import compact_add_dirs
+k,p,enf,a = sys.argv[2],sys.argv[3],sys.argv[4]=="1",sys.argv[5:]
+lb = lambda x: max(len(s.encode("utf-8")) for c in ([shlex.join([k,*x])]+([shlex.join([k,*x,p])] if enf else [])) for s in (c.splitlines() or [""]))
+if lb(a) >= 1000:
     keep,out,i = set(compact_add_dirs([a[j+1] for j in range(len(a)-1) if a[j]=="--add-dir"])),[],0
     while i < len(a):
         if a[i] == "--add-dir" and i+1 < len(a): n = os.path.normpath(os.path.expanduser(a[i+1])); (out.extend(["--add-dir", n]), keep.discard(n)) if n in keep else None; i += 2
         else: out.append(a[i]); i += 1
     a = out
-sys.stdout.write(("OK" if lb(a)<1024 else "OVER")+"\0"+"".join(x+"\0" for x in a))' "$KIND" "$PROMPT" "${HERDR_ENFORCE_PTY_LIMIT:-0}" "${AGENT_ARGS[@]+"${AGENT_ARGS[@]}"}")
-[[ "${PTY_CHECK_OUT[0]:-OVER}" == "OK" ]] || { printf '%s\n' 'Error: agent startup command exceeds 1024-byte canonical PTY limit' >&2; exit 2; }; AGENT_ARGS=(); [[ ${#PTY_CHECK_OUT[@]} -gt 1 ]] && AGENT_ARGS=("${PTY_CHECK_OUT[@]:1}")
+sys.stdout.write(("OK" if lb(a)<1000 else "OVER")+"\0"+"".join(x+"\0" for x in a))' "${BASH_SOURCE[0]}" "$KIND" "$PROMPT" "${HERDR_ENFORCE_PTY_LIMIT:-0}" "${AGENT_ARGS[@]+"${AGENT_ARGS[@]}"}")
+[[ "${PTY_CHECK_OUT[0]:-OVER}" == "OK" ]] || { printf '%s\n' 'Error: agent startup command exceeds 1000-byte canonical PTY limit' >&2; exit 2; }; AGENT_ARGS=(); [[ ${#PTY_CHECK_OUT[@]} -gt 1 ]] && AGENT_ARGS=("${PTY_CHECK_OUT[@]:1}")
+CREATED_WS=0; CREATED_PANE=0
 if [[ "$NEW_WORKSPACE" -eq 1 || -n "$TARGET_WORKSPACE_ID" ]]; then
   if [[ "$NO_REUSE_EXISTING" -eq 1 ]]; then STEM="$(printf '%s' "$NAME" | sed -E 's/-r[0-9]+$//')"; REVISION=2; while herdr agent get "$NAME" >/dev/null 2>&1; do SUFFIX="-r${REVISION}"; MAX_STEM=$((32 - ${#SUFFIX})); NAME="${STEM:0:MAX_STEM}${SUFFIX}"; REVISION=$((REVISION + 1)); done; fi
   EXISTING_INFO="$(
