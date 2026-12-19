@@ -698,19 +698,16 @@ def scaffold_tuple(
     }
 
 
-def generate_reuse_manifest(task_query: str, *, nodes_doc: Path = DEFAULT_NODES_DOC) -> dict[str, Any]:
+def generate_reuse_manifest(task_query: str, *, nodes_doc: Path = DEFAULT_NODES_DOC, repo_dir: str | Path | None = None, repo_dirs: Sequence[str | Path] | None = None, detected_stacks: Sequence[str] | None = None) -> dict[str, Any]:
     clean_query = redact_text(str(task_query or "").strip())
     if not clean_query:
         raise ValueError("task_query for --reuse-manifest must be non-empty")
     lookup = lookup_howto(clean_query, nodes_doc=nodes_doc, summary=True)
-    return enrich_manifest(build_reuse_manifest(clean_query, lookup_payload=lookup), lookup)
+    return enrich_manifest(build_reuse_manifest(clean_query, lookup_payload=lookup, repo_dir=repo_dir, repo_dirs=repo_dirs, detected_stacks=detected_stacks), lookup)
 
 
 def _build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(
-        prog="howto_flow.py",
-        description="Deterministic /howto default entry CLI (--list-nodes, --graph/--pyramid, --neighbors, --lookup, --scaffold-tuple, --map, --sink-triage, --reuse-manifest).",
-    )
+    parser = argparse.ArgumentParser(prog="howto_flow.py", description="Deterministic /howto default entry CLI.")
     mode = parser.add_mutually_exclusive_group(required=False)
     mode.add_argument("--list-nodes", action="store_true", help="List canonical 30+ How-To nodes and TK-01..TK-16 registry.")
     mode.add_argument("--graph", "--pyramid", dest="graph", action="store_true", help="Render the L4–L1 Cybernetic Pyramid above the 5-Stage Pipeline.")
@@ -724,6 +721,7 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--radar-json", type=Path, help="Read-only capability-radar/v1 snapshot override.")
     parser.add_argument("--offline", action="store_true", help="Use deterministic Layer-0 routing without Falcon.")
     mode.add_argument("--reuse-manifest", metavar="TASK_QUERY", help="Generate a pre-flight must-reuse manifest (Skills, shared-* kits, scripts) for Brief top injection.")
+    parser.add_argument("--repo-dir", dest="repo_dirs", action="append", default=[], help="Target repo directory for <5ms filesystem stack detection (repeatable).")
     parser.add_argument("--output", type=Path, default=DEFAULT_MAP_OUTPUT, help="Output HTML path for --map (default: /tmp/howto-flow-map.html).")
     parser.add_argument("--open", dest="open_browser", action="store_true", help="Open generated --map HTML in the default browser.")
     parser.add_argument("--mock-jev-json", default=None, help="Optional JSON string or file path for offline Jev testing with --sink-triage.")
@@ -767,7 +765,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         elif ns.sink_triage is not None:
             payload = triage_anomaly_sink(ns.sink_triage, mock_jev_json=ns.mock_jev_json)
         elif ns.reuse_manifest is not None:
-            payload = generate_reuse_manifest(ns.reuse_manifest, nodes_doc=ns.nodes_doc)
+            payload = generate_reuse_manifest(ns.reuse_manifest, nodes_doc=ns.nodes_doc, repo_dirs=ns.repo_dirs or None)
         else:
             payload = scaffold_tuple(ns.scaffold_tuple, nodes_doc=ns.nodes_doc)
     except (FileNotFoundError, ValueError) as exc:

@@ -237,9 +237,16 @@ def _compact_reuse_manifest(
     has_named_scenario = bool(_text(lookup.get("matched_scenario")) and _text(lookup.get("matched_scenario")) != "direct_node_match")
     specific_match = has_specific_skill or has_named_scenario
 
+    detected_stacks = [
+        _text(st)
+        for st in (manifest.get("detected_stacks") or [])
+        if _text(st)
+    ]
+
     return {
         "ok": True,
         "query": query,
+        "detected_stacks": detected_stacks,
         "matched_scenario": _text(lookup.get("matched_scenario")),
         "specific_match": specific_match,
         "node_ids": nodes_top,
@@ -251,54 +258,63 @@ def _compact_reuse_manifest(
     }
 
 
-def build_reuse_manifest_query(
-    message: str,
-    targets: list[dict[str, Any]] | None = None,
-) -> str:
-    """Append matched target_repo / topic_id / space signals to the reuse-manifest lookup query without mutating sub_prompt."""
-    base = strip_herdr_origin_comments(_text(message))
-    extras: list[str] = []
-    seen = {base.casefold()} if base else set()
-    low_base = base.casefold()
+def extract_target_repo_dirs(targets: list[dict[str, Any]] | None) -> list[str]:
+    """Collect unique resolved target repository directories (`cwd`) from matched targets for stack detection."""
+    dirs: list[str] = []
+    seen: set[str] = set()
     for target in targets or []:
         if not isinstance(target, dict):
             continue
-        for key in ("target_repo", "topic_id", "space"):
-            val = _text(target.get(key))
-            if not val or val.casefold() in {"unspecified", "m2", "auto", "new-domain", "user-skills"}:
-                continue
-            # Keep user-skills internal maintenance topics (`skills-*`) from inflating generic queries.
-            if val.casefold().startswith("skills-"):
-                continue
-            low = val.casefold()
-            if low in low_base or low in seen:
-                continue
-            seen.add(low)
-            extras.append(val)
-    if not extras:
-        return base
-    return f"{base} {' '.join(extras)}".strip()
+        raw_cwd = _text(target.get("cwd"))
+        if not raw_cwd:
+            prop = target.get("proposed_domain")
+            if isinstance(prop, dict):
+                raw_cwd = _text(prop.get("cwd"))
+        if not raw_cwd:
+            repo_name = _text(target.get("target_repo"))
+            if repo_name and repo_name.casefold() != "unspecified":
+                raw_cwd = f"~/Development/{repo_name}"
+        if not raw_cwd:
+            continue
+        expanded = str(Path(raw_cwd).expanduser())
+        if expanded not in seen:
+            seen.add(expanded)
+            dirs.append(expanded)
+    return dirs
 
 
 def resolve_howto_reuse_manifest(
     query: str,
     *,
     targets: list[dict[str, Any]] | None = None,
+    repo_dir: str | Path | None = None,
+    repo_dirs: list[str | Path] | None = None,
     howto_script: Path = HOWTO_FLOW_SCRIPT_PATH,
     runner: CommandRunner | None = None,
     timeout: float = 4.0,
 ) -> dict[str, Any]:
     """Bounded, fail-safe invisible skill routing via `howto_flow.py --lookup` and `--reuse-manifest`.
 
-    Uses direct in-process import by default for ~1ms latency (zero subprocess spawn cost),
-    while honoring an explicit custom `runner` for subprocess/mocked callers.
+    Detects target repository tech stacks dynamically from filesystem markers (`--repo-dir <target_cwd>`)
+    instead of matching hardcoded project names. Uses direct in-process import by default for ~1ms latency
+    (zero subprocess spawn cost), while honoring an explicit custom `runner` for subprocess/mocked callers.
     """
-    enriched = build_reuse_manifest_query(query, targets) if targets else strip_herdr_origin_comments(_text(query))
-    clean_query = enriched[:320]
+    clean_query = strip_herdr_origin_comments(_text(query))[:320]
     if not clean_query:
-        return {"ok": False, "skipped": True, "reason": "empty_query", "node_ids": [], "must_reuse_skills": [], "must_reuse_scripts": [], "compact_hint": ""}
+        return {"ok": False, "skipped": True, "reason": "empty_query", "detected_stacks": [], "node_ids": [], "must_reuse_skills": [], "must_reuse_scripts": [], "compact_hint": ""}
     if not howto_script.is_file():
-        return {"ok": False, "skipped": True, "reason": "howto_flow_missing", "node_ids": [], "must_reuse_skills": [], "must_reuse_scripts": [], "compact_hint": ""}
+        return {"ok": False, "skipped": True, "reason": "howto_flow_missing", "detected_stacks": [], "node_ids": [], "must_reuse_skills": [], "must_reuse_scripts": [], "compact_hint": ""}
+
+    resolved_repo_dirs: list[str] = []
+    seen_dirs: set[str] = set()
+    for candidate in (
+        ([str(Path(repo_dir).expanduser())] if repo_dir else [])
+        + [str(Path(p).expanduser()) for p in (repo_dirs or []) if p]
+        + extract_target_repo_dirs(targets)
+    ):
+        if candidate and candidate not in seen_dirs:
+            seen_dirs.add(candidate)
+            resolved_repo_dirs.append(candidate)
 
     lookup_payload: dict[str, Any] | None = None
     manifest_payload: dict[str, Any] | None = None
@@ -312,7 +328,10 @@ def resolve_howto_reuse_manifest(
             except Exception as exc:
                 warnings.append(f"howto_lookup_err:{exc}")
             try:
-                manifest_payload = mod.generate_reuse_manifest(clean_query)
+                manifest_payload = mod.generate_reuse_manifest(
+                    clean_query,
+                    repo_dirs=resolved_repo_dirs or None,
+                )
             except Exception as exc:
                 warnings.append(f"howto_manifest_err:{exc}")
     else:
@@ -331,10 +350,11 @@ def resolve_howto_reuse_manifest(
             warnings.append(f"howto_lookup_err:{exc}")
 
         try:
-            r_manifest = runner(
-                [sys.executable, str(howto_script), "--reuse-manifest", clean_query, "--json"],
-                timeout=timeout,
-            )
+            manifest_cmd = [sys.executable, str(howto_script), "--reuse-manifest", clean_query]
+            for rd in resolved_repo_dirs:
+                manifest_cmd.extend(["--repo-dir", rd])
+            manifest_cmd.append("--json")
+            r_manifest = runner(manifest_cmd, timeout=timeout)
             if getattr(r_manifest, "returncode", 1) == 0:
                 parsed = json.loads(getattr(r_manifest, "stdout", "") or "{}")
                 if isinstance(parsed, dict):
@@ -350,6 +370,7 @@ def resolve_howto_reuse_manifest(
             "skipped": True,
             "reason": "howto_flow_unavailable",
             "warnings": warnings,
+            "detected_stacks": [],
             "node_ids": [],
             "must_reuse_skills": [],
             "must_reuse_shared_kits": [],
@@ -465,6 +486,7 @@ def apply_target_surface_and_reuse(
             target["session_id"] = _text(binding.get("to"))
     if reuse_manifest.get("ok"):
         target["reuse_manifest"] = {
+            "detected_stacks": list(reuse_manifest.get("detected_stacks") or []),
             "node_ids": list(reuse_manifest.get("node_ids") or []),
             "must_reuse_skills": list(reuse_manifest.get("must_reuse_skills") or []),
             "must_reuse_scripts": list(reuse_manifest.get("must_reuse_scripts") or []),
