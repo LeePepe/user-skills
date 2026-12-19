@@ -614,6 +614,13 @@ def build_plan(
     if phase0_discussion_only:
         for target in targets:
             _apply_phase0_discussion_lock(target, message)
+    for target in targets:
+        if not target.get("phase0_discussion_only"):
+            target["sub_prompt"] = merge_target_prompt(target, message)
+        topic = _topic_by_id(loaded_domain_map).get(_text(target.get("topic_id")))
+        resolve_target_space(target, topic, workspace_inventory, loaded_domain_map)
+        if isinstance(target.get("proposed_domain"), dict):
+            resolve_target_space(target, None, workspace_inventory, loaded_domain_map)
     reuse_manifest: dict[str, Any] = {
         "ok": False,
         "skipped": True,
@@ -626,16 +633,10 @@ def build_plan(
     if bool(surface_policy.get("auto_inject_reuse_manifest", True)):
         reuse_manifest = resolve_howto_reuse_manifest(
             message,
+            targets=targets,
             runner=howto_runner,
         )
     reuse_hint_line = format_reuse_hint_line(reuse_manifest)
-    for target in targets:
-        if not target.get("phase0_discussion_only"):
-            target["sub_prompt"] = merge_target_prompt(target, message)
-        topic = _topic_by_id(loaded_domain_map).get(_text(target.get("topic_id")))
-        resolve_target_space(target, topic, workspace_inventory, loaded_domain_map)
-        if isinstance(target.get("proposed_domain"), dict):
-            resolve_target_space(target, None, workspace_inventory, loaded_domain_map)
     effective_handoff_root = handoff_root if handoff_root is not None else os.environ.get("M2_HANDOFF_ROOT")
     if phase0_discussion_only:
         for target in targets:

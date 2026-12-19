@@ -61,10 +61,9 @@ R10 标识 `Astra` / `Fresh Eyes` 及实际模型；Phase 1 仍需 PNG/ImageRend
 
 | 任务技术栈 | Required Skills |
 |---|---|
-| SwiftUI 图表、数据联动与可视化 | `my-designer` + `design-studio`（按平台防火墙穿透 `apple-design-skill` 与 `impeccable` Native 子集） |
-| SwiftUI 界面、布局与材质（iOS 26／macOS 26） | `my-designer` + `design-studio`（禁载 Web 专属 `taste-skill` 与 Tailwind/Shadcn 规则） |
-| UI 视觉现代化与客观评审 | `my-designer`（含 `modernization-dimensions.md` 与 Visual Traceback）+ `design-studio` |
-| macOS / iOS SwiftPM 打包、测试与构建 | `xcode-cli` |
+| SwiftUI 视觉、布局、图表与现代评审 | `my-designer` + `design-studio`（穿透 Apple Native 子集；Visual Traceback） |
+| Swift 6 / iOS / macOS 实现与测试 | `ios-concurrency-swiftui` + `ios-architecture-testing` + `xcode-cli`（`pre-review-check` 自动扫 `CS-*`/`AT-*`/`DP-*`） |
+| iOS / macOS 性能、MenuBar 打包与提审 | `ios-debugging-performance` + `apple-qa-explorer` + `xcode-cli` |
 
 配额、缓存粘性与意图路由由网关 **`Magpie (:3425)`** 逻辑组接管（全局 `effort: high` + `long_context`，离线按 [runtime-profiles.yaml](runtime-profiles.yaml) 回退）：
 

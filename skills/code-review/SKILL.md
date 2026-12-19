@@ -35,6 +35,7 @@ Read-only two-axis review of one exact change surface. Pin the diff, gather repo
 3. Build one Spec packet, one Standards packet per changed layer, and an explicit unmapped packet when needed.
 4. Review intent and standards independently; validate findings JSON and compute verdict via `--validate-findings`.
 5. For UI diffs, run `shared-ci` design checks against `design.md` and load `my-designer` only for Visual Traceback. Classify findings `[IMPL_BUG]` or `[SPEC_GAP]`.
+6. For `.swift` diffs (iOS/macOS), require `ios-concurrency-swiftui`, `ios-architecture-testing`, and `ios-debugging-performance` 0-token auditors (`audit_concurrency_swiftui.py`, `audit_arch_testing.py`, `audit_debug_perf_release.py` — auto-run via `feedback_guard.py pre-review-check`) to clear blocking `CS-*` / `AT-*` / `DP-*` findings.
 
 Review is content-only: do not edit, commit, test, lint, build, or merge. Every changed file belongs to exactly one packet.
 
