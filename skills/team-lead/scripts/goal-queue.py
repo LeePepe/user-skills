@@ -44,6 +44,7 @@ from orchestration_policy import (  # noqa: E402
 from skill_runtime.cli_contract import SelfDisclosingArgumentParser  # noqa: E402
 from workflow_state import (authorization_budget, stable_problem_id, admit_replan, start_task_round,
                             apply_callback, goal_seed, init_authorization, resource_decision, ledger_metadata, refresh_queue_state, validate_callback_context)  # noqa: E402
+from closeout_guard import add_closeout_parser, ensure_safe_closeout_dir, format_contract_header_line, run_closeout_command  # noqa: E402
 
 try:
     from feedback_guard import (
@@ -487,7 +488,7 @@ def _default_ledger_skeleton(goal_name: str) -> str:
         "- 协调者 bot: joy\n"
         f"- TL: {goal_name}-goal-tl-r1 / 模型 group/steering (gemini-4-carbon)\n"
         f"- 机器: {os.environ.get('GTT_MACHINE', 'MacBook')}\n"
-        "- 合同版本: team-lead@HEAD\n\n"
+        f"{format_contract_header_line()}\n\n"
         "## Tasks\n"
         "| ID | 依赖 | 标题 | 负责 | 状态 | PR/head |\n"
         "|---|---|---|---|---|---|\n\n"
@@ -1751,6 +1752,8 @@ SUBCOMMAND_ALIASES: dict[str, str] = {
     "budget": "budget",
     "experiment": "experiment",
     "receive": "receive",
+    "closeout": "closeout",
+    "goal-done": "closeout",
 }
 
 
@@ -1968,6 +1971,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
 
     add_structural_plan_parser(subparsers, _add_handoff_dir_arg)
+    add_closeout_parser(subparsers)
 
     wave_parser = subparsers.add_parser(
         "next-wave",
@@ -2153,6 +2157,11 @@ def main(argv: Sequence[str] | None = None) -> int:
             payload = cmd_experiment(args)
         elif subcmd == "receive":
             payload = cmd_receive(args)
+        elif subcmd == "closeout":
+            safe_dir = ensure_safe_closeout_dir(args.handoff_dir)
+            args.handoff_dir = str(safe_dir)
+            with _queue_lock(safe_dir):
+                return run_closeout_command(args)
         else:
             raise ValueError(f"Unknown subcommand: {args.subcommand}")
         _maybe_notify(Path(args.handoff_dir))

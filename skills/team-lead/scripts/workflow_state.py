@@ -29,6 +29,24 @@ TASK_REACTIVATION_EVENTS = {"READY", "DISPATCHED", "HOT_APPEND", "ENQUEUED", "RE
 CALLBACK_EVENTS = RESOLUTION_EVENTS | {"GOAL_DONE"}
 TERMINAL = {"done", "cancelled", "canceled"}
 TIME_RE = re.compile(r"\d{4}-\d\d-\d\d(?:T\d\d:\d\d(?::\d\d(?:\.\d+)?)?(?:Z|[+-]\d\d:?\d\d)?)?")
+_NEGATED_HOLD_RE = re.compile(
+    r"\b(?:no|not|never|do\s+not|don't|without|refus\w*|den(?:y|ied)|disallow\w*|unauthoriz\w*|unapprov\w*)\b[^|;.\n]{0,40}\bhold\b"
+    r"|\bhold\b[^|;.\n]{0,40}\b(?:not|never|denied|refused|disallowed|unauthorized|unapproved)\b",
+    re.I,
+)
+_AUTHORIZED_HOLD_RE = re.compile(
+    r"\b(?:HOLD_CLOSEOUT_AUTHORIZED|HOLD_AUTHORIZED|AUTHORIZED_HOLD|OWNER_HOLD)\b"
+    r"|\bhold\b[^|;.\n]{0,40}\b(?:authorized|approved)\b"
+    r"|\b(?:authorized|approved|authorize|approve)\s+(?:closeout\s+)?hold\b",
+    re.I,
+)
+
+
+def is_authorized_hold_note(note: str) -> bool:
+    text = str(note or "")
+    if _NEGATED_HOLD_RE.search(text):
+        return False
+    return bool(_AUTHORIZED_HOLD_RE.search(text))
 
 
 @dataclass
@@ -198,6 +216,10 @@ def _matches(prior, item):
         if prior.get("spec_sha") and item.get("spec_sha") not in {"", prior.get("spec_sha")}:
             return False
         return True
+    if item["event"] == "REVIEW_PASS" and (
+        prior["event"] == "REVIEW_FAIL" or prior.get("EVT") == "REVIEW_FAIL"
+    ) and not prior["task_id"]:
+        return (not prior.get("spec_sha") or item.get("spec_sha") in {"", prior.get("spec_sha")})
     return bool(reference and prior["event_id"] == reference)
 
 
@@ -214,6 +236,7 @@ def reduce_events(goal_dir: Path, lines: Iterable[str], now=None, stall_seconds=
     same_spec_reopen = False
     unverified_closeout = False
     cancelled = False
+    authorized_hold = False
     pr_states = {}
     for item in parsed:
         event, declared = item["event"], item["epoch"]
@@ -233,6 +256,7 @@ def reduce_events(goal_dir: Path, lines: Iterable[str], now=None, stall_seconds=
             unverified_tasks.clear()
             unverified_closeout = False
             state.epoch = max(state.epoch + 1, declared)
+            authorized_hold = False
             active, dispatches, counts, actors, pr_states = {}, {}, {}, set(), {}
             state.spec_sha = ""
             saw_done, cancelled, state.goal_is_done = False, False, False
@@ -258,6 +282,8 @@ def reduce_events(goal_dir: Path, lines: Iterable[str], now=None, stall_seconds=
         if event in TASK_REACTIVATION_EVENTS:
             pre_reopen_tasks.difference_update(task_ids)
             unverified_tasks.difference_update(task_ids)
+        if event in {"OWNER_DECISION", "GO_RECORDED", "DECISION"} and is_authorized_hold_note(item.get("note", "")):
+            authorized_hold = True
         if spec and event not in CALLBACK_EVENTS:
             state.spec_sha = spec
             retired_specs.discard(spec)
@@ -320,7 +346,7 @@ def reduce_events(goal_dir: Path, lines: Iterable[str], now=None, stall_seconds=
     # A legacy closed epoch is historical; a later reopen starts a clean stream.
     state.unresolved_events = list(active.values())
     state.failures = sorted({item["event"] for item in active.values()})
-    gate, pending = _queue_gate(queue), any(pr_states.values())
+    gate, pending = _queue_gate(queue), any(pr_states.values()) and not authorized_hold
     state.status = "superseded" if superseded else ("done" if state.goal_is_done else "active")
     state.healthy = not active
     if active:
