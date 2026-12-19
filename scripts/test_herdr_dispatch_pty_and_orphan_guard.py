@@ -43,16 +43,16 @@ elif args[:2]==['pane','close']: print('{}')
     def calls(log):
         return [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
 
-    def test_baseline_subsumed_dirs_dropped_below_1024(self):
+    def test_preserves_baseline_dirs_below_1024_without_dot(self):
         with tempfile.TemporaryDirectory(dir=str(Path.home() / 'Development')) as td:
-            home = Path.home()
             cwd = Path(td) / 'worktrees' / 'wt'
             cwd.mkdir(parents=True)
             result, log = self.run_case(cwd=cwd, base_dir=Path(td))
             self.assertEqual(result.returncode, 0, result.stderr)
             start = next(call for call in self.calls(log) if call[:2] == ['agent', 'start'])
-        self.assertIn(str(home / 'Development'), start)
-        self.assertNotIn(str(cwd), start)
+        self.assertIn(str(cwd), start)
+        self.assertIn(str(Path.home() / 'Development' / 'user-skills'), start)
+        self.assertNotIn('.', start)
 
     def test_compacts_caller_nested_dirs_above_1024(self):
         td = tempfile.mkdtemp()
