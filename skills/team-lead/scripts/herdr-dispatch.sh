@@ -244,8 +244,6 @@ if [[ "$INFERRED_GOAL_CONTEXT" -eq 1 ]]; then
   printf '[herdr-dispatch] Advisory: inferred --cwd/--prompt from %s/spec.md. See skills/team-lead/references/bots-and-agents.md\n' "$GOAL_HANDOFF_DIR" >&2
 fi
 if [[ -n "$CWD" && ! -d "$CWD" ]]; then REQUESTED_CWD="${REQUESTED_CWD:-$CWD}"; FALLBACK_CWD="$USER_SKILLS_DIR"; if [[ ! -d "$FALLBACK_CWD" ]]; then FALLBACK_CWD="$CWD"; while [[ ! -d "$FALLBACK_CWD" && "$FALLBACK_CWD" != "/" ]]; do FALLBACK_CWD="$(dirname "$FALLBACK_CWD")"; done; [[ "$FALLBACK_CWD" == "/" || "$FALLBACK_CWD" == "$HOME" || ! -d "$FALLBACK_CWD" ]] && FALLBACK_CWD="$HOME/Development"; fi; printf '[herdr-dispatch] Advisory: requested --cwd %s does not exist; using existing fallback %s. See skills/team-lead/references/bots-and-agents.md\n' "$CWD" "$FALLBACK_CWD" >&2; CWD="$FALLBACK_CWD"; fi; REQUESTED_CWD_PARENT="${REQUESTED_CWD:+$(dirname "$REQUESTED_CWD")}"
-# Entry coordinators (normal CLI, Grok Bot local-exec-daemon, Cindy) launching a Goal Steering TL
-# outside a Herdr pane automatically bootstrap a background Herdr workspace.
 if [[ "$ROLE" == "team_lead" && -z "$TARGET_WORKSPACE_ID" && ( "${HERDR_ENV:-}" != "1" || -z "$SRC_PANE" ) ]]; then
   NEW_WORKSPACE=1
 fi
