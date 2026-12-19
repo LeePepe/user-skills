@@ -20,6 +20,10 @@ from . import quota_protection as _quota_protection
 from . import safety_paths as _safety_paths
 from . import session_context as _session_context
 from . import cindy_bridge as _cindy_bridge
+from . import yaml_subset as _yaml_subset
+from . import surface_config as _surface_config
+from . import orca_bridge as _orca_bridge
+from . import tier_and_reuse as _tier_and_reuse
 from . import watchdog as _watchdog
 from . import rollup_state as _rollup_state
 from . import m2_store as _m2_store
@@ -29,8 +33,8 @@ from . import space_tidy as _space_tidy
 from . import v2_commands as _v2_commands
 
 _MODULES = [
-    _constants_and_paths, _session_context, _quota_protection, _herdr_discovery,
-    _domain_map, _jev_and_intent, _cleanup_and_eviction, _cindy_bridge, _plan_builder,
+    _constants_and_paths, _yaml_subset, _surface_config, _session_context, _quota_protection, _herdr_discovery,
+    _domain_map, _jev_and_intent, _cleanup_and_eviction, _cindy_bridge, _orca_bridge, _tier_and_reuse, _plan_builder,
     _apply_engine, _rollup_state, _hub_format, _linear_sync, _output_budget, _dispatch_apply, _safety_paths,
     _permission_guard, _issue_watch, _watchdog,
     _m2_store, _library_and_pow, _reactions, _space_tidy, _v2_commands,

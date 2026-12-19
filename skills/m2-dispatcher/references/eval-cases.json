@@ -286,7 +286,7 @@
       "cmd": "python3 skills/personal-m2-assistant/scripts/m2-router.py --help",
       "expect_exit": 0,
       "expect_stdout_contains": [
-        "{auto,herdr,cindy,dsh,stdout}"
+        "{auto,herdr,cindy,orca,dsh,stdout}"
       ],
       "file": "skills/m2-dispatcher/SKILL.md",
       "must_contain": [

@@ -105,9 +105,11 @@ def _resolve_target_transport(
         target.setdefault("transport_resolution", "auto_cindy_when_from_cindy")
         return "cindy"
     source = _text(target.get("source"))
-    if source in {"cindy", "herdr", "dsh"}:
+    if source in {"cindy", "herdr", "dsh", "orca"}:
         return source
     discovered_sources = {_text(item.get("source")) for item in (plan.get("discovery") or {}).get("sessions", []) if isinstance(item, dict)}
+    if "orca" in discovered_sources:
+        return "orca"
     if "herdr" in discovered_sources:
         return "herdr"
     if "dsh" in discovered_sources or _url_base(target, plan):
@@ -116,7 +118,7 @@ def _resolve_target_transport(
         return "cindy"
     if _text(target.get("dispatch_script") or os.environ.get("M2_ROUTER_HERDR_DISPATCH") or os.environ.get("HERDR_PANE_ID") or os.environ.get("HERDR_BIN") or shutil.which("herdr")):
         return "herdr"
-    raise RouterError(f"cannot resolve delivery transport for NEW_M2 target {target.get('target_repo', 'unspecified')}; specify --transport herdr|cindy|dsh|stdout")
+    raise RouterError(f"cannot resolve delivery transport for NEW_M2 target {target.get('target_repo', 'unspecified')}; specify --transport herdr|cindy|orca|dsh|stdout")
 
 def _authoritative_apply_space(target: dict[str, Any], plan: dict[str, Any], domain_map_file: str | Path | None = None) -> tuple[str, list[str]]:
     topic_id = _text(target.get("topic_id"))

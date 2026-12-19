@@ -30,6 +30,10 @@ _FREE_M3_TOOLS = frozenset({
     "manage_user_questions",
     "m2_store_write",
     "m2_space_update",
+    "orca_orchestration_send",
+    "reply_to_user",
+    "write_memory",
+    "update_space",
 })
 _COUNTED_METADATA_TOOLS = frozenset({
     "list_sessions",
@@ -38,8 +42,26 @@ _COUNTED_METADATA_TOOLS = frozenset({
     "get_chat_history",
     "list_history_devices",
     "get_current_session_id",
+    "orca_bot_list",
+    "orca_bot_chats",
+    "orca_worktree_ps",
 })
-_FREE_M3_ROUTER_RE = re.compile(r"m2-router\.py\s+(?:--plan|--apply|--status|--space|--library|--inbox|status|space|library|inbox)\b", re.I)
+_FREE_M3_ROUTER_RE = re.compile(
+    r"(?:m2-router\.py\s+(?:--plan|--apply|--status|--space|--library|--inbox|status|space|library|inbox)\b"
+    r"|orca\s+orchestration\s+(?:send|reply|ask|worker-start)\b)",
+    re.I,
+)
+_COUNTED_ORCA_READ_RE = re.compile(
+    r"orca\s+(?:bot\s+(?:list|chats|item\s+list)|worktree\s+ps)\b",
+    re.I,
+)
+_HEAVY_DELEGATE_FIRST_RE = re.compile(
+    r"(?:(?:查|读|翻|搜|grep|分析|排查)[^\n]{0,16}(?:源码|代码|仓库|日志|数据库|commit|diff|报错|堆栈)"
+    r"|跨(?:时间窗|周|月|季度|多仓|设备)[^\n]{0,12}(?:盘点|汇总|分析|调研|统计)"
+    r"|(?:生成|撰写|输出|写一篇|整理成)[^\n]{0,16}(?:完整报告|深度报告|方案文档|设计文档|博客|交付物|deck|spec\.md|design\.md)"
+    r"|\b(?:deep\s+research|codebase\s+audit|full\s+inventory|generate\s+deliverable|read\s+source|grep\s+code)\b)",
+    re.I,
+)
 
 
 def _text(value: Any) -> str:
@@ -163,6 +185,8 @@ def check_round_budget(
             continue
 
         matched_meta = sorted(all_tools & _COUNTED_METADATA_TOOLS)
+        if not matched_meta and _COUNTED_ORCA_READ_RE.search(text):
+            matched_meta = ["orca_metadata_read"]
         if matched_meta:
             step_key = _text(event.get("step_id") or event.get("turn_step"))
             if step_key:
@@ -282,6 +306,107 @@ def check_boundary(
         "checked_events": len(events),
         "first_violation": evidence[0] if evidence else None,
         "round_budget": round_budget,
+        "guidance": REFERENCE,
+    }
+
+
+def check_router_budget(
+    *,
+    events: list[dict[str, Any]] | None = None,
+    message: str = "",
+    max_lookup_rounds: int | None = None,
+    surface_config: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Bunny-style pre-flight & runtime router budget gate.
+
+    - Zero-round actions: dispatching (`send_to_session`, `orca orchestration send`, `m2-router --plan/--apply`),
+      ledger/Space/memory writes, and replying/asking the Owner.
+    - Heavy research / source code reading / cross-window inventory / deliverable generation triggers a
+      first-step `DISPATCH_FIRST` recommendation and enforces `policy.router_max_lookup_rounds`.
+    """
+    if max_lookup_rounds is None:
+        cfg_rounds = None
+        if isinstance(surface_config, dict):
+            policy = surface_config.get("policy")
+            if isinstance(policy, dict) and policy.get("router_max_lookup_rounds") is not None:
+                try:
+                    cfg_rounds = int(policy["router_max_lookup_rounds"])
+                except (TypeError, ValueError):
+                    cfg_rounds = None
+        budget = DEFAULT_MAX_METADATA_ROUNDS if cfg_rounds is None else max(0, cfg_rounds)
+    else:
+        budget = max(0, int(max_lookup_rounds))
+
+    ev_list = list(events or [])
+    round_state = check_round_budget(ev_list, max_metadata_rounds=budget)
+    clean_msg = _text(message)
+    heavy_hit = bool(clean_msg and _HEAVY_DELEGATE_FIRST_RE.search(clean_msg))
+
+    # Also detect direct source/code inspection inside events for pre-flight refusal.
+    source_violation = None
+    if ev_list:
+        boundary_probe = check_boundary(ev_list, max_metadata_rounds=budget, enforce_round_budget=True)
+        fv = boundary_probe.get("first_violation")
+        if isinstance(fv, dict) and fv.get("code") in {
+            "M3_DIRECT_SOURCE_INVESTIGATION",
+            "M3_IMPLEMENTATION",
+            "M3_ROUND_BUDGET_EXCEEDED",
+        }:
+            source_violation = fv
+
+    if source_violation is not None:
+        action = "REFUSE_AND_DISPATCH"
+        code = str(source_violation.get("code") or "ROUTER_BUDGET_EXCEEDED")
+        ok = False
+        advice = (
+            f"Router budget guard refused direct work ({code}): "
+            "delegate immediately to the target Domain M2, specialist bot, or M1 code backend."
+        )
+    elif round_state["refused"]:
+        action = "REFUSE_AND_DISPATCH"
+        code = "M3_ROUND_BUDGET_EXCEEDED"
+        ok = False
+        advice = round_state["reminder"]
+    elif heavy_hit and round_state["rounds_used"] >= budget and budget > 0:
+        action = "REFUSE_AND_DISPATCH"
+        code = "ROUTER_HEAVY_TASK_BUDGET_EXHAUSTED"
+        ok = False
+        advice = (
+            f"Heavy research/code/deliverable task reached router_max_lookup_rounds ({round_state['rounds_used']}/{budget}). "
+            "Do not do direct investigation; dispatch via m2-router --plan / --apply now."
+        )
+    elif heavy_hit:
+        action = "DISPATCH_FIRST"
+        code = "ROUTER_DISPATCH_FIRST_RECOMMENDED"
+        ok = True
+        advice = (
+            f"First-step Bunny gate: heavy research/code/inventory/deliverable request detected. "
+            f"Skip direct digging and dispatch on step 1 (remaining metadata lookup budget: {max(0, budget - round_state['rounds_used'])}/{budget})."
+        )
+    elif round_state["rounds_used"] == budget and budget > 0:
+        action = "WARN_DISPATCH_NEXT"
+        code = "ROUTER_BUDGET_LIMIT_REACHED"
+        ok = True
+        advice = round_state["reminder"]
+    else:
+        action = "ALLOW"
+        code = "ROUTER_BUDGET_OK"
+        ok = True
+        advice = ""
+
+    return {
+        "ok": ok,
+        "code": code,
+        "action": action,
+        "heavy_work_detected": heavy_hit,
+        "rounds_used": round_state["rounds_used"],
+        "max_lookup_rounds": budget,
+        "remaining_rounds": max(0, budget - round_state["rounds_used"]),
+        "free_calls": round_state["free_calls"],
+        "counted_calls": round_state["counted_calls"],
+        "refused": not ok,
+        "first_violation": source_violation,
+        "advice": advice,
         "guidance": REFERENCE,
     }
 

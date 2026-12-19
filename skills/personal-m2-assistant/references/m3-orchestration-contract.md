@@ -29,6 +29,14 @@ The hint is optional and must be factual. The instruction must not silently repl
 - A Cindy M2 is not an M1 runtime. Once a Goal and Plan are approved for implementation, M1 runs in Herdr via the normal `herdr-dispatch.sh --role team_lead` path. Never create M1 in Cindy with `send_to_session`.
 - `--plan` is read-only. `--apply` requires the existing Owner approval gate and must preserve the same target-specific prompts.
 
+## Config-Driven Surface & Policy Contract
+
+- Shared config priority: split directory (`--surface-config-dir` > `M2_ROUTER_CONFIG_DIR` > `~/.config/m2-router/` loading `policy.yaml` + `surfaces/*.yaml`) > legacy single file (`--surface-config` > `M2_ROUTER_SURFACES_CONFIG` > `~/.config/m2-router/surfaces.yaml`) > built-in defaults (zero-crash fallback). See [`surface-config-example/policy.yaml`](surface-config-example/policy.yaml) + `surface-config-example/surfaces/{orca,cindy,herdr}.yaml` (and legacy [`surfaces.example.yaml`](surfaces.example.yaml)).
+- Canonical roles & per-surface `role_dispatch`: roles are inherited from the single source of truth `skills/team-lead/references/runtime-profiles.yaml` (`gateway.groups` / `tiers`, with safe fallback to `policy.yaml` `roles_ref.canonical_roles`); no parallel role names or duplicate model/vendor lists. Each surface file defines `role_dispatch` (including cross-surface `delegate_surface` + `fallback`); resolve via `--resolve-role <role> --surface <orca|cindy|herdr> --json` or `plan.role_binding`.
+- Four-tier intent routing (`L0` / `L1` / `L2` / `L3` / `M1_code`): `L0` returns `bypass_global_context=true` without creating a Space/M2; non-`L0` automatically calls `howto_flow.py --lookup` and `--reuse-manifest` when `policy.auto_inject_reuse_manifest=true` and injects a concise `[Reuse Manifest]` pointer into dispatched prompts.
+- `--transport orca` discovers bots/chats/worktrees via `orca bot list`, `orca bot chats --bot <ingress_bot>`, and `orca worktree ps` (offline `--mock-orca-json`), routes `specialists` (`email`/`teams`) to specialist bots, and isolates L2 Spaces as multi-chats (`--chat <id|new> --subject "[Space] <space>"`) on the ingress bot while emitting `surface_primitives`.
+- Pre-flight & runtime Bunny budget gate: `--check-router-budget [--events-jsonl <file>] [--message <text>] [--surface-config <path>] --json` counts dispatch/ledger/reply as 0 rounds, recommends `DISPATCH_FIRST` for heavy research/code/inventory/deliverable prompts, and refuses direct work once `policy.router_max_lookup_rounds` is exceeded.
+
 ## Boundary guard
 
 Run the guard against the current event trace and, when available, the exact prompt that will be dispatched:

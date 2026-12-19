@@ -5,8 +5,10 @@ from ._imports import *
 from .constants_and_paths import _run_command, append_herdr_origin_tag, merge_target_prompt, strip_herdr_origin_comments
 
 from .apply_engine import _post_json
+from .orca_bridge import _apply_orca
+from .surface_config import load_surface_config
 
-def apply_plan(plan: dict[str, Any], *, approve: bool = False, register_new_domains: bool = False, cleanup_duplicates: bool = False, replace_stale_m2: bool = False, domain_map_file: str | Path | None = None, plan_file: str | Path | None = None, apply_receipt_file: str | Path | None = None, state_file: str | Path | None = None, reset_state: bool = False, handoff_root: str | Path | None = None, agent_records: list[dict[str, Any]] | None = None, transport: str = "auto", sync_linear: bool = False, no_sync_linear: bool = False, hub_issue: str | None = None, local_hostname: str | None = None, linear_runner: CommandRunner | None = None, hub_issue_payload: dict[str, Any] | None = None, caller_bot: str = "", no_supervision: bool = False, no_routine: bool = False, spawn_background_sync: bool = False, source_cindy_session_id: str = "", source_cindy_device_id: str = "", source_cindy_workspace_kind: str = "", auto_detect_cindy_source: bool = False, verify_cindy_source: bool = False, cindy_mcp_caller: Callable[..., dict[str, Any]] | None = None, mock_cindy_mcp: dict[str, Any] | None = None, runner: Callable[..., subprocess.CompletedProcess[str]] = _run_command, poster: Callable[..., dict[str, Any]] = _post_json) -> dict[str, Any]:
+def apply_plan(plan: dict[str, Any], *, approve: bool = False, register_new_domains: bool = False, cleanup_duplicates: bool = False, replace_stale_m2: bool = False, domain_map_file: str | Path | None = None, plan_file: str | Path | None = None, apply_receipt_file: str | Path | None = None, state_file: str | Path | None = None, reset_state: bool = False, handoff_root: str | Path | None = None, agent_records: list[dict[str, Any]] | None = None, transport: str = "auto", sync_linear: bool = False, no_sync_linear: bool = False, hub_issue: str | None = None, local_hostname: str | None = None, linear_runner: CommandRunner | None = None, hub_issue_payload: dict[str, Any] | None = None, caller_bot: str = "", no_supervision: bool = False, no_routine: bool = False, spawn_background_sync: bool = False, source_cindy_session_id: str = "", source_cindy_device_id: str = "", source_cindy_workspace_kind: str = "", auto_detect_cindy_source: bool = False, verify_cindy_source: bool = False, cindy_mcp_caller: Callable[..., dict[str, Any]] | None = None, mock_cindy_mcp: dict[str, Any] | None = None, surface_config: dict[str, Any] | None = None, surface_config_file: str | Path | None = None, surface_config_dir: str | Path | None = None, orca_bin: str | None = None, mock_orca: dict[str, Any] | None = None, runner: Callable[..., subprocess.CompletedProcess[str]] = _run_command, poster: Callable[..., dict[str, Any]] = _post_json) -> dict[str, Any]:
     """Dispatch approved work; stdout previews persist only explicitly supplied state/receipt paths."""
     if plan.get("schema_version") != SCHEMA_VERSION:
         raise RouterError("unsupported plan schema")
@@ -135,8 +137,10 @@ def apply_plan(plan: dict[str, Any], *, approve: bool = False, register_new_doma
                 })
             raw_sub_prompt = strip_herdr_origin_comments(merge_target_prompt(dispatch_target, _text(plan.get("message"))))
             hint = _text(dispatch_target.get("rag_context_hint"))
-            if hint:
-                prompt_body = f"[RAG/context hint]\n{hint}\n\n[Dispatched instruction]\n{raw_sub_prompt}"
+            reuse_hint = _text(dispatch_target.get("reuse_context_hint"))
+            combined_hint = "\n".join(part for part in (hint, reuse_hint) if part)
+            if combined_hint:
+                prompt_body = f"[RAG/context hint]\n{combined_hint}\n\n[Dispatched instruction]\n{raw_sub_prompt}"
             else:
                 prompt_body = raw_sub_prompt
             slot_hint = _text(dispatch_target.get("slot_id") or dispatch_target.get("task_label") or dispatch_target.get("topic_id") or dispatch_target.get("target_repo"), f"m2-{target_seq}")
@@ -172,6 +176,17 @@ def apply_plan(plan: dict[str, Any], *, approve: bool = False, register_new_doma
                     mock_cindy_mcp=mock_cindy_mcp,
                     runner=runner,
                 )
+            elif selected == "orca":
+                loaded_sc = surface_config if isinstance(surface_config, dict) else load_surface_config(surface_config_file, config_dir=surface_config_dir)
+                receipt = _apply_orca(
+                    dispatch_target,
+                    plan,
+                    prompt,
+                    surface_config=loaded_sc,
+                    orca_bin=orca_bin,
+                    mock_orca=mock_orca,
+                    runner=runner,
+                )
             elif selected == "herdr":
                 receipt = _apply_herdr(dispatch_target, plan, prompt, runner=runner, index=target_seq, used_names=used_herdr_names, created_workspaces=created_workspaces, domain_map_file=domain_map_file)
             elif selected == "dsh":
@@ -183,7 +198,11 @@ def apply_plan(plan: dict[str, Any], *, approve: bool = False, register_new_doma
                 if isinstance(receipt.get("receipt"), dict)
                 else dispatch_target.get("pane_id")
             )
-            session_id_val = _text(receipt.get("session_id") or receipt.get("target")) if selected in {"dsh", "cindy"} else _text(dispatch_target.get("session_id") or receipt.get("target"))
+            session_id_val = _text(receipt.get("session_id") or receipt.get("target")) if selected in {"dsh", "cindy", "orca"} else _text(dispatch_target.get("session_id") or receipt.get("target"))
+            if selected == "orca":
+                dispatch_target["transport"] = "orca"
+                dispatch_target["source"] = "orca"
+                dispatch_target["session_id"] = session_id_val
             if selected == "cindy":
                 dispatch_target["transport"] = "cindy"
                 dispatch_target["source"] = "cindy"

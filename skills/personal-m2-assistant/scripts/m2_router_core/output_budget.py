@@ -161,6 +161,12 @@ def bounded_json_payload(
             warnings = [str(w) for w in discovery["warnings"]]
             discovery["warnings"] = warnings[: (2 if compact_mode else 4)]
 
+    if isinstance(work.get("reuse_manifest"), dict):
+        if len(work["reuse_manifest"].get("must_reuse_skills") or []) > 4:
+            work["reuse_manifest"]["must_reuse_skills"] = work["reuse_manifest"]["must_reuse_skills"][:4]
+        if len(work["reuse_manifest"].get("must_reuse_scripts") or []) > 3:
+            work["reuse_manifest"]["must_reuse_scripts"] = work["reuse_manifest"]["must_reuse_scripts"][:3]
+
     for target in [t for t in (work.get("targets") or []) if isinstance(t, dict)]:
         _compact_target(target, compact_mode=compact_mode)
 

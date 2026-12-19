@@ -1,0 +1,63 @@
+# Orca Surface Profile (Sanitized Example)
+surface: orca
+enabled: true
+ingress_bot: "Global Router"
+
+primitives:
+  space_binding: "bot_chat"
+  chat_title_prefix: "[Space] "
+  ephemeral_primitive: "current_chat_direct"
+  gate_primitive: "orca_item"
+  async_wait_primitive: "orca_automation"
+
+specialists:
+  email: "bot:Email Digest"
+  teams: "bot:Teams Summary"
+
+role_dispatch:
+  explorer:
+    primitive: "invoke_subagent"
+    subagent_type: "research"
+    worktree: "none"
+  research_primary:
+    primitive: "invoke_subagent"
+    subagent_type: "research"
+    worktree: "none"
+  research_co:
+    primitive: "invoke_subagent"
+    subagent_type: "research"
+    worktree: "none"
+  planner:
+    primitive: "bot_chat"
+  planner_reviewer:
+    primitive: "invoke_subagent"
+    subagent_type: "research"
+    worktree: "none"
+  code_reviewer:
+    primitive: "orca_worker"
+    worktree: "new-child"
+    cross_vendor_from_runtime_profiles: true
+    read_only: true
+  fresh_eyes:
+    primitive: "delegate_surface"
+    target_surface: "herdr"
+  designer:
+    primitive: "bot_chat"
+  team_lead:
+    primitive: "delegate_surface"
+    target_surface: "herdr"
+    fallback:
+      primitive: "orca_worker"
+      worktree: "new-child"
+  writer:
+    primitive: "orca_worker"
+    worktree: "new-child"
+  mechanical:
+    primitive: "orca_worker"
+    worktree: "new-child"
+  pr_monitor:
+    primitive: "orca_automation"
+    command: "watch-pr"
+  specialist:
+    primitive: "orca_bot_handoff"
+    command: "orchestration send --to bot:<name>"
