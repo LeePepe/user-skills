@@ -9,7 +9,7 @@ import sys
 import tempfile
 import unittest
 
-from rsi_control.scenario_config import load_scenario_config
+from rsi_control.scenario_config import ScenarioConfig, load_scenario_config
 from rsi_evolution.g1_cycle_slice import BranchRecoveryLedger
 from rsi_evolution.g2_workflow import G2WorkflowEngine
 
@@ -37,7 +37,9 @@ class TestRsiV4G2Workflow(unittest.TestCase):
             }
         })
         self.assertTrue(result["admitted"])
-        self.assertEqual(result["ledger"]["replay_kind"], "deterministic_holdout_ab")
+        self.assertEqual(result["ledger"]["replay_kind"], "discovery_only_no_ab")
+        self.assertIs(result["ledger"]["offline_effective"], False)
+        self.assertTrue(all(item["owned_paths"] for item in result["admitted"]))
 
     def test_real_scenario_inputs_run(self) -> None:
         par_payload = {
@@ -89,6 +91,36 @@ class TestRsiV4G2Workflow(unittest.TestCase):
         ])
         self.assertEqual({x["candidate_id"] for x in waves[0]}, {"a", "b"})
         self.assertEqual(waves[1][0]["candidate_id"], "c")
+
+    def test_extractor_requires_tool_name(self) -> None:
+        raw = json.loads((SCENARIOS / "main_engineering.json").read_text(encoding="utf-8"))
+        del raw["signal_extractors"][0]["tool_name"]
+        with self.assertRaises(ValueError):
+            ScenarioConfig.from_mapping(raw)
+
+    def test_overlapping_extractor_paths_are_sequential(self) -> None:
+        raw = json.loads((SCENARIOS / "main_engineering.json").read_text(encoding="utf-8"))
+        raw["signal_extractors"][1]["owned_paths"] = raw["signal_extractors"][0]["owned_paths"]
+        custom_engine = G2WorkflowEngine(ScenarioConfig.from_mapping(raw))
+        result = custom_engine.run({
+            "records": {
+                "warehouse_sessions": [{"error": True, "family_id": "a"}, {"error": True, "family_id": "b"}],
+                "handoff_units": [{"missing_structured_r10": True, "family_id": "a"}, {"missing_structured_r10": True, "family_id": "b"}],
+            }
+        })
+        self.assertGreaterEqual(len(result["waves"]), 2)
+
+    def test_out_of_order_dependencies_schedule_frontier(self) -> None:
+        waves = engine().plan_waves([{"candidate_id": "b", "depends_on": ["a"]}, {"candidate_id": "a"}])
+        self.assertEqual([[item["candidate_id"] for item in wave] for wave in waves], [["a"], ["b"]])
+
+    def test_direct_plan_waves_veto(self) -> None:
+        with self.assertRaises(ValueError):
+            engine().plan_waves([{"candidate_id": "e", "landing_dimension": "eval_judge_config", "target_round_id": "rsi-v4-g2", "independent_historical_counterexample_verified": True}])
+
+    def test_discovery_ledger_cannot_claim_offline_effectiveness(self) -> None:
+        with self.assertRaises(ValueError):
+            engine().build_g2_separate_ledger(offline_effective=True, replay_kind="discovery_only_no_ab")
 
     def test_dependency_order_and_unknown_rejection(self) -> None:
         with self.assertRaises(ValueError):

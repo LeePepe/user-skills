@@ -53,9 +53,14 @@ class ScenarioConfig:
         for index, extractor in enumerate(extractors):
             if not isinstance(extractor, Mapping):
                 raise ValueError(f"signal_extractors[{index}] must be an object")
-            _required_text(extractor.get("tool_name", f"extractor-{index}"), "tool_name")
+            _required_text(extractor.get("tool_name"), "tool_name")
             _required_text(extractor.get("source"), "source")
             _required_text(extractor.get("finding_key"), "finding_key")
+            if "owned_paths" in extractor:
+                owned_paths = extractor["owned_paths"]
+                if (not isinstance(owned_paths, (list, tuple)) or isinstance(owned_paths, (str, bytes))
+                        or any(not isinstance(path, str) or not path.strip() for path in owned_paths)):
+                    raise ValueError("owned_paths must be a list or tuple of non-empty strings")
             if extractor.get("landing_dimension") not in LANDING_DIMENSIONS:
                 raise ValueError("signal extractor has an invalid landing_dimension")
             if extractor.get("compute_tier") not in COMPUTE_TIERS:

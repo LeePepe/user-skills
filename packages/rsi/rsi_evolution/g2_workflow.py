@@ -80,6 +80,10 @@ class G2WorkflowEngine:
                     "independent_families": set(), "tools": set(), "records": [],
                 })
                 item["tools"].add(tool)
+                for owned_path in rule.get("owned_paths", ()):
+                    normalized = os.path.normpath(owned_path)
+                    if normalized not in item.setdefault("owned_paths", []):
+                        item["owned_paths"].append(normalized)
                 item["records"].extend(matches)
                 for row in matches:
                     family = row.get("family_id") or row.get("task_family") or row.get("family")
@@ -111,43 +115,56 @@ class G2WorkflowEngine:
         return self.plan_waves(candidates)
 
     def plan_waves(self, candidates: Sequence[Mapping[str, Any]]) -> list[list[dict[str, Any]]]:
-        by_id = {str(c.get("candidate_id", c.get("finding_key", i))): c for i, c in enumerate(candidates)}
-        visiting: set[str] = set()
-        visited: set[str] = set()
-        def deps(cid: str) -> None:
-            if cid in visiting: raise ValueError("dependency cycle")
-            if cid in visited: return
-            visiting.add(cid)
-            for dep in by_id[cid].get("depends_on", ()):
-                dep_id = str(dep)
-                if dep_id not in by_id: raise ValueError(f"unknown dependency: {dep_id}")
-                deps(dep_id)
-            visiting.remove(cid); visited.add(cid)
-        for cid in by_id: deps(cid)
+        normalized: list[dict[str, Any]] = []
+        by_id: dict[str, dict[str, Any]] = {}
+        for index, raw in enumerate(candidates):
+            candidate = self.validate_candidate(raw)
+            cid = str(candidate.get("candidate_id") or candidate.get("finding_key") or candidate.get("id") or f"cand-{index}")
+            if not cid.strip() or cid in by_id:
+                raise ValueError(f"duplicate candidate id: {cid}")
+            candidate["candidate_id"] = cid
+            candidate["depends_on"] = [str(dep) for dep in candidate.get("depends_on", ())]
+            normalized.append(candidate)
+            by_id[cid] = candidate
+        for candidate in normalized:
+            for dep in candidate["depends_on"]:
+                if dep not in by_id:
+                    raise ValueError(f"unknown dependency: {dep}")
         def overlap(left: str, right: str) -> bool:
             a, b = Path(os.path.normpath(left)), Path(os.path.normpath(right))
-            if str(a) == os.sep or str(b) == os.sep: return str(a) == str(b)
+            if str(a) == os.sep or str(b) == os.sep:
+                return str(a) == str(b)
             return a == b or a.is_relative_to(b) or b.is_relative_to(a)
+        remaining = list(normalized)
+        completed_ids: set[str] = set()
         waves: list[list[dict[str, Any]]] = []
-        for candidate in candidates:
-            paths = tuple(candidate.get("owned_paths", ()))
-            dependency_wave = max((next((i for i, w in enumerate(waves) if any(str(x.get("candidate_id", x.get("finding_key", j))) == str(d) for j, x in enumerate(w))), -1) for d in candidate.get("depends_on", ())), default=-1)
-            for index, wave in enumerate(waves):
-                if index <= dependency_wave: continue
-                occupied = [p for item in wave for p in item.get("owned_paths", ())]
-                if not any(overlap(p, q) for p in paths for q in occupied):
-                    wave.append(dict(candidate)); break
-            else: waves.append([dict(candidate)])
+        while remaining:
+            ready = [c for c in remaining if set(c["depends_on"]) <= completed_ids]
+            if not ready:
+                raise ValueError("dependency cycle")
+            wave: list[dict[str, Any]] = []
+            occupied: list[str] = []
+            for candidate in ready:
+                paths = candidate.get("owned_paths", ())
+                if not any(overlap(path, other) for path in paths for other in occupied):
+                    wave.append(candidate)
+                    occupied.extend(paths)
+            if not wave:
+                raise ValueError("dependency cycle")
+            waves.append(wave)
+            scheduled = {c["candidate_id"] for c in wave}
+            completed_ids.update(scheduled)
+            remaining = [c for c in remaining if c["candidate_id"] not in scheduled]
         return waves
 
     def recover(self, ledger: BranchRecoveryLedger, **kwargs: Any) -> dict[str, Any] | None:
         return ledger.recover(**kwargs)
 
     def build_g2_separate_ledger(self, *, offline_effective: bool, replay_kind: str, pr_status: str = "NONE", merged: bool = False, deployed: bool = False, live_exposure_samples: int = 0, realized_benefit: str = "pending_verification", cost: Mapping[str, Any] | None = None) -> dict[str, Any]:
-        if replay_kind not in {"real_holdout_ab", "deterministic_holdout_ab", "mixed_replay_not_live_lift"}:
+        if replay_kind not in {"discovery_only_no_ab", "real_holdout_ab", "deterministic_holdout_ab", "mixed_replay_not_live_lift"}:
             raise ValueError("invalid replay_kind")
-        if replay_kind == "mixed_replay_not_live_lift" and offline_effective:
-            raise ValueError("mixed replay cannot claim empirical live lift")
+        if replay_kind in {"discovery_only_no_ab", "mixed_replay_not_live_lift"} and offline_effective:
+            raise ValueError("replay kind cannot claim offline effectiveness")
         if pr_status == "OPEN" and merged:
             raise ValueError("G2 hold policy forbids merge while PR is open")
         if live_exposure_samples > 0 and not deployed:
@@ -166,7 +183,7 @@ class G2WorkflowEngine:
             for item in result["parked"]:
                 ledger.persist({"candidate_id": item["finding_key"], "branch_id": "discovery", "stage": "problem_authenticity", "status": item["status"], "evidence_fingerprint": hashlib.sha256(json.dumps(item, sort_keys=True).encode()).hexdigest()})
         result["waves"] = self.plan_waves(result["admitted"])
-        result["ledger"] = self.build_g2_separate_ledger(offline_effective=False, replay_kind="deterministic_holdout_ab")
+        result["ledger"] = self.build_g2_separate_ledger(offline_effective=False, replay_kind="discovery_only_no_ab")
         return result
 
 
