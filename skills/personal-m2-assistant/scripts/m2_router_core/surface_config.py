@@ -57,6 +57,18 @@ DEFAULT_CANONICAL_ROLES: dict[str, dict[str, str]] = {
     "specialist": {"group": "surface_native", "tier": "service", "access": "domain_channel"},
 }
 
+DEFAULT_ROLE_ENFORCEMENT_POLICY: dict[str, Any] = {
+    "strict_role_separation": True,
+    "require_plan_review_before_code": True,
+    "allow_parallel_writers_on_disjoint_paths": True,
+    "require_independent_cross_vendor_reviewer": True,
+    "writer_cannot_self_merge_without_review": True,
+    "planner_can_dispatch_readonly_explorer": True,
+    "planner_explorer_max_fanout": 4,
+    "explorer_strict_leaf_no_nesting": True,
+    "two_level_plan_contract": True,
+}
+
 DEFAULT_SURFACES_CONFIG: dict[str, Any] = {
     "schema_version": 2,
     "policy": {
@@ -64,6 +76,7 @@ DEFAULT_SURFACES_CONFIG: dict[str, Any] = {
         "router_max_lookup_rounds": 2,
         "auto_inject_reuse_manifest": True,
         "space_context_max_lines": 60,
+        "role_enforcement": copy.deepcopy(DEFAULT_ROLE_ENFORCEMENT_POLICY),
         "ssot": {
             "work": "work-board",
             "personal": "linear",
@@ -81,14 +94,15 @@ DEFAULT_SURFACES_CONFIG: dict[str, Any] = {
         "orca": {
             "surface": "orca",
             "enabled": True,
-            "ingress_bot": "全局视角",
+            "ingress_bot": "Global Router",
+            "bot_base_contract": "~/.config/m2-router/surfaces/orca-bot-base.md",
             "space_binding": "bot_chat",
             "chat_title_prefix": "[Space] ",
             "ephemeral_primitive": "current_chat_direct",
             "gate_primitive": "orca_item",
             "async_wait_primitive": "orca_automation",
-            "code_backend": "delegate:herdr",
-            "code_backend_fallback": "orca_worker",
+            "code_backend": "orca_multi_role",
+            "code_backend_fallback": "delegate:herdr",
             "primitives": {
                 "space_binding": "bot_chat",
                 "chat_title_prefix": "[Space] ",
@@ -98,28 +112,19 @@ DEFAULT_SURFACES_CONFIG: dict[str, Any] = {
             },
             "specialists": {
                 "email": "bot:Email Digest",
-                "teams": "bot:Teams message summary",
+                "teams": "bot:Teams Summary",
             },
             "role_dispatch": {
-                "explorer": {"primitive": "invoke_subagent", "subagent_type": "research", "worktree": "none"},
-                "research_primary": {"primitive": "invoke_subagent", "subagent_type": "research", "worktree": "none"},
-                "research_co": {"primitive": "invoke_subagent", "subagent_type": "research", "worktree": "none"},
-                "planner": {"primitive": "bot_chat"},
-                "planner_reviewer": {"primitive": "invoke_subagent", "subagent_type": "research", "worktree": "none"},
-                "code_reviewer": {
-                    "primitive": "orca_worker",
-                    "worktree": "new-child",
-                    "cross_vendor_from_runtime_profiles": True,
-                    "read_only": True,
-                },
+                "explorer": {"primitive": "invoke_subagent", "subagent_type": "research", "worktree": "none", "read_only": True, "leaf_only": True, "parallel": True, "max_fanout": 4},
+                "research_primary": {"primitive": "invoke_subagent", "subagent_type": "research", "worktree": "none", "read_only": True, "leaf_only": True, "parallel": True},
+                "research_co": {"primitive": "invoke_subagent", "subagent_type": "research", "worktree": "none", "read_only": True, "leaf_only": True, "parallel": True},
+                "planner": {"primitive": "bot_chat", "can_dispatch_readonly_explorer": True, "max_explorer_fanout": 4},
+                "planner_reviewer": {"primitive": "orca_worker", "agent": "codex", "worktree": "none", "cross_vendor_from_runtime_profiles": True, "read_only": True},
+                "code_reviewer": {"primitive": "orca_worker", "agent": "codex", "worktree": "new-child", "cross_vendor_from_runtime_profiles": True, "read_only": True},
                 "fresh_eyes": {"primitive": "delegate_surface", "target_surface": "herdr"},
                 "designer": {"primitive": "bot_chat"},
-                "team_lead": {
-                    "primitive": "delegate_surface",
-                    "target_surface": "herdr",
-                    "fallback": {"primitive": "orca_worker", "worktree": "new-child"},
-                },
-                "writer": {"primitive": "orca_worker", "worktree": "new-child"},
+                "team_lead": {"primitive": "orca_multi_role", "plan_reviewer_agent": "codex", "code_reviewer_agent": "codex", "parallel_writers_max": 4, "fallback": {"primitive": "delegate_surface", "target_surface": "herdr"}},
+                "writer": {"primitive": "orca_worker", "worktree": "new-child", "parallel_max": 4, "require_disjoint_owned_paths": True, "self_merge_allowed": False},
                 "mechanical": {"primitive": "orca_worker", "worktree": "new-child"},
                 "pr_monitor": {"primitive": "orca_automation", "command": "watch-pr"},
                 "specialist": {"primitive": "orca_bot_handoff", "command": "orchestration send --to bot:<name>"},
@@ -204,42 +209,11 @@ DEFAULT_SURFACES_CONFIG: dict[str, Any] = {
         },
     },
     "routes": [
-        {
-            "id": "l0-direct",
-            "when": {"tier": "L0"},
-            "action": {"surface": "current", "mode": "ephemeral_primitive", "load_global_context": False},
-        },
-        {
-            "id": "l1-specialist-email-teams",
-            "when": {"tier": "L1", "domain": ["email", "teams"]},
-            "action": {"surface": "orca", "role": "specialist", "mode": "specialist_bot"},
-        },
-        {
-            "id": "l2-domain-space",
-            "when": {"tier": "L2"},
-            "action": {
-                "surface": "current",
-                "mode": "space_binding",
-                "inject_space_context": True,
-                "inject_reuse_manifest": True,
-            },
-        },
-        {
-            "id": "l3-global-rollup",
-            "when": {"tier": "L3"},
-            "action": {"surface": "current", "mode": "global_rollup", "read_only_fast_lookup": True},
-        },
-        {
-            "id": "m1-code-execution",
-            "when": {"tier": "M1_code"},
-            "action": {
-                "surface": "herdr",
-                "fallback_surface": "orca",
-                "role": "team_lead",
-                "mode": "role_dispatch",
-                "inject_reuse_manifest": True,
-            },
-        },
+        {"id": "l0-direct", "when": {"tier": "L0"}, "action": {"surface": "current", "mode": "ephemeral_primitive", "load_global_context": False}},
+        {"id": "l1-specialist-email-teams", "when": {"tier": "L1", "domain": ["email", "teams"]}, "action": {"surface": "orca", "role": "specialist", "mode": "specialist_bot"}},
+        {"id": "l2-domain-space", "when": {"tier": "L2"}, "action": {"surface": "current", "mode": "space_binding", "inject_space_context": True, "inject_reuse_manifest": True}},
+        {"id": "l3-global-rollup", "when": {"tier": "L3"}, "action": {"surface": "current", "mode": "global_rollup", "read_only_fast_lookup": True}},
+        {"id": "m1-code-execution", "when": {"tier": "M1_code"}, "action": {"surface": "herdr", "fallback_surface": "orca", "role": "team_lead", "mode": "role_dispatch", "inject_reuse_manifest": True}},
     ],
 }
 
@@ -288,8 +262,36 @@ def _normalize_surface_profile(surface_name: str, raw_spec: dict[str, Any]) -> d
             spec["code_backend"] = prim
     fb = tl_disp.get("fallback") if isinstance(tl_disp.get("fallback"), dict) else {}
     if fb and not spec.get("code_backend_fallback") and fb.get("primitive"):
-        spec["code_backend_fallback"] = str(fb["primitive"]).strip()
+        fb_prim = str(fb["primitive"]).strip()
+        fb_target = str(fb.get("target_surface") or "").strip()
+        if fb_prim == "delegate_surface" and fb_target:
+            spec["code_backend_fallback"] = f"delegate:{fb_target}"
+        else:
+            spec["code_backend_fallback"] = fb_prim
     return spec
+
+
+def _normalize_role_enforcement_policy(raw_re: Any) -> dict[str, Any]:
+    """Normalize `policy.role_enforcement` booleans and bounded fanout integers safely."""
+    src = raw_re if isinstance(raw_re, dict) else {}
+    normalized = copy.deepcopy(DEFAULT_ROLE_ENFORCEMENT_POLICY)
+    for bkey in (
+        "strict_role_separation",
+        "require_plan_review_before_code",
+        "allow_parallel_writers_on_disjoint_paths",
+        "require_independent_cross_vendor_reviewer",
+        "writer_cannot_self_merge_without_review",
+        "planner_can_dispatch_readonly_explorer",
+        "explorer_strict_leaf_no_nesting",
+        "two_level_plan_contract",
+    ):
+        if bkey in src:
+            normalized[bkey] = bool(src[bkey])
+    try:
+        normalized["planner_explorer_max_fanout"] = max(1, int(src.get("planner_explorer_max_fanout", 4)))
+    except (TypeError, ValueError):
+        normalized["planner_explorer_max_fanout"] = 4
+    return normalized
 
 
 def _resolve_runtime_profiles_path(canonical_source: str | Path | None = None) -> Path | None:
@@ -532,6 +534,7 @@ def load_surface_config(
         policy["space_context_max_lines"] = max(10, int(policy.get("space_context_max_lines", 60)))
     except (TypeError, ValueError):
         policy["space_context_max_lines"] = 60
+    policy["role_enforcement"] = _normalize_role_enforcement_policy(policy.get("role_enforcement"))
     if not isinstance(policy.get("ssot"), dict):
         policy["ssot"] = copy.deepcopy(DEFAULT_SURFACES_CONFIG["policy"]["ssot"])
 
@@ -553,11 +556,23 @@ def load_surface_config(
 
     # Normalize every surface profile (hoisting `primitives.*` & deriving `code_backend`).
     raw_surfaces = merged.get("surfaces") if isinstance(merged.get("surfaces"), dict) else {}
-    merged["surfaces"] = {
-        str(sname).strip().lower(): _normalize_surface_profile(str(sname).strip().lower(), sspec)
-        for sname, sspec in raw_surfaces.items()
-        if isinstance(sspec, dict)
-    }
+    loaded_surfaces = loaded.get("surfaces") if isinstance(loaded.get("surfaces"), dict) else {}
+    normalized_surfaces: dict[str, dict[str, Any]] = {}
+    for sname, sspec in raw_surfaces.items():
+        if not isinstance(sspec, dict):
+            continue
+        skey = str(sname).strip().lower()
+        loaded_sspec = loaded_surfaces.get(sname) if isinstance(loaded_surfaces.get(sname), dict) else loaded_surfaces.get(skey)
+        if isinstance(loaded_sspec, dict):
+            loaded_rd = loaded_sspec.get("role_dispatch") if isinstance(loaded_sspec.get("role_dispatch"), dict) else {}
+            loaded_tl = loaded_rd.get("team_lead") if isinstance(loaded_rd.get("team_lead"), dict) else {}
+            if loaded_tl:
+                if "code_backend" not in loaded_sspec:
+                    sspec.pop("code_backend", None)
+                if "code_backend_fallback" not in loaded_sspec and isinstance(loaded_tl.get("fallback"), dict):
+                    sspec.pop("code_backend_fallback", None)
+        normalized_surfaces[skey] = _normalize_surface_profile(skey, sspec)
+    merged["surfaces"] = normalized_surfaces
 
     # Resolve canonical roles from authoritative runtime-profiles.yaml (with policy fallback).
     roles_bundle = load_canonical_roles(
@@ -593,6 +608,7 @@ def get_surface_primitives(surface_config: dict[str, Any] | None, surface_name: 
     keys = (
         "enabled",
         "ingress_bot",
+        "bot_base_contract",
         "space_binding",
         "chat_title_prefix",
         "session_title_prefix",

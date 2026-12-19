@@ -9,6 +9,16 @@ policy:
   router_max_lookup_rounds: 2
   auto_inject_reuse_manifest: true
   space_context_max_lines: 60
+  role_enforcement:
+    strict_role_separation: true
+    require_plan_review_before_code: true
+    allow_parallel_writers_on_disjoint_paths: true
+    require_independent_cross_vendor_reviewer: true
+    writer_cannot_self_merge_without_review: true
+    planner_can_dispatch_readonly_explorer: true
+    planner_explorer_max_fanout: 4
+    explorer_strict_leaf_no_nesting: true
+    two_level_plan_contract: true
   ssot:
     work: "work-board"
     personal: "linear"

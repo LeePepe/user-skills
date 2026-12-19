@@ -2,6 +2,7 @@
 surface: orca
 enabled: true
 ingress_bot: "Global Router"
+bot_base_contract: "~/.config/m2-router/surfaces/orca-bot-base.md"
 
 primitives:
   space_binding: "bot_chat"
@@ -19,22 +20,37 @@ role_dispatch:
     primitive: "invoke_subagent"
     subagent_type: "research"
     worktree: "none"
+    read_only: true
+    leaf_only: true
+    parallel: true
+    max_fanout: 4
   research_primary:
     primitive: "invoke_subagent"
     subagent_type: "research"
     worktree: "none"
+    read_only: true
+    leaf_only: true
+    parallel: true
   research_co:
     primitive: "invoke_subagent"
     subagent_type: "research"
     worktree: "none"
+    read_only: true
+    leaf_only: true
+    parallel: true
   planner:
     primitive: "bot_chat"
+    can_dispatch_readonly_explorer: true
+    max_explorer_fanout: 4
   planner_reviewer:
-    primitive: "invoke_subagent"
-    subagent_type: "research"
+    primitive: "orca_worker"
+    agent: "codex"
     worktree: "none"
+    cross_vendor_from_runtime_profiles: true
+    read_only: true
   code_reviewer:
     primitive: "orca_worker"
+    agent: "codex"
     worktree: "new-child"
     cross_vendor_from_runtime_profiles: true
     read_only: true
@@ -44,14 +60,19 @@ role_dispatch:
   designer:
     primitive: "bot_chat"
   team_lead:
-    primitive: "delegate_surface"
-    target_surface: "herdr"
+    primitive: "orca_multi_role"
+    plan_reviewer_agent: "codex"
+    code_reviewer_agent: "codex"
+    parallel_writers_max: 4
     fallback:
-      primitive: "orca_worker"
-      worktree: "new-child"
+      primitive: "delegate_surface"
+      target_surface: "herdr"
   writer:
     primitive: "orca_worker"
     worktree: "new-child"
+    parallel_max: 4
+    require_disjoint_owned_paths: true
+    self_merge_allowed: false
   mechanical:
     primitive: "orca_worker"
     worktree: "new-child"
