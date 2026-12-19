@@ -762,7 +762,7 @@ def audit(args: argparse.Namespace, discover_packages=None) -> int:
                 check_canonical_skill_wiring(
                     wiring_root,
                     canonical_pkgs,
-                    require_registry=(repo_arg is None),
+                    require_registry=(repo_arg is None or bool(getattr(args, "all", False))),
                 )
             )
     findings = [_enrich_finding(item) for item in findings]

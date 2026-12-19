@@ -1,11 +1,11 @@
-"""Strict stdlib-only YAML parser and `runtime-profiles.yaml` canonical role extractor.
+"""Strict YAML parser and `runtime-profiles.yaml` canonical role extractor.
 
-Uses `yaml.safe_load` when PyYAML is available, and otherwise runs a strict, fail-closed
-stdlib YAML parser supporting block mappings/sequences, flow mappings/sequences (`{...}`,
-`[...]`), quoted scalars, anchors/aliases (`&name` / `*name`), and folded/literal block
-scalars (`>`, `|`) while rejecting ANY malformed YAML syntax (unclosed quotes/brackets/braces,
-tab indentation, unexpected indentation, orphan non-mapping lines, invalid flow entries, or
-unbalanced delimiters).
+Uses a duplicate-key-rejecting PyYAML `SafeLoader` subclass when PyYAML is installed, and
+otherwise runs a strict, fail-closed stdlib YAML parser. BOTH paths enforce:
+  - Single-document YAML only (multi-document `---` / `...` streams are rejected).
+  - Zero duplicate mapping keys at every nesting level (both block and flow mappings).
+  - Rejection of malformed YAML syntax (unclosed quotes/brackets/braces, tab indentation,
+    unexpected indentation, stray non-mapping lines, invalid flow entries, undefined aliases).
 """
 from __future__ import annotations
 
@@ -235,6 +235,8 @@ def _parse_value_body(val: str, line_no: int, anchors: dict[str, Any]) -> Any:
             k, v_raw = kv
             if not v_raw:
                 raise StrictYamlError(f"line {line_no}: missing value for flow key {k!r}")
+            if k in out:
+                raise StrictYamlError(f"line {line_no}: duplicate mapping key {k!r}")
             out[k] = _parse_scalar_strict(v_raw, line_no, anchors)
         return out
     if val[0] in "]}":
@@ -341,6 +343,8 @@ def _parse_block_strict(
                     if c_kv is None:
                         raise StrictYamlError(f"line {c_ln}: invalid mapping entry {c_text!r}")
                     c_key, c_val_raw = c_kv
+                    if c_key in entry:
+                        raise StrictYamlError(f"line {c_ln}: duplicate mapping key {c_key!r}")
                     idx += 1
                     if c_val_raw:
                         if _BLOCK_SCALAR_RE.fullmatch(c_val_raw):
@@ -370,6 +374,8 @@ def _parse_block_strict(
         if kv is None:
             raise StrictYamlError(f"line {ln}: expected 'key: value' mapping entry, got {text!r}")
         key, val_raw = kv
+        if key in mapping:
+            raise StrictYamlError(f"line {ln}: duplicate mapping key {key!r}")
         idx += 1
         if val_raw:
             if _BLOCK_SCALAR_RE.fullmatch(val_raw):
@@ -384,30 +390,72 @@ def _parse_block_strict(
     return mapping, idx
 
 
-def strict_safe_load_yaml(raw_text: str) -> Any:
-    """Parse YAML strictly (PyYAML `safe_load` if installed, else strict fail-closed stdlib parser)."""
-    if not isinstance(raw_text, str) or not raw_text.strip():
-        raise StrictYamlError("YAML document is empty")
-    try:
-        import yaml  # type: ignore[import-not-found]
-    except ImportError:
-        yaml = None
-    if yaml is not None:
-        try:
-            return yaml.safe_load(raw_text)
-        except Exception as exc:
-            raise StrictYamlError(f"YAML syntax error: {exc}") from exc
+def _pyyaml_strict_load(raw_text: str, yaml_mod: Any) -> Any:
+    """Parse single-document YAML with PyYAML while rejecting duplicate mapping keys and multi-doc streams."""
+    class _UniqueKeySafeLoader(yaml_mod.SafeLoader):
+        pass
 
+    def _construct_mapping(loader: Any, node: Any, deep: bool = False) -> dict[Any, Any]:
+        mapping: dict[Any, Any] = {}
+        for key_node, value_node in node.value:
+            key = loader.construct_object(key_node, deep=deep)
+            if key in mapping:
+                mark = getattr(key_node, "start_mark", None)
+                loc = f"line {mark.line + 1}: " if mark is not None else ""
+                raise StrictYamlError(f"{loc}duplicate mapping key {key!r}")
+            mapping[key] = loader.construct_object(value_node, deep=deep)
+        return mapping
+
+    _UniqueKeySafeLoader.add_constructor(
+        yaml_mod.resolver.BaseResolver.DEFAULT_MAPPING_TAG,
+        _construct_mapping,
+    )
+    try:
+        docs = list(yaml_mod.load_all(raw_text, Loader=_UniqueKeySafeLoader))
+    except StrictYamlError:
+        raise
+    except Exception as exc:
+        raise StrictYamlError(f"YAML syntax error: {exc}") from exc
+    if not docs:
+        raise StrictYamlError("YAML document is empty")
+    if len(docs) > 1:
+        raise StrictYamlError(f"multi-document YAML stream is forbidden (found {len(docs)} documents)")
+    return docs[0]
+
+
+def _stdlib_strict_load(raw_text: str) -> Any:
+    """Fail-closed stdlib YAML parser rejecting multi-document markers (`---`/`...`) and duplicate keys."""
     tokens: list[tuple[int, int, str]] = []
+    seen_content = False
+    seen_doc_start = False
+    seen_doc_end = False
+
     for line_no, raw_line in enumerate(raw_text.splitlines(), start=1):
         if "\t" in raw_line[: len(raw_line) - len(raw_line.lstrip(" \t"))]:
             raise StrictYamlError(f"line {line_no}: tab characters are forbidden in YAML indentation")
         cleaned = _strip_comment_strict(raw_line, line_no)
         stripped = cleaned.strip()
-        if not stripped or stripped in {"---", "..."}:
+        if not stripped:
             continue
         indent = len(cleaned) - len(cleaned.lstrip(" "))
+        if indent == 0 and (stripped == "---" or stripped.startswith("--- ")):
+            if seen_content or seen_doc_start or seen_doc_end:
+                raise StrictYamlError(f"line {line_no}: multi-document YAML separator '---' is forbidden")
+            seen_doc_start = True
+            rest = stripped[3:].strip()
+            if rest:
+                raise StrictYamlError(f"line {line_no}: inline content after document marker '---' is forbidden")
+            continue
+        if indent == 0 and (stripped == "..." or stripped.startswith("... ")):
+            if seen_doc_end or not seen_content:
+                raise StrictYamlError(f"line {line_no}: unexpected YAML document end marker '...'")
+            seen_doc_end = True
+            continue
+        if seen_doc_end:
+            raise StrictYamlError(f"line {line_no}: multi-document YAML content after '...' is forbidden")
+        seen_content = True
         tokens.append((line_no, indent, stripped))
+
     if not tokens:
         raise StrictYamlError("YAML document contains no entries")
     if tokens[0][1] != 0:
@@ -420,11 +468,25 @@ def strict_safe_load_yaml(raw_text: str) -> Any:
     return parsed
 
 
+def strict_safe_load_yaml(raw_text: str, *, force_stdlib: bool = False) -> Any:
+    """Parse single-document YAML strictly, rejecting duplicate mapping keys and multi-document streams."""
+    if not isinstance(raw_text, str) or not raw_text.strip():
+        raise StrictYamlError("YAML document is empty")
+    if not force_stdlib:
+        try:
+            import yaml  # type: ignore[import-not-found]
+        except ImportError:
+            yaml = None
+        if yaml is not None:
+            return _pyyaml_strict_load(raw_text, yaml)
+    return _stdlib_strict_load(raw_text)
+
+
 def extract_canonical_roles_from_runtime_profiles(path: Path) -> set[str]:
     """Parse `runtime-profiles.yaml` with full YAML syntax & schema validation and return canonical roles.
 
     Validates:
-      - File exists, is readable UTF-8, and parses as a valid YAML mapping (root dict).
+      - File exists, is readable UTF-8, and parses as a single valid YAML mapping with zero duplicate keys.
       - `tiers` (when present) is a dict mapping tier names -> lists of valid canonical role strings.
       - `gateway.groups` (when present) is a dict whose entries with `roles` hold lists of valid
         canonical role strings.

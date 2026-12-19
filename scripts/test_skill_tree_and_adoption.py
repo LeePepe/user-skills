@@ -268,7 +268,22 @@ class SkillTreeAndAdoptionTests(unittest.TestCase):
                 encoding="utf-8",
             )
 
-            # 4a. Removing ALL How-To registry files MUST fail closed with missing-howto-registry (never fake green)
+            # 4a. Public CLI audit --all --strict --repo on a repo with ONLY a single demo-skill
+            #     (no skills/howto directory at all) MUST fail closed with missing-howto-registry!
+            repo_only_demo = Path(tmp) / "only-demo-repo"
+            _make_minimal_skill_repo(repo_only_demo, skills=("demo-skill",), include_runtime_profiles=False)
+            r_only_demo = subprocess.run(
+                [sys.executable, str(SKILL_CONTRACT), "audit", "--all", "--strict", "--repo", str(repo_only_demo), "--no-cache"],
+                cwd=ROOT, capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(r_only_demo.returncode, 1, r_only_demo.stdout + r_only_demo.stderr)
+            p_only_demo = json.loads(r_only_demo.stdout)
+            self.assertTrue(
+                any(f["code"] == "missing-howto-registry" for f in p_only_demo["findings"]),
+                f"expected missing-howto-registry for single demo-skill --all --repo, got {p_only_demo}",
+            )
+
+            # Removing ALL How-To registry files when skills/howto exists also fails closed
             repo_no_reg = Path(tmp) / "no-registry-repo"
             _make_minimal_skill_repo(repo_no_reg, skills=("howto",), include_runtime_profiles=True)
             r_no_reg = subprocess.run(
@@ -278,21 +293,6 @@ class SkillTreeAndAdoptionTests(unittest.TestCase):
             self.assertEqual(r_no_reg.returncode, 1, r_no_reg.stdout + r_no_reg.stderr)
             p_no_reg = json.loads(r_no_reg.stdout)
             self.assertTrue(any(f["code"] == "missing-howto-registry" for f in p_no_reg["findings"]))
-
-            # Direct check_canonical_skill_wiring with require_registry=True on arbitrary canonical dir with zero registries
-            sc_scripts = str(ROOT / "skills" / "skill-contract" / "scripts")
-            if sc_scripts not in sys.path:
-                sys.path.insert(0, sc_scripts)
-            from contract_core.core_wiring import check_canonical_skill_wiring
-            repo_no_howto = Path(tmp) / "no-howto-repo"
-            _make_minimal_skill_repo(repo_no_howto, skills=("demo-skill",), include_runtime_profiles=False)
-            direct_findings = check_canonical_skill_wiring(
-                repo_no_howto,
-                [repo_no_howto / "skills" / "demo-skill"],
-                require_registry=True,
-            )
-            self.assertEqual(len(direct_findings), 1)
-            self.assertEqual(direct_findings[0]["code"], "missing-howto-registry")
 
             # 4b. Missing skill_tree.py when other howto registry exists MUST fail closed (never fake green)
             r_no_tree = subprocess.run(
@@ -353,14 +353,44 @@ class SkillTreeAndAdoptionTests(unittest.TestCase):
             self.assertEqual(r_bad_rp.returncode, 1, r_bad_rp.stdout + r_bad_rp.stderr)
             self.assertTrue(any(f["code"] == "invalid-skill-tree-role" and "zero canonical roles" in f["detail"] for f in json.loads(r_bad_rp.stdout)["findings"]))
 
-            # Malformed YAML containing valid role line `mid: [planner]` + unclosed bracket AND invalid indent
-            for idx, broken_yaml in enumerate((
-                "tiers:\n  mid: [planner]\nbroken: [unclosed\n",
-                "tiers:\n  mid: [planner]\n   bad_indent: [writer]\n",
-            )):
+            # Malformed YAML, duplicate mapping keys, AND multi-document YAML (containing valid role line `mid: [planner]`)
+            # MUST fail closed on BOTH stdlib fallback AND PyYAML path (when installed), plus core_wiring strict audit.
+            sc_scripts = str(ROOT / "skills" / "skill-contract" / "scripts")
+            if sc_scripts not in sys.path:
+                sys.path.insert(0, sc_scripts)
+            from skill_runtime import strict_yaml
+
+            real_rp = ROOT / "skills" / "team-lead" / "references" / "runtime-profiles.yaml"
+            real_rp_text = real_rp.read_text(encoding="utf-8")
+            stdlib_doc = strict_yaml.strict_safe_load_yaml(real_rp_text, force_stdlib=True)
+            self.assertIsInstance(stdlib_doc, dict)
+            self.assertIn("tiers", stdlib_doc)
+            try:
+                import yaml as _pyyaml  # type: ignore[import-not-found]
+            except ImportError:
+                _pyyaml = None
+            if _pyyaml is not None:
+                pyyaml_doc = strict_yaml.strict_safe_load_yaml(real_rp_text, force_stdlib=False)
+                self.assertEqual(pyyaml_doc.get("tiers"), stdlib_doc.get("tiers"))
+
+            bad_yaml_cases = (
+                ("unclosed_bracket", "tiers:\n  mid: [planner]\nbroken: [unclosed\n"),
+                ("bad_indent", "tiers:\n  mid: [planner]\n   bad_indent: [writer]\n"),
+                ("duplicate_block_key", "tiers:\n  mid: [planner]\n  mid: [writer]\n"),
+                ("duplicate_top_key", "tiers:\n  mid: [planner]\ntiers:\n  worker: [writer]\n"),
+                ("duplicate_flow_key", "tiers:\n  mid: [planner]\ngateway:\n  groups:\n    g: {roles: [planner], roles: [writer]}\n"),
+                ("multi_doc_sep", "tiers:\n  mid: [planner]\n---\ntiers:\n  worker: [writer]\n"),
+                ("multi_doc_after_end", "tiers:\n  mid: [planner]\n...\ntiers:\n  worker: [writer]\n"),
+            )
+            for label, broken_yaml in bad_yaml_cases:
+                with self.assertRaises(strict_yaml.StrictYamlError, msg=f"stdlib must reject {label}"):
+                    strict_yaml.strict_safe_load_yaml(broken_yaml, force_stdlib=True)
+                if _pyyaml is not None:
+                    with self.assertRaises(strict_yaml.StrictYamlError, msg=f"pyyaml must reject {label}"):
+                        strict_yaml.strict_safe_load_yaml(broken_yaml, force_stdlib=False)
                 rp_file.write_text(broken_yaml, encoding="utf-8")
                 skill_tree._RUNTIME_ROLES_CACHE.pop(str(rp_file.resolve()), None)
-                with self.assertRaises(RuntimeError, msg=f"skill_tree must reject broken YAML #{idx}"):
+                with self.assertRaises(RuntimeError, msg=f"skill_tree must reject {label}"):
                     skill_tree.load_runtime_canonical_roles(rp_file)
                 r_broken_yaml = subprocess.run(
                     [sys.executable, str(SKILL_CONTRACT), "audit", "--repo", str(repo), "--all", "--strict", "--no-cache"],
@@ -370,8 +400,49 @@ class SkillTreeAndAdoptionTests(unittest.TestCase):
                 broken_findings = json.loads(r_broken_yaml.stdout)["findings"]
                 self.assertTrue(
                     any(f["code"] == "invalid-skill-tree-role" and "YAML" in f["detail"] for f in broken_findings),
-                    f"expected strict YAML finding for case #{idx}, got {broken_findings}",
+                    f"expected strict YAML finding for {label}, got {broken_findings}",
                 )
+
+            # Also verify _pyyaml_strict_load directly with a synthetic PyYAML-shaped loader shim if PyYAML is absent
+            if _pyyaml is None:
+                class _FakeMark:
+                    def __init__(self, line: int) -> None:
+                        self.line = line
+
+                class _FakeNode:
+                    def __init__(self, value: Any, line: int = 0) -> None:
+                        self.value = value
+                        self.start_mark = _FakeMark(line)
+
+                class _FakeSafeLoader:
+                    _ctors: dict[str, Any] = {}
+
+                    @classmethod
+                    def add_constructor(cls, tag: str, fn: Any) -> None:
+                        cls._ctors[tag] = fn
+
+                    def construct_object(self, node: Any, deep: bool = False) -> Any:
+                        return node.value
+
+                class _FakeYamlMod:
+                    SafeLoader = _FakeSafeLoader
+
+                    class resolver:
+                        class BaseResolver:
+                            DEFAULT_MAPPING_TAG = "tag:yaml.org,2002:map"
+
+                    @staticmethod
+                    def load_all(text: str, Loader: Any) -> Any:
+                        if "---" in text:
+                            return [{"tiers": {"mid": ["planner"]}}, {"tiers": {"worker": ["writer"]}}]
+                        ctor = Loader._ctors["tag:yaml.org,2002:map"]
+                        dup_node = _FakeNode([(_FakeNode("mid", 1), _FakeNode(["planner"])), (_FakeNode("mid", 2), _FakeNode(["writer"]))])
+                        return [ctor(Loader(), dup_node)]
+
+                with self.assertRaisesRegex(strict_yaml.StrictYamlError, "duplicate mapping key"):
+                    strict_yaml._pyyaml_strict_load("tiers:\n  mid: [planner]\n  mid: [writer]\n", _FakeYamlMod)
+                with self.assertRaisesRegex(strict_yaml.StrictYamlError, "multi-document"):
+                    strict_yaml._pyyaml_strict_load("tiers:\n  mid: [planner]\n---\ntiers:\n  worker: [writer]\n", _FakeYamlMod)
 
             rp_file.write_text(rp_backup, encoding="utf-8")
 
