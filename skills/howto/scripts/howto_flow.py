@@ -19,7 +19,7 @@ if str(SCRIPT_DIR) not in sys.path:
 
 from howto_porting import ROUTE as PORTING_ROUTE, enrich_lookup, enrich_manifest, enrich_scaffold  # noqa: E402
 from howto_reuse_rules import normalize_detected_stacks  # noqa: E402
-from skill_tree import apply_role_layering_to_manifest, build_skill_tree, maybe_log_manifest_adoption  # noqa: E402
+from skill_tree import apply_role_layering_to_manifest, build_skill_tree, maybe_log_manifest_adoption, resolve_cli_role_alias  # noqa: E402
 from howto_map_sink import (  # noqa: E402
     CRYSTALLIZATION_TIER_OPTIONS, DEFAULT_MAP_OUTPUT, FLOW_MAP_SCENARIOS, SELF_EVOLUTION_LOOPS,
     SINK_TRIAGE_QUESTIONS, build_flow_map_html, build_reuse_manifest, redact_text,
@@ -696,8 +696,9 @@ def scaffold_tuple(
 def render_skill_tree(*, role: str | None = None, repo_dir: str | Path | None = None, repo_dirs: Sequence[str | Path] | None = None, detected_stacks: Sequence[str] | None = None) -> dict[str, Any]:
     stacks = normalize_detected_stacks(repo_dir=repo_dir, repo_dirs=repo_dirs, detected_stacks=detected_stacks)
     repo_scoped = bool(repo_dir or repo_dirs)
+    canonical_role, _alias = resolve_cli_role_alias(role) if role else ("", None)
     display_repo = redact_text(str(repo_dir or (repo_dirs[0] if repo_dirs else ""))) or None
-    return build_skill_tree(role=role, detected_stacks=stacks, repo_dir=display_repo, repo_scoped=repo_scoped)
+    return build_skill_tree(role=canonical_role or None, detected_stacks=stacks, repo_dir=display_repo, repo_scoped=repo_scoped)
 
 
 def generate_reuse_manifest(task_query: str, *, nodes_doc: Path = DEFAULT_NODES_DOC, repo_dir: str | Path | None = None, repo_dirs: Sequence[str | Path] | None = None, detected_stacks: Sequence[str] | None = None, role: str | None = None, log_adoption: bool | None = None, adoption_surface: str = "howto", adoption_log_path: str | Path | None = None, session_id: str | None = None) -> dict[str, Any]:
@@ -708,8 +709,9 @@ def generate_reuse_manifest(task_query: str, *, nodes_doc: Path = DEFAULT_NODES_
     manifest = enrich_manifest(build_reuse_manifest(clean_query, lookup_payload=lookup, repo_dir=repo_dir, repo_dirs=repo_dirs, detected_stacks=detected_stacks), lookup)
     repo_scoped = bool(repo_dir or repo_dirs)
     if role:
-        manifest = apply_role_layering_to_manifest(manifest, role=role, repo_scoped=repo_scoped)
-    maybe_log_manifest_adoption(manifest, clean_query=clean_query, role=role, log_adoption=log_adoption, adoption_surface=adoption_surface, adoption_log_path=adoption_log_path, session_id=session_id)
+        canonical_role, alias_used = resolve_cli_role_alias(role)
+        manifest = apply_role_layering_to_manifest(manifest, role=canonical_role, repo_scoped=repo_scoped, requested_role_alias=alias_used)
+    maybe_log_manifest_adoption(manifest, clean_query=clean_query, role=manifest.get("role") if role else None, log_adoption=log_adoption, adoption_surface=adoption_surface, adoption_log_path=adoption_log_path, session_id=session_id)
     return manifest
 
 

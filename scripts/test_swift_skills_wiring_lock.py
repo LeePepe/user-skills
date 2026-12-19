@@ -364,6 +364,24 @@ class SwiftSkillsWiringAndLockTests(unittest.TestCase):
                 "STANDALONE_SKILL_ROUTES = {}\n",
                 encoding="utf-8",
             )
+            (howto_scripts / "skill_tree.py").write_text(
+                'SKILL_TREE_METADATA = {\n'
+                '    "howto": {\n'
+                '        "attach_to": "orchestration",\n'
+                '        "stacks": (),\n'
+                '        "primary_roles": ("planner",),\n'
+                '        "reference_roles": ("writer",),\n'
+                '        "trigger_mode": "prompt_on_demand",\n'
+                '    },\n'
+                '}\n',
+                encoding="utf-8",
+            )
+            tp_refs = repo / "skills" / "team-lead" / "references"
+            tp_refs.mkdir(parents=True, exist_ok=True)
+            (tp_refs / "runtime-profiles.yaml").write_text(
+                "tiers:\n  mid: [planner]\n  worker: [writer, explorer]\n",
+                encoding="utf-8",
+            )
 
             orphan = repo / "skills" / "brand-new-orphan"
             (orphan / ".claude-plugin").mkdir(parents=True)
@@ -412,6 +430,25 @@ class SwiftSkillsWiringAndLockTests(unittest.TestCase):
             (howto_scripts / "howto_reuse_rules.py").write_text(
                 'REUSE_SKILL_RULES = ({"skill": "howto", "role": "howto", "pattern": r"howto"},)\n'
                 'STANDALONE_SKILL_ROUTES = {"brand-new-orphan": "Explicit standalone route"}\n',
+                encoding="utf-8",
+            )
+            (howto_scripts / "skill_tree.py").write_text(
+                'SKILL_TREE_METADATA = {\n'
+                '    "howto": {\n'
+                '        "attach_to": "orchestration",\n'
+                '        "stacks": (),\n'
+                '        "primary_roles": ("planner",),\n'
+                '        "reference_roles": ("writer",),\n'
+                '        "trigger_mode": "prompt_on_demand",\n'
+                '    },\n'
+                '    "brand-new-orphan": {\n'
+                '        "attach_to": "standalone",\n'
+                '        "stacks": (),\n'
+                '        "primary_roles": ("explorer",),\n'
+                '        "reference_roles": ("planner",),\n'
+                '        "trigger_mode": "standalone",\n'
+                '    },\n'
+                '}\n',
                 encoding="utf-8",
             )
             cleared = subprocess.run(

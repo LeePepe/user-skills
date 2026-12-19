@@ -9,38 +9,30 @@ Single source of truth for all 31 canonical skills:
   - trigger_mode: `"gate_first"` | `"prompt_on_demand"` | `"standalone"` (+ optional `gate_script`)
 
 Strict separation between authoritative schema and CLI entry aliases:
-  - `SKILL_TREE_METADATA` ONLY uses canonical runtime roles from `runtime-profiles.yaml`.
-  - CLI entry aliases (`m3 -> planner`, `m2 -> planner`, `specialist -> explorer`, `tl/m1 -> team_lead`, etc.)
-    are normalized solely at the CLI / caller boundary via `normalize_role()`.
+  - Canonical roles are loaded dynamically from `skills/team-lead/references/runtime-profiles.yaml`
+    (single source of truth; no duplicate hardcoded role list).
+  - Core resolvers (`normalize_canonical_role`, `resolve_role_skill_layers`, `apply_role_layering_to_manifest`,
+    `build_skill_tree`) accept ONLY exact canonical runtime roles and reject CLI entry aliases (`m2`, `m3`, `specialist`).
+  - CLI entry aliases (`m2/m3 -> planner`, `specialist -> explorer`, etc.) are normalized solely at the
+    CLI / router boundary via `resolve_cli_role_alias()`.
 """
 from __future__ import annotations
 
 from pathlib import Path
+import re
 from typing import Any, Mapping, Sequence
 
-# Authoritative canonical roles sourced strictly from `skills/team-lead/references/runtime-profiles.yaml`
-RUNTIME_CANONICAL_ROLES: frozenset[str] = frozenset({
-    "team_lead", "planner", "arbitration", "explorer", "writer",
-    "code_reviewer", "planner_reviewer", "designer", "fresh_eyes",
-    "pr_monitor", "mechanical", "research_primary", "research_co", "research_arbiter",
-})
+_SKILLS_ROOT = Path(__file__).resolve().parents[2]
+RUNTIME_PROFILES_PATH = _SKILLS_ROOT / "team-lead" / "references" / "runtime-profiles.yaml"
 
-# CLI/entry-point shorthand aliases normalized to canonical runtime roles (NEVER allowed in SKILL_TREE_METADATA)
-ENTRY_ALIAS_MAP: dict[str, str] = {
-    "m3": "planner",
-    "m2": "planner",
-    "specialist": "explorer",
-    "tl": "team_lead",
-    "m1": "team_lead",
-    "reviewer": "code_reviewer",
-    "design": "designer",
-    "research": "research_primary",
-    "researcher": "research_primary",
-    "scout": "explorer",
+CLI_ROLE_ALIAS_MAP: dict[str, str] = {
+    "m3": "planner", "m2": "planner", "specialist": "explorer",
+    "tl": "team_lead", "m1": "team_lead", "reviewer": "code_reviewer",
+    "design": "designer", "research": "research_primary",
+    "researcher": "research_primary", "scout": "explorer",
 }
 ENTRY_ALIAS_ROLES: frozenset[str] = frozenset({"m3", "m2", "specialist"})
-ROLE_INPUT_ALIASES: dict[str, str] = dict(ENTRY_ALIAS_MAP)
-VALID_ROLES: frozenset[str] = RUNTIME_CANONICAL_ROLES
+ROLE_INPUT_ALIASES: dict[str, str] = dict(CLI_ROLE_ALIAS_MAP)
 
 VALID_ATTACH_TO: tuple[str, ...] = (
     "orchestration", "design", "dev", "qa_release", "ops_board", "meta_rsi", "standalone",
@@ -57,6 +49,34 @@ BRANCH_LABELS: dict[str, str] = {
     "meta_rsi": "Meta & RSI · 契约防爆阀、双路复盘与指标自演进",
     "standalone": "Standalone · 独立直达与专项研究工具",
 }
+
+_RUNTIME_ROLES_CACHE: dict[str, frozenset[str]] = {}
+
+
+def load_runtime_canonical_roles(runtime_profiles_path: Path | None = None) -> frozenset[str]:
+    """Load authoritative canonical role names directly from `runtime-profiles.yaml` (fail-closed)."""
+    rp = (runtime_profiles_path or RUNTIME_PROFILES_PATH).expanduser().resolve()
+    key = str(rp)
+    if key in _RUNTIME_ROLES_CACHE:
+        return _RUNTIME_ROLES_CACHE[key]
+    if not rp.is_file():
+        raise RuntimeError(f"Authoritative runtime-profiles.yaml not found: {rp}")
+    text = rp.read_text(encoding="utf-8")
+    extracted: set[str] = set()
+    for match in re.finditer(r"^\s*(?:roles|strong|mid|worker|research)\s*:\s*\[([^\]]+)\]", text, re.MULTILINE):
+        for raw_tok in match.group(1).split(","):
+            tok = raw_tok.strip().strip("\"'")
+            if tok and re.fullmatch(r"[a-z][a-z0-9_]*", tok):
+                extracted.add(tok)
+    if not extracted:
+        raise RuntimeError(f"No canonical roles parsed from runtime-profiles.yaml: {rp}")
+    frozen = frozenset(extracted)
+    _RUNTIME_ROLES_CACHE[key] = frozen
+    return frozen
+
+
+RUNTIME_CANONICAL_ROLES: frozenset[str] = load_runtime_canonical_roles()
+VALID_ROLES: frozenset[str] = RUNTIME_CANONICAL_ROLES
 
 # Complete elastic skill mount metadata for all 31 canonical skills under `skills/*/SKILL.md`.
 # Zero hardcoded product names; strictly generic tech stacks and canonical runtime-profiles.yaml roles.
@@ -358,19 +378,34 @@ SKILL_TREE_METADATA: dict[str, dict[str, Any]] = {
 }
 
 
+def resolve_cli_role_alias(role: str | None) -> tuple[str, str | None]:
+    """Boundary-only CLI/router helper: maps entry aliases (`m2 -> planner`, `m3 -> planner`,
+    `specialist -> explorer`, etc.) to canonical runtime roles and returns `(canonical_role, alias_used)`.
+    """
+    raw = str(role or "").strip().lower().replace("-", "_")
+    if not raw:
+        return "", None
+    resolved = CLI_ROLE_ALIAS_MAP.get(raw, raw)
+    canonical = normalize_role(resolved)
+    return canonical, (raw if raw != canonical else None)
+
+
 def normalize_role(role: str | None) -> str:
-    """Normalize a CLI role or entry alias (`m2 -> planner`, `m3 -> planner`, `specialist -> explorer`, etc.)
-    to an authoritative canonical runtime role from `runtime-profiles.yaml`.
+    """Strictly validate a canonical role against `runtime-profiles.yaml`.
+
+    Rejects CLI entry aliases (`m2`, `m3`, `specialist`, etc.) and unknown roles;
+    CLI/router callers must normalize aliases at their boundary via `resolve_cli_role_alias()`.
     """
     raw = str(role or "").strip().lower().replace("-", "_")
     if not raw:
         return ""
-    resolved = ENTRY_ALIAS_MAP.get(raw, raw)
-    if resolved not in RUNTIME_CANONICAL_ROLES:
+    canonical_roles = load_runtime_canonical_roles()
+    if raw not in canonical_roles:
         raise ValueError(
-            f"Unsupported role '{role}'; valid canonical roles: {', '.join(sorted(RUNTIME_CANONICAL_ROLES))}"
+            f"Unsupported non-canonical role '{role}'; expected exact runtime-profiles.yaml role: "
+            f"{', '.join(sorted(canonical_roles))}"
         )
-    return resolved
+    return raw
 
 
 def get_skill_meta(skill_name: str) -> dict[str, Any]:
@@ -385,15 +420,6 @@ def _stack_matches(
     *,
     repo_scoped: bool = False,
 ) -> bool:
-    """Match a skill's declared stacks against detected stacks.
-
-    - Universal (`skill_stacks == ()`) always matches.
-    - When `repo_scoped=True` (explicit `--repo-dir` supplied) and `active_stacks` is empty
-      (unknown/empty repository), fail closed for stack-specific skills so Swift/Python-only
-      skills are never spuriously recommended.
-    - When `repo_scoped=False` and `active_stacks` is empty (global tree inspection without
-      `--repo-dir`), show all skills.
-    """
     if not skill_stacks:
         return True
     if not active_stacks:
@@ -410,7 +436,7 @@ def resolve_role_skill_layers(
     skill_descriptions: Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
     """Partition skills into `primary_skills`, `reference_index`, `gate_first_scripts`, and `filtered_out`
-    for a canonical role under the detected tech stacks.
+    for an exact canonical `runtime-profiles.yaml` role under the detected tech stacks.
     """
     norm_role = normalize_role(role)
     active_stacks = {str(s).strip().lower() for s in detected_stacks if str(s).strip()}
@@ -521,8 +547,9 @@ def apply_role_layering_to_manifest(
     *,
     role: str,
     repo_scoped: bool = False,
+    requested_role_alias: str | None = None,
 ) -> dict[str, Any]:
-    """Enrich a `build_reuse_manifest` payload with role-affinity layering while preserving all legacy fields."""
+    """Enrich a `build_reuse_manifest` payload with role-affinity layering for an exact canonical role."""
     out = dict(manifest)
     raw_skills = [
         item for item in (manifest.get("must_reuse_skills") or [])
@@ -590,9 +617,8 @@ def apply_role_layering_to_manifest(
         md_lines.append(f"- **一句盲测法与事后审计**：{rule_txt}（{audit_txt}）。")
 
     out["role"] = norm_role
-    requested_raw = str(role or "").strip().lower().replace("-", "_")
-    if requested_raw and requested_raw != norm_role:
-        out["requested_role_alias"] = requested_raw
+    if requested_role_alias and requested_role_alias != norm_role:
+        out["requested_role_alias"] = requested_role_alias
     out["primary_skills"] = primary_skills
     out["reference_index"] = reference_index
     out["gate_first_scripts"] = gate_first_scripts
@@ -603,53 +629,26 @@ def apply_role_layering_to_manifest(
 
 
 def maybe_log_manifest_adoption(
-    manifest: dict[str, Any],
-    *,
-    clean_query: str,
-    role: str | None = None,
-    log_adoption: bool | None = None,
-    adoption_surface: str = "howto",
-    adoption_log_path: str | Path | None = None,
-    session_id: str | None = None,
+    manifest: dict[str, Any], *, clean_query: str, role: str | None = None,
+    log_adoption: bool | None = None, adoption_surface: str = "howto",
+    adoption_log_path: str | Path | None = None, session_id: str | None = None,
 ) -> str | None:
-    """Fail-open adoption logging hook invoked by `howto_flow.generate_reuse_manifest`.
-
-    Always attaches a deterministic `recommendation_id` (`rec-<12-hex>`) to `manifest` when
-    logging runs so downstream `record-usage` / `record-gate` callers can correlate directly.
-    """
+    """Fail-open adoption logging hook invoked by `howto_flow.generate_reuse_manifest`."""
     try:
-        from skill_adoption_log import (
-            compute_query_fingerprint,
-            generate_recommendation_id,
-            record_recommendation,
-            should_auto_log,
-        )
-        do_log = (
-            bool(log_adoption)
-            if log_adoption is not None
-            else should_auto_log(log_path=adoption_log_path)
-        )
-        if not do_log:
+        from skill_adoption_log import compute_query_fingerprint, generate_recommendation_id, record_recommendation, should_auto_log
+        if not (bool(log_adoption) if log_adoption is not None else should_auto_log(log_path=adoption_log_path)):
             return None
         rec_id = str(manifest.get("recommendation_id") or "") or generate_recommendation_id()
-        pri = (
-            [str(it["skill"]) for it in (manifest.get("primary_skills") or []) if isinstance(it, Mapping) and it.get("skill")]
-            if role
-            else [str(it["skill"]) for it in (manifest.get("must_reuse_skills") or []) if isinstance(it, Mapping) and it.get("skill")]
-        )
+        src_list = manifest.get("primary_skills" if role else "must_reuse_skills") or []
+        pri = [str(it["skill"]) for it in src_list if isinstance(it, Mapping) and it.get("skill")]
         refs = [str(it["skill"]) for it in (manifest.get("reference_index") or []) if isinstance(it, Mapping) and it.get("skill")]
         gates = [str(it["script"]) for it in (manifest.get("gate_first_scripts") or []) if isinstance(it, Mapping) and it.get("script")]
         res = record_recommendation(
-            surface=adoption_surface,
-            role=str(manifest.get("role") or "unscoped"),
-            stacks=list(manifest.get("detected_stacks") or []),
-            primary_skills=pri,
-            reference_skills=refs,
-            gate_scripts=gates,
+            surface=adoption_surface, role=str(manifest.get("role") or "unscoped"),
+            stacks=list(manifest.get("detected_stacks") or []), primary_skills=pri,
+            reference_skills=refs, gate_scripts=gates,
             query_fingerprint=compute_query_fingerprint(clean_query),
-            recommendation_id=rec_id,
-            session_id=session_id,
-            log_path=adoption_log_path,
+            recommendation_id=rec_id, session_id=session_id, log_path=adoption_log_path,
         )
         if res.get("ok"):
             manifest["recommendation_id"] = res["recommendation_id"]
@@ -695,14 +694,11 @@ def build_skill_tree(
             "skills": branch_skills,
         })
 
-    role_view: dict[str, Any] | None = None
-    if norm_role:
-        role_view = resolve_role_skill_layers(
-            norm_role,
-            detected_stacks=active_stacks,
-            repo_scoped=is_repo_scoped,
-        )
-
+    role_view = (
+        resolve_role_skill_layers(norm_role, detected_stacks=active_stacks, repo_scoped=is_repo_scoped)
+        if norm_role
+        else None
+    )
     text = _format_tree_text(
         branches=branches,
         role=norm_role or None,
@@ -711,7 +707,6 @@ def build_skill_tree(
         repo_scoped=is_repo_scoped,
         role_view=role_view,
     )
-
     payload: dict[str, Any] = {
         "ok": True,
         "mode": "tree",
@@ -754,7 +749,6 @@ def _format_tree_text(
         ref_idx = role_view.get("reference_index") or []
         gates = role_view.get("gate_first_scripts") or []
         filtered = role_view.get("filtered_out") or []
-
         lines.append("")
         lines.append(f"├── ★ primary ({len(primary)} · 默认必带)")
         for idx, item in enumerate(primary):
@@ -762,18 +756,15 @@ def _format_tree_text(
             st = f"[{','.join(item['stacks'])}]" if item.get("stacks") else "[any]"
             gm = " [gate_first]" if item.get("trigger_mode") == "gate_first" else ""
             lines.append(f"{prefix}{item['skill']} {st}{gm} — {item.get('role_desc', '')}")
-
         lines.append(f"├── 📎 reference_index ({len(ref_idx)} · 同栈跨界 1 行轻索引，按需拉取不锁死)")
         for idx, item in enumerate(ref_idx):
             prefix = "│   └── " if idx == len(ref_idx) - 1 else "│   ├── "
             st = f"[{','.join(item['stacks'])}]" if item.get("stacks") else "[any]"
             lines.append(f"{prefix}{item['skill']} {st} — {item.get('hint', '')} ({item.get('l1_entry', '')})")
-
         lines.append(f"├── 🛡️ gate_first ({len(gates)} · 0-Token 脚本兜底，违规才提示抽屉)")
         for idx, item in enumerate(gates):
             prefix = "│   └── " if idx == len(gates) - 1 else "│   ├── "
             lines.append(f"{prefix}{item['skill']} -> {item['script']}")
-
         lines.append(f"└── 🔇 filtered_out ({len(filtered)} · 当前角色/栈不打扰)")
         if filtered:
             lines.append(f"    {', '.join(filtered)}")
@@ -787,7 +778,7 @@ def _format_tree_text(
         skills = branch.get("skills") or []
         for s_idx, sk in enumerate(skills):
             s_conn = "└── " if s_idx == len(skills) - 1 else "├── "
-            st = f"[{','.join(sk['stacks'])}]" if sk.get("stacks") else "[any]"
+            st = f"[{','.join(sk['stacks'])}]".replace(" ", "") if sk.get("stacks") else "[any]"
             p_str = ",".join(sk.get("primary_roles") or ())
             r_str = ",".join(sk.get("reference_roles") or ())
             tm = sk.get("trigger_mode") or "prompt_on_demand"

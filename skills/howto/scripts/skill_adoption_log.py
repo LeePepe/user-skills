@@ -7,12 +7,16 @@ Enable automatic routing/gate hooks with `SKILL_ADOPTION_LOG_ENABLE=1` (or `--lo
 / `SKILL_ADOPTION_LOG_PATH`). Never writes to the repository or during unit tests unless
 explicitly directed to a temp path.
 
-Privacy invariant (strict Zero-PII):
+Privacy invariant (strict Zero-PII, fail-closed):
   - `query_fingerprint`: preserved ONLY if strictly `^[0-9a-f]{12}$`; ALL other inputs
     (regardless of length, including short names, paths, emails) are SHA-256 hashed to 12-char hex.
+  - `timestamp`: strictly parsed as ISO-8601 and normalized to canonical UTC `YYYY-MM-DDTHH:MM:SSZ`;
+    malformed/dirty timestamps are never written raw (normalized/fallback to current UTC or rejected).
   - `surface`, `role`, `stacks`, `source`: validated against strict allowlists.
-  - `skill` / `primary_skills` / `reference_skills`: validated against canonical skill slugs.
-  - `gate_scripts` / `gate_script`: validated as repo-relative `skills/<canonical>/scripts/...` paths.
+  - `skill` / `primary_skills` / `reference_skills`: validated strictly against canonical skill slugs
+    from `skill_tree.py` (fail-closed when vocabulary cannot be loaded; zero permissive regex fallback).
+  - `gate_scripts` / `gate_script`: validated strictly as repo-relative `skills/<canonical>/scripts/...`
+    paths (fail-closed when canonical vocabulary is unavailable).
   - `recommendation_id` / `session_id`: strictly `rec-<12-hex>` / `ses-<12-hex>` (non-matching inputs hashed).
 """
 from __future__ import annotations
@@ -37,6 +41,9 @@ _REC_ID_RE = re.compile(r"^rec-[0-9a-f]{12}$")
 _SESSION_ID_RE = re.compile(r"^ses-[0-9a-f]{12}$")
 _RULE_ID_RE = re.compile(r"^[A-Z]{2,4}-\d{3}$")
 _SAFE_GATE_SCRIPT_RE = re.compile(r"^skills/([a-z0-9]+(?:-[a-z0-9]+)*)/scripts/[a-zA-Z0-9_./-]+\.(?:py|sh|ts)$")
+_STRICT_ISO_TS_RE = re.compile(
+    r"^\d{4}-\d{2}-\d{2}[Tt ]\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:[Zz]|[+-]\d{2}:\d{2})$"
+)
 
 ALLOWED_SURFACES: frozenset[str] = frozenset({
     "howto", "m2-router", "orca", "cindy", "herdr", "pre-review-check", "cli", "unknown",
@@ -59,7 +66,11 @@ _CANONICAL_ROLES_CACHE: frozenset[str] | None = None
 
 
 def _get_canonical_vocab() -> tuple[frozenset[str], frozenset[str]]:
-    """Lazily load canonical skill slugs and canonical runtime roles from `skill_tree.py`."""
+    """Lazily load authoritative canonical skill slugs and runtime roles from `skill_tree.py`.
+
+    Fail-closed: returns empty sets if `skill_tree.py` or `runtime-profiles.yaml` cannot be loaded,
+    ensuring unvalidated identifiers are NEVER accepted via permissive fallback regexes.
+    """
     global _CANONICAL_SKILLS_CACHE, _CANONICAL_ROLES_CACHE
     if _CANONICAL_SKILLS_CACHE is not None and _CANONICAL_ROLES_CACHE is not None:
         return _CANONICAL_SKILLS_CACHE, _CANONICAL_ROLES_CACHE
@@ -68,27 +79,13 @@ def _get_canonical_vocab() -> tuple[frozenset[str], frozenset[str]]:
         sys.path.insert(0, script_dir)
     try:
         import skill_tree
-        _CANONICAL_SKILLS_CACHE = frozenset(skill_tree.SKILL_TREE_METADATA.keys())
-        _CANONICAL_ROLES_CACHE = frozenset(skill_tree.RUNTIME_CANONICAL_ROLES)
+        skills = frozenset(str(k) for k in skill_tree.SKILL_TREE_METADATA.keys() if isinstance(k, str) and k)
+        roles = frozenset(skill_tree.load_runtime_canonical_roles())
+        _CANONICAL_SKILLS_CACHE = skills
+        _CANONICAL_ROLES_CACHE = roles
+        return skills, roles
     except Exception:
-        _CANONICAL_SKILLS_CACHE = frozenset()
-        _CANONICAL_ROLES_CACHE = frozenset({
-            "team_lead", "planner", "arbitration", "explorer", "writer",
-            "code_reviewer", "planner_reviewer", "designer", "fresh_eyes",
-            "pr_monitor", "mechanical", "research_primary", "research_co", "research_arbiter",
-        })
-    return _CANONICAL_SKILLS_CACHE, _CANONICAL_ROLES_CACHE
-
-
-def _is_test_context() -> bool:
-    if os.environ.get("PYTEST_CURRENT_TEST"):
-        return True
-    if "unittest" in sys.modules:
-        main_mod = sys.modules.get("__main__")
-        main_file = str(getattr(main_mod, "__file__", "") or "")
-        if "unittest" in main_file or Path(main_file).name.startswith("test_"):
-            return True
-    return False
+        return frozenset(), frozenset()
 
 
 def resolve_log_path(log_path: str | Path | None = None) -> Path:
@@ -101,11 +98,7 @@ def resolve_log_path(log_path: str | Path | None = None) -> Path:
 
 
 def should_auto_log(*, explicit_enable: bool = False, log_path: str | Path | None = None) -> bool:
-    """Fail-open opt-in gating: writes when explicitly enabled or configured via env/path.
-
-    Never writes to the user's real home directory during unit tests or eval subprocesses
-    when opt-in variables are unset.
-    """
+    """Fail-open opt-in gating: writes only when explicitly enabled or configured via env/path."""
     if explicit_enable or (log_path is not None and str(log_path).strip()):
         return True
     env_enable = str(os.environ.get(LOG_ENABLE_ENV_VAR) or "").strip().lower()
@@ -164,10 +157,13 @@ def sanitize_surface(raw: str | None) -> str:
 
 
 def sanitize_role(raw: str | None) -> str:
+    """Validate role strictly against canonical runtime-profiles roles (fail-closed -> 'unscoped')."""
     text = str(raw or "").strip().lower().replace("-", "_")
     if not text or text == "unscoped":
         return "unscoped"
     _skills, canonical_roles = _get_canonical_vocab()
+    if not canonical_roles:
+        return "unscoped"
     if text in canonical_roles:
         return text
     try:
@@ -175,7 +171,8 @@ def sanitize_role(raw: str | None) -> str:
         if script_dir not in sys.path:
             sys.path.insert(0, script_dir)
         import skill_tree
-        return skill_tree.normalize_role(text)
+        resolved, _alias = skill_tree.resolve_cli_role_alias(text)
+        return resolved if resolved in canonical_roles else "unscoped"
     except Exception:
         return "unscoped"
 
@@ -192,13 +189,14 @@ def sanitize_stacks(items: Sequence[str] | None) -> list[str]:
 
 
 def sanitize_skill_slug(raw: str | None) -> str | None:
+    """Strictly allow ONLY known canonical skills (fail-closed when vocabulary is unavailable)."""
     val = str(raw or "").strip()
     if not val or any(ch in val for ch in ("/", "\\", "@", " ", "\t", "\n", "\r", "..")):
         return None
     canonical_skills, _roles = _get_canonical_vocab()
-    if canonical_skills:
-        return val if val in canonical_skills else None
-    return val if re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", val) and len(val) <= 48 else None
+    if not canonical_skills:
+        return None
+    return val if val in canonical_skills else None
 
 
 def sanitize_skill_list(items: Sequence[str] | None) -> list[str]:
@@ -213,6 +211,7 @@ def sanitize_skill_list(items: Sequence[str] | None) -> list[str]:
 
 
 def sanitize_gate_script(raw: str | None) -> str | None:
+    """Strictly allow ONLY repo-relative `skills/<canonical>/scripts/...` paths (fail-closed)."""
     val = str(raw or "").strip()
     if not val or ".." in val or val.startswith(("/", "~")) or "@" in val or any(c.isspace() for c in val):
         return None
@@ -220,7 +219,7 @@ def sanitize_gate_script(raw: str | None) -> str | None:
     if not match:
         return None
     canonical_skills, _roles = _get_canonical_vocab()
-    if canonical_skills and match.group(1) not in canonical_skills:
+    if not canonical_skills or match.group(1) not in canonical_skills:
         return None
     return val
 
@@ -261,9 +260,9 @@ def _utc_now_iso() -> str:
 
 def _parse_iso_utc(raw: str) -> datetime | None:
     text = str(raw or "").strip()
-    if not text:
+    if not text or not _STRICT_ISO_TS_RE.fullmatch(text):
         return None
-    if text.endswith("Z"):
+    if text.endswith(("Z", "z")):
         text = text[:-1] + "+00:00"
     try:
         dt = datetime.fromisoformat(text)
@@ -272,6 +271,20 @@ def _parse_iso_utc(raw: str) -> datetime | None:
     if dt.tzinfo is None:
         return dt.replace(tzinfo=timezone.utc)
     return dt.astimezone(timezone.utc)
+
+
+def sanitize_timestamp(raw: str | None) -> str:
+    """Validate and normalize ISO-8601 timestamp to canonical UTC `YYYY-MM-DDTHH:MM:SSZ`.
+
+    Malformed, arbitrary, or PII-bearing timestamp inputs NEVER persist raw; they fall back
+    safely to current UTC time.
+    """
+    if raw is None or not str(raw).strip():
+        return _utc_now_iso()
+    dt = _parse_iso_utc(str(raw))
+    if dt is None:
+        return _utc_now_iso()
+    return dt.replace(microsecond=0).isoformat().replace("+00:00", "Z")
 
 
 def _append_jsonl_record(record: Mapping[str, Any], *, log_path: str | Path | None = None) -> Path | None:
@@ -315,7 +328,7 @@ def record_recommendation(
     record: dict[str, Any] = {
         "schema": "skill-adoption/v1",
         "event": "recommendation",
-        "ts": timestamp or _utc_now_iso(),
+        "ts": sanitize_timestamp(timestamp),
         "recommendation_id": rec_id,
         **({"session_id": ses_id} if ses_id else {}),
         "surface": sanitize_surface(surface),
@@ -356,7 +369,7 @@ def record_usage(
     record: dict[str, Any] = {
         "schema": "skill-adoption/v1",
         "event": "usage",
-        "ts": timestamp or _utc_now_iso(),
+        "ts": sanitize_timestamp(timestamp),
         **({"recommendation_id": rec_id} if rec_id else {}),
         **({"session_id": ses_id} if ses_id else {}),
         "surface": sanitize_surface(surface),
@@ -400,7 +413,7 @@ def record_gate(
     record: dict[str, Any] = {
         "schema": "skill-adoption/v1",
         "event": "gate",
-        "ts": timestamp or _utc_now_iso(),
+        "ts": sanitize_timestamp(timestamp),
         **({"recommendation_id": rec_id} if rec_id else {}),
         **({"session_id": ses_id} if ses_id else {}),
         "surface": sanitize_surface(surface),
@@ -427,7 +440,8 @@ def summarize_adoption(
     now: datetime | None = None,
 ) -> dict[str, Any]:
     """Aggregate recommendation, actual usage, gate catches, cross-boundary pulls,
-    correlated adoption rate, missed triggers (漏触发), and over triggers (过触发).
+    bounded [0, 1] `correlated_adoption_rate`, `usage_to_recommendation_ratio`,
+    missed triggers (漏触发), and over triggers (过触发).
     """
     target = resolve_log_path(log_path)
     window_days = max(1, int(days))
@@ -484,7 +498,6 @@ def summarize_adoption(
                 continue
             entries.append(entry)
 
-    # Pass 1: index recommendations by recommendation_id
     rec_index: dict[str, dict[str, set[str]]] = {}
     events_total = 0
     recommendation_events = 0
@@ -524,7 +537,6 @@ def summarize_adoption(
             if rec_id:
                 slot["all_rec_ids"].add(rec_id)
 
-    # Pass 2: correlate usage & gate events against recommendations
     correlated_rec_ids: set[str] = set()
     for entry in entries:
         ev = str(entry.get("event") or "").strip().lower()
@@ -588,11 +600,12 @@ def summarize_adoption(
         row = stats[sk]
         rec_total = int(row["recommended_total"])
         used_total = int(row["used_total"])
-        adoption_rate = round(used_total / rec_total, 4) if rec_total > 0 else (1.0 if used_total > 0 else 0.0)
+        usage_to_rec_ratio = round(used_total / rec_total, 4) if rec_total > 0 else (float(used_total) if used_total > 0 else 0.0)
         all_rids = row["all_rec_ids"]
         pri_rids = row["primary_rec_ids"]
         used_rids = row["used_rec_ids"]
         correlated_adoption_rate = round(len(all_rids & used_rids) / len(all_rids), 4) if all_rids else 0.0
+        bounded_adoption_rate = correlated_adoption_rate if all_rids else (min(1.0, round(used_total / rec_total, 4)) if rec_total > 0 else 0.0)
         over_triggers = len(pri_rids - used_rids)
         missed_triggers = int(row["missed_triggers"])
         if used_total == 0 and row["gate_triggers"] == 0:
@@ -608,8 +621,9 @@ def summarize_adoption(
             "recommended_total": rec_total,
             "used_total": used_total,
             "correlated_uses": row["correlated_uses"],
-            "adoption_rate": adoption_rate,
+            "adoption_rate": bounded_adoption_rate,
             "correlated_adoption_rate": correlated_adoption_rate,
+            "usage_to_recommendation_ratio": usage_to_rec_ratio,
             "cross_boundary_pulls": row["cross_boundary_pulls"],
             "missed_triggers": missed_triggers,
             "over_triggers": over_triggers,
@@ -646,14 +660,14 @@ def _format_summary_text(summary: Mapping[str, Any]) -> str:
         f"- Log: {summary.get('log_path')}",
         f"- Events: {summary.get('events_total')} (rec={summary.get('recommendation_events')}, usage={summary.get('usage_events')}, gate={summary.get('gate_events')}) | Surfaces: {', '.join(summary.get('surfaces') or ['none'])}",
         "",
-        "skill | rec(pri/ref) | used | rate | x-pull | missed | over | gate_viol",
-        "------|--------------|------|------|--------|--------|------|----------",
+        "skill | rec(pri/ref) | used | corr_rate | use/rec | x-pull | missed | over | gate_viol",
+        "------|--------------|------|-----------|---------|--------|--------|------|----------",
     ]
     for item in summary.get("skills") or []:
         lines.append(
             f"{item['skill']} | {item['recommended_total']}({item['recommended_primary']}/{item['recommended_reference']}) "
-            f"| {item['used_total']} | {item['adoption_rate']:.2%} | {item['cross_boundary_pulls']} "
-            f"| {item['missed_triggers']} | {item['over_triggers']} | {item['gate_violations']}"
+            f"| {item['used_total']} | {item['correlated_adoption_rate']:.2%} | {item['usage_to_recommendation_ratio']:.2f}x "
+            f"| {item['cross_boundary_pulls']} | {item['missed_triggers']} | {item['over_triggers']} | {item['gate_violations']}"
         )
     for label, key in (
         ("Missed-trigger candidates", "missed_trigger_candidates"),
@@ -673,11 +687,7 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     sub = p.add_subparsers(dest="command", required=True)
 
-    p_rec = sub.add_parser(
-        "record-recommendation",
-        aliases=["record-rec"],
-        help="Record one sanitized skill routing recommendation event.",
-    )
+    p_rec = sub.add_parser("record-recommendation", aliases=["record-rec"], help="Record one sanitized skill routing recommendation event.")
     p_rec.add_argument("--surface", required=True, help="Surface name (howto | m2-router | orca | cindy | herdr)")
     p_rec.add_argument("--role", default="unscoped", help="Canonical role name")
     p_rec.add_argument("--stacks", default="", help="Comma-separated tech stacks")
@@ -727,55 +737,34 @@ def _split_csv(raw: str) -> list[str]:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    parser = _build_parser()
-    ns = parser.parse_args(argv)
+    ns = _build_parser().parse_args(argv)
     try:
         if ns.command in {"record-recommendation", "record-rec"}:
             res = record_recommendation(
-                surface=ns.surface,
-                role=ns.role,
-                stacks=_split_csv(ns.stacks),
-                primary_skills=_split_csv(ns.primary_skills),
-                reference_skills=_split_csv(ns.reference_skills),
-                gate_scripts=_split_csv(ns.gate_scripts),
-                query_fingerprint=ns.query_fingerprint,
-                recommendation_id=ns.recommendation_id,
-                session_id=ns.session_id,
-                log_path=ns.log_path,
+                surface=ns.surface, role=ns.role, stacks=_split_csv(ns.stacks),
+                primary_skills=_split_csv(ns.primary_skills), reference_skills=_split_csv(ns.reference_skills),
+                gate_scripts=_split_csv(ns.gate_scripts), query_fingerprint=ns.query_fingerprint,
+                recommendation_id=ns.recommendation_id, session_id=ns.session_id, log_path=ns.log_path,
             )
             print(json.dumps(res, ensure_ascii=False, indent=2) if ns.json else f"recorded recommendation ({res['recommendation_id']}) -> {res['log_path']}")
             return 0 if res.get("ok") else 1
         if ns.command == "record-usage":
             res = record_usage(
-                surface=ns.surface,
-                role=ns.role,
-                skill=ns.skill,
-                source=ns.source,
-                gate_violations=ns.gate_violations,
-                recommendation_id=ns.recommendation_id,
-                session_id=ns.session_id,
-                log_path=ns.log_path,
+                surface=ns.surface, role=ns.role, skill=ns.skill, source=ns.source,
+                gate_violations=ns.gate_violations, recommendation_id=ns.recommendation_id,
+                session_id=ns.session_id, log_path=ns.log_path,
             )
             print(json.dumps(res, ensure_ascii=False, indent=2) if ns.json else f"recorded usage -> {res['log_path']}")
             return 0 if res.get("ok") else 1
         if ns.command == "record-gate":
             res = record_gate(
-                surface=ns.surface,
-                role=ns.role,
-                skill=ns.skill,
-                gate_script=ns.gate_script,
-                gate_violations=ns.violations,
-                rule_ids=_split_csv(ns.rule_ids),
-                recommendation_id=ns.recommendation_id,
-                session_id=ns.session_id,
-                log_path=ns.log_path,
+                surface=ns.surface, role=ns.role, skill=ns.skill, gate_script=ns.gate_script,
+                gate_violations=ns.violations, rule_ids=_split_csv(ns.rule_ids),
+                recommendation_id=ns.recommendation_id, session_id=ns.session_id, log_path=ns.log_path,
             )
             print(json.dumps(res, ensure_ascii=False, indent=2) if ns.json else f"recorded gate -> {res['log_path']}")
             return 0 if res.get("ok") else 1
-        known: list[str] | None = None
-        if ns.include_all_canonical:
-            canonical_skills, _ = _get_canonical_vocab()
-            known = sorted(canonical_skills) if canonical_skills else None
+        known = sorted(_get_canonical_vocab()[0]) or None if ns.include_all_canonical else None
         summary = summarize_adoption(days=ns.days, log_path=ns.log_path, known_skills=known)
         if ns.json:
             print(json.dumps(summary, ensure_ascii=False, indent=2))

@@ -13,6 +13,7 @@ if _THIS_DIR not in sys.path:
 
 from skill_tree import (  # noqa: F401, E402
     BRANCH_LABELS,
+    CLI_ROLE_ALIAS_MAP,
     ENTRY_ALIAS_ROLES,
     ROLE_INPUT_ALIASES,
     RUNTIME_CANONICAL_ROLES,
@@ -23,7 +24,9 @@ from skill_tree import (  # noqa: F401, E402
     VALID_TRIGGER_MODES,
     build_skill_tree,
     get_skill_meta,
+    load_runtime_canonical_roles,
     normalize_role,
+    resolve_cli_role_alias,
     resolve_role_skill_layers,
 )
 

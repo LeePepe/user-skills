@@ -1,13 +1,17 @@
 """Canonical skill wiring & elastic tree metadata lock for `skill_contract.py audit`.
 
 Prevents newly authored canonical skills under `skills/*/SKILL.md` from becoming
-silent orphans, and strictly validates `SKILL_TREE_METADATA`:
+silent orphans, and strictly validates `SKILL_TREE_METADATA` (fail-closed):
+  - When `howto` routing registry is present, `skills/howto/scripts/skill_tree.py`
+    and its literal `SKILL_TREE_METADATA` dict MUST exist and parse cleanly.
+  - `skills/team-lead/references/runtime-profiles.yaml` MUST exist and yield canonical
+    roles (zero silent fallback to hardcoded role lists).
   - Exact 1:1 key parity with canonical skills (no missing skills, no orphan/extra keys).
   - Required fields (`attach_to`, `stacks`, `primary_roles`, `reference_roles`, `trigger_mode`)
     explicitly present and validly typed.
   - `primary_roles` and `reference_roles` MUST contain ONLY authoritative canonical roles
-    from `skills/team-lead/references/runtime-profiles.yaml` (never non-canonical aliases
-    like `m2`, `m3`, or `specialist`), with zero overlap between primary and reference.
+    from `skills/team-lead/references/runtime-profiles.yaml` (never CLI aliases like `m2`,
+    `m3`, or `specialist`), with zero overlap between primary and reference.
 """
 from __future__ import annotations
 
@@ -40,40 +44,30 @@ VALID_TRIGGER_MODES = frozenset({
 REQUIRED_TREE_FIELDS = ("attach_to", "stacks", "primary_roles", "reference_roles", "trigger_mode")
 _STACK_TAG_RE = re.compile(r"^[a-z][a-z0-9_-]{0,24}$")
 
-DEFAULT_RUNTIME_ROLES = frozenset({
-    "team_lead",
-    "planner",
-    "arbitration",
-    "explorer",
-    "writer",
-    "code_reviewer",
-    "planner_reviewer",
-    "designer",
-    "fresh_eyes",
-    "pr_monitor",
-    "mechanical",
-    "research_primary",
-    "research_co",
-    "research_arbiter",
-})
 
+def _load_authoritative_roles(repo_root: Path) -> tuple[set[str], str | None]:
+    """Extract canonical roles strictly from `skills/team-lead/references/runtime-profiles.yaml`.
 
-def _load_authoritative_roles(repo_root: Path) -> set[str]:
-    """Extract canonical roles strictly from `skills/team-lead/references/runtime-profiles.yaml`."""
+    Fail-closed: returns `(set(), error_detail)` whenever `runtime-profiles.yaml` is missing,
+    unreadable, or yields zero canonical roles. Never falls back silently to a hardcoded set.
+    """
     rp = repo_root / "skills" / "team-lead" / "references" / "runtime-profiles.yaml"
+    rel_rp = "skills/team-lead/references/runtime-profiles.yaml"
     if not rp.is_file():
-        return set(DEFAULT_RUNTIME_ROLES)
+        return set(), f"Authoritative role catalog '{rel_rp}' is missing (fail-closed)."
     try:
-        text = rp.read_text(encoding="utf-8", errors="replace")
-    except OSError:
-        return set(DEFAULT_RUNTIME_ROLES)
+        text = rp.read_text(encoding="utf-8")
+    except (OSError, UnicodeError) as exc:
+        return set(), f"Authoritative role catalog '{rel_rp}' is unreadable: {exc}"
     extracted: set[str] = set()
     for match in re.finditer(r"^\s*(?:roles|strong|mid|worker|research)\s*:\s*\[([^\]]+)\]", text, re.MULTILINE):
         for raw_tok in match.group(1).split(","):
             tok = raw_tok.strip().strip("\"'")
             if tok and re.fullmatch(r"[a-z][a-z0-9_]*", tok):
                 extracted.add(tok)
-    return extracted if extracted else set(DEFAULT_RUNTIME_ROLES)
+    if not extracted:
+        return set(), f"Authoritative role catalog '{rel_rp}' parsed zero canonical roles (fail-closed)."
+    return extracted, None
 
 
 def _extract_string_literals_from_assign(tree: ast.AST, target_names: set[str]) -> set[str]:
@@ -128,14 +122,19 @@ def _collect_wired_skills_from_file(path: Path, target_names: set[str]) -> set[s
     return _extract_string_literals_from_assign(tree, target_names)
 
 
-def _extract_skill_tree_metadata_ast(path: Path) -> tuple[dict[str, dict[str, Any]], bool]:
-    """Safely extract `SKILL_TREE_METADATA` literal dict via `ast.literal_eval` without importing."""
+def _extract_skill_tree_metadata_ast(path: Path) -> tuple[dict[str, dict[str, Any]] | None, str | None]:
+    """Safely extract `SKILL_TREE_METADATA` literal dict via `ast.literal_eval` without importing.
+
+    Returns `(metadata_dict, error_detail)` — strictly fail-closed on missing file, syntax error,
+    missing `SKILL_TREE_METADATA` binding, or non-dict / un-evaluatable literal.
+    """
+    rel_file = "skills/howto/scripts/skill_tree.py"
     if not path.is_file():
-        return {}, False
+        return None, f"Required skill mount tree registry '{rel_file}' is missing (fail-closed)."
     try:
         tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
-    except (OSError, UnicodeError, SyntaxError):
-        return {}, False
+    except (OSError, UnicodeError, SyntaxError) as exc:
+        return None, f"Unable to parse '{rel_file}' AST: {exc}"
     for stmt in getattr(tree, "body", ()):
         name = None
         value = None
@@ -148,30 +147,51 @@ def _extract_skill_tree_metadata_ast(path: Path) -> tuple[dict[str, dict[str, An
         if name == "SKILL_TREE_METADATA" and value is not None:
             try:
                 parsed = ast.literal_eval(value)
-            except (ValueError, SyntaxError):
-                return {}, True
-            if isinstance(parsed, dict):
-                return {str(k): v for k, v in parsed.items() if isinstance(v, dict)}, True
-            return {}, True
-    return {}, False
+            except (ValueError, SyntaxError) as exc:
+                return None, f"SKILL_TREE_METADATA in '{rel_file}' is not a valid static literal dict: {exc}"
+            if not isinstance(parsed, dict):
+                return None, f"SKILL_TREE_METADATA in '{rel_file}' must be a dict literal (got {type(parsed).__name__})."
+            bad_entries = [str(k) for k, v in parsed.items() if not isinstance(k, str) or not isinstance(v, dict)]
+            if bad_entries:
+                return None, f"SKILL_TREE_METADATA in '{rel_file}' has non-dict or non-string entries: {bad_entries}."
+            return {str(k): v for k, v in parsed.items()}, None
+    return None, f"SKILL_TREE_METADATA assignment is missing from '{rel_file}' (fail-closed)."
 
 
 def validate_skill_tree_metadata(
     repo_root: Path,
     canonical_packages: list[Path],
 ) -> list[dict[str, Any]]:
-    """Validate `skills/howto/scripts/skill_tree.py` (`SKILL_TREE_METADATA`):
-    exact key parity with canonical skills, all required fields explicitly present & valid,
-    and roles strictly sourced from `runtime-profiles.yaml`.
+    """Fail-closed validation of `skills/howto/scripts/skill_tree.py` (`SKILL_TREE_METADATA`):
+    - Rejects missing/unparseable `skill_tree.py` or `SKILL_TREE_METADATA`.
+    - Rejects missing/unparseable `skills/team-lead/references/runtime-profiles.yaml`.
+    - Enforces exact 1:1 key parity with canonical skills, all required fields explicitly present
+      & valid, and roles strictly sourced from `runtime-profiles.yaml`.
     """
-    skill_tree_py = repo_root / "skills" / "howto" / "scripts" / "skill_tree.py"
-    metadata, present = _extract_skill_tree_metadata_ast(skill_tree_py)
-    if not present:
-        return []
-
-    findings: list[dict[str, Any]] = []
-    valid_roles = _load_authoritative_roles(repo_root)
     rel_file = "skills/howto/scripts/skill_tree.py"
+    skill_tree_py = repo_root / "skills" / "howto" / "scripts" / "skill_tree.py"
+    findings: list[dict[str, Any]] = []
+
+    metadata, parse_err = _extract_skill_tree_metadata_ast(skill_tree_py)
+    if parse_err is not None or metadata is None:
+        findings.append({
+            "skill": "howto",
+            "code": "invalid-skill-tree-metadata",
+            "file": rel_file,
+            "detail": parse_err or f"Unable to load SKILL_TREE_METADATA from {rel_file}.",
+        })
+        return findings
+
+    valid_roles, roles_err = _load_authoritative_roles(repo_root)
+    if roles_err is not None or not valid_roles:
+        findings.append({
+            "skill": "team-lead",
+            "code": "invalid-skill-tree-role",
+            "file": "skills/team-lead/references/runtime-profiles.yaml",
+            "detail": roles_err or "Authoritative runtime-profiles.yaml roles unavailable (fail-closed).",
+        })
+        return findings
+
     canonical_names = {pkg.name for pkg in canonical_packages}
 
     for name in sorted(canonical_names - set(metadata.keys())):
