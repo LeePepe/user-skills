@@ -9,7 +9,12 @@ from skill_runtime.fs_guard import safe_read_text
 from .constants_and_paths import _run_command
 from .orca_bridge import summarize_orca_status
 from .output_budget import COMPACT_JSON_MAX_BYTES, DEFAULT_JSON_MAX_BYTES, bounded_json_payload
-from .surface_config import load_surface_config, resolve_role_dispatch
+from .surface_config import (
+    init_surface_config,
+    load_surface_config,
+    resolve_pr_merge_policy,
+    resolve_role_dispatch,
+)
 
 _M3_BOUNDARY_GUARD_PATH = Path(__file__).resolve().parent / "m3_boundary_guard.py"
 _CINDY_ADVISOR_PATH = Path(__file__).resolve().parents[4] / "skills" / "cindy-runtime" / "scripts" / "cindy_runtime_advisor.py"
@@ -384,7 +389,14 @@ def _parser() -> argparse.ArgumentParser:
     mode.add_argument("--check-m3-boundary", action="store_true", help="check the explicit-M3 orchestration boundary against an events JSONL trace")
     mode.add_argument("--check-router-budget", action="store_true", help="Bunny-style pre-flight & runtime router lookup round budget gate")
     mode.add_argument("--resolve-role", metavar="ROLE", help="resolve canonical runtime-profiles role + surface role_dispatch binding")
+    mode.add_argument("--resolve-pr-merge", action="store_true", help="resolve PR merge delivery policy from operator-policy.json + policy.yaml")
+    mode.add_argument("--init-surface-config", action="store_true", help="idempotently initialize/sync ~/.config/m2-router/ from surface-config-example")
     parser.add_argument("--surface", default="orca", help="target surface for --resolve-role (orca | cindy | herdr)")
+    parser.add_argument("--repo", default="", help="target repository slug (owner/repo or repo name) for --resolve-pr-merge")
+    parser.add_argument("--group", default="", help="optional domain group override (personal | work-business) for --resolve-pr-merge")
+    parser.add_argument("--target-dir", default=None, help="target config directory for --init-surface-config (default: M2_ROUTER_CONFIG_DIR or ~/.config/m2-router)")
+    parser.add_argument("--dry-run", action="store_true", help="preview --init-surface-config operations without writing to disk")
+    parser.add_argument("--force", action="store_true", help="overwrite existing files during --init-surface-config")
     parser.add_argument("--events-jsonl", help="session events JSONL for --check-m3-boundary or --check-router-budget")
     parser.add_argument("--sub-prompt", default="", help="exact target sub_prompt for --check-m3-boundary")
     parser.add_argument("--max-metadata-rounds", type=int, default=None, help="M3 metadata round budget override (defaults to surface policy router_max_lookup_rounds)")
@@ -530,17 +542,29 @@ def main(argv: list[str] | None = None) -> int:
                 or args.check_m3_boundary
                 or args.check_router_budget
                 or args.resolve_role
+                or args.resolve_pr_merge
+                or args.init_surface_config
                 or has_v2_mode
             ):
                 args.status = True
         else:
             parser.error(f"unrecognized arguments: {args.subcommand}")
-    if not (args.plan or args.rag_query is not None or args.apply or args.watch or args.deliver_cindy_report or args.status or args.sync_herdr_to_issue or args.gc or args.board_fingerprint or args.install_hook or args.check_m3_boundary or args.check_router_budget or args.resolve_role or has_v2_mode):
+    if not (args.plan or args.rag_query is not None or args.apply or args.watch or args.deliver_cindy_report or args.status or args.sync_herdr_to_issue or args.gc or args.board_fingerprint or args.install_hook or args.check_m3_boundary or args.check_router_budget or args.resolve_role or args.resolve_pr_merge or args.init_surface_config or has_v2_mode):
         if args.sync_linear:
             args.status = True
         else:
-            parser.error("one of the arguments --plan --rag-query --apply --watch --deliver-cindy-report --status --space --library --inbox --record-pow --evaluate-reaction --sync-herdr-to-issue --gc --sync-linear --board-fingerprint --install-hook --check-m3-boundary --check-router-budget --resolve-role is required")
+            parser.error("one of the arguments --plan --rag-query --apply --watch --deliver-cindy-report --status --space --library --inbox --record-pow --evaluate-reaction --sync-herdr-to-issue --gc --sync-linear --board-fingerprint --install-hook --check-m3-boundary --check-router-budget --resolve-role --resolve-pr-merge --init-surface-config is required")
     try:
+        if args.resolve_pr_merge:
+            cfg = load_surface_config(args.surface_config, config_dir=args.surface_config_dir)
+            dm = load_domain_map(args.domain_map_file) if args.domain_map_file else None
+            pr_res = resolve_pr_merge_policy(args.repo or args.group, cfg, group=args.group, domain_map=dm)
+            print(json.dumps(pr_res, ensure_ascii=False, sort_keys=True) if args.json else f"{pr_res['repo_scope']} -> {pr_res['merge_mode']} ({pr_res['gh_merge_command'] or 'owner_approval'})")
+            return 0
+        if args.init_surface_config:
+            init_res = init_surface_config(args.target_dir, dry_run=bool(args.dry_run), force=bool(args.force))
+            print(json.dumps(init_res, ensure_ascii=False, sort_keys=True) if args.json else f"target={init_res.get('target_dir')} created={len(init_res.get('created', []))} skipped={len(init_res.get('skipped_existing', []))}")
+            return 0 if init_res.get("ok") else 1
         if args.resolve_role:
             resolved_role = resolve_role_dispatch(
                 args.resolve_role,

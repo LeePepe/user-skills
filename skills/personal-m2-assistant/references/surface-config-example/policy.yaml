@@ -1,5 +1,6 @@
 # m2-router Shared Policy & Canonical Role Reference (Sanitized Example)
-# Copy directory to ~/.config/m2-router/ (or pass --surface-config-dir <dir>)
+# Initialize locally via: m2-router.py --init-surface-config [--target-dir ~/.config/m2-router]
+# Override config directory via: --surface-config-dir <dir> or M2_ROUTER_CONFIG_DIR=<dir>
 # Canonical role contract lives in skills/team-lead/references/runtime-profiles.yaml; never duplicate model/vendor tables here.
 schema_version: 2
 
@@ -12,6 +13,25 @@ policy:
     work: "work-board"
     personal: "linear"
     privacy_wall: "one-way-work-board-never-leaks-out"
+  operator_policy_ref: "~/.agents/skills/team-lead/references/operator-policy.json"
+  pr_merge:
+    default_scope: "personal"
+    personal_owner_repos:
+      merge_mode: "auto_squash_when_gates_green"
+      auto_merge_when_checks_green: true
+      require_owner_approval: false
+      gh_merge_command: "gh pr merge --auto --squash --delete-branch"
+      gh_merge_direct_command: "gh pr merge --squash --delete-branch"
+      groups: ["personal", "user-skills", "personal-core-gateways", "personal-products-home"]
+      repo_patterns: []
+    work_shared_repos:
+      merge_mode: "require_owner_approval"
+      auto_merge_when_checks_green: false
+      require_owner_approval: true
+      gh_merge_command: null
+      gh_merge_direct_command: null
+      groups: ["work-business", "work", "work-shared"]
+      repo_patterns: []
 
 roles_ref:
   canonical_source: "~/.agents/skills/team-lead/references/runtime-profiles.yaml"

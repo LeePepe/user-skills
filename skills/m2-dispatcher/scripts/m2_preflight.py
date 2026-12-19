@@ -26,7 +26,7 @@ def _fail(message: str) -> int:
 def _emit(payload: dict, as_json: bool) -> None:
     text = _render_output(payload, as_json)
     if len(text.encode("utf-8")) > 3900:
-        safe = json.loads(compact_json_dumps(payload, max_bytes=3700, preserve_keys=("ok", "goal", "old_goal", "new_goal", "cancelled_tasks", "error_code", "required_event", "missing", "guidance", "reference", "code", "skills", "skill_count", "max_skills", "excess_skills", "wave_split", "recommended_action", "polluted", "gate_tier", "exceeded", "direct_read_count", "max_direct_reads", "recommendation")))
+        safe = json.loads(compact_json_dumps(payload, max_bytes=3700, preserve_keys=("ok", "goal", "old_goal", "new_goal", "cancelled_tasks", "error_code", "required_event", "missing", "guidance", "reference", "code", "skills", "skill_count", "max_skills", "excess_skills", "wave_split", "recommended_action", "polluted", "gate_tier", "exceeded", "direct_read_count", "max_direct_reads", "recommendation", "worktree_count")))
         text = _render_output(safe, as_json)
     print(text)
 def _split_row(line: str) -> list[str] | None:

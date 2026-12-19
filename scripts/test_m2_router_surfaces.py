@@ -35,10 +35,13 @@ from m2_router_core.surface_config import (
     DEFAULT_SURFACES_CONFIG,
     SURFACES_CONFIG_ENV_VAR,
     get_surface_primitives,
+    init_surface_config,
     load_canonical_roles,
+    load_operator_delivery_policy,
     load_surface_config,
     match_route_rule,
     parse_surface_config_text,
+    resolve_pr_merge_policy,
     resolve_role_dispatch,
 )
 from m2_router_core.tier_and_reuse import classify_route_tier, resolve_howto_reuse_manifest
@@ -466,6 +469,326 @@ class SurfaceConfigAndOrcaRouterTests(unittest.TestCase):
         self.assertEqual(status_proc.returncode, 0, status_proc.stderr)
         st_payload = json.loads(status_proc.stdout)
         self.assertEqual(st_payload["orca_status"]["bot_count"], 1)
+
+    # --- 5. PR merge policy linkage (operator-policy.json + policy.yaml) + plan/apply injection ---
+    def test_pr_merge_policy_resolution_cli_and_plan_dispatch_injection(self) -> None:
+        example_dir = REPO_ROOT / "skills" / "personal-m2-assistant" / "references" / "surface-config-example"
+        cfg = load_surface_config(config_dir=example_dir)
+        self.assertEqual(cfg["operator_policy"]["source"], "operator_policy")
+        self.assertTrue(cfg["operator_policy"]["path"].endswith("operator-policy.json"))
+        self.assertTrue(cfg["operator_policy"]["delivery_requirements"]["auto_merge_when_checks_green"])
+
+        # 5a. Personal repo via domain_map & sanitized owner/repo slug -> auto squash when gates green
+        personal_res = resolve_pr_merge_policy(
+            "alice/demo-repo",
+            cfg,
+            group="personal",
+            domain_map=self.domain_map,
+        )
+        self.assertTrue(personal_res["ok"])
+        self.assertEqual(personal_res["repo_scope"], "personal")
+        self.assertEqual(personal_res["merge_mode"], "auto_squash_when_gates_green")
+        self.assertTrue(personal_res["auto_merge_when_checks_green"])
+        self.assertFalse(personal_res["require_owner_approval"])
+        self.assertEqual(personal_res["gh_merge_command"], "gh pr merge --auto --squash --delete-branch")
+        self.assertEqual(personal_res["gh_merge_direct_command"], "gh pr merge --squash --delete-branch")
+        self.assertEqual(personal_res["required_gates"], ["ci_green", "cross_vendor_review", "r10_receipt"])
+        self.assertEqual(personal_res["source"], "operator_policy+surface_policy")
+
+        # 5b. Work shared repo via explicit group & via policy repo_patterns -> require_owner_approval
+        work_res = resolve_pr_merge_policy(
+            "corp/shared-repo",
+            cfg,
+            group="work-business",
+            domain_map=self.domain_map,
+        )
+        self.assertEqual(work_res["repo_scope"], "work_shared")
+        self.assertEqual(work_res["merge_mode"], "require_owner_approval")
+        self.assertFalse(work_res["auto_merge_when_checks_green"])
+        self.assertTrue(work_res["require_owner_approval"])
+        self.assertIsNone(work_res["gh_merge_command"])
+        self.assertIsNone(work_res["gh_merge_direct_command"])
+        self.assertIn("owner_approval", work_res["required_gates"])
+        self.assertIn("ci_green", work_res["required_gates"])
+        self.assertEqual(work_res["source"], "operator_policy+surface_policy")
+
+        # 5c. Inheriting operator-policy.json when auto_merge_when_checks_green is overridden to false
+        custom_op = self.tmp_dir / "operator-policy-strict.json"
+        custom_op.write_text(
+            json.dumps(
+                {
+                    "schema_version": 1,
+                    "delivery_requirements": {
+                        "auto_merge_when_checks_green": False,
+                        "require_cross_vendor_review": False,
+                        "require_r10_receipt": True,
+                    },
+                }
+            ),
+            encoding="utf-8",
+        )
+        strict_dir = self.tmp_dir / "strict-cfg"
+        strict_dir.mkdir()
+        (strict_dir / "policy.yaml").write_text(
+            f'schema_version: 2\npolicy:\n  operator_policy_ref: "{custom_op}"\n',
+            encoding="utf-8",
+        )
+        strict_cfg = load_surface_config(config_dir=strict_dir)
+        strict_personal = resolve_pr_merge_policy("alice/demo-repo", strict_cfg, group="personal")
+        self.assertEqual(strict_personal["merge_mode"], "require_owner_approval")
+        self.assertIsNone(strict_personal["gh_merge_command"])
+        self.assertEqual(strict_personal["required_gates"], ["ci_green", "r10_receipt", "owner_approval"])
+
+        # Missing operator-policy.json degrades safely without crashing
+        missing_op = load_operator_delivery_policy(self.tmp_dir / "does-not-exist-operator-policy.json")
+        self.assertEqual(missing_op["source"], "operator_policy")  # falls back to repo operator-policy.json
+
+        # 5d. policy.yaml overrides repo_patterns & merge command
+        override_dir = self.tmp_dir / "override-cfg"
+        override_dir.mkdir()
+        (override_dir / "policy.yaml").write_text(
+            "\n".join(
+                [
+                    "schema_version: 2",
+                    "policy:",
+                    "  pr_merge:",
+                    "    personal_owner_repos:",
+                    '      gh_merge_command: "gh pr merge --squash --delete-branch"',
+                    '      repo_patterns: ["alice/*"]',
+                    "    work_shared_repos:",
+                    '      repo_patterns: ["corp/*"]',
+                ]
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        ov_cfg = load_surface_config(config_dir=override_dir)
+        ov_personal = resolve_pr_merge_policy("alice/demo-repo", ov_cfg)
+        self.assertEqual(ov_personal["repo_scope"], "personal")
+        self.assertEqual(ov_personal["matched_by"], "policy_repo_pattern")
+        self.assertEqual(ov_personal["gh_merge_command"], "gh pr merge --squash --delete-branch")
+        ov_work = resolve_pr_merge_policy("corp/shared-repo", ov_cfg)
+        self.assertEqual(ov_work["repo_scope"], "work_shared")
+        self.assertEqual(ov_work["matched_by"], "policy_repo_pattern")
+        self.assertTrue(ov_work["require_owner_approval"])
+        self.assertIsNone(ov_work["gh_merge_command"])
+
+        # 5e. CLI --resolve-pr-merge end-to-end (personal vs work-business)
+        cli_personal = subprocess.run(
+            [
+                sys.executable,
+                str(ROUTER_SCRIPT),
+                "--resolve-pr-merge",
+                "--repo",
+                "alice/demo-repo",
+                "--group",
+                "personal",
+                "--surface-config-dir",
+                str(example_dir),
+                "--json",
+            ],
+            cwd=REPO_ROOT,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(cli_personal.returncode, 0, cli_personal.stderr)
+        cli_p_json = json.loads(cli_personal.stdout)
+        self.assertEqual(cli_p_json["repo_scope"], "personal")
+        self.assertEqual(cli_p_json["merge_mode"], "auto_squash_when_gates_green")
+        self.assertEqual(cli_p_json["gh_merge_command"], "gh pr merge --auto --squash --delete-branch")
+
+        cli_work = subprocess.run(
+            [
+                sys.executable,
+                str(ROUTER_SCRIPT),
+                "--resolve-pr-merge",
+                "--repo",
+                "corp/shared-repo",
+                "--group",
+                "work-business",
+                "--surface-config-dir",
+                str(example_dir),
+                "--json",
+            ],
+            cwd=REPO_ROOT,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(cli_work.returncode, 0, cli_work.stderr)
+        cli_w_json = json.loads(cli_work.stdout)
+        self.assertEqual(cli_w_json["repo_scope"], "work_shared")
+        self.assertEqual(cli_w_json["merge_mode"], "require_owner_approval")
+        self.assertIsNone(cli_w_json["gh_merge_command"])
+        self.assertTrue(cli_w_json["require_owner_approval"])
+
+        # 5f. --plan & --apply inject pr_merge_policy into target, dispatch_contract, and dispatched prompt
+        personal_plan = build_plan(
+            "直接修改代码：补充单元测试并开 PR",
+            [],
+            targets_json=[
+                {
+                    "topic_id": "skills-workflow",
+                    "target_repo": "user-skills",
+                    "sub_prompt": "补充路由单测并在门禁通过后提交 PR",
+                }
+            ],
+            transport="stdout",
+            surface_config_dir=example_dir,
+            no_sync_linear=True,
+        )
+        t0 = personal_plan["targets"][0]
+        self.assertEqual(t0["pr_merge_policy"]["repo_scope"], "personal")
+        self.assertEqual(t0["pr_merge_policy"]["merge_mode"], "auto_squash_when_gates_green")
+        self.assertEqual(t0["dispatch_contract"]["pr_merge_policy"]["repo_scope"], "personal")
+        self.assertEqual(personal_plan["pr_merge_policy"]["repo_scope"], "personal")
+        self.assertIn("[PR Merge Policy]", t0["pr_merge_policy_hint"])
+        self.assertIn("gh pr merge --auto --squash --delete-branch", t0["pr_merge_policy_hint"])
+
+        applied_personal = apply_plan(
+            personal_plan,
+            approve=True,
+            transport="stdout",
+            surface_config_dir=example_dir,
+            state_file=self.tmp_dir / "state-pr.json",
+            apply_receipt_file=self.tmp_dir / "apply-pr.json",
+            no_sync_linear=True,
+        )
+        dispatched_prompt = applied_personal["receipts"][0]["prompt"]
+        self.assertIn("[PR Merge Policy]", dispatched_prompt)
+        self.assertIn("auto_squash_when_gates_green", dispatched_prompt)
+
+        work_plan = build_plan(
+            "直接修改代码：排查通知开关回归并开 PR",
+            [],
+            targets_json=[
+                {
+                    "topic_id": "sapphire-notification",
+                    "target_repo": "bing-growth-sapphire-app",
+                    "sub_prompt": "修复通知开关并等待评审",
+                }
+            ],
+            transport="stdout",
+            surface_config_dir=example_dir,
+            no_sync_linear=True,
+        )
+        wt0 = work_plan["targets"][0]
+        self.assertEqual(wt0["pr_merge_policy"]["repo_scope"], "work_shared")
+        self.assertEqual(wt0["pr_merge_policy"]["merge_mode"], "require_owner_approval")
+        self.assertTrue(wt0["pr_merge_policy"]["require_owner_approval"])
+        self.assertIsNone(wt0["pr_merge_policy"]["gh_merge_command"])
+        self.assertIn("require_owner_approval", wt0["pr_merge_policy_hint"])
+
+    # --- 6. Idempotent --init-surface-config synchronization + Zero-PII check ---
+    def test_init_surface_config_idempotent_dry_run_missing_keys_force_and_zero_pii(self) -> None:
+        target_cfg_dir = self.tmp_dir / "user-m2-router-config"
+
+        # 6a. --dry-run plans writes without touching disk
+        dry = init_surface_config(target_cfg_dir, dry_run=True)
+        self.assertTrue(dry["ok"])
+        self.assertTrue(dry["dry_run"])
+        self.assertIn("policy.yaml", dry["created"])
+        self.assertIn("surfaces/orca.yaml", dry["created"])
+        self.assertIn("surfaces/cindy.yaml", dry["created"])
+        self.assertIn("surfaces/herdr.yaml", dry["created"])
+        self.assertFalse(target_cfg_dir.exists())
+
+        # 6b. First real init creates policy.yaml + surfaces/*.yaml
+        first = init_surface_config(target_cfg_dir)
+        self.assertTrue(first["ok"])
+        self.assertEqual(sorted(first["created"]), ["policy.yaml", "surfaces/cindy.yaml", "surfaces/herdr.yaml", "surfaces/orca.yaml"])
+        self.assertEqual(first["skipped_existing"], [])
+        self.assertEqual(first["missing_keys"], {})
+        self.assertTrue((target_cfg_dir / "policy.yaml").is_file())
+        self.assertTrue((target_cfg_dir / "surfaces" / "orca.yaml").is_file())
+
+        # Verify M2_ROUTER_CONFIG_DIR loads the initialized config directory seamlessly
+        with patch.dict(os.environ, {CONFIG_DIR_ENV_VAR: str(target_cfg_dir)}, clear=False):
+            loaded = load_surface_config()
+            self.assertEqual(loaded["config_mode"], "split_dir")
+            self.assertEqual(loaded["config_source"], "env_dir")
+            self.assertIn("pr_merge", loaded["policy"])
+
+        # 6c. Existing user-customized policy.yaml is NEVER overwritten without --force, and missing_keys is reported
+        custom_policy_path = target_cfg_dir / "policy.yaml"
+        custom_policy_text = (
+            "schema_version: 2\n"
+            "policy:\n"
+            "  l0_direct_bypass: false\n"
+            "  router_max_lookup_rounds: 4\n"
+            'surfaces_dir: "./surfaces"\n'
+        )
+        custom_policy_path.write_text(custom_policy_text, encoding="utf-8")
+
+        second = init_surface_config(target_cfg_dir)
+        self.assertTrue(second["ok"])
+        self.assertEqual(second["created"], [])
+        self.assertEqual(second["overwritten"], [])
+        self.assertIn("policy.yaml", second["skipped_existing"])
+        self.assertEqual(custom_policy_path.read_text(encoding="utf-8"), custom_policy_text)
+        self.assertTrue(second["has_missing_keys"])
+        policy_missing = second["missing_keys"].get("policy.yaml", [])
+        self.assertIn("policy.pr_merge", policy_missing)
+        self.assertIn("policy.operator_policy_ref", policy_missing)
+
+        # 6d. --force overwrites existing files from template
+        forced = init_surface_config(target_cfg_dir, force=True)
+        self.assertTrue(forced["ok"])
+        self.assertTrue(forced["force"])
+        self.assertIn("policy.yaml", forced["overwritten"])
+        self.assertIn("pr_merge:", custom_policy_path.read_text(encoding="utf-8"))
+
+        # 6e. CLI --init-surface-config --dry-run and real write via M2_ROUTER_CONFIG_DIR
+        cli_dir = self.tmp_dir / "cli-init-dir"
+        cli_dry = subprocess.run(
+            [
+                sys.executable,
+                str(ROUTER_SCRIPT),
+                "--init-surface-config",
+                "--target-dir",
+                str(cli_dir),
+                "--dry-run",
+                "--json",
+            ],
+            cwd=REPO_ROOT,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(cli_dry.returncode, 0, cli_dry.stderr)
+        self.assertTrue(json.loads(cli_dry.stdout)["dry_run"])
+        self.assertFalse(cli_dir.exists())
+
+        cli_real = subprocess.run(
+            [
+                sys.executable,
+                str(ROUTER_SCRIPT),
+                "--init-surface-config",
+                "--target-dir",
+                str(cli_dir),
+                "--json",
+            ],
+            cwd=REPO_ROOT,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(cli_real.returncode, 0, cli_real.stderr)
+        self.assertTrue((cli_dir / "policy.yaml").is_file())
+
+        # 6f. Zero-PII sanity check on template policy.yaml & surfaces/*.yaml
+        sc_scripts = REPO_ROOT / "skills" / "skill-contract" / "scripts"
+        if str(sc_scripts) not in sys.path:
+            sys.path.insert(0, str(sc_scripts))
+        from contract_core import core_common
+
+        example_dir = REPO_ROOT / "skills" / "personal-m2-assistant" / "references" / "surface-config-example"
+        for yaml_file in [example_dir / "policy.yaml", *sorted((example_dir / "surfaces").glob("*.yaml"))]:
+            text = yaml_file.read_text(encoding="utf-8")
+            self.assertEqual(core_common.scan_text_for_pii(text, sensitive_terms=[]), [], f"PII leak in {yaml_file}")
+            self.assertNotIn("microsoft.com", text.casefold())
+            self.assertNotIn("gmail.com", text.casefold())
 
 
 if __name__ == "__main__":
