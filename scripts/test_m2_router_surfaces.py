@@ -148,34 +148,179 @@ class SurfaceConfigAndOrcaRouterTests(unittest.TestCase):
         self.assertEqual(exp_orca["execution_binding"]["primitive"], "invoke_subagent")
         self.assertEqual(exp_orca["execution_binding"]["subagent_type"], "research")
         self.assertEqual(exp_orca["execution_binding"]["worktree"], "none")
+        self.assertTrue(exp_orca["execution_binding"]["read_only"])
+        self.assertTrue(exp_orca["execution_binding"]["leaf_only"])
+        self.assertTrue(exp_orca["execution_binding"]["parallel"])
+        self.assertEqual(exp_orca["execution_binding"]["max_fanout"], 4)
+        self.assertNotIn("remote_repo_fallback", exp_orca["execution_binding"])
         self.assertEqual(exp_cindy["execution_binding"]["primitive"], "cindy_subagent")
         self.assertEqual(exp_cindy["execution_binding"]["subagent_role"], "scout")
         self.assertEqual(exp_cindy["execution_binding"]["max_fanout"], 8)
         self.assertEqual(exp_herdr["execution_binding"]["primitive"], "herdr_dispatch")
 
-        # delegate_surface expands target surface binding while preserving delegated_from & fallback
+        # Orca research_primary/research_co, planner, planner_reviewer, code_reviewer, writer contracts
+        for r_role in ("research_primary", "research_co"):
+            r_disp = resolve_role_dispatch(r_role, "orca", surface_config=cfg)
+            self.assertTrue(r_disp["ok"])
+            self.assertTrue(r_disp["execution_binding"]["read_only"])
+            self.assertTrue(r_disp["execution_binding"]["leaf_only"])
+            self.assertTrue(r_disp["execution_binding"]["parallel"])
+
+        planner_orca = resolve_role_dispatch("planner", "orca", surface_config=cfg)
+        self.assertTrue(planner_orca["ok"])
+        self.assertEqual(planner_orca["execution_binding"]["primitive"], "bot_chat")
+        self.assertTrue(planner_orca["execution_binding"]["can_dispatch_readonly_explorer"])
+        self.assertEqual(planner_orca["execution_binding"]["max_explorer_fanout"], 4)
+
+        pr_orca = resolve_role_dispatch("planner_reviewer", "orca", surface_config=cfg)
+        self.assertTrue(pr_orca["ok"])
+        self.assertEqual(pr_orca["execution_binding"]["primitive"], "orca_worker")
+        self.assertEqual(pr_orca["execution_binding"]["agent"], "codex")
+        self.assertEqual(pr_orca["execution_binding"]["worktree"], "none")
+        self.assertTrue(pr_orca["execution_binding"]["cross_vendor_from_runtime_profiles"])
+        self.assertTrue(pr_orca["execution_binding"]["read_only"])
+
+        cr_orca = resolve_role_dispatch("code_reviewer", "orca", surface_config=cfg)
+        self.assertTrue(cr_orca["ok"])
+        self.assertEqual(cr_orca["execution_binding"]["primitive"], "orca_worker")
+        self.assertEqual(cr_orca["execution_binding"]["agent"], "codex")
+        self.assertEqual(cr_orca["execution_binding"]["worktree"], "new-child")
+        self.assertTrue(cr_orca["execution_binding"]["cross_vendor_from_runtime_profiles"])
+        self.assertTrue(cr_orca["execution_binding"]["read_only"])
+
+        writer_orca = resolve_role_dispatch("writer", "orca", surface_config=cfg)
+        self.assertTrue(writer_orca["ok"])
+        self.assertEqual(writer_orca["execution_binding"]["primitive"], "orca_worker")
+        self.assertEqual(writer_orca["execution_binding"]["worktree"], "new-child")
+        self.assertEqual(writer_orca["execution_binding"]["parallel_max"], 4)
+        self.assertTrue(writer_orca["execution_binding"]["require_disjoint_owned_paths"])
+        self.assertFalse(writer_orca["execution_binding"]["self_merge_allowed"])
+
+        # Orca team_lead runs native orca_multi_role (not delegated) with advisory delegate_surface(herdr) fallback
         tl_orca = resolve_role_dispatch("team_lead", "orca", surface_config=cfg)
         self.assertTrue(tl_orca["ok"])
-        self.assertTrue(tl_orca["delegated"])
-        self.assertEqual(tl_orca["delegated_from"], "orca")
-        self.assertEqual(tl_orca["effective_surface"], "herdr")
-        self.assertEqual(tl_orca["execution_binding"]["primitive"], "herdr_dispatch")
-        self.assertEqual(tl_orca["fallback"]["primitive"], "orca_worker")
+        self.assertFalse(tl_orca["delegated"])
+        self.assertIsNone(tl_orca["delegated_from"])
+        self.assertEqual(tl_orca["effective_surface"], "orca")
+        self.assertEqual(tl_orca["execution_binding"]["primitive"], "orca_multi_role")
+        self.assertEqual(tl_orca["execution_binding"]["plan_reviewer_agent"], "codex")
+        self.assertEqual(tl_orca["execution_binding"]["code_reviewer_agent"], "codex")
+        self.assertEqual(tl_orca["execution_binding"]["parallel_writers_max"], 4)
+        self.assertEqual(tl_orca["fallback"], {"primitive": "delegate_surface", "target_surface": "herdr"})
+        self.assertEqual(cfg["surfaces"]["orca"]["code_backend"], "orca_multi_role")
+        self.assertEqual(cfg["surfaces"]["orca"]["code_backend_fallback"], "delegate:herdr")
+        orca_prims = get_surface_primitives(cfg, "orca")
+        self.assertEqual(orca_prims["bot_base_contract"], "~/.config/m2-router/surfaces/orca-bot-base.md")
+        self.assertEqual(orca_prims["code_backend"], "orca_multi_role")
+        self.assertEqual(orca_prims["code_backend_fallback"], "delegate:herdr")
 
+        # delegate_surface still expands target surface binding on delegating routes (e.g., cindy team_lead, orca fresh_eyes)
         tl_cindy = resolve_role_dispatch("team_lead", "cindy", surface_config=cfg)
         self.assertTrue(tl_cindy["delegated"])
         self.assertEqual(tl_cindy["delegated_from"], "cindy")
         self.assertEqual(tl_cindy["effective_surface"], "herdr")
+        self.assertEqual(tl_cindy["execution_binding"]["primitive"], "herdr_dispatch")
 
-        # When delegated target surface is disabled, fallback binding activates safely
+        fe_orca = resolve_role_dispatch("fresh_eyes", "orca", surface_config=cfg)
+        self.assertTrue(fe_orca["ok"])
+        self.assertTrue(fe_orca["delegated"])
+        self.assertEqual(fe_orca["delegated_from"], "orca")
+        self.assertEqual(fe_orca["effective_surface"], "herdr")
+
+        # When herdr is disabled:
+        # 1) Orca team_lead stays native orca_multi_role (advisory fallback is NOT auto-triggered)
         disabled_herdr_cfg = load_surface_config(config_dir=example_dir)
         disabled_herdr_cfg["surfaces"]["herdr"]["enabled"] = False
-        tl_orca_fb = resolve_role_dispatch("team_lead", "orca", surface_config=disabled_herdr_cfg)
-        self.assertTrue(tl_orca_fb["ok"])
-        self.assertFalse(tl_orca_fb["delegated"])
-        self.assertEqual(tl_orca_fb["effective_surface"], "orca")
-        self.assertEqual(tl_orca_fb["execution_binding"]["primitive"], "orca_worker")
-        self.assertTrue(tl_orca_fb["execution_binding"]["used_fallback"])
+        tl_orca_herdr_off = resolve_role_dispatch("team_lead", "orca", surface_config=disabled_herdr_cfg)
+        self.assertTrue(tl_orca_herdr_off["ok"])
+        self.assertFalse(tl_orca_herdr_off["delegated"])
+        self.assertEqual(tl_orca_herdr_off["effective_surface"], "orca")
+        self.assertEqual(tl_orca_herdr_off["execution_binding"]["primitive"], "orca_multi_role")
+        self.assertNotIn("used_fallback", tl_orca_herdr_off["execution_binding"])
+
+        # 2) Delegating routes whose target surface is disabled still auto-activate their fallback
+        #    (e.g., cindy specialist -> orca disabled -> read_headless_state, plus synthetic delegating team_lead -> herdr disabled)
+        disabled_orca_cfg = load_surface_config(config_dir=example_dir)
+        disabled_orca_cfg["surfaces"]["orca"]["enabled"] = False
+        cindy_spec_fb = resolve_role_dispatch("specialist", "cindy", surface_config=disabled_orca_cfg)
+        self.assertTrue(cindy_spec_fb["ok"])
+        self.assertFalse(cindy_spec_fb["delegated"])
+        self.assertEqual(cindy_spec_fb["effective_surface"], "cindy")
+        self.assertEqual(cindy_spec_fb["execution_binding"]["primitive"], "read_headless_state")
+        self.assertTrue(cindy_spec_fb["execution_binding"]["used_fallback"])
+        self.assertEqual(cindy_spec_fb["execution_binding"]["delegation_unavailable_surface"], "orca")
+
+        synth_delegate_dir = self.tmp_dir / "synth-delegate-cfg"
+        (synth_delegate_dir / "surfaces").mkdir(parents=True)
+        (synth_delegate_dir / "surfaces" / "cindy.yaml").write_text(
+            "surface: cindy\nenabled: true\nrole_dispatch:\n  team_lead:\n    primitive: \"delegate_surface\"\n"
+            "    target_surface: \"herdr\"\n    fallback:\n      primitive: \"cindy_orca\"\n",
+            encoding="utf-8",
+        )
+        synth_cfg = load_surface_config(config_dir=synth_delegate_dir)
+        synth_cfg["surfaces"]["herdr"]["enabled"] = False
+        synth_tl_fb = resolve_role_dispatch("team_lead", "cindy", surface_config=synth_cfg)
+        self.assertTrue(synth_tl_fb["ok"])
+        self.assertFalse(synth_tl_fb["delegated"])
+        self.assertEqual(synth_tl_fb["effective_surface"], "cindy")
+        self.assertEqual(synth_tl_fb["execution_binding"]["primitive"], "cindy_orca")
+        self.assertTrue(synth_tl_fb["execution_binding"]["used_fallback"])
+        self.assertEqual(synth_tl_fb["execution_binding"]["delegation_unavailable_surface"], "herdr")
+
+        # Built-in DEFAULT_SURFACES_CONFIG (no config dir) has 100% parity with surface-config-example
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop(CONFIG_DIR_ENV_VAR, None)
+            os.environ.pop(SURFACES_CONFIG_ENV_VAR, None)
+            builtin_cfg = load_surface_config(config_dir=self.tmp_dir / "does-not-exist-config-dir")
+        self.assertEqual(builtin_cfg["config_source"], "builtin_default")
+        self.assertEqual(builtin_cfg["policy"], cfg["policy"])
+        self.assertEqual(builtin_cfg["surfaces"], cfg["surfaces"])
+        self.assertEqual(builtin_cfg["routes"], cfg["routes"])
+        self.assertEqual(
+            builtin_cfg["policy"]["role_enforcement"],
+            {
+                "strict_role_separation": True,
+                "require_plan_review_before_code": True,
+                "allow_parallel_writers_on_disjoint_paths": True,
+                "require_independent_cross_vendor_reviewer": True,
+                "writer_cannot_self_merge_without_review": True,
+                "planner_can_dispatch_readonly_explorer": True,
+                "planner_explorer_max_fanout": 4,
+                "explorer_strict_leaf_no_nesting": True,
+                "two_level_plan_contract": True,
+            },
+        )
+        builtin_tl_orca = resolve_role_dispatch("team_lead", "orca", surface_config=builtin_cfg)
+        self.assertFalse(builtin_tl_orca["delegated"])
+        self.assertEqual(builtin_tl_orca["effective_surface"], "orca")
+        self.assertEqual(builtin_tl_orca["execution_binding"]["primitive"], "orca_multi_role")
+        self.assertEqual(builtin_cfg["surfaces"]["orca"]["code_backend_fallback"], "delegate:herdr")
+        self.assertEqual(
+            get_surface_primitives(builtin_cfg, "orca")["bot_base_contract"],
+            "~/.config/m2-router/surfaces/orca-bot-base.md",
+        )
+
+        # policy.role_enforcement override & clamping (>= 1 for planner_explorer_max_fanout)
+        clamp_dir = self.tmp_dir / "clamp-role-enforcement"
+        clamp_dir.mkdir()
+        (clamp_dir / "policy.yaml").write_text(
+            "schema_version: 2\npolicy:\n  role_enforcement:\n    planner_explorer_max_fanout: 0\n"
+            "    two_level_plan_contract: false\n",
+            encoding="utf-8",
+        )
+        clamped_cfg = load_surface_config(config_dir=clamp_dir)
+        self.assertEqual(clamped_cfg["policy"]["role_enforcement"]["planner_explorer_max_fanout"], 1)
+        self.assertFalse(clamped_cfg["policy"]["role_enforcement"]["two_level_plan_contract"])
+        self.assertTrue(clamped_cfg["policy"]["role_enforcement"]["strict_role_separation"])
+
+        neg_dir = self.tmp_dir / "neg-role-enforcement"
+        neg_dir.mkdir()
+        (neg_dir / "policy.yaml").write_text(
+            "schema_version: 2\npolicy:\n  role_enforcement:\n    planner_explorer_max_fanout: -7\n",
+            encoding="utf-8",
+        )
+        neg_cfg = load_surface_config(config_dir=neg_dir)
+        self.assertEqual(neg_cfg["policy"]["role_enforcement"]["planner_explorer_max_fanout"], 1)
 
         # CLI --resolve-role end-to-end + --plan role_binding attachment
         cli_role = subprocess.run(
@@ -197,8 +342,10 @@ class SurfaceConfigAndOrcaRouterTests(unittest.TestCase):
         )
         self.assertEqual(cli_role.returncode, 0, cli_role.stderr)
         cli_role_json = json.loads(cli_role.stdout)
-        self.assertEqual(cli_role_json["effective_surface"], "herdr")
-        self.assertEqual(cli_role_json["delegated_from"], "orca")
+        self.assertEqual(cli_role_json["effective_surface"], "orca")
+        self.assertFalse(cli_role_json["delegated"])
+        self.assertIsNone(cli_role_json["delegated_from"])
+        self.assertEqual(cli_role_json["execution_binding"]["primitive"], "orca_multi_role")
         self.assertEqual(cli_role_json["canonical_role"]["group"], "group/steering")
 
         plan_with_role = build_plan(
@@ -211,8 +358,9 @@ class SurfaceConfigAndOrcaRouterTests(unittest.TestCase):
             no_sync_linear=True,
         )
         self.assertEqual(plan_with_role["role_binding"]["role"], "team_lead")
-        self.assertEqual(plan_with_role["role_binding"]["effective_surface"], "herdr")
-        self.assertEqual(plan_with_role["role_binding"]["delegated_from"], "orca")
+        self.assertEqual(plan_with_role["role_binding"]["effective_surface"], "orca")
+        self.assertFalse(plan_with_role["role_binding"]["delegated"])
+        self.assertEqual(plan_with_role["role_binding"]["execution_binding"]["primitive"], "orca_multi_role")
 
     # --- 2. Orca transport: specialist bot routing, multi-chat reuse/create, fail-closed approve, status ---
     def test_orca_specialist_routing_and_multi_chat_space_binding(self) -> None:
@@ -684,33 +832,49 @@ class SurfaceConfigAndOrcaRouterTests(unittest.TestCase):
     def test_init_surface_config_idempotent_dry_run_missing_keys_force_and_zero_pii(self) -> None:
         target_cfg_dir = self.tmp_dir / "user-m2-router-config"
 
-        # 6a. --dry-run plans writes without touching disk
+        # 6a. --dry-run plans writes without touching disk (including surfaces/*.md)
         dry = init_surface_config(target_cfg_dir, dry_run=True)
         self.assertTrue(dry["ok"])
         self.assertTrue(dry["dry_run"])
         self.assertIn("policy.yaml", dry["created"])
         self.assertIn("surfaces/orca.yaml", dry["created"])
+        self.assertIn("surfaces/orca-bot-base.md", dry["created"])
         self.assertIn("surfaces/cindy.yaml", dry["created"])
         self.assertIn("surfaces/herdr.yaml", dry["created"])
         self.assertFalse(target_cfg_dir.exists())
 
-        # 6b. First real init creates policy.yaml + surfaces/*.yaml
+        # 6b. First real init creates policy.yaml + surfaces/*.yaml + surfaces/orca-bot-base.md
         first = init_surface_config(target_cfg_dir)
         self.assertTrue(first["ok"])
-        self.assertEqual(sorted(first["created"]), ["policy.yaml", "surfaces/cindy.yaml", "surfaces/herdr.yaml", "surfaces/orca.yaml"])
+        self.assertEqual(
+            sorted(first["created"]),
+            [
+                "policy.yaml",
+                "surfaces/cindy.yaml",
+                "surfaces/herdr.yaml",
+                "surfaces/orca-bot-base.md",
+                "surfaces/orca.yaml",
+            ],
+        )
         self.assertEqual(first["skipped_existing"], [])
         self.assertEqual(first["missing_keys"], {})
+        self.assertEqual(first["warnings"], [])
         self.assertTrue((target_cfg_dir / "policy.yaml").is_file())
         self.assertTrue((target_cfg_dir / "surfaces" / "orca.yaml").is_file())
+        bot_base_path = target_cfg_dir / "surfaces" / "orca-bot-base.md"
+        self.assertTrue(bot_base_path.is_file())
 
-        # Verify M2_ROUTER_CONFIG_DIR loads the initialized config directory seamlessly
+        # Verify M2_ROUTER_CONFIG_DIR loads the initialized config directory seamlessly (ignoring .md files)
         with patch.dict(os.environ, {CONFIG_DIR_ENV_VAR: str(target_cfg_dir)}, clear=False):
             loaded = load_surface_config()
             self.assertEqual(loaded["config_mode"], "split_dir")
             self.assertEqual(loaded["config_source"], "env_dir")
             self.assertIn("pr_merge", loaded["policy"])
+            self.assertIn("role_enforcement", loaded["policy"])
+            self.assertEqual(loaded["warnings"], [])
 
-        # 6c. Existing user-customized policy.yaml is NEVER overwritten without --force, and missing_keys is reported
+        # 6c. Existing user-customized policy.yaml and surfaces/orca-bot-base.md are NEVER overwritten without --force;
+        #     missing_keys is reported for YAML, and .md is skipped cleanly with zero YAML parse warnings/errors
         custom_policy_path = target_cfg_dir / "policy.yaml"
         custom_policy_text = (
             "schema_version: 2\n"
@@ -720,24 +884,33 @@ class SurfaceConfigAndOrcaRouterTests(unittest.TestCase):
             'surfaces_dir: "./surfaces"\n'
         )
         custom_policy_path.write_text(custom_policy_text, encoding="utf-8")
+        custom_md_text = "# Custom Bot Shell\n- Keep my local override: [not: valid: yaml\n"
+        bot_base_path.write_text(custom_md_text, encoding="utf-8")
 
         second = init_surface_config(target_cfg_dir)
         self.assertTrue(second["ok"])
         self.assertEqual(second["created"], [])
         self.assertEqual(second["overwritten"], [])
         self.assertIn("policy.yaml", second["skipped_existing"])
+        self.assertIn("surfaces/orca-bot-base.md", second["skipped_existing"])
         self.assertEqual(custom_policy_path.read_text(encoding="utf-8"), custom_policy_text)
+        self.assertEqual(bot_base_path.read_text(encoding="utf-8"), custom_md_text)
+        self.assertEqual(second["warnings"], [])
+        self.assertNotIn("surfaces/orca-bot-base.md", second["missing_keys"])
         self.assertTrue(second["has_missing_keys"])
         policy_missing = second["missing_keys"].get("policy.yaml", [])
         self.assertIn("policy.pr_merge", policy_missing)
+        self.assertIn("policy.role_enforcement", policy_missing)
         self.assertIn("policy.operator_policy_ref", policy_missing)
 
-        # 6d. --force overwrites existing files from template
+        # 6d. --force overwrites existing YAML and Markdown files from template
         forced = init_surface_config(target_cfg_dir, force=True)
         self.assertTrue(forced["ok"])
         self.assertTrue(forced["force"])
         self.assertIn("policy.yaml", forced["overwritten"])
+        self.assertIn("surfaces/orca-bot-base.md", forced["overwritten"])
         self.assertIn("pr_merge:", custom_policy_path.read_text(encoding="utf-8"))
+        self.assertIn("Orca Bot Base Orchestration Contract", bot_base_path.read_text(encoding="utf-8"))
 
         # 6e. CLI --init-surface-config --dry-run and real write via M2_ROUTER_CONFIG_DIR
         cli_dir = self.tmp_dir / "cli-init-dir"
@@ -776,19 +949,30 @@ class SurfaceConfigAndOrcaRouterTests(unittest.TestCase):
         )
         self.assertEqual(cli_real.returncode, 0, cli_real.stderr)
         self.assertTrue((cli_dir / "policy.yaml").is_file())
+        self.assertTrue((cli_dir / "surfaces" / "orca-bot-base.md").is_file())
 
-        # 6f. Zero-PII sanity check on template policy.yaml & surfaces/*.yaml
+        # 6f. Zero-PII sanity check on template policy.yaml, surfaces/*.yaml, and surfaces/*.md
         sc_scripts = REPO_ROOT / "skills" / "skill-contract" / "scripts"
         if str(sc_scripts) not in sys.path:
             sys.path.insert(0, str(sc_scripts))
         from contract_core import core_common
 
         example_dir = REPO_ROOT / "skills" / "personal-m2-assistant" / "references" / "surface-config-example"
-        for yaml_file in [example_dir / "policy.yaml", *sorted((example_dir / "surfaces").glob("*.yaml"))]:
-            text = yaml_file.read_text(encoding="utf-8")
-            self.assertEqual(core_common.scan_text_for_pii(text, sensitive_terms=[]), [], f"PII leak in {yaml_file}")
-            self.assertNotIn("microsoft.com", text.casefold())
-            self.assertNotIn("gmail.com", text.casefold())
+        template_assets = [
+            example_dir / "policy.yaml",
+            *sorted((example_dir / "surfaces").glob("*.yaml")),
+            *sorted((example_dir / "surfaces").glob("*.md")),
+        ]
+        self.assertTrue(any(p.name == "orca-bot-base.md" for p in template_assets))
+        forbidden_owner_tokens = ("leepepe", "mac mini", "voxpocket", "vitalstride", "全局视角", "tianpli")
+        for tmpl_file in template_assets:
+            text = tmpl_file.read_text(encoding="utf-8")
+            self.assertEqual(core_common.scan_text_for_pii(text, sensitive_terms=[]), [], f"PII leak in {tmpl_file}")
+            text_cf = text.casefold()
+            self.assertNotIn("microsoft.com", text_cf)
+            self.assertNotIn("gmail.com", text_cf)
+            for token in forbidden_owner_tokens:
+                self.assertNotIn(token, text_cf, f"Owner token '{token}' leaked in {tmpl_file}")
 
 
 if __name__ == "__main__":

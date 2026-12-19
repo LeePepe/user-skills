@@ -417,7 +417,7 @@ def _iter_template_files(template_dir: Path) -> list[Path]:
     surfaces_dir = template_dir / "surfaces"
     if surfaces_dir.is_dir():
         for cand in sorted(surfaces_dir.iterdir()):
-            if cand.is_file() and cand.suffix.lower() in {".yaml", ".yml", ".json"}:
+            if cand.is_file() and cand.suffix.lower() in {".yaml", ".yml", ".json", ".md"}:
                 files.append(cand)
     return files
 
@@ -433,9 +433,9 @@ def init_surface_config(
     from `skills/personal-m2-assistant/references/surface-config-example/`.
 
     Safety guarantees:
-    - Creates missing files preserving directory structure (`policy.yaml`, `surfaces/*.yaml`).
+    - Creates missing files preserving directory structure (`policy.yaml`, `surfaces/*.yaml`, `surfaces/*.md`).
     - Never overwrites existing user files unless `force=True`; instead records `skipped_existing`
-      and reports schema `missing_keys` so upgrades stay lossless.
+      and reports schema `missing_keys` for YAML/JSON files (never YAML-parsing Markdown files) so upgrades stay lossless.
     - When `dry_run=True`, performs zero filesystem writes and returns the planned operations.
     """
     raw_target = (
@@ -492,12 +492,13 @@ def init_surface_config(
             else:
                 skipped_existing.append(rel)
                 file_missing: list[str] = []
-                try:
-                    tmpl_doc = parse_surface_config_text(src_text)
-                    exist_doc = parse_surface_config_text(dst.read_text(encoding="utf-8"))
-                    file_missing = _find_missing_keys(tmpl_doc, exist_doc)
-                except (OSError, ValueError) as exc:
-                    parse_warnings.append(f"diff_parse_error:{rel}:{exc}")
+                if src.suffix.lower() in {".yaml", ".yml", ".json"}:
+                    try:
+                        tmpl_doc = parse_surface_config_text(src_text)
+                        exist_doc = parse_surface_config_text(dst.read_text(encoding="utf-8"))
+                        file_missing = _find_missing_keys(tmpl_doc, exist_doc)
+                    except (OSError, ValueError) as exc:
+                        parse_warnings.append(f"diff_parse_error:{rel}:{exc}")
                 if file_missing:
                     missing_keys[rel] = file_missing
                 operations.append({
