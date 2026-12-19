@@ -166,6 +166,13 @@ class Tia2TeamLeadGuardrailTests(unittest.TestCase):
         self.assertIn("missing_receipt_role_or_model", self.fg.validate_r10_receipt(
             "Commit SHA: abcdef1\nRole: writer\nActual model: model identifier is not exposed\nV5 Verdict: PASS\n"
         )[0])
+        for header in ("|command|result|", "|  Command  |  Result  |"):
+            receipt = (
+                "Commit SHA: abcdef1\nRole: writer\nModel: gpt-5.6-luna\n"
+                "## Verification\n"
+                f"{header}\n| --- | --- |\n"
+            )
+            self.assertIn("missing_receipt_verification", self.fg.validate_r10_receipt(receipt)[0])
 
         with tempfile.TemporaryDirectory() as tmp:
             wt = Path(tmp) / "wt"

@@ -689,7 +689,7 @@ def validate_r10_receipt(receipt_text: str) -> list[str]:
         valid = bool(section and any(
             _is_populated_token(line.lstrip("-*0123456789.| "))
             and not re.fullmatch(r"\|\s*[-:|\s]+", line)
-            and line.lower() != "| command | result |"
+            and not re.fullmatch(r"\|\s*command\s*\|\s*result\s*\|", line, re.I)
             for ln in section.group(1).splitlines()
             if (line := ln.strip())
         ))
