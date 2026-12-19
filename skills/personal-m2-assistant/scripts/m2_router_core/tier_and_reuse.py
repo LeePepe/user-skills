@@ -171,6 +171,39 @@ def classify_route_tier(
     }
 
 
+_UI_DESIGN_INTENT_RE = re.compile(
+    r"(?:(?:重?设计|界面设计|视觉(?:设计|还原|走查|审美)|留白|色板|配色|原型|画廊|动效方案|design\.md|preview\s*host|liquid\s*glass)|\b(?:ui/ux|ux\s+design|ui\s+redesign|visual\s+design|color\s+palette)\b)",
+    re.I,
+)
+
+
+def infer_reuse_role(
+    message: str,
+    *,
+    route_tier: str = "L2",
+    role_binding: dict[str, Any] | None = None,
+    phase0_discussion_only: bool = False,
+) -> str:
+    """Resolve the canonical role passed to `howto_flow.py --reuse-manifest --role`."""
+    cleaned = strip_herdr_origin_comments(_text(message))
+    if phase0_discussion_only:
+        return "planner"
+    # UI/Visual design intent without explicit code-commit/unit-test execution maps to designer
+    if _UI_DESIGN_INTENT_RE.search(cleaned) and route_tier != "M1_code":
+        return "designer"
+    if route_tier == "M1_code":
+        return "writer"
+    if isinstance(role_binding, dict):
+        bound_role = _text(role_binding.get("role"))
+        if bound_role:
+            return bound_role
+    if route_tier == "L1":
+        return "explorer"
+    if route_tier == "L3":
+        return "explorer"
+    return "planner"
+
+
 def _compact_reuse_manifest(
     *,
     query: str,
@@ -202,6 +235,27 @@ def _compact_reuse_manifest(
         if name and name not in must_skills:
             must_skills.append(name)
 
+    primary_skills: list[str] = []
+    for item in manifest.get("primary_skills") or []:
+        name = _text(item.get("skill") if isinstance(item, dict) else item)
+        if name and name not in primary_skills:
+            primary_skills.append(name)
+
+    reference_index: list[dict[str, str]] = []
+    for item in manifest.get("reference_index") or []:
+        if isinstance(item, dict) and _text(item.get("skill")):
+            reference_index.append({
+                "skill": _text(item.get("skill")),
+                "hint": _text(item.get("hint")),
+                "l1_entry": _text(item.get("l1_entry")),
+            })
+
+    gate_first_scripts: list[str] = []
+    for item in manifest.get("gate_first_scripts") or []:
+        script_path = _text(item.get("script") if isinstance(item, dict) else item)
+        if script_path and script_path not in gate_first_scripts:
+            gate_first_scripts.append(script_path)
+
     must_kits: list[str] = []
     for item in manifest.get("must_reuse_shared_kits") or []:
         name = _text(item.get("kit") if isinstance(item, dict) else item)
@@ -216,14 +270,24 @@ def _compact_reuse_manifest(
 
     nodes_top = matched_nodes[:6]
     skills_top = must_skills[:8]
+    primary_top = primary_skills[:6]
+    ref_top = reference_index[:6]
     kits_top = must_kits[:4]
     scripts_top = must_scripts[:6]
+    role_name = _text(manifest.get("role"))
 
     parts: list[str] = []
+    if role_name:
+        parts.append(f"Role: {role_name}")
     if nodes_top:
         parts.append(f"How-To 节点: {', '.join(nodes_top)}")
-    if skills_top:
+    if role_name and primary_top:
+        parts.append(f"主带 Skills: {', '.join(primary_top)}")
+    elif skills_top:
         parts.append(f"必复用 Skills: {', '.join(skills_top)}")
+    if ref_top:
+        ref_str = "; ".join(f"{r['skill']}({r['hint'][:28]})" if r["hint"] else r["skill"] for r in ref_top[:4])
+        parts.append(f"跨界轻索引: {ref_str}")
     if kits_top:
         parts.append(f"Shared Kits: {', '.join(kits_top)}")
     if scripts_top:
@@ -243,7 +307,7 @@ def _compact_reuse_manifest(
         if _text(st)
     ]
 
-    return {
+    result: dict[str, Any] = {
         "ok": True,
         "query": query,
         "detected_stacks": detected_stacks,
@@ -256,6 +320,15 @@ def _compact_reuse_manifest(
         "compact_hint": compact_hint,
         "source": "howto_flow",
     }
+    rec_id = _text(manifest.get("recommendation_id"))
+    if rec_id:
+        result["recommendation_id"] = rec_id
+    if role_name:
+        result["role"] = role_name
+        result["primary_skills"] = primary_top
+        result["reference_index"] = ref_top
+        result["gate_first_scripts"] = gate_first_scripts[:6]
+    return result
 
 
 def extract_target_repo_dirs(targets: list[dict[str, Any]] | None) -> list[str]:
@@ -289,6 +362,10 @@ def resolve_howto_reuse_manifest(
     targets: list[dict[str, Any]] | None = None,
     repo_dir: str | Path | None = None,
     repo_dirs: list[str | Path] | None = None,
+    role: str | None = None,
+    surface: str = "m2-router",
+    session_id: str | None = None,
+    log_adoption: bool | None = None,
     howto_script: Path = HOWTO_FLOW_SCRIPT_PATH,
     runner: CommandRunner | None = None,
     timeout: float = 4.0,
@@ -296,8 +373,9 @@ def resolve_howto_reuse_manifest(
     """Bounded, fail-safe invisible skill routing via `howto_flow.py --lookup` and `--reuse-manifest`.
 
     Detects target repository tech stacks dynamically from filesystem markers (`--repo-dir <target_cwd>`)
-    instead of matching hardcoded project names. Uses direct in-process import by default for ~1ms latency
-    (zero subprocess spawn cost), while honoring an explicit custom `runner` for subprocess/mocked callers.
+    and applies optional canonical `--role` layering (`primary_skills` / `reference_index` / `gate_first_scripts`).
+    Uses direct in-process import by default for ~1ms latency (zero subprocess spawn cost), while honoring an
+    explicit custom `runner` for subprocess/mocked callers.
     """
     clean_query = strip_herdr_origin_comments(_text(query))[:320]
     if not clean_query:
@@ -316,6 +394,7 @@ def resolve_howto_reuse_manifest(
             seen_dirs.add(candidate)
             resolved_repo_dirs.append(candidate)
 
+    clean_role = _text(role)
     lookup_payload: dict[str, Any] | None = None
     manifest_payload: dict[str, Any] | None = None
     warnings: list[str] = []
@@ -331,6 +410,10 @@ def resolve_howto_reuse_manifest(
                 manifest_payload = mod.generate_reuse_manifest(
                     clean_query,
                     repo_dirs=resolved_repo_dirs or None,
+                    role=clean_role or None,
+                    log_adoption=log_adoption,
+                    adoption_surface=surface,
+                    session_id=session_id,
                 )
             except Exception as exc:
                 warnings.append(f"howto_manifest_err:{exc}")
@@ -353,6 +436,8 @@ def resolve_howto_reuse_manifest(
             manifest_cmd = [sys.executable, str(howto_script), "--reuse-manifest", clean_query]
             for rd in resolved_repo_dirs:
                 manifest_cmd.extend(["--repo-dir", rd])
+            if clean_role:
+                manifest_cmd.extend(["--role", clean_role])
             manifest_cmd.append("--json")
             r_manifest = runner(manifest_cmd, timeout=timeout)
             if getattr(r_manifest, "returncode", 1) == 0:
@@ -485,13 +570,21 @@ def apply_target_surface_and_reuse(
             target["m2_status"] = "EXISTING_M2"
             target["session_id"] = _text(binding.get("to"))
     if reuse_manifest.get("ok"):
-        target["reuse_manifest"] = {
+        target_rm: dict[str, Any] = {
             "detected_stacks": list(reuse_manifest.get("detected_stacks") or []),
             "node_ids": list(reuse_manifest.get("node_ids") or []),
             "must_reuse_skills": list(reuse_manifest.get("must_reuse_skills") or []),
             "must_reuse_scripts": list(reuse_manifest.get("must_reuse_scripts") or []),
             "compact_hint": _text(reuse_manifest.get("compact_hint")),
         }
+        if _text(reuse_manifest.get("recommendation_id")):
+            target_rm["recommendation_id"] = _text(reuse_manifest.get("recommendation_id"))
+        if _text(reuse_manifest.get("role")):
+            target_rm["role"] = _text(reuse_manifest.get("role"))
+            target_rm["primary_skills"] = list(reuse_manifest.get("primary_skills") or [])
+            target_rm["reference_index"] = list(reuse_manifest.get("reference_index") or [])
+            target_rm["gate_first_scripts"] = list(reuse_manifest.get("gate_first_scripts") or [])
+        target["reuse_manifest"] = target_rm
         if reuse_hint_line:
             target["reuse_context_hint"] = reuse_hint_line
 
@@ -559,6 +652,57 @@ def resolve_plan_role_binding(
             role_name = "planner"
     resolved = resolve_role_dispatch(role_name, surface_name, surface_config=surface_config)
     return resolved if resolved.get("ok") else {"ok": False, "role": role_name, "requested_surface": surface_name}
+
+
+def resolve_plan_reuse_manifest(
+    message: str,
+    *,
+    targets: list[dict[str, Any]],
+    surface_config: dict[str, Any],
+    route_tier: str,
+    requested_transport: str,
+    matched_rule: dict[str, Any] | None = None,
+    phase0_discussion_only: bool = False,
+    session_id: str | None = None,
+    runner: CommandRunner | None = None,
+) -> dict[str, Any]:
+    """Policy-gated, role-aware reuse manifest resolution for `build_plan`."""
+    policy = surface_config.get("policy") if isinstance(surface_config.get("policy"), dict) else {}
+    if not bool(policy.get("auto_inject_reuse_manifest", True)):
+        return {
+            "ok": False,
+            "skipped": True,
+            "reason": "disabled_by_policy",
+            "node_ids": [],
+            "must_reuse_skills": [],
+            "must_reuse_scripts": [],
+            "compact_hint": "",
+        }
+    pre_role_binding = resolve_plan_role_binding(
+        surface_config,
+        route_tier=route_tier,
+        requested_transport=requested_transport,
+        targets=targets,
+        matched_rule=matched_rule,
+        phase0_discussion_only=phase0_discussion_only,
+    )
+    reuse_role = infer_reuse_role(
+        message,
+        route_tier=route_tier,
+        role_binding=pre_role_binding,
+        phase0_discussion_only=phase0_discussion_only,
+    )
+    reuse_surface = _text(pre_role_binding.get("requested_surface")) or (
+        requested_transport if requested_transport in {"orca", "cindy", "herdr"} else "m2-router"
+    )
+    return resolve_howto_reuse_manifest(
+        message,
+        targets=targets,
+        role=reuse_role,
+        surface=reuse_surface,
+        session_id=session_id,
+        runner=runner,
+    )
 
 
 def resolve_plan_surface_primitives(

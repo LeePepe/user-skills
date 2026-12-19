@@ -18,7 +18,7 @@ from .tier_and_reuse import (
     build_l0_bypass_plan,
     classify_route_tier,
     format_reuse_hint_line,
-    resolve_howto_reuse_manifest,
+    resolve_plan_reuse_manifest,
     resolve_plan_role_binding,
     resolve_plan_surface_primitives,
 )
@@ -621,21 +621,17 @@ def build_plan(
         resolve_target_space(target, topic, workspace_inventory, loaded_domain_map)
         if isinstance(target.get("proposed_domain"), dict):
             resolve_target_space(target, None, workspace_inventory, loaded_domain_map)
-    reuse_manifest: dict[str, Any] = {
-        "ok": False,
-        "skipped": True,
-        "reason": "disabled_by_policy",
-        "node_ids": [],
-        "must_reuse_skills": [],
-        "must_reuse_scripts": [],
-        "compact_hint": "",
-    }
-    if bool(surface_policy.get("auto_inject_reuse_manifest", True)):
-        reuse_manifest = resolve_howto_reuse_manifest(
-            message,
-            targets=targets,
-            runner=howto_runner,
-        )
+    reuse_manifest = resolve_plan_reuse_manifest(
+        message,
+        targets=targets,
+        surface_config=loaded_surface_cfg,
+        route_tier=route_tier,
+        requested_transport=transport,
+        matched_rule=tier_info.get("matched_rule") if isinstance(tier_info.get("matched_rule"), dict) else None,
+        phase0_discussion_only=phase0_discussion_only,
+        session_id=plan_id,
+        runner=howto_runner,
+    )
     reuse_hint_line = format_reuse_hint_line(reuse_manifest)
     effective_handoff_root = handoff_root if handoff_root is not None else os.environ.get("M2_HANDOFF_ROOT")
     if phase0_discussion_only:

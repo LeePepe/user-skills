@@ -365,7 +365,7 @@ class SharedSkillRuntimeTests(unittest.TestCase):
             (one / "scripts" / "skill_runtime" / "runtime.py").write_text("value = 1\n", encoding="utf-8")
             (two / "scripts" / "skill_runtime").symlink_to("../../one/scripts/skill_runtime", target_is_directory=True)
             result = subprocess.run(
-                [sys.executable, str(ROOT / "skills/skill-contract/scripts/skill_contract.py"), "audit", "--repo", str(repo), "--all", "--strict", "--no-cache"],
+                [sys.executable, str(ROOT / "skills/skill-contract/scripts/skill_contract.py"), "audit", "--repo", str(repo), "--strict", "--no-cache"],
                 cwd=ROOT, capture_output=True, text=True, check=False,
             )
             self.assertEqual(result.returncode, 0, result.stderr + result.stdout)

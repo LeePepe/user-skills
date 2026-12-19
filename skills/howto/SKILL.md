@@ -21,7 +21,7 @@ description: "How-To 流程梳理/细化/复盘入口：fix bug list、check tea
 | 触发 | L1 精确抽屉 | L2 CLI / 动作 |
 |---|---|---|
 | **默认首步（必跑）**：图谱、节点与五元组 | [节点图谱](../workflow-hub/references/how-to-nodes.md) | `python3 skills/howto/scripts/howto_flow.py --lookup "<query>" --json` / `--pyramid` / `--neighbors <NodeID>` / `--scaffold-tuple "<task>" --json` |
-| **事前必复用清单（Pre-Flight Reuse Manifest）** | [Jev](references/jev-systemone-guide.md) | `python3 skills/howto/scripts/howto_flow.py --reuse-manifest "<task>" --json`（生成 `## ♻️ 必复用现成资产（禁止重造）` 塞入 `briefs/T*.md` 顶部） |
+| **事前必复用清单与弹性 Skill 树** | [挂载树与采纳率](references/skill-tree-and-adoption.md) | `howto_flow.py --tree [--role <r>] [--repo-dir <d>]` / `--reuse-manifest "<task>" [--role <r>] --json` / `skill_adoption_log.py summarize --days 30 --json` |
 | **极简飞轮图（`>70%` 留白）** | [节点图谱](../workflow-hub/references/how-to-nodes.md) | `python3 skills/howto/scripts/howto_flow.py --map --output /tmp/howto-flow-map.html --json`（`--open` 浏览器打开） |
 | **异常/正向沉淀** | [正向判定](references/positive-discussion-distillation.md) | `python3 skills/howto/scripts/howto_flow.py --sink-triage "<anomaly_or_json>" --json` / `--distill` |
 | 校验五元组与 TK-01..16 断链 | [`workflow-hub/references/how-to-nodes.md`](../workflow-hub/references/how-to-nodes.md) | `python3 skills/howto/scripts/howto_guard.py validate-recipe --file <md>` |

@@ -189,9 +189,21 @@ VALVE_FINDING_GUIDANCE: dict[str, tuple[str, str]] = {
         f"{VALVE_REFERENCE_BASE}#valve-4--sharing-and-metabolism",
         "Link every references/* file from SKILL.md, a sibling drawer, or archive unused drawers.",
     ),
+    "missing-howto-registry": (
+        f"{VALVE_REFERENCE_BASE}#valve-4--sharing-and-metabolism",
+        "Restore authoritative How-To routing/tree registry files under skills/howto/scripts/ (including skill_tree.py with SKILL_TREE_METADATA); strict canonical wiring audit fails closed when all registries are absent.",
+    ),
     "unwired-canonical-skill": (
         f"{VALVE_REFERENCE_BASE}#valve-4--sharing-and-metabolism",
-        "Wire every canonical skills/*/SKILL.md into skills/howto/scripts/howto_reuse_rules.py (REUSE_SKILL_RULES or STANDALONE_SKILL_ROUTES), howto_map_sink.py (FLOW_MAP_SCENARIOS), or howto_flow.py (_CYBERNETIC_PYRAMID / _SKILL_CLI_ROUTES) so new skills cannot become silent orphans.",
+        "Wire every canonical skills/*/SKILL.md into skills/howto/scripts/skill_tree.py (SKILL_TREE_METADATA) and skills/howto/scripts/howto_reuse_rules.py (REUSE_SKILL_RULES or STANDALONE_SKILL_ROUTES) so new skills cannot become silent orphans.",
+    ),
+    "invalid-skill-tree-metadata": (
+        f"{VALVE_REFERENCE_BASE}#valve-4--sharing-and-metabolism",
+        "Ensure SKILL_TREE_METADATA keys exactly match canonical skills/*/SKILL.md (no missing or orphan keys) and every entry explicitly declares valid attach_to, stacks, primary_roles, reference_roles, and trigger_mode.",
+    ),
+    "invalid-skill-tree-role": (
+        f"{VALVE_REFERENCE_BASE}#valve-4--sharing-and-metabolism",
+        "Use ONLY exact canonical role names from skills/team-lead/references/runtime-profiles.yaml in SKILL_TREE_METADATA primary_roles and reference_roles (never CLI entry aliases like m2/m3/specialist) with zero overlap.",
     ),
     "duplicate-skill": (
         f"{VALVE_REFERENCE_BASE}#valve-4--sharing-and-metabolism",

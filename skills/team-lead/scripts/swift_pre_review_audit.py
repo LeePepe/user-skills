@@ -195,4 +195,42 @@ def run_swift_best_practice_audit(
         "warnings": warnings,
         "duration_ms": duration_ms,
     }
+    _maybe_log_swift_gate_adoption(loaded, blocking)
     return summary, violations
+
+
+def _maybe_log_swift_gate_adoption(
+    loaded: Sequence[tuple[str, str, Callable[..., list[dict[str, Any]]]]],
+    blocking: Sequence[dict[str, Any]],
+) -> None:
+    """Opt-in fail-open 0-Token gate telemetry hook for `skill_adoption_log.py`."""
+    try:
+        howto_scripts = str(_SKILLS_ROOT / "howto" / "scripts")
+        if howto_scripts not in sys.path:
+            sys.path.insert(0, howto_scripts)
+        import skill_adoption_log  # noqa: E402
+
+        if not skill_adoption_log.should_auto_log():
+            return
+        import os
+        rec_id = os.environ.get("SKILL_ADOPTION_RECOMMENDATION_ID") or None
+        session_id = os.environ.get("SKILL_ADOPTION_SESSION_ID") or None
+        by_skill: dict[str, list[str]] = {}
+        for item in blocking:
+            sk = str(item.get("skill") or "")
+            if sk:
+                by_skill.setdefault(sk, []).append(str(item.get("rule_id") or ""))
+        for skill_name, rel_script, _fn in loaded:
+            rules = [r for r in by_skill.get(skill_name, []) if r]
+            skill_adoption_log.record_gate(
+                surface="pre-review-check",
+                role="writer",
+                skill=skill_name,
+                gate_script=rel_script,
+                gate_violations=len(rules),
+                rule_ids=rules,
+                recommendation_id=rec_id,
+                session_id=session_id,
+            )
+    except Exception:
+        pass

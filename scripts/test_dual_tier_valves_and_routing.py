@@ -56,7 +56,7 @@ class DualTierValvesAndRoutingTests(unittest.TestCase):
             for suffix in ("py", "sh", "ts"):
                 (package / "scripts" / f"soft.{suffix}").write_text("pass\n" * 801, encoding="utf-8")
 
-            result, payload = self._run("audit", "--repo", str(root), "--all", "--strict", "--no-cache")
+            result, payload = self._run("audit", "--repo", str(root), "--strict", "--no-cache")
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(payload["findings"], [])
             codes = {item["code"] for item in payload["advisories"]}
@@ -75,7 +75,7 @@ class DualTierValvesAndRoutingTests(unittest.TestCase):
                 package = self._package(root)
                 script = package / "scripts" / f"fixture.{suffix}"
                 script.write_text("x\n" * 1000, encoding="utf-8")
-                result, payload = self._run("audit", "--repo", str(root), "--all", "--strict", "--no-cache")
+                result, payload = self._run("audit", "--repo", str(root), "--strict", "--no-cache")
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(payload["findings"], [])
                 advisories = [
@@ -89,7 +89,7 @@ class DualTierValvesAndRoutingTests(unittest.TestCase):
                 package = self._package(root)
                 script = package / "scripts" / f"fixture.{suffix}"
                 script.write_text("x\n" * 1001, encoding="utf-8")
-                result, payload = self._run("audit", "--repo", str(root), "--all", "--strict", "--no-cache")
+                result, payload = self._run("audit", "--repo", str(root), "--strict", "--no-cache")
                 self.assertEqual(result.returncode, 1, result.stderr)
                 self.assertEqual(len(payload["findings"]), 1)
                 finding = payload["findings"][0]
@@ -137,12 +137,12 @@ class DualTierValvesAndRoutingTests(unittest.TestCase):
                         encoding="utf-8",
                     )
 
-                result, payload = self._run("audit", "--repo", str(root), "--all", "--strict", "--no-cache")
+                result, payload = self._run("audit", "--repo", str(root), "--strict", "--no-cache")
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(payload["findings"], [])
 
                 target.write_text(target.read_text(encoding="utf-8") + "growth\n", encoding="utf-8")
-                result, payload = self._run("audit", "--repo", str(root), "--all", "--strict", "--no-cache")
+                result, payload = self._run("audit", "--repo", str(root), "--strict", "--no-cache")
                 self.assertEqual(result.returncode, 1, result.stderr)
                 self.assertEqual(len(payload["findings"]), 1)
                 finding = payload["findings"][0]
@@ -157,7 +157,7 @@ class DualTierValvesAndRoutingTests(unittest.TestCase):
             package.mkdir(parents=True)
             paragraph = "A dense prose paragraph remains readable to the model. " * 10
             (package / "SKILL.md").write_text(f"---\ndescription: prose\n---\n{paragraph}\n", encoding="utf-8")
-            result, payload = self._run("audit", "--repo", str(root), "--all", "--strict", "--no-cache")
+            result, payload = self._run("audit", "--repo", str(root), "--strict", "--no-cache")
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(payload["findings"], [])
             self.assertEqual(payload["advisories"], [])
