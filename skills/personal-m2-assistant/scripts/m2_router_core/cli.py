@@ -7,7 +7,9 @@ from skill_runtime.cli_contract import SelfDisclosingArgumentParser, redact_text
 from skill_runtime.fs_guard import safe_read_text
 
 from .constants_and_paths import _run_command
+from .orca_bridge import summarize_orca_status
 from .output_budget import COMPACT_JSON_MAX_BYTES, DEFAULT_JSON_MAX_BYTES, bounded_json_payload
+from .surface_config import load_surface_config
 
 _M3_BOUNDARY_GUARD_PATH = Path(__file__).resolve().parent / "m3_boundary_guard.py"
 _CINDY_ADVISOR_PATH = Path(__file__).resolve().parents[4] / "skills" / "cindy-runtime" / "scripts" / "cindy_runtime_advisor.py"
@@ -26,18 +28,45 @@ def _run_m3_boundary_check(
     events_jsonl: str | Path,
     sub_prompt: str = "",
     *,
-    max_metadata_rounds: int = 2,
+    max_metadata_rounds: int | None = None,
     enforce_round_budget: bool = False,
+    surface_config_file: str | Path | None = None,
 ) -> dict[str, Any]:
     guard = _load_m3_boundary_guard()
     events, error = guard._load_events(events_jsonl)
     if error:
         raise RouterError(error)
+    resolved_rounds = max_metadata_rounds
+    if resolved_rounds is None:
+        cfg = load_surface_config(surface_config_file)
+        resolved_rounds = int((cfg.get("policy") or {}).get("router_max_lookup_rounds", 2))
     return guard.check_boundary(
         events,
         sub_prompt,
-        max_metadata_rounds=max_metadata_rounds,
+        max_metadata_rounds=resolved_rounds,
         enforce_round_budget=enforce_round_budget,
+    )
+
+
+def _run_router_budget_check(
+    *,
+    events_jsonl: str | Path | None = None,
+    message: str = "",
+    max_lookup_rounds: int | None = None,
+    surface_config_file: str | Path | None = None,
+) -> dict[str, Any]:
+    guard = _load_m3_boundary_guard()
+    events: list[dict[str, Any]] = []
+    if events_jsonl:
+        events, error = guard._load_events(events_jsonl)
+        if error:
+            raise RouterError(error)
+    cfg = load_surface_config(surface_config_file)
+    return guard.check_router_budget(
+        events=events,
+        message=message,
+        max_lookup_rounds=max_lookup_rounds,
+        surface_config=cfg,
     )
 
 
@@ -64,7 +93,10 @@ def _audit_cindy_adapter(payload: dict[str, Any], *, phase: str = "") -> dict[st
 def _cindy_adapter_audit_payload(plan: dict[str, Any], *, phase: str) -> dict[str, Any]:
     """Project the actual Cindy target/adapter evidence without inventing safe fields."""
     targets = [item for item in (plan.get("targets") or []) if isinstance(item, dict)]
-    projected = dict(plan)
+    projected = {
+        k: v for k, v in plan.items()
+        if k not in {"surface_primitives", "reuse_manifest", "cindy_runtime_advisor"}
+    }
     projected["phase"] = phase
     projected["targets"] = targets
     projected["cindy_callback"] = plan.get("cindy_callback")
@@ -241,6 +273,10 @@ def supervision_status(
     cross_device_state: dict[str, Any] | None = None,
     linear_runner: CommandRunner | None = None,
     hub_issue_payload: dict[str, Any] | None = None,
+    include_orca: bool = False,
+    orca_bin: str | None = None,
+    mock_orca: dict[str, Any] | None = None,
+    surface_config_file: str | Path | None = None,
 ) -> dict[str, Any]:
     state_path = _resolve_supervision_state_path(state_file, plan_file=plan_file, apply_receipt_file=apply_receipt_file, persist_by_default=True)
     binary = _text(herdr_bin or os.environ.get("HERDR_BIN") or shutil.which("herdr"), "herdr")
@@ -305,6 +341,14 @@ def supervision_status(
     }
     if linear_sync_result is not None:
         out["linear_sync"] = linear_sync_result
+    if include_orca or mock_orca is not None:
+        orca_status = summarize_orca_status(
+            surface_config=load_surface_config(surface_config_file),
+            orca_bin=orca_bin,
+            mock_orca=mock_orca,
+            runner=runner,
+        )
+        out["orca_status"] = orca_status
     return out
 
 class _SelfDisclosingRouterParser(SelfDisclosingArgumentParser):
@@ -335,10 +379,14 @@ def _parser() -> argparse.ArgumentParser:
     mode.add_argument("--board-fingerprint", action="store_true", help="print SHA-256 fingerprint of local supervision state")
     mode.add_argument("--install-hook", action="store_true", help="idempotently install m2-board.json and m2-board-hook.sh into ~/.copilot/hooks")
     mode.add_argument("--check-m3-boundary", action="store_true", help="check the explicit-M3 orchestration boundary against an events JSONL trace")
-    parser.add_argument("--events-jsonl", help="session events JSONL for --check-m3-boundary")
+    mode.add_argument("--check-router-budget", action="store_true", help="Bunny-style pre-flight & runtime router lookup round budget gate")
+    parser.add_argument("--events-jsonl", help="session events JSONL for --check-m3-boundary or --check-router-budget")
     parser.add_argument("--sub-prompt", default="", help="exact target sub_prompt for --check-m3-boundary")
-    parser.add_argument("--max-metadata-rounds", type=int, default=2, help="M3 metadata round budget for --check-m3-boundary (default: 2)")
+    parser.add_argument("--max-metadata-rounds", type=int, default=None, help="M3 metadata round budget override (defaults to surface policy router_max_lookup_rounds)")
     parser.add_argument("--enforce-round-budget", action="store_true", help="fail --check-m3-boundary when M3 metadata round budget is exceeded")
+    parser.add_argument("--surface-config", help="optional path to surfaces.yaml / surfaces.json shared policy config")
+    parser.add_argument("--mock-orca-json", help="offline Orca CLI fixture (bots/chats/worktrees/send) for --transport orca or --status")
+    parser.add_argument("--include-orca", action="store_true", help="include live Orca bot/chat/worktree status in --status rollup")
     parser.add_argument("--db-file", help="optional SQLite runtime cache path (default: ~/.agents/state/m2-ledger-cache.sqlite3)")
     parser.add_argument("--lane", choices=("all", "work", "personal"), default="all", help="filter by board SSOT lane (work -> work-board, personal -> linear-board)")
     parser.add_argument("--space-id", default="", help="optional Space ID filter for --space / --library / --tidy")
@@ -393,7 +441,7 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--dsh-state-url", default=os.environ.get("DSH_M2_STATE_URL", ""))
     parser.add_argument("--herdr-bin")
     parser.add_argument("--dsh-token", default=os.environ.get("DSH_M2_TOKEN", ""))
-    parser.add_argument("--transport", choices=("auto", "herdr", "cindy", "dsh", "stdout"), default="auto")
+    parser.add_argument("--transport", choices=("auto", "herdr", "cindy", "orca", "dsh", "stdout"), default="auto")
     parser.add_argument("--magpie-url", default=os.environ.get("MAGPIE_BASE_URL", MAGPIE_BASE_URL))
     parser.add_argument("--magpie-model", default=os.environ.get("MAGPIE_MODEL", MAGPIE_DEFAULT_MODEL))
     parser.add_argument("--domain-map-file", default=str(DEFAULT_DOMAIN_MAP_PATH))
@@ -474,16 +522,17 @@ def main(argv: list[str] | None = None) -> int:
                 or args.board_fingerprint
                 or args.install_hook
                 or args.check_m3_boundary
+                or args.check_router_budget
                 or has_v2_mode
             ):
                 args.status = True
         else:
             parser.error(f"unrecognized arguments: {args.subcommand}")
-    if not (args.plan or args.rag_query is not None or args.apply or args.watch or args.deliver_cindy_report or args.status or args.sync_herdr_to_issue or args.gc or args.board_fingerprint or args.install_hook or args.check_m3_boundary or has_v2_mode):
+    if not (args.plan or args.rag_query is not None or args.apply or args.watch or args.deliver_cindy_report or args.status or args.sync_herdr_to_issue or args.gc or args.board_fingerprint or args.install_hook or args.check_m3_boundary or args.check_router_budget or has_v2_mode):
         if args.sync_linear:
             args.status = True
         else:
-            parser.error("one of the arguments --plan --rag-query --apply --watch --deliver-cindy-report --status --space --library --inbox --record-pow --evaluate-reaction --sync-herdr-to-issue --gc --sync-linear --board-fingerprint --install-hook --check-m3-boundary is required")
+            parser.error("one of the arguments --plan --rag-query --apply --watch --deliver-cindy-report --status --space --library --inbox --record-pow --evaluate-reaction --sync-herdr-to-issue --gc --sync-linear --board-fingerprint --install-hook --check-m3-boundary --check-router-budget is required")
     try:
         if args.check_m3_boundary:
             boundary = _run_m3_boundary_check(
@@ -491,12 +540,25 @@ def main(argv: list[str] | None = None) -> int:
                 args.sub_prompt,
                 max_metadata_rounds=args.max_metadata_rounds,
                 enforce_round_budget=args.enforce_round_budget,
+                surface_config_file=args.surface_config,
             )
             if args.json:
                 print(json.dumps(boundary, ensure_ascii=False, sort_keys=True))
             else:
                 print(boundary["code"] if boundary.get("ok") else f"{boundary['code']}: {boundary['first_violation']['message']}")
             return 0 if boundary.get("ok") else 1
+        if args.check_router_budget:
+            budget_res = _run_router_budget_check(
+                events_jsonl=args.events_jsonl,
+                message=_text(args.message),
+                max_lookup_rounds=args.max_metadata_rounds,
+                surface_config_file=args.surface_config,
+            )
+            if args.json:
+                print(json.dumps(budget_res, ensure_ascii=False, sort_keys=True))
+            else:
+                print(f"{budget_res['code']} ({budget_res['action']}): {budget_res['advice']}" if budget_res.get("advice") else budget_res["code"])
+            return 0 if budget_res.get("ok") else 1
         if has_v2_mode:
             v2_domain_map = load_domain_map(args.domain_map_file) if args.domain_map_file else None
             handled, v2_output = dispatch_v2_command(args, domain_map=v2_domain_map)
@@ -512,6 +574,7 @@ def main(argv: list[str] | None = None) -> int:
                 return 0
         hub_issue_payload = _json_value(args.hub_issue_json) if getattr(args, "hub_issue_json", None) else None
         mock_cindy_mcp = _json_value(args.mock_cindy_mcp_json) if getattr(args, "mock_cindy_mcp_json", None) else None
+        mock_orca = _json_value(args.mock_orca_json) if getattr(args, "mock_orca_json", None) else None
         if args.rag_query is not None:
             rag_res = query_handoff_rag(
                 args.rag_query,
@@ -654,6 +717,9 @@ def main(argv: list[str] | None = None) -> int:
                     auto_detect_cindy_source=args.auto_detect_cindy_source,
                     verify_cindy_source=args.verify_cindy_source,
                     mock_cindy_mcp=mock_cindy_mcp,
+                    surface_config_file=args.surface_config,
+                    orca_bin=args.orca_bin,
+                    mock_orca=mock_orca,
                 )
                 if raw_gc_records:
                     plan["gc_candidates"] = discover_gc_candidates(raw_gc_records, handoff_root=args.handoff_root)
@@ -698,6 +764,10 @@ def main(argv: list[str] | None = None) -> int:
                 sync_linear=args.sync_linear, no_sync_linear=args.no_sync_linear,
                 hub_issue=args.hub_issue, local_hostname=args.local_hostname or None,
                 hub_issue_payload=hub_issue_payload,
+                include_orca=bool(args.include_orca or args.transport == "orca"),
+                orca_bin=args.orca_bin,
+                mock_orca=mock_orca,
+                surface_config_file=args.surface_config,
             )
             result["command_style"] = "subcommand_only"
             result["sync_linear_on_status"] = not args.no_sync_linear
@@ -739,6 +809,9 @@ def main(argv: list[str] | None = None) -> int:
                 auto_detect_cindy_source=args.auto_detect_cindy_source,
                 verify_cindy_source=args.verify_cindy_source,
                 mock_cindy_mcp=mock_cindy_mcp,
+                surface_config_file=args.surface_config,
+                orca_bin=args.orca_bin,
+                mock_orca=mock_orca,
             )
         elif args.deliver_cindy_report and not args.watch:
             if not args.plan_file and not _text(args.source_cindy_session_id):

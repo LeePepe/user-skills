@@ -29,6 +29,13 @@ The hint is optional and must be factual. The instruction must not silently repl
 - A Cindy M2 is not an M1 runtime. Once a Goal and Plan are approved for implementation, M1 runs in Herdr via the normal `herdr-dispatch.sh --role team_lead` path. Never create M1 in Cindy with `send_to_session`.
 - `--plan` is read-only. `--apply` requires the existing Owner approval gate and must preserve the same target-specific prompts.
 
+## Config-Driven Surface & Policy Contract
+
+- Shared config priority: `--surface-config` > `M2_ROUTER_SURFACES_CONFIG` > `~/.config/m2-router/surfaces.yaml` > built-in defaults (zero-crash fallback). See [`surfaces.example.yaml`](surfaces.example.yaml) for the sanitized schema template.
+- Four-tier intent routing (`L0` / `L1` / `L2` / `L3` / `M1_code`): `L0` returns `bypass_global_context=true` without creating a Space/M2; non-`L0` automatically calls `howto_flow.py --lookup` and `--reuse-manifest` when `policy.auto_inject_reuse_manifest=true` and injects a concise `[Reuse Manifest]` pointer into dispatched prompts.
+- `--transport orca` discovers bots/chats/worktrees via `orca bot list`, `orca bot chats --bot <ingress_bot>`, and `orca worktree ps` (offline `--mock-orca-json`), routes `specialists` (`email`/`teams`) to specialist bots, and isolates L2 Spaces as multi-chats (`--chat <id|new> --subject "[Space] <space>"`) on the ingress bot while emitting `surface_primitives`.
+- Pre-flight & runtime Bunny budget gate: `--check-router-budget [--events-jsonl <file>] [--message <text>] [--surface-config <path>] --json` counts dispatch/ledger/reply as 0 rounds, recommends `DISPATCH_FIRST` for heavy research/code/inventory/deliverable prompts, and refuses direct work once `policy.router_max_lookup_rounds` is exceeded.
+
 ## Boundary guard
 
 Run the guard against the current event trace and, when available, the exact prompt that will be dispatched:

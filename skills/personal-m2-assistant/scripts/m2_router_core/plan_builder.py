@@ -11,6 +11,16 @@ from skill_runtime.hybrid_rag import (
 from .constants_and_paths import merge_target_prompt, strip_herdr_origin_comments
 
 from .constants_and_paths import _run_command
+from .orca_bridge import discover_orca_sessions
+from .surface_config import load_surface_config
+from .tier_and_reuse import (
+    apply_target_surface_and_reuse,
+    build_l0_bypass_plan,
+    classify_route_tier,
+    format_reuse_hint_line,
+    resolve_howto_reuse_manifest,
+    resolve_plan_surface_primitives,
+)
 
 DEFAULT_RAG_TOP_K = 3
 MAX_COMBINED_RAG_HINT_BYTES = 840
@@ -251,7 +261,7 @@ def render_preview_markdown(plan: dict[str, Any]) -> str:
         f"# M2 Dispatch Plan · {plan_id} ({route})",
         "",
         f"- **Message**: {_text(plan.get('message'))}",
-        f"- **Route**: `{route}`",
+        f"- **Route**: `{route}` · **Tier**: `{_text(plan.get('route_tier'), 'L2')}`",
         f"- **Default Model / Context**: `{default_label}` (`{_text(plan.get('default_model'), DEFAULT_M2_MODEL)}` / `{_text(plan.get('default_context'), DEFAULT_M2_CONTEXT)}`)",
         "- **Owner Gate**: Owner approval required before dispatch.",
     ]
@@ -318,6 +328,15 @@ def render_preview_markdown(plan: dict[str, Any]) -> str:
                 "#### `rag_context_hint`",
                 "```text",
                 hint,
+                "```",
+            ])
+        reuse_hint = _text(target.get("reuse_context_hint"))
+        if reuse_hint:
+            lines.extend([
+                "",
+                "#### `reuse_manifest`",
+                "```text",
+                reuse_hint,
                 "```",
             ])
         recent_ctx = target.get("recent_session_context")
@@ -462,11 +481,18 @@ def build_plan(
     verify_cindy_source: bool = False,
     cindy_mcp_caller: Callable[..., dict[str, Any]] | None = None,
     mock_cindy_mcp: dict[str, Any] | None = None,
+    surface_config: dict[str, Any] | None = None,
+    surface_config_file: str | Path | None = None,
+    orca_bin: str | None = None,
+    mock_orca: dict[str, Any] | None = None,
+    howto_runner: CommandRunner | None = None,
 ) -> dict[str, Any]:
     message = _text(message)
     if not message:
         raise RouterError("message is required")
     plan_id = f"m2p-{uuid.uuid4().hex[:10]}"
+    loaded_surface_cfg = surface_config if isinstance(surface_config, dict) else load_surface_config(surface_config_file)
+    surface_policy = loaded_surface_cfg.get("policy") if isinstance(loaded_surface_cfg.get("policy"), dict) else {}
     cindy_callback = resolve_cindy_callback_config(
         source_cindy_session_id=source_cindy_session_id,
         source_cindy_device_id=source_cindy_device_id,
@@ -480,6 +506,38 @@ def build_plan(
     )
     loaded_domain_map = domain_map or load_domain_map(domain_map_file)
     warnings_list = list(warnings)
+    if loaded_surface_cfg.get("warnings"):
+        warnings_list.extend(str(w) for w in loaded_surface_cfg["warnings"])
+    phase0_discussion_only = is_exploratory_discussion_message(message)
+    tier_info = classify_route_tier(
+        message,
+        domain_map=loaded_domain_map,
+        surface_config=loaded_surface_cfg,
+        targets_json=targets_json,
+        phase0_discussion_only=phase0_discussion_only,
+    )
+    route_tier = _text(tier_info.get("route_tier"), "L2")
+    bypass_global_context = bool(tier_info.get("bypass_global_context"))
+    if bypass_global_context:
+        l0_plan = build_l0_bypass_plan(
+            schema_version=SCHEMA_VERSION,
+            plan_id=plan_id,
+            message=message,
+            tier_info=tier_info,
+            surface_config=loaded_surface_cfg,
+            transport=transport,
+            default_model=DEFAULT_M2_MODEL,
+            default_context=DEFAULT_M2_CONTEXT,
+            default_model_label=DEFAULT_M2_MODEL_LABEL,
+            cindy_callback=cindy_callback,
+            domain_map_path=loaded_domain_map.get("path", str(domain_map_file or DEFAULT_DOMAIN_MAP_PATH)),
+            warnings_list=warnings_list,
+            local_hostname=_resolve_local_hostname(local_hostname),
+        )
+        if write_preview_md or preview_md_file is not None:
+            write_preview_markdown(l0_plan, preview_md_file)
+        return l0_plan
+
     resolved_source_cindy_sid = _text(cindy_callback.get("source_session_id") or source_cindy_session_id)
     from_cindy = is_from_cindy_caller(
         cindy_callback=cindy_callback,
@@ -487,6 +545,21 @@ def build_plan(
         auto_detect_cindy_source=auto_detect_cindy_source,
     )
     effective_plan_transport = "cindy" if (transport == "auto" and from_cindy) else transport
+    orca_state: dict[str, Any] | None = None
+    if effective_plan_transport == "orca" or mock_orca is not None:
+        orca_sessions, orca_warnings, orca_state = discover_orca_sessions(
+            surface_config=loaded_surface_cfg,
+            orca_bin=orca_bin,
+            mock_orca=mock_orca,
+            runner=runner,
+            domain_map=loaded_domain_map,
+        )
+        if orca_warnings and effective_plan_transport == "orca":
+            warnings_list.extend(orca_warnings)
+        if effective_plan_transport == "orca":
+            sessions = DiscoverySessions(orca_sessions, workspaces=[], discovery_source="orca_cli")
+        elif orca_sessions and sessions is not None:
+            sessions = DiscoverySessions([*list(sessions), *orca_sessions], workspaces=getattr(sessions, "workspaces", []), discovery_source=_text(getattr(sessions, "discovery_source", "")))
     if sessions is None or (prefer_issue_cache and len(sessions) == 0 and not getattr(sessions, "discovery_source", "")):
         cached_sessions, cache_warn = discover_from_issue_cache(
             state_file=state_file,
@@ -532,10 +605,24 @@ def build_plan(
         herdr_bin=herdr_bin,
         session_state_dir=session_state_dir,
     )
-    phase0_discussion_only = is_exploratory_discussion_message(message)
     if phase0_discussion_only:
         for target in targets:
             _apply_phase0_discussion_lock(target, message)
+    reuse_manifest: dict[str, Any] = {
+        "ok": False,
+        "skipped": True,
+        "reason": "disabled_by_policy",
+        "node_ids": [],
+        "must_reuse_skills": [],
+        "must_reuse_scripts": [],
+        "compact_hint": "",
+    }
+    if bool(surface_policy.get("auto_inject_reuse_manifest", True)):
+        reuse_manifest = resolve_howto_reuse_manifest(
+            message,
+            runner=howto_runner,
+        )
+    reuse_hint_line = format_reuse_hint_line(reuse_manifest)
     for target in targets:
         if not target.get("phase0_discussion_only"):
             target["sub_prompt"] = merge_target_prompt(target, message)
@@ -571,6 +658,15 @@ def build_plan(
                 target.setdefault("transport_resolution", "auto_cindy_when_from_cindy")
             else:
                 target.setdefault("transport_resolution", "explicit_target")
+        apply_target_surface_and_reuse(
+            target,
+            message=message,
+            route_tier=route_tier,
+            surface_config=loaded_surface_cfg,
+            orca_state=orca_state,
+            reuse_manifest=reuse_manifest,
+            reuse_hint_line=reuse_hint_line,
+        )
         if _text(target.get("transport")) == "cindy" and _text(target.get("source")) not in {"", "cindy"}:
             target["m2_status"] = "NEW_M2"
             target["session_id"] = ""
@@ -672,10 +768,21 @@ def build_plan(
             prompt_warnings.append(warning)
     if strict_prompts and prompt_warnings:
         raise RouterError(f"strict prompt completeness guard rejected {len(prompt_warnings)} target(s)")
+    surface_primitives = resolve_plan_surface_primitives(
+        loaded_surface_cfg,
+        requested_transport=transport,
+        targets=targets,
+    )
     plan: dict[str, Any] = {
         "schema_version": SCHEMA_VERSION,
         "plan_id": plan_id,
         "message": message,
+        "route_tier": route_tier,
+        "tier_reason": _text(tier_info.get("tier_reason")),
+        "bypass_global_context": False,
+        "reuse_manifest": reuse_manifest,
+        "surface_config_source": _text(loaded_surface_cfg.get("config_source"), "builtin_default"),
+        "surface_primitives": surface_primitives,
         "default_model": DEFAULT_M2_MODEL,
         "default_context": DEFAULT_M2_CONTEXT,
         "default_model_label": DEFAULT_M2_MODEL_LABEL,
@@ -742,6 +849,12 @@ def build_plan(
     return plan
 
 def preview_text(plan: dict[str, Any]) -> str:
+    if _text(plan.get("route_tier")) == "L0" and plan.get("bypass_global_context"):
+        return "\n".join([
+            f"Plan {plan['plan_id']} · L0_DIRECT (bypass_global_context=true)",
+            f"Message: {_text(plan.get('message'))}",
+            f"Action: answer directly via {_text((plan.get('surface_primitives') or {}).get('ephemeral_primitive'), 'current_chat_direct')}.",
+        ])
     lines = [
         f"Plan {plan['plan_id']} · {plan['decision']['route']}",
         f"Default Model / Context: {_text(plan.get('default_model_label'), DEFAULT_M2_MODEL_LABEL)}",
